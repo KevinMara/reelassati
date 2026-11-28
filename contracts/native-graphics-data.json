@@ -32447,5 +32447,393 @@
     "entranceEnd": 0,
     "exitStart": 5.004999999999999,
     "staticHold": true
+  },
+  {
+    "id": "motion-6f67aea018b6",
+    "name": "Blue side-wipe speaker credit",
+    "description": "A compact blue rounded rectangle with two left-aligned white lines.",
+    "category": "title",
+    "presentation": "lower-third",
+    "design": {
+      "layout": "A compact blue rounded rectangle with two left-aligned white lines.",
+      "motion": "The card opens upward and wipes off toward the left.",
+      "bestFor": "Identify a speaker using their supplied name and role when the lower-left area of the shot is clear.",
+      "avoid": "Captions, faces and important details in the lower left."
+    },
+    "url": "/native-graphics/motion-6f67aea018b6.bin",
+    "sha256": "1698984c2e24fecdcfa9c82dabf8bde54a150522f38a5e56b35311eb5fae9c12",
+    "sourceSha256": "6f67aea018b649f967503269de7ab5b047f620e682ae2b0c349afa4d0b512d1f",
+    "compWidth": 1920,
+    "compHeight": 1080,
+    "duration": 4,
+    "entranceEnd": 0.25,
+    "exitStart": 3.625,
+    "staticHold": true,
+    "bounds": {
+      "x": 0.053125,
+      "y": 0.6574074074074074,
+      "width": 0.26979166666666665,
+      "height": 0.25925925925925924
+    },
+    "fonts": [
+      {
+        "url": "/fonts/native/bebasneue-regular.ttf",
+        "sha256": "f10c681b10d3d7377f1bf75fbfad70ee31d674108bbf80b783f0ea6f54f50c56"
+      }
+    ],
+    "controls": [
+      {
+        "key": "text-1",
+        "type": "text",
+        "comp": 1,
+        "layer": 2,
+        "property": 5,
+        "default": "Studio name",
+        "font": "BebasNeue-Regular",
+        "allCaps": false,
+        "fontSize": 85.9090909090909,
+        "label": "Name",
+        "textSlot": 0,
+        "displayLabel": "Name"
+      },
+      {
+        "key": "text-2",
+        "type": "text",
+        "comp": 1,
+        "layer": 41,
+        "property": 44,
+        "default": "Speaker role",
+        "font": "BebasNeue-Regular",
+        "allCaps": false,
+        "fontSize": 69.3,
+        "label": "Role",
+        "textSlot": 1,
+        "displayLabel": "Role"
+      },
+      {
+        "type": "color",
+        "key": "palette-0",
+        "colorSlot": 0,
+        "label": "Lettering",
+        "displayLabel": "Lettering",
+        "comp": 1,
+        "layer": 2,
+        "property": 83,
+        "default": "#FFFFFF"
+      },
+      {
+        "type": "color",
+        "key": "palette-0",
+        "colorSlot": 0,
+        "label": "Lettering",
+        "displayLabel": "Lettering",
+        "comp": 1,
+        "layer": 41,
+        "property": 91,
+        "default": "#FFFFFF"
+      },
+      {
+        "type": "color",
+        "key": "palette-1",
+        "colorSlot": 1,
+        "label": "Plate color",
+        "displayLabel": "Plate color",
+        "comp": 1,
+        "layer": 97,
+        "property": 104,
+        "default": "#006FCA"
+      }
+    ]
+  },
+  {
+    "id": "motion-ae24238e72bf",
+    "name": "Blue vertical speaker credit",
+    "description": "A wide blue rounded rectangle with two white lines.",
+    "category": "title",
+    "presentation": "lower-third",
+    "design": {
+      "layout": "A wide blue rounded rectangle with two white lines.",
+      "motion": "The two-line card opens downward, holds, then wipes off vertically.",
+      "bestFor": "Identify a speaker using their supplied name and role when the lower-left area of the shot is clear.",
+      "avoid": "Captions, faces and important details in the lower left."
+    },
+    "url": "/native-graphics/motion-ae24238e72bf.bin",
+    "sha256": "989ee930791ba643bc5795a6310889c591c28af8b7612d0fdc7ea5b3b426fd7c",
+    "sourceSha256": "ae24238e72bf17b50f48864dfa1c18fb8d5ca021ed2dabeed88c39c2f7fcc8ce",
+    "compWidth": 1920,
+    "compHeight": 1080,
+    "duration": 4,
+    "entranceEnd": 0.625,
+    "exitStart": 3.375,
+    "staticHold": true,
+    "bounds": {
+      "x": 0.030208333333333334,
+      "y": 0.6129629629629629,
+      "width": 0.353125,
+      "height": 0.3074074074074074
+    },
+    "fonts": [
+      {
+        "url": "/fonts/native/bebasneue-regular.ttf",
+        "sha256": "f10c681b10d3d7377f1bf75fbfad70ee31d674108bbf80b783f0ea6f54f50c56"
+      }
+    ],
+    "controls": [
+      {
+        "key": "text-1",
+        "type": "text",
+        "comp": 1,
+        "layer": 2,
+        "property": 5,
+        "default": "Studio name",
+        "font": "BebasNeue-Regular",
+        "allCaps": false,
+        "fontSize": 123.26086956521739,
+        "label": "Name",
+        "textSlot": 0,
+        "displayLabel": "Name"
+      },
+      {
+        "key": "text-2",
+        "type": "text",
+        "comp": 1,
+        "layer": 41,
+        "property": 44,
+        "default": "Speaker role",
+        "font": "BebasNeue-Regular",
+        "allCaps": false,
+        "fontSize": 97.2972972972973,
+        "label": "Role",
+        "textSlot": 1,
+        "displayLabel": "Role"
+      },
+      {
+        "type": "color",
+        "key": "palette-0",
+        "colorSlot": 0,
+        "label": "Lettering",
+        "displayLabel": "Lettering",
+        "comp": 1,
+        "layer": 2,
+        "property": 83,
+        "default": "#FFFFFF"
+      },
+      {
+        "type": "color",
+        "key": "palette-0",
+        "colorSlot": 0,
+        "label": "Lettering",
+        "displayLabel": "Lettering",
+        "comp": 1,
+        "layer": 41,
+        "property": 91,
+        "default": "#FFFFFF"
+      },
+      {
+        "type": "color",
+        "key": "palette-1",
+        "colorSlot": 1,
+        "label": "Plate color",
+        "displayLabel": "Plate color",
+        "comp": 1,
+        "layer": 97,
+        "property": 104,
+        "default": "#0065D8"
+      }
+    ]
+  },
+  {
+    "id": "motion-036a279d4f74",
+    "name": "Crimson bracket credit",
+    "description": "Two compact white lines framed by open red brackets.",
+    "category": "title",
+    "presentation": "lower-third",
+    "design": {
+      "layout": "Two compact white lines framed by open red brackets.",
+      "motion": "The brackets and lettering wipe into place and exit vertically.",
+      "bestFor": "Identify a speaker using their supplied name and role when the lower-left area of the shot is clear.",
+      "avoid": "Captions, faces and important details in the lower left."
+    },
+    "url": "/native-graphics/motion-036a279d4f74.bin",
+    "sha256": "edca467c106acad0010497be437d389094526af1fb1080e7ad98388c10f10493",
+    "sourceSha256": "036a279d4f74b80a7bc37278f999e5fa31133d72b4355519d3cdf4121682349f",
+    "compWidth": 1920,
+    "compHeight": 1080,
+    "duration": 4,
+    "entranceEnd": 0.3333333333333333,
+    "exitStart": 3.6666666666666665,
+    "staticHold": true,
+    "bounds": {
+      "x": 0.04375,
+      "y": 0.6407407407407407,
+      "width": 0.3229166666666667,
+      "height": 0.2759259259259259
+    },
+    "fonts": [
+      {
+        "url": "/fonts/native/bebasneue-regular.ttf",
+        "sha256": "f10c681b10d3d7377f1bf75fbfad70ee31d674108bbf80b783f0ea6f54f50c56"
+      }
+    ],
+    "controls": [
+      {
+        "key": "text-1",
+        "type": "text",
+        "comp": 1,
+        "layer": 2,
+        "property": 5,
+        "default": "Speaker role",
+        "font": "BebasNeue-Regular",
+        "allCaps": false,
+        "fontSize": 130.73684210526318,
+        "label": "Role",
+        "textSlot": 1,
+        "displayLabel": "Role"
+      },
+      {
+        "key": "text-2",
+        "type": "text",
+        "comp": 1,
+        "layer": 41,
+        "property": 44,
+        "default": "Studio name",
+        "font": "BebasNeue-Regular",
+        "allCaps": false,
+        "fontSize": 78.0,
+        "label": "Name",
+        "textSlot": 0,
+        "displayLabel": "Name"
+      },
+      {
+        "type": "color",
+        "key": "palette-0",
+        "colorSlot": 0,
+        "label": "Lettering",
+        "displayLabel": "Lettering",
+        "comp": 1,
+        "layer": 2,
+        "property": 83,
+        "default": "#FFFFFF"
+      },
+      {
+        "type": "color",
+        "key": "palette-0",
+        "colorSlot": 0,
+        "label": "Lettering",
+        "displayLabel": "Lettering",
+        "comp": 1,
+        "layer": 41,
+        "property": 91,
+        "default": "#FFFFFF"
+      },
+      {
+        "type": "color",
+        "key": "palette-1",
+        "colorSlot": 1,
+        "label": "Bracket color",
+        "displayLabel": "Bracket color",
+        "comp": 1,
+        "layer": 97,
+        "property": 104,
+        "default": "#B2191D"
+      }
+    ]
+  },
+  {
+    "id": "motion-7c3bf243ec2a",
+    "name": "Fading garnet bracket credit",
+    "description": "Two white lines between dark red open brackets.",
+    "category": "title",
+    "presentation": "lower-third",
+    "design": {
+      "layout": "Two white lines between dark red open brackets.",
+      "motion": "The bracketed credit wipes into place, holds, then fades together.",
+      "bestFor": "Identify a speaker using their supplied name and role when the lower-left area of the shot is clear.",
+      "avoid": "Captions, faces and important details in the lower left."
+    },
+    "url": "/native-graphics/motion-7c3bf243ec2a.bin",
+    "sha256": "753dd405b98b68278f15a81e76d31ae095a94d92b5aca8c59d0f8c6ea827cc6a",
+    "sourceSha256": "7c3bf243ec2af3de42de779c5863a1fec02780cdb77a62c166e2a711c7fb47c5",
+    "compWidth": 1920,
+    "compHeight": 1080,
+    "duration": 4,
+    "entranceEnd": 0.3333333333333333,
+    "exitStart": 3.4166666666666665,
+    "staticHold": true,
+    "bounds": {
+      "x": 0.04375,
+      "y": 0.6407407407407407,
+      "width": 0.3229166666666667,
+      "height": 0.2759259259259259
+    },
+    "fonts": [
+      {
+        "url": "/fonts/native/bebasneue-regular.ttf",
+        "sha256": "f10c681b10d3d7377f1bf75fbfad70ee31d674108bbf80b783f0ea6f54f50c56"
+      }
+    ],
+    "controls": [
+      {
+        "key": "text-1",
+        "type": "text",
+        "comp": 1,
+        "layer": 2,
+        "property": 5,
+        "default": "Speaker role",
+        "font": "BebasNeue-Regular",
+        "allCaps": false,
+        "fontSize": 130.73684210526318,
+        "label": "Role",
+        "textSlot": 1,
+        "displayLabel": "Role"
+      },
+      {
+        "key": "text-2",
+        "type": "text",
+        "comp": 1,
+        "layer": 41,
+        "property": 44,
+        "default": "Studio name",
+        "font": "BebasNeue-Regular",
+        "allCaps": false,
+        "fontSize": 78.0,
+        "label": "Name",
+        "textSlot": 0,
+        "displayLabel": "Name"
+      },
+      {
+        "type": "color",
+        "key": "palette-0",
+        "colorSlot": 0,
+        "label": "Lettering",
+        "displayLabel": "Lettering",
+        "comp": 1,
+        "layer": 2,
+        "property": 83,
+        "default": "#FFFFFF"
+      },
+      {
+        "type": "color",
+        "key": "palette-0",
+        "colorSlot": 0,
+        "label": "Lettering",
+        "displayLabel": "Lettering",
+        "comp": 1,
+        "layer": 41,
+        "property": 91,
+        "default": "#FFFFFF"
+      },
+      {
+        "type": "color",
+        "key": "palette-1",
+        "colorSlot": 1,
+        "label": "Bracket color",
+        "displayLabel": "Bracket color",
+        "comp": 1,
+        "layer": 97,
+        "property": 104,
+        "default": "#5F0C0F"
+      }
+    ]
   }
 ]
