@@ -33547,5 +33547,149 @@
         "default": "#FFFFFF"
       }
     ]
+  },
+  {
+    "id": "motion-c2d692293743",
+    "name": "Wide headline strap",
+    "description": "A single dark headline on a wide white rounded plate below center.",
+    "category": "title",
+    "presentation": "lower-third",
+    "design": {
+      "layout": "A single dark headline on a wide white rounded plate below center.",
+      "motion": "The plate fades in. The text shrinks towards its baseline before the plate fades out.",
+      "bestFor": "Present one short headline on a shot with room beneath the subject.",
+      "avoid": "Covering captions or faces, or displaying private editing notes."
+    },
+    "sourceSha256": "c2d692293743379d7eaec801398cb9a7d6214c0dfdbfc73a482160a035a0549d",
+    "url": "/native-graphics/motion-c2d692293743.bin",
+    "sha256": "f1e4f5f89f879f755ec3757d9320e128fc5740548d02c7510894e07cd1fa90ce",
+    "duration": 5.005,
+    "entranceEnd": 0.20020000000000002,
+    "exitStart": 4.2042,
+    "staticHold": true,
+    "compWidth": 1920,
+    "compHeight": 1080,
+    "bounds": {
+      "x": 0.16354166666666667,
+      "y": 0.674074074074074,
+      "width": 0.6739583333333333,
+      "height": 0.09814814814814815
+    },
+    "fonts": [
+      {
+        "url": "/fonts/native/bebasneue-regular.ttf",
+        "sha256": "f10c681b10d3d7377f1bf75fbfad70ee31d674108bbf80b783f0ea6f54f50c56"
+      }
+    ],
+    "controls": [
+      {
+        "key": "text-1",
+        "type": "text",
+        "comp": 1,
+        "layer": 2,
+        "property": 5,
+        "default": "Latest from the studio",
+        "font": "BebasNeue-Regular",
+        "allCaps": false,
+        "fontSize": 69.88235294117646,
+        "label": "Headline",
+        "textSlot": 0,
+        "displayLabel": "Headline"
+      },
+      {
+        "type": "color",
+        "key": "palette-0",
+        "colorSlot": 0,
+        "label": "Text color",
+        "displayLabel": "Text color",
+        "comp": 1,
+        "layer": 2,
+        "property": 44,
+        "default": "#151515"
+      },
+      {
+        "type": "color",
+        "key": "palette-1",
+        "colorSlot": 1,
+        "label": "Plate color",
+        "displayLabel": "Plate color",
+        "comp": 1,
+        "layer": 50,
+        "property": 57,
+        "default": "#FFFFFF"
+      }
+    ]
+  },
+  {
+    "id": "motion-69c6dd0c68bf",
+    "name": "Compact name strap",
+    "description": "A short name on a compact white rounded plate in the lower left.",
+    "category": "title",
+    "presentation": "lower-third",
+    "design": {
+      "layout": "A short name on a compact white rounded plate in the lower left.",
+      "motion": "The plate fades in. The text shrinks towards its baseline before the plate fades out.",
+      "bestFor": "Introduce a speaker using their supplied name, leaving the face and captions clear.",
+      "avoid": "Covering captions or faces, or displaying private editing notes."
+    },
+    "sourceSha256": "69c6dd0c68bf9e6c31c9cc3e26cf618642c780062ef404c8ad3d0e906df6d4ad",
+    "url": "/native-graphics/motion-69c6dd0c68bf.bin",
+    "sha256": "90e8714e6ba955f2f4aac9f1112ef0d8b27da0c35be7a143edd6d9ebaafd952c",
+    "duration": 7.273933333333334,
+    "entranceEnd": 0.20020000000000002,
+    "exitStart": 6.8068,
+    "staticHold": true,
+    "compWidth": 1920,
+    "compHeight": 1080,
+    "bounds": {
+      "x": 0.16041666666666668,
+      "y": 0.674074074074074,
+      "width": 0.290625,
+      "height": 0.09814814814814815
+    },
+    "fonts": [
+      {
+        "url": "/fonts/native/bebasneue-regular.ttf",
+        "sha256": "f10c681b10d3d7377f1bf75fbfad70ee31d674108bbf80b783f0ea6f54f50c56"
+      }
+    ],
+    "controls": [
+      {
+        "key": "text-1",
+        "type": "text",
+        "comp": 1,
+        "layer": 2,
+        "property": 5,
+        "default": "Studio guest",
+        "font": "BebasNeue-Regular",
+        "allCaps": false,
+        "fontSize": 69.88235294117646,
+        "label": "Name",
+        "textSlot": 0,
+        "displayLabel": "Name"
+      },
+      {
+        "type": "color",
+        "key": "palette-0",
+        "colorSlot": 0,
+        "label": "Text color",
+        "displayLabel": "Text color",
+        "comp": 1,
+        "layer": 2,
+        "property": 44,
+        "default": "#151515"
+      },
+      {
+        "type": "color",
+        "key": "palette-1",
+        "colorSlot": 1,
+        "label": "Plate color",
+        "displayLabel": "Plate color",
+        "comp": 1,
+        "layer": 50,
+        "property": 57,
+        "default": "#FFFFFF"
+      }
+    ]
   }
 ]
