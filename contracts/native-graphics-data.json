@@ -32065,5 +32065,387 @@
     "entranceEnd": 0.65,
     "exitStart": 4.521633333333333,
     "staticHold": false
+  },
+  {
+    "id": "motion-777c0ea86b92",
+    "name": "Gold italic film title",
+    "description": "A short gold lead-in and a large slanted gold headline, with separate top and bottom credits.",
+    "category": "title",
+    "presentation": "poster",
+    "design": {
+      "layout": "A short gold lead-in and a large slanted gold headline, with separate top and bottom credits.",
+      "motion": "The entire title fades in together, holds, then fades out.",
+      "bestFor": "A landscape film opener or closing credit with a supplied title and credits.",
+      "avoid": "Faces or baked-in captions beneath the title or credits. Use credit names supplied for the project."
+    },
+    "url": "/native-graphics/motion-777c0ea86b92.bin",
+    "sha256": "c9e6b3b2f6db7047905bfdc9322c2939d5b807eaf12297f0436e6d028921dbdb",
+    "sourceSha256": "777c0ea86b92890b6a77c91728151559ef5d7851de429faa942241cb1f89c8e0",
+    "compWidth": 1920,
+    "compHeight": 1080,
+    "duration": 5.004999999999999,
+    "fonts": [
+      {
+        "url": "/fonts/native/bebasneue-regular.ttf",
+        "sha256": "f10c681b10d3d7377f1bf75fbfad70ee31d674108bbf80b783f0ea6f54f50c56"
+      },
+      {
+        "url": "/fonts/native/miami.ttf",
+        "sha256": "4518fea53876f5ec079fb23617874757967c000f71c2ea693b7ef40391810ea5"
+      }
+    ],
+    "controls": [
+      {
+        "key": "text-1",
+        "type": "text",
+        "comp": 1,
+        "layer": 2,
+        "property": 5,
+        "default": "A Film Made by STUDIO",
+        "font": "BebasNeue-Regular",
+        "allCaps": false,
+        "fontSize": 37,
+        "label": "Credit 2",
+        "textSlot": 3,
+        "displayLabel": "Credit 2"
+      },
+      {
+        "key": "text-2",
+        "type": "text",
+        "comp": 1,
+        "layer": 41,
+        "property": 44,
+        "default": "L.L. Jameson",
+        "font": "Miami",
+        "allCaps": false,
+        "fontSize": 54.0,
+        "label": "Credit 1",
+        "textSlot": 2,
+        "displayLabel": "Credit 1"
+      },
+      {
+        "key": "text-3",
+        "type": "text",
+        "comp": 1,
+        "layer": 80,
+        "property": 83,
+        "default": "The",
+        "font": "Miami",
+        "allCaps": false,
+        "fontSize": 125.05263157894737,
+        "label": "Supporting line",
+        "textSlot": 1,
+        "displayLabel": "Supporting line"
+      },
+      {
+        "key": "text-4",
+        "type": "text",
+        "comp": 1,
+        "layer": 119,
+        "property": 122,
+        "default": "LIFE OF STRAY",
+        "font": "Miami",
+        "allCaps": false,
+        "fontSize": 137.64705882352942,
+        "label": "Headline",
+        "textSlot": 0,
+        "displayLabel": "Headline"
+      },
+      {
+        "type": "color",
+        "key": "palette-0",
+        "colorSlot": 0,
+        "label": "Lettering",
+        "displayLabel": "Lettering",
+        "comp": 1,
+        "layer": 41,
+        "property": 169,
+        "default": "#F4C300"
+      },
+      {
+        "type": "color",
+        "key": "palette-0",
+        "colorSlot": 0,
+        "label": "Lettering",
+        "displayLabel": "Lettering",
+        "comp": 1,
+        "layer": 80,
+        "property": 177,
+        "default": "#F4C300"
+      },
+      {
+        "type": "color",
+        "key": "palette-0",
+        "colorSlot": 0,
+        "label": "Lettering",
+        "displayLabel": "Lettering",
+        "comp": 1,
+        "layer": 119,
+        "property": 185,
+        "default": "#F4C300"
+      },
+      {
+        "type": "color",
+        "key": "palette-1",
+        "colorSlot": 1,
+        "label": "Accent",
+        "displayLabel": "Accent",
+        "comp": 1,
+        "layer": 2,
+        "property": 161,
+        "default": "#FFFFFF"
+      }
+    ],
+    "bounds": {
+      "x": 0.21770833333333334,
+      "y": 0.1037037037037037,
+      "width": 0.490625,
+      "height": 0.812962962962963
+    },
+    "entranceEnd": 0.6673333333333333,
+    "exitStart": 4.3043,
+    "staticHold": true
+  },
+  {
+    "id": "motion-3fea18ada37e",
+    "name": "Orchid outline film title",
+    "description": "Centered white display lettering with an orchid outline, a supporting line, a two-line upper credit and three footer credits.",
+    "category": "title",
+    "presentation": "poster",
+    "design": {
+      "layout": "Centered white display lettering with an orchid outline, a supporting line, a two-line upper credit and three footer credits.",
+      "motion": "The lettering holds still over the shot.",
+      "bestFor": "A landscape film opener or closing credit with a supplied title and credits.",
+      "avoid": "Faces or baked-in captions beneath the title or credits. Use credit names supplied for the project."
+    },
+    "url": "/native-graphics/motion-3fea18ada37e.bin",
+    "sha256": "86bc57940feecd0d67b470c0b90ee71dde1d0640cbd704093a20f16029f33d8b",
+    "sourceSha256": "3fea18ada37e39f0de67f32283908ff59be7f09d975a1f3d528bc8088a9c39bc",
+    "compWidth": 1920,
+    "compHeight": 1080,
+    "duration": 5.004999999999999,
+    "fonts": [
+      {
+        "url": "/fonts/native/bebasneue-regular.ttf",
+        "sha256": "f10c681b10d3d7377f1bf75fbfad70ee31d674108bbf80b783f0ea6f54f50c56"
+      },
+      {
+        "url": "/fonts/native/beautyschooldropoutii.ttf",
+        "sha256": "24605a4aaaefa1c41c94caee7a8a597ef4e527ac6bc62c620d4c9f2e2e1e9808"
+      }
+    ],
+    "controls": [
+      {
+        "key": "text-1",
+        "type": "text",
+        "comp": 1,
+        "layer": 2,
+        "property": 5,
+        "default": "Produced by STUDIO",
+        "font": "BebasNeue-Regular",
+        "allCaps": false,
+        "fontSize": 39.9,
+        "label": "Credit 2",
+        "textSlot": 3,
+        "displayLabel": "Credit 2"
+      },
+      {
+        "key": "text-2",
+        "type": "text",
+        "comp": 1,
+        "layer": 41,
+        "property": 44,
+        "default": "Edited by j.J. LJUNG",
+        "font": "BebasNeue-Regular",
+        "allCaps": false,
+        "fontSize": 39.9,
+        "label": "Credit 3",
+        "textSlot": 4,
+        "displayLabel": "Credit 3"
+      },
+      {
+        "key": "text-3",
+        "type": "text",
+        "comp": 1,
+        "layer": 80,
+        "property": 83,
+        "default": "Music by F.E.S LT.",
+        "font": "BebasNeue-Regular",
+        "allCaps": false,
+        "fontSize": 39.9,
+        "label": "Credit 4",
+        "textSlot": 5,
+        "displayLabel": "Credit 4"
+      },
+      {
+        "key": "text-4",
+        "type": "text",
+        "comp": 1,
+        "layer": 119,
+        "property": 122,
+        "default": "starring \nFelos Nguye",
+        "font": "BebasNeue-Regular",
+        "allCaps": false,
+        "fontSize": 51.65217391304347,
+        "label": "Supporting line",
+        "textSlot": 1,
+        "displayLabel": "Supporting line"
+      },
+      {
+        "key": "text-5",
+        "type": "text",
+        "comp": 1,
+        "layer": 158,
+        "property": 161,
+        "default": "an original STUDIO film",
+        "font": "BeautySchoolDropoutII",
+        "allCaps": false,
+        "fontSize": 56.84210526315789,
+        "label": "Credit 1",
+        "textSlot": 2,
+        "displayLabel": "Credit 1"
+      },
+      {
+        "key": "text-5",
+        "type": "text",
+        "comp": 1,
+        "layer": 197,
+        "property": 200,
+        "default": "an original STUDIO film",
+        "font": "BeautySchoolDropoutII",
+        "allCaps": false,
+        "fontSize": 56.84210526315789,
+        "label": "Credit 1",
+        "linkedCopy": true,
+        "textSlot": 2,
+        "displayLabel": "Credit 1"
+      },
+      {
+        "key": "text-7",
+        "type": "text",
+        "comp": 1,
+        "layer": 236,
+        "property": 239,
+        "default": "Midnight Sky",
+        "font": "BeautySchoolDropoutII",
+        "allCaps": false,
+        "fontSize": 173.86363636363637,
+        "label": "Headline",
+        "textSlot": 0,
+        "displayLabel": "Headline"
+      },
+      {
+        "key": "text-7",
+        "type": "text",
+        "comp": 1,
+        "layer": 275,
+        "property": 278,
+        "default": "Midnight Sky",
+        "font": "BeautySchoolDropoutII",
+        "allCaps": false,
+        "fontSize": 173.86363636363637,
+        "label": "Headline",
+        "linkedCopy": true,
+        "textSlot": 0,
+        "displayLabel": "Headline"
+      },
+      {
+        "type": "color",
+        "key": "palette-0",
+        "colorSlot": 0,
+        "label": "Lettering",
+        "displayLabel": "Lettering",
+        "comp": 1,
+        "layer": 2,
+        "property": 317,
+        "default": "#FFFFFF"
+      },
+      {
+        "type": "color",
+        "key": "palette-0",
+        "colorSlot": 0,
+        "label": "Lettering",
+        "displayLabel": "Lettering",
+        "comp": 1,
+        "layer": 41,
+        "property": 325,
+        "default": "#FFFFFF"
+      },
+      {
+        "type": "color",
+        "key": "palette-0",
+        "colorSlot": 0,
+        "label": "Lettering",
+        "displayLabel": "Lettering",
+        "comp": 1,
+        "layer": 80,
+        "property": 333,
+        "default": "#FFFFFF"
+      },
+      {
+        "type": "color",
+        "key": "palette-0",
+        "colorSlot": 0,
+        "label": "Lettering",
+        "displayLabel": "Lettering",
+        "comp": 1,
+        "layer": 119,
+        "property": 341,
+        "default": "#FFFFFF"
+      },
+      {
+        "type": "color",
+        "key": "palette-0",
+        "colorSlot": 0,
+        "label": "Lettering",
+        "displayLabel": "Lettering",
+        "comp": 1,
+        "layer": 158,
+        "property": 349,
+        "default": "#FFFFFF"
+      },
+      {
+        "type": "color",
+        "key": "palette-0",
+        "colorSlot": 0,
+        "label": "Lettering",
+        "displayLabel": "Lettering",
+        "comp": 1,
+        "layer": 236,
+        "property": 365,
+        "default": "#FFFFFF"
+      },
+      {
+        "type": "color",
+        "key": "palette-1",
+        "colorSlot": 1,
+        "label": "Accent",
+        "displayLabel": "Accent",
+        "comp": 1,
+        "layer": 197,
+        "property": 357,
+        "default": "#F367FE"
+      },
+      {
+        "type": "color",
+        "key": "palette-1",
+        "colorSlot": 1,
+        "label": "Accent",
+        "displayLabel": "Accent",
+        "comp": 1,
+        "layer": 275,
+        "property": 373,
+        "default": "#F367FE"
+      }
+    ],
+    "bounds": {
+      "x": 0.3125,
+      "y": 0.1,
+      "width": 0.36770833333333336,
+      "height": 0.8166666666666667
+    },
+    "entranceEnd": 0,
+    "exitStart": 5.004999999999999,
+    "staticHold": true
   }
 ]

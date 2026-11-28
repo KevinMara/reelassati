@@ -143,6 +143,13 @@ describe("editable native graphic contract", () => {
     );
     expect(clocks.every((t, i) => !i || t >= clocks[i - 1])).toBe(true);
   });
+  it("holds a static title through the last output frame when its source has no exit animation", () => {
+    const still = { ...template, staticHold: true, entranceEnd: 0, exitStart: template.duration };
+    const settings = { id: still.id, values: {}, enter: 0.65, exit: 0.45 };
+    for (let frame = 0; frame < 30; frame++) {
+      expect(nativeGraphicSourceTime(still, settings, frame / 30, 1)).toBe(0);
+    }
+  });
   it("splits editable two-part words without retaining demonstration copy", () => {
     const paired = NATIVE_GRAPHIC_TEMPLATES.find(t =>
       t.controls.some(c => c.part)

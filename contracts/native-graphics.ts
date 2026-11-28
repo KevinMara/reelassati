@@ -116,8 +116,8 @@ export function nativeGraphicSourceTime(
 ) {
   const d = Math.max(1 / 30, duration),
     t = Math.max(0, Math.min(d, elapsed));
-  const enter = Math.min(settings.enter, d * 0.3),
-    exit = Math.min(settings.exit, d * 0.3);
+  const enter = template.entranceEnd > 0 ? Math.min(settings.enter, d * 0.3) : 0,
+    exit = template.exitStart < template.duration ? Math.min(settings.exit, d * 0.3) : 0;
   if (t < enter) return (t / enter) * template.entranceEnd;
   if (t > d - exit)
     return (
