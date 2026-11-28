@@ -136,6 +136,21 @@ function checkEnlarged(bytes: Uint8Array) {
   }
 }
 describe("actual polygon masks and alpha-aware layer blending", () => {
+  it("preserves a transparent scaled film layer when the encoder requests opaque YUV", () => {
+    const filters = [
+      "color=red:s=64x36:r=25:d=0.08[base]",
+      "color=black@0:s=32x18:r=25:d=0.08,format=rgba,scale=64:36,pad=64:36:color=black@0,setsar=1[top]",
+      ...visualCompositeFilters({ ...upper("multiply"), start: 0, duration: 0.08 }, "base", "top", "out", 25),
+    ].join(";");
+    const bytes = execFileSync("ffmpeg", [
+      "-v", "error", "-filter_complex_threads", "1", "-filter_complex", filters,
+      "-map", "[out]", "-frames:v", "2", "-pix_fmt", "yuv420p", "-f", "rawvideo", "pipe:1",
+    ]);
+    expect(bytes.length).toBe(64 * 36 * 3);
+    // Limited-range red has luma 81. An opaque black multiply would yield 16.
+    expect(Math.abs(bytes[0] - 81)).toBeLessThan(3);
+    expect(bytes[64 * 36 * 1.5]).toBe(bytes[0]);
+  });
   it("preserves enlarged framing, translation, alpha and fades without per-pixel sampling", () => {
     expect(
       visualRenderFilter(enlargedPose, { width: 64, height: 64 })

@@ -345,7 +345,9 @@ export function visualCompositeFilters(
   const p = output;
   return [
     `[${lower}]split[${p}under][${p}bg]`,
-    `[${upper}]split[${p}color][${p}a]`,
+    // A scaler before this split can negotiate an opaque RGB pixel format
+    // with the blend branch. Pin alpha here so the matte survives both paths.
+    `[${upper}]format=rgba,split[${p}color][${p}a]`,
     `[${p}a]alphaextract[${p}alpha]`,
     `[${p}bg]format=gbrp[${p}bgrgb]`,
     `[${p}color]format=gbrp[${p}rgb]`,
