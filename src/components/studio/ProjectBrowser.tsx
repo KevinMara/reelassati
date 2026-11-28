@@ -5,6 +5,7 @@ import { useWorkspace } from "@/providers/workspace";
 import { getUiLocale, useUiText } from "@/lib/i18n/ui";
 import { TimelinePreview } from "./TimelinePreview";
 import { CompactSelect } from "@/components/ui/compact-select";
+import { bundledSequences } from "@contracts/bundled-sequences";
 
 function ProjectPreview({
   project,
@@ -53,10 +54,12 @@ function ProjectPreview({
 export function ProjectBrowser({
   onOpen,
   onCreate,
+  onCreateSequence,
   busy,
 }: {
   onOpen(project: EditProject): void;
   onCreate(): void;
+  onCreateSequence(id: string): void;
   busy: boolean;
 }) {
   const { workspace, updateWorkspace } = useWorkspace();
@@ -105,7 +108,21 @@ export function ProjectBrowser({
     <section className="space-y-4" aria-label={ui("Projects")}>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h2 className="text-lg font-semibold">{ui("Projects")}</h2>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <CompactSelect
+            aria-label={ui("Start from a timeline")}
+            value=""
+            disabled={busy}
+            onValueChange={onCreateSequence}
+            className="w-auto"
+            options={[
+              { value: "", label: ui("Start from a timeline"), disabled: true },
+              ...bundledSequences.map(sequence => ({
+                value: sequence.id,
+                label: sequence.name,
+              })),
+            ]}
+          />
           <button
             type="button"
             onClick={() => setNewFolder("")}

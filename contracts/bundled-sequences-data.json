@@ -1,0 +1,1198 @@
+[
+  {
+    "id": "daylight-car-study",
+    "name": "Daylight car study",
+    "frameRate": 25,
+    "clips": [
+      {
+        "catalogId": "stock-2fe135e30e8bd6b2b93d768e",
+        "lane": 1,
+        "start": 0.0,
+        "duration": 13.32,
+        "inPoint": 0.0,
+        "outPoint": 13.32,
+        "speed": 1.0,
+        "flipX": false,
+        "blendMode": "normal",
+        "grade": {
+          "temperature": 0.0,
+          "tint": 0.0,
+          "saturation": 1.0,
+          "exposure": 0.625,
+          "contrast": 1.0,
+          "highlights": 0.0,
+          "shadows": 0.0,
+          "whites": 0.0,
+          "blacks": 0.0,
+          "colorLut": {
+            "id": "stock-f560bdd3324c0f22d5a4fa3d",
+            "name": "Everyday color 077",
+            "sha256": "f560bdd3324c0f22d5a4fa3d2086b9547e0e581e2f4a8a616688594cbeb2773c",
+            "amount": 1
+          }
+        }
+      }
+    ]
+  },
+  {
+    "id": "muted-car-study",
+    "name": "Muted car study",
+    "frameRate": 25,
+    "clips": [
+      {
+        "catalogId": "stock-2fe135e30e8bd6b2b93d768e",
+        "lane": 1,
+        "start": 0.0,
+        "duration": 13.32,
+        "inPoint": 0.0,
+        "outPoint": 13.32,
+        "speed": 1.0,
+        "flipX": false,
+        "blendMode": "normal",
+        "grade": {
+          "temperature": 0.0,
+          "tint": 0.0,
+          "saturation": 0.475,
+          "exposure": -0.5,
+          "contrast": 1.0,
+          "highlights": 0.0,
+          "shadows": 0.0,
+          "whites": 0.0,
+          "blacks": 0.0,
+          "colorLut": {
+            "id": "stock-83b07c07a1887f881c455127",
+            "name": "Black and white 006",
+            "sha256": "83b07c07a1887f881c455127eb032534eed1cf383600100a2b3718e9aefd3e3d",
+            "amount": 1
+          }
+        }
+      }
+    ]
+  },
+  {
+    "id": "monochrome-car-study",
+    "name": "Monochrome car study",
+    "frameRate": 25,
+    "clips": [
+      {
+        "catalogId": "stock-2fe135e30e8bd6b2b93d768e",
+        "lane": 1,
+        "start": 0.0,
+        "duration": 13.32,
+        "inPoint": 0.0,
+        "outPoint": 13.32,
+        "speed": 1.0,
+        "flipX": false,
+        "blendMode": "normal",
+        "grade": {
+          "temperature": 0.0,
+          "tint": 0.0,
+          "saturation": 0.0,
+          "exposure": -0.125,
+          "contrast": 1.0,
+          "highlights": 0.0,
+          "shadows": 0.0,
+          "whites": 0.0,
+          "blacks": 0.0,
+          "colorLut": {
+            "id": "stock-f72354504826eb618b87304d",
+            "name": "Cinema looks 035",
+            "sha256": "f72354504826eb618b87304df467d7153282bf72f094d34bbd14eb5c68428a44",
+            "amount": 1
+          }
+        }
+      }
+    ]
+  },
+  {
+    "id": "high-contrast-car-study",
+    "name": "High-contrast car study",
+    "frameRate": 25,
+    "clips": [
+      {
+        "catalogId": "stock-2fe135e30e8bd6b2b93d768e",
+        "lane": 1,
+        "start": 0.0,
+        "duration": 13.32,
+        "inPoint": 0.0,
+        "outPoint": 13.32,
+        "speed": 1.0,
+        "flipX": false,
+        "blendMode": "normal",
+        "grade": {
+          "temperature": 0.0,
+          "tint": 0.0,
+          "saturation": 1.0,
+          "exposure": -0.375,
+          "contrast": 1.3,
+          "highlights": 0.0,
+          "shadows": 0.0,
+          "whites": 0.0,
+          "blacks": 0.0,
+          "colorLut": {
+            "id": "stock-ba73c155a7120b1448531c78",
+            "name": "Cinema looks 104",
+            "sha256": "ba73c155a7120b1448531c785aa54de0c11e5ad310fd21f106da63951b13cece",
+            "amount": 1
+          }
+        }
+      }
+    ]
+  },
+  {
+    "id": "mountain-color-study",
+    "name": "Mountain color study",
+    "frameRate": 25,
+    "clips": [
+      {
+        "catalogId": "stock-64210aff723eeb7f7975ad93",
+        "lane": 1,
+        "start": 0.0,
+        "duration": 24.24,
+        "inPoint": 0.0,
+        "outPoint": 10.765531246745,
+        "speed": 0.4441225761858499,
+        "flipX": false,
+        "blendMode": "normal",
+        "grade": {
+          "temperature": -0.05,
+          "tint": -0.125,
+          "saturation": 0.725,
+          "exposure": 1.125,
+          "contrast": 0.975,
+          "highlights": 0.0,
+          "shadows": -0.2,
+          "whites": 0.175,
+          "blacks": 0.3
+        }
+      }
+    ]
+  },
+  {
+    "id": "mountain-film-gates",
+    "name": "Mountain film gates",
+    "frameRate": 25,
+    "clips": [
+      {
+        "catalogId": "stock-64210aff723eeb7f7975ad93",
+        "lane": 1,
+        "start": 0.0,
+        "duration": 24.24,
+        "inPoint": 0.0,
+        "outPoint": 10.765531246745,
+        "speed": 0.4441225761858499,
+        "flipX": false,
+        "blendMode": "normal",
+        "scale": 1.225,
+        "grade": {
+          "temperature": -0.05,
+          "tint": -0.125,
+          "saturation": 0.725,
+          "exposure": 1.125,
+          "contrast": 0.975,
+          "highlights": 0.0,
+          "shadows": -0.2,
+          "whites": 0.175,
+          "blacks": 0.3
+        }
+      },
+      {
+        "catalogId": "stock-64210aff723eeb7f7975ad93",
+        "lane": 1,
+        "start": 26.84,
+        "duration": 24.24,
+        "inPoint": 0.0,
+        "outPoint": 10.765531246745,
+        "speed": 0.4441225761858499,
+        "flipX": false,
+        "blendMode": "normal",
+        "scale": 1.225,
+        "grade": {
+          "temperature": -0.05,
+          "tint": -0.125,
+          "saturation": 0.725,
+          "exposure": 1.125,
+          "contrast": 0.975,
+          "highlights": 0.0,
+          "shadows": -0.2,
+          "whites": 0.175,
+          "blacks": 0.3
+        }
+      },
+      {
+        "catalogId": "stock-64210aff723eeb7f7975ad93",
+        "lane": 1,
+        "start": 51.08,
+        "duration": 24.24,
+        "inPoint": 0.0,
+        "outPoint": 10.765531246745,
+        "speed": 0.4441225761858499,
+        "flipX": false,
+        "blendMode": "normal",
+        "scale": 1.225,
+        "grade": {
+          "temperature": -0.05,
+          "tint": -0.125,
+          "saturation": 0.725,
+          "exposure": 1.125,
+          "contrast": 0.975,
+          "highlights": 0.0,
+          "shadows": -0.2,
+          "whites": 0.175,
+          "blacks": 0.3
+        }
+      },
+      {
+        "catalogId": "stock-64210aff723eeb7f7975ad93",
+        "lane": 1,
+        "start": 75.32,
+        "duration": 24.24,
+        "inPoint": 0.0,
+        "outPoint": 10.765531246745,
+        "speed": 0.4441225761858499,
+        "flipX": false,
+        "blendMode": "normal",
+        "scale": 1.225,
+        "grade": {
+          "temperature": -0.05,
+          "tint": -0.125,
+          "saturation": 0.725,
+          "exposure": 1.125,
+          "contrast": 0.975,
+          "highlights": 0.0,
+          "shadows": -0.2,
+          "whites": 0.175,
+          "blacks": 0.3
+        }
+      },
+      {
+        "catalogId": "stock-64210aff723eeb7f7975ad93",
+        "lane": 1,
+        "start": 99.56,
+        "duration": 24.24,
+        "inPoint": 0.0,
+        "outPoint": 10.765531246745,
+        "speed": 0.4441225761858499,
+        "flipX": false,
+        "blendMode": "normal",
+        "scale": 1.225,
+        "grade": {
+          "temperature": -0.05,
+          "tint": -0.125,
+          "saturation": 0.725,
+          "exposure": 1.125,
+          "contrast": 0.975,
+          "highlights": 0.0,
+          "shadows": -0.2,
+          "whites": 0.175,
+          "blacks": 0.3
+        }
+      },
+      {
+        "catalogId": "stock-64210aff723eeb7f7975ad93",
+        "lane": 1,
+        "start": 123.8,
+        "duration": 24.24,
+        "inPoint": 0.0,
+        "outPoint": 10.765531246745,
+        "speed": 0.4441225761858499,
+        "flipX": false,
+        "blendMode": "normal",
+        "scale": 1.225,
+        "grade": {
+          "temperature": -0.05,
+          "tint": -0.125,
+          "saturation": 0.725,
+          "exposure": 1.125,
+          "contrast": 0.975,
+          "highlights": 0.0,
+          "shadows": -0.2,
+          "whites": 0.175,
+          "blacks": 0.3
+        }
+      },
+      {
+        "catalogId": "stock-b6535c9c0f21fc98b028c8af",
+        "lane": 2,
+        "start": 0.0,
+        "duration": 5.96,
+        "inPoint": 0.0,
+        "outPoint": 4.161179602520384,
+        "speed": 0.6981844970671786,
+        "flipX": false,
+        "blendMode": "normal"
+      },
+      {
+        "catalogId": "stock-da2ba83adb279cb7eefd218d",
+        "lane": 2,
+        "start": 5.96,
+        "duration": 3.84,
+        "inPoint": 0.0,
+        "outPoint": 3.84,
+        "speed": 1.0,
+        "flipX": false,
+        "blendMode": "normal"
+      },
+      {
+        "catalogId": "stock-17f05066a83ce8696b534e90",
+        "lane": 2,
+        "start": 9.8,
+        "duration": 4.2,
+        "inPoint": 0.0,
+        "outPoint": 4.1328671328671325,
+        "speed": 0.9840159840159839,
+        "flipX": false,
+        "blendMode": "normal"
+      },
+      {
+        "catalogId": "stock-4d02f7ec19000fb8217f37d6",
+        "lane": 2,
+        "start": 14.0,
+        "duration": 4.2,
+        "inPoint": 0.0,
+        "outPoint": 4.2,
+        "speed": 1.0,
+        "flipX": false,
+        "blendMode": "normal"
+      },
+      {
+        "catalogId": "stock-3659eb10d3eee00efddc6696",
+        "lane": 2,
+        "start": 18.2,
+        "duration": 4.04,
+        "inPoint": 0.0,
+        "outPoint": 4.006521347504955,
+        "speed": 0.9917132048279591,
+        "flipX": false,
+        "blendMode": "normal"
+      },
+      {
+        "catalogId": "stock-da2ba83adb279cb7eefd218d",
+        "lane": 2,
+        "start": 22.24,
+        "duration": 4.12,
+        "inPoint": 0.0,
+        "outPoint": 4.119535303406271,
+        "speed": 0.9998872095646288,
+        "flipX": false,
+        "blendMode": "normal"
+      },
+      {
+        "catalogId": "stock-25067f14734d3b947afa2684",
+        "lane": 2,
+        "start": 26.36,
+        "duration": 4.12,
+        "inPoint": 0.0,
+        "outPoint": 4.086674615706874,
+        "speed": 0.9919113144919598,
+        "flipX": false,
+        "blendMode": "normal"
+      },
+      {
+        "catalogId": "stock-afda9b297f67561902e7d062",
+        "lane": 2,
+        "start": 30.48,
+        "duration": 4.2,
+        "inPoint": 0.0,
+        "outPoint": 3.9999999999999996,
+        "speed": 0.9523809523809522,
+        "flipX": false,
+        "blendMode": "normal"
+      },
+      {
+        "catalogId": "stock-3659eb10d3eee00efddc6696",
+        "lane": 2,
+        "start": 34.68,
+        "duration": 5.96,
+        "inPoint": 0.0,
+        "outPoint": 4.02846092455031,
+        "speed": 0.6759162625084413,
+        "flipX": false,
+        "blendMode": "normal"
+      },
+      {
+        "catalogId": "stock-c7317381159cae6876de4914",
+        "lane": 2,
+        "start": 40.64,
+        "duration": 4.0,
+        "inPoint": 0.0,
+        "outPoint": 4.0,
+        "speed": 1.0,
+        "flipX": false,
+        "blendMode": "normal"
+      },
+      {
+        "catalogId": "stock-da22a59dac6aecdb68efbf03",
+        "lane": 2,
+        "start": 44.64,
+        "duration": 1.0,
+        "inPoint": 0.0,
+        "outPoint": 1.0,
+        "speed": 1.0,
+        "flipX": false,
+        "blendMode": "multiply"
+      },
+      {
+        "catalogId": "stock-6a7a44d8653dd6442c2e619e",
+        "lane": 2,
+        "start": 45.64,
+        "duration": 1.0,
+        "inPoint": 0.0,
+        "outPoint": 1.0,
+        "speed": 1.0,
+        "flipX": false,
+        "blendMode": "multiply"
+      },
+      {
+        "catalogId": "stock-24c29286b69d4f259aeb7b3b",
+        "lane": 2,
+        "start": 46.64,
+        "duration": 1.0,
+        "inPoint": 0.0,
+        "outPoint": 1.0,
+        "speed": 1.0,
+        "flipX": false,
+        "blendMode": "multiply"
+      },
+      {
+        "catalogId": "stock-27d4c0945226119a9432da8e",
+        "lane": 2,
+        "start": 47.64,
+        "duration": 5.64,
+        "inPoint": 0.0,
+        "outPoint": 5.64,
+        "speed": 1.0,
+        "flipX": false,
+        "blendMode": "multiply"
+      },
+      {
+        "catalogId": "stock-d89156ad7022657517921b4b",
+        "lane": 2,
+        "start": 53.28,
+        "duration": 1.0,
+        "inPoint": 0.0,
+        "outPoint": 1.0,
+        "speed": 1.0,
+        "flipX": false,
+        "blendMode": "multiply"
+      },
+      {
+        "catalogId": "stock-da22a59dac6aecdb68efbf03",
+        "lane": 2,
+        "start": 54.28,
+        "duration": 1.0,
+        "inPoint": 0.0,
+        "outPoint": 1.0,
+        "speed": 1.0,
+        "flipX": false,
+        "blendMode": "multiply"
+      },
+      {
+        "catalogId": "stock-8ef4270c14e6f1a4f9521cee",
+        "lane": 2,
+        "start": 55.28,
+        "duration": 6.12,
+        "inPoint": 0.0,
+        "outPoint": 1.91391217478174,
+        "speed": 0.3127307475133562,
+        "flipX": false,
+        "blendMode": "multiply"
+      },
+      {
+        "catalogId": "stock-5f7c19c861af387e121ec97b",
+        "lane": 2,
+        "start": 61.4,
+        "duration": 14.96,
+        "inPoint": 0.0,
+        "outPoint": 14.96,
+        "speed": 1.0,
+        "flipX": false,
+        "blendMode": "multiply"
+      },
+      {
+        "catalogId": "stock-2be520e977f4a70aa03845c2",
+        "lane": 2,
+        "start": 76.36,
+        "duration": 6.84,
+        "inPoint": 0.0,
+        "outPoint": 1.990242766941796,
+        "speed": 0.2909711647575725,
+        "flipX": false,
+        "blendMode": "multiply"
+      },
+      {
+        "catalogId": "stock-da22a59dac6aecdb68efbf03",
+        "lane": 2,
+        "start": 83.2,
+        "duration": 3.0,
+        "inPoint": 0.0,
+        "outPoint": 1.958041958041958,
+        "speed": 0.6526806526806527,
+        "flipX": false,
+        "blendMode": "multiply"
+      },
+      {
+        "catalogId": "stock-a35437d62c349379684eff1a",
+        "lane": 2,
+        "start": 86.2,
+        "duration": 1.0,
+        "inPoint": 0.0,
+        "outPoint": 0.4395604395604396,
+        "speed": 0.4395604395604396,
+        "flipX": false,
+        "blendMode": "multiply"
+      },
+      {
+        "catalogId": "stock-d89156ad7022657517921b4b",
+        "lane": 2,
+        "start": 87.2,
+        "duration": 4.36,
+        "inPoint": 0.0,
+        "outPoint": 1.9151535487413351,
+        "speed": 0.43925540108746214,
+        "flipX": false,
+        "blendMode": "multiply"
+      },
+      {
+        "catalogId": "stock-27d4c0945226119a9432da8e",
+        "lane": 2,
+        "start": 91.56,
+        "duration": 1.0,
+        "inPoint": 0.0,
+        "outPoint": 1.0,
+        "speed": 1.0,
+        "flipX": false,
+        "blendMode": "multiply"
+      },
+      {
+        "catalogId": "stock-e5487f5cd30118fae298cb7b",
+        "lane": 2,
+        "start": 92.56,
+        "duration": 2.0,
+        "inPoint": 0.0,
+        "outPoint": 1.8866379522117227,
+        "speed": 0.9433189761058614,
+        "flipX": false,
+        "blendMode": "multiply"
+      },
+      {
+        "catalogId": "stock-d8e36dea9b4f86bd7ec8d8aa",
+        "lane": 2,
+        "start": 94.56,
+        "duration": 9.96,
+        "inPoint": 0.0,
+        "outPoint": 9.96,
+        "speed": 1.0,
+        "flipX": false,
+        "blendMode": "multiply"
+      },
+      {
+        "catalogId": "stock-d89156ad7022657517921b4b",
+        "lane": 2,
+        "start": 104.52,
+        "duration": 4.56,
+        "inPoint": 0.0,
+        "outPoint": 1.915281798493477,
+        "speed": 0.4200179382661134,
+        "flipX": false,
+        "blendMode": "multiply"
+      },
+      {
+        "catalogId": "stock-cbd6e143150182457b96a6c0",
+        "lane": 2,
+        "start": 109.08,
+        "duration": 5.4,
+        "inPoint": 0.0,
+        "outPoint": 1.9503696303696305,
+        "speed": 0.3611795611795612,
+        "flipX": false,
+        "blendMode": "multiply"
+      },
+      {
+        "catalogId": "stock-27d4c0945226119a9432da8e",
+        "lane": 2,
+        "start": 114.48,
+        "duration": 1.0,
+        "inPoint": 0.0,
+        "outPoint": 1.0,
+        "speed": 1.0,
+        "flipX": false,
+        "blendMode": "multiply"
+      },
+      {
+        "catalogId": "stock-24c29286b69d4f259aeb7b3b",
+        "lane": 2,
+        "start": 115.48,
+        "duration": 1.0,
+        "inPoint": 0.0,
+        "outPoint": 1.0,
+        "speed": 1.0,
+        "flipX": false,
+        "blendMode": "multiply"
+      },
+      {
+        "catalogId": "stock-2be520e977f4a70aa03845c2",
+        "lane": 2,
+        "start": 116.48,
+        "duration": 4.96,
+        "inPoint": 0.0,
+        "outPoint": 1.9953201161254852,
+        "speed": 0.40228228147691236,
+        "flipX": false,
+        "blendMode": "multiply"
+      },
+      {
+        "catalogId": "stock-e5487f5cd30118fae298cb7b",
+        "lane": 2,
+        "start": 121.44,
+        "duration": 2.0,
+        "inPoint": 0.0,
+        "outPoint": 1.8866379522117227,
+        "speed": 0.9433189761058614,
+        "flipX": true,
+        "blendMode": "multiply"
+      },
+      {
+        "catalogId": "stock-2be520e977f4a70aa03845c2",
+        "lane": 2,
+        "start": 123.44,
+        "duration": 1.0,
+        "inPoint": 0.0,
+        "outPoint": 1.0,
+        "speed": 1.0,
+        "flipX": true,
+        "blendMode": "multiply"
+      },
+      {
+        "catalogId": "stock-c1820d0a9260214aec195b9b",
+        "lane": 2,
+        "start": 124.44,
+        "duration": 4.32,
+        "inPoint": 0.0,
+        "outPoint": 1.9918542995466075,
+        "speed": 0.46107738415430727,
+        "flipX": true,
+        "blendMode": "multiply"
+      },
+      {
+        "catalogId": "stock-77cd0549402899338e951c7c",
+        "lane": 2,
+        "start": 128.76,
+        "duration": 1.0,
+        "inPoint": 0.0,
+        "outPoint": 1.0,
+        "speed": 1.0,
+        "flipX": false,
+        "blendMode": "multiply"
+      },
+      {
+        "catalogId": "stock-77cd0549402899338e951c7c",
+        "lane": 2,
+        "start": 129.76,
+        "duration": 4.2,
+        "inPoint": 0.0,
+        "outPoint": 1.942624304829029,
+        "speed": 0.46252959638786406,
+        "flipX": false,
+        "blendMode": "multiply"
+      },
+      {
+        "catalogId": "stock-28928f8614c0a7a3b26ef221",
+        "lane": 2,
+        "start": 133.96,
+        "duration": 2.0,
+        "inPoint": 0.0,
+        "outPoint": 1.9652478668872113,
+        "speed": 0.9826239334436057,
+        "flipX": false,
+        "blendMode": "multiply"
+      },
+      {
+        "catalogId": "stock-8ef4270c14e6f1a4f9521cee",
+        "lane": 2,
+        "start": 135.96,
+        "duration": 2.0,
+        "inPoint": 0.0,
+        "outPoint": 1.8866379522117227,
+        "speed": 0.9433189761058614,
+        "flipX": false,
+        "blendMode": "multiply"
+      }
+    ]
+  },
+  {
+    "id": "mountain-film-layers",
+    "name": "Mountain film layers",
+    "frameRate": 50,
+    "clips": [
+      {
+        "catalogId": "stock-64210aff723eeb7f7975ad93",
+        "lane": 1,
+        "start": 0.0,
+        "duration": 20.76,
+        "inPoint": 0.0,
+        "outPoint": 9.219984681618245,
+        "speed": 0.4441225761858499,
+        "flipX": false,
+        "blendMode": "normal",
+        "scale": 1.01
+      },
+      {
+        "catalogId": "stock-64210aff723eeb7f7975ad93",
+        "lane": 1,
+        "start": 20.76,
+        "duration": 24.24,
+        "inPoint": 0.0,
+        "outPoint": 10.765531246745,
+        "speed": 0.4441225761858499,
+        "flipX": false,
+        "blendMode": "normal",
+        "scale": 1.01
+      },
+      {
+        "catalogId": "stock-64210aff723eeb7f7975ad93",
+        "lane": 1,
+        "start": 45.0,
+        "duration": 24.24,
+        "inPoint": 0.0,
+        "outPoint": 10.765531246745,
+        "speed": 0.4441225761858499,
+        "flipX": false,
+        "blendMode": "normal",
+        "scale": 1.01
+      },
+      {
+        "catalogId": "stock-64210aff723eeb7f7975ad93",
+        "lane": 1,
+        "start": 69.24,
+        "duration": 24.24,
+        "inPoint": 0.0,
+        "outPoint": 10.765531246745,
+        "speed": 0.4441225761858499,
+        "flipX": false,
+        "blendMode": "normal",
+        "scale": 1.01
+      },
+      {
+        "catalogId": "stock-64210aff723eeb7f7975ad93",
+        "lane": 1,
+        "start": 93.48,
+        "duration": 24.24,
+        "inPoint": 0.0,
+        "outPoint": 10.765531246745,
+        "speed": 0.4441225761858499,
+        "flipX": false,
+        "blendMode": "normal",
+        "scale": 1.01
+      },
+      {
+        "catalogId": "stock-64210aff723eeb7f7975ad93",
+        "lane": 1,
+        "start": 117.72,
+        "duration": 24.24,
+        "inPoint": 0.0,
+        "outPoint": 10.765531246745,
+        "speed": 0.4441225761858499,
+        "flipX": false,
+        "blendMode": "normal",
+        "scale": 1.01
+      },
+      {
+        "catalogId": "stock-b6535c9c0f21fc98b028c8af",
+        "lane": 2,
+        "start": 0.0,
+        "duration": 5.96,
+        "inPoint": 0.0,
+        "outPoint": 4.161179602520384,
+        "speed": 0.6981844970671786,
+        "flipX": false,
+        "blendMode": "normal"
+      },
+      {
+        "catalogId": "stock-da2ba83adb279cb7eefd218d",
+        "lane": 2,
+        "start": 5.96,
+        "duration": 3.86,
+        "inPoint": 0.0,
+        "outPoint": 3.86,
+        "speed": 1.0,
+        "flipX": false,
+        "blendMode": "normal"
+      },
+      {
+        "catalogId": "stock-17f05066a83ce8696b534e90",
+        "lane": 2,
+        "start": 9.82,
+        "duration": 4.2,
+        "inPoint": 0.0,
+        "outPoint": 4.1328671328671325,
+        "speed": 0.9840159840159839,
+        "flipX": false,
+        "blendMode": "normal"
+      },
+      {
+        "catalogId": "stock-4d02f7ec19000fb8217f37d6",
+        "lane": 2,
+        "start": 14.02,
+        "duration": 4.2,
+        "inPoint": 0.0,
+        "outPoint": 4.2,
+        "speed": 1.0,
+        "flipX": false,
+        "blendMode": "multiply"
+      },
+      {
+        "catalogId": "stock-3659eb10d3eee00efddc6696",
+        "lane": 2,
+        "start": 18.22,
+        "duration": 4.06,
+        "inPoint": 0.0,
+        "outPoint": 4.026355611601513,
+        "speed": 0.991713204827959,
+        "flipX": false,
+        "blendMode": "normal"
+      },
+      {
+        "catalogId": "stock-da2ba83adb279cb7eefd218d",
+        "lane": 2,
+        "start": 22.28,
+        "duration": 4.12,
+        "inPoint": 0.0,
+        "outPoint": 4.119535303406271,
+        "speed": 0.9998872095646288,
+        "flipX": false,
+        "blendMode": "normal"
+      },
+      {
+        "catalogId": "stock-25067f14734d3b947afa2684",
+        "lane": 2,
+        "start": 26.4,
+        "duration": 4.12,
+        "inPoint": 0.0,
+        "outPoint": 4.086674615706874,
+        "speed": 0.9919113144919598,
+        "flipX": false,
+        "blendMode": "multiply"
+      },
+      {
+        "catalogId": "stock-afda9b297f67561902e7d062",
+        "lane": 2,
+        "start": 30.52,
+        "duration": 4.2,
+        "inPoint": 0.0,
+        "outPoint": 3.9999999999999996,
+        "speed": 0.9523809523809522,
+        "flipX": false,
+        "blendMode": "normal"
+      },
+      {
+        "catalogId": "stock-3659eb10d3eee00efddc6696",
+        "lane": 2,
+        "start": 34.72,
+        "duration": 5.96,
+        "inPoint": 0.0,
+        "outPoint": 4.02846092455031,
+        "speed": 0.6759162625084413,
+        "flipX": false,
+        "blendMode": "normal"
+      },
+      {
+        "catalogId": "stock-c7317381159cae6876de4914",
+        "lane": 2,
+        "start": 40.68,
+        "duration": 4.0,
+        "inPoint": 0.0,
+        "outPoint": 4.0,
+        "speed": 1.0,
+        "flipX": false,
+        "blendMode": "normal"
+      },
+      {
+        "catalogId": "stock-da22a59dac6aecdb68efbf03",
+        "lane": 2,
+        "start": 44.68,
+        "duration": 1.0,
+        "inPoint": 0.0,
+        "outPoint": 1.0,
+        "speed": 1.0,
+        "flipX": false,
+        "blendMode": "multiply"
+      },
+      {
+        "catalogId": "stock-6a7a44d8653dd6442c2e619e",
+        "lane": 2,
+        "start": 45.68,
+        "duration": 1.0,
+        "inPoint": 0.0,
+        "outPoint": 1.0,
+        "speed": 1.0,
+        "flipX": false,
+        "blendMode": "multiply"
+      },
+      {
+        "catalogId": "stock-24c29286b69d4f259aeb7b3b",
+        "lane": 2,
+        "start": 46.68,
+        "duration": 1.0,
+        "inPoint": 0.0,
+        "outPoint": 1.0,
+        "speed": 1.0,
+        "flipX": false,
+        "blendMode": "multiply"
+      },
+      {
+        "catalogId": "stock-27d4c0945226119a9432da8e",
+        "lane": 2,
+        "start": 47.68,
+        "duration": 5.66,
+        "inPoint": 0.0,
+        "outPoint": 5.66,
+        "speed": 1.0,
+        "flipX": false,
+        "blendMode": "multiply"
+      },
+      {
+        "catalogId": "stock-d89156ad7022657517921b4b",
+        "lane": 2,
+        "start": 53.34,
+        "duration": 1.0,
+        "inPoint": 0.0,
+        "outPoint": 1.0,
+        "speed": 1.0,
+        "flipX": false,
+        "blendMode": "multiply"
+      },
+      {
+        "catalogId": "stock-da22a59dac6aecdb68efbf03",
+        "lane": 2,
+        "start": 54.34,
+        "duration": 1.0,
+        "inPoint": 0.0,
+        "outPoint": 1.0,
+        "speed": 1.0,
+        "flipX": false,
+        "blendMode": "multiply"
+      },
+      {
+        "catalogId": "stock-8ef4270c14e6f1a4f9521cee",
+        "lane": 2,
+        "start": 55.34,
+        "duration": 6.12,
+        "inPoint": 0.0,
+        "outPoint": 1.91391217478174,
+        "speed": 0.3127307475133562,
+        "flipX": false,
+        "blendMode": "screen"
+      },
+      {
+        "catalogId": "stock-2be520e977f4a70aa03845c2",
+        "lane": 2,
+        "start": 76.44,
+        "duration": 6.86,
+        "inPoint": 0.0,
+        "outPoint": 1.9960621902369475,
+        "speed": 0.2909711647575725,
+        "flipX": false,
+        "blendMode": "multiply"
+      },
+      {
+        "catalogId": "stock-da22a59dac6aecdb68efbf03",
+        "lane": 2,
+        "start": 83.3,
+        "duration": 3.0,
+        "inPoint": 0.0,
+        "outPoint": 1.958041958041958,
+        "speed": 0.6526806526806527,
+        "flipX": false,
+        "blendMode": "multiply"
+      },
+      {
+        "catalogId": "stock-a35437d62c349379684eff1a",
+        "lane": 2,
+        "start": 86.3,
+        "duration": 1.0,
+        "inPoint": 0.0,
+        "outPoint": 0.4395604395604396,
+        "speed": 0.4395604395604396,
+        "flipX": false,
+        "blendMode": "multiply"
+      },
+      {
+        "catalogId": "stock-d89156ad7022657517921b4b",
+        "lane": 2,
+        "start": 87.3,
+        "duration": 4.36,
+        "inPoint": 0.0,
+        "outPoint": 1.9151535487413351,
+        "speed": 0.43925540108746214,
+        "flipX": false,
+        "blendMode": "screen"
+      },
+      {
+        "catalogId": "stock-27d4c0945226119a9432da8e",
+        "lane": 2,
+        "start": 91.66,
+        "duration": 1.0,
+        "inPoint": 0.0,
+        "outPoint": 1.0,
+        "speed": 1.0,
+        "flipX": false,
+        "blendMode": "multiply"
+      },
+      {
+        "catalogId": "stock-e5487f5cd30118fae298cb7b",
+        "lane": 2,
+        "start": 92.66,
+        "duration": 2.02,
+        "inPoint": 0.0,
+        "outPoint": 1.90550433173384,
+        "speed": 0.9433189761058614,
+        "flipX": false,
+        "blendMode": "multiply"
+      },
+      {
+        "catalogId": "stock-d8e36dea9b4f86bd7ec8d8aa",
+        "lane": 2,
+        "start": 94.68,
+        "duration": 9.96,
+        "inPoint": 0.0,
+        "outPoint": 9.96,
+        "speed": 1.0,
+        "flipX": false,
+        "blendMode": "multiply"
+      },
+      {
+        "catalogId": "stock-d89156ad7022657517921b4b",
+        "lane": 2,
+        "start": 104.64,
+        "duration": 4.56,
+        "inPoint": 0.0,
+        "outPoint": 1.915281798493477,
+        "speed": 0.4200179382661134,
+        "flipX": false,
+        "blendMode": "multiply"
+      },
+      {
+        "catalogId": "stock-cbd6e143150182457b96a6c0",
+        "lane": 2,
+        "start": 109.2,
+        "duration": 5.4,
+        "inPoint": 0.0,
+        "outPoint": 1.9503696303696305,
+        "speed": 0.3611795611795612,
+        "flipX": false,
+        "blendMode": "multiply"
+      },
+      {
+        "catalogId": "stock-27d4c0945226119a9432da8e",
+        "lane": 2,
+        "start": 114.6,
+        "duration": 1.0,
+        "inPoint": 0.0,
+        "outPoint": 1.0,
+        "speed": 1.0,
+        "flipX": false,
+        "blendMode": "multiply"
+      },
+      {
+        "catalogId": "stock-24c29286b69d4f259aeb7b3b",
+        "lane": 2,
+        "start": 115.6,
+        "duration": 1.0,
+        "inPoint": 0.0,
+        "outPoint": 1.0,
+        "speed": 1.0,
+        "flipX": false,
+        "blendMode": "multiply"
+      },
+      {
+        "catalogId": "stock-2be520e977f4a70aa03845c2",
+        "lane": 2,
+        "start": 116.6,
+        "duration": 4.96,
+        "inPoint": 0.0,
+        "outPoint": 1.9953201161254852,
+        "speed": 0.40228228147691236,
+        "flipX": false,
+        "blendMode": "multiply"
+      },
+      {
+        "catalogId": "stock-e5487f5cd30118fae298cb7b",
+        "lane": 2,
+        "start": 121.56,
+        "duration": 2.02,
+        "inPoint": 0.0,
+        "outPoint": 1.90550433173384,
+        "speed": 0.9433189761058614,
+        "flipX": true,
+        "blendMode": "multiply"
+      },
+      {
+        "catalogId": "stock-2be520e977f4a70aa03845c2",
+        "lane": 2,
+        "start": 123.58,
+        "duration": 1.0,
+        "inPoint": 0.0,
+        "outPoint": 1.0,
+        "speed": 1.0,
+        "flipX": true,
+        "blendMode": "multiply"
+      },
+      {
+        "catalogId": "stock-c1820d0a9260214aec195b9b",
+        "lane": 2,
+        "start": 124.58,
+        "duration": 4.32,
+        "inPoint": 0.0,
+        "outPoint": 1.9918542995466075,
+        "speed": 0.46107738415430727,
+        "flipX": true,
+        "blendMode": "multiply"
+      },
+      {
+        "catalogId": "stock-77cd0549402899338e951c7c",
+        "lane": 2,
+        "start": 128.9,
+        "duration": 1.0,
+        "inPoint": 0.0,
+        "outPoint": 1.0,
+        "speed": 1.0,
+        "flipX": false,
+        "blendMode": "multiply"
+      },
+      {
+        "catalogId": "stock-77cd0549402899338e951c7c",
+        "lane": 2,
+        "start": 129.9,
+        "duration": 4.22,
+        "inPoint": 0.0,
+        "outPoint": 1.9518748967567863,
+        "speed": 0.46252959638786406,
+        "flipX": false,
+        "blendMode": "multiply"
+      },
+      {
+        "catalogId": "stock-28928f8614c0a7a3b26ef221",
+        "lane": 2,
+        "start": 134.12,
+        "duration": 2.02,
+        "inPoint": 0.0,
+        "outPoint": 1.9849003455560834,
+        "speed": 0.9826239334436057,
+        "flipX": false,
+        "blendMode": "multiply"
+      },
+      {
+        "catalogId": "stock-8ef4270c14e6f1a4f9521cee",
+        "lane": 2,
+        "start": 136.14,
+        "duration": 2.02,
+        "inPoint": 0.0,
+        "outPoint": 1.90550433173384,
+        "speed": 0.9433189761058614,
+        "flipX": false,
+        "blendMode": "multiply"
+      }
+    ]
+  }
+]

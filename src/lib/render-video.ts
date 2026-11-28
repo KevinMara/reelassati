@@ -5,6 +5,7 @@ import { beginNativeGraphicExport } from "./native-graphic-activity";
 import type { Asset, EditProject } from "@contracts/workspace";
 import { platformApi } from "./platform-api";
 import { buildRenderPlan } from "./render-plan";
+import { stockRenderSections } from "./render-stock-sections";
 import { editorFont } from "@contracts/editor-fonts";
 import { fetchEditorFont } from "./editor-fonts";
 import { nativeTransitionRecipes } from "@contracts/native-transitions";
@@ -328,22 +329,91 @@ async function renderVideoWithLease(
         ),
         "Rendering your video"
       );
-    ffmpeg.on("progress", renderProgress);
-    const code = await ffmpeg.exec(
-      plan.args.map(arg => {
+    const mountedArgs = (part: typeof plan) =>
+      part.args.map(arg => {
         const match = /^input-(\d+)$/.exec(arg);
         if (!match) return arg;
-        const filename = filenames.get(plan.inputs[Number(match[1])].id);
+        const filename = filenames.get(part.inputs[Number(match[1])].id);
         if (!filename) throw new Error("An export source is not mounted");
         return filename;
-      })
-    );
+      });
+    const sections =
+      plan.format === "mp4"
+        ? stockRenderSections(renderProject, plan.frameRate)
+        : [];
+    let code = 0;
+    if (sections.length) {
+      const parts: string[] = [];
+      let renderedSeconds = 0;
+      for (const [index, section] of sections.entries()) {
+        options.signal.throwIfAborted();
+        const partial = buildRenderPlan(
+          section,
+          renderAssets,
+          audioIds,
+          plan,
+          sourceMetadata,
+          colorLuts
+        );
+        const args = mountedArgs(partial);
+        const filename = `section-${index}.mp4`;
+        args[args.length - 1] = filename;
+        code = await ffmpeg.exec(args);
+        if (code !== 0) break;
+        parts.push(
+          `file '${filename}'\nduration ${section.duration.toFixed(9)}`
+        );
+        renderedSeconds += section.duration;
+        options.onProgress(
+          renderingStart +
+            Math.round(
+              ((95 - renderingStart) * renderedSeconds) / plan.duration
+            ),
+          "Rendering your video"
+        );
+      }
+      if (code === 0) {
+        await ffmpeg.writeFile("sections.txt", parts.join("\n"));
+        code = await ffmpeg.exec([
+          "-y",
+          "-f",
+          "concat",
+          "-safe",
+          "0",
+          "-i",
+          "sections.txt",
+          "-f",
+          "lavfi",
+          "-i",
+          "anullsrc=r=48000:cl=stereo",
+          "-map",
+          "0:v:0",
+          "-map",
+          "1:a:0",
+          "-c:v",
+          "copy",
+          "-c:a",
+          "aac",
+          "-t",
+          String(plan.duration),
+          "-movflags",
+          "+faststart",
+          plan.filename,
+        ]);
+      }
+    } else {
+      ffmpeg.on("progress", renderProgress);
+      try {
+        code = await ffmpeg.exec(mountedArgs(plan));
+      } finally {
+        ffmpeg.off("progress", renderProgress);
+      }
+    }
     options.signal.throwIfAborted();
     if (code !== 0)
       throw new Error(
         "The video could not be rendered. Try 720p, a shorter timeline, or replace an unsupported source file."
       );
-    ffmpeg.off("progress", renderProgress);
     options.onProgress(96, "Checking duration, picture, frame rate and format");
     const verified = await probeExportMetadata(ffmpeg, plan);
     options.onProgress(98, "Checking video and audio playback");

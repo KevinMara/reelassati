@@ -1,4 +1,5 @@
 import type { EditProject, TimelineClip } from "./workspace";
+import { exportFrameRates, type ExportFrameRate } from "./export-settings";
 
 /** Immutable native edit archive. Asset IDs refer to the owner's Library, never URLs. */
 export type EditTemplateBlueprint = Pick<
@@ -47,7 +48,7 @@ export function normalizeEditBlueprint(
     row.version !== 1 ||
     !["9:16", "1:1", "16:9"].includes(String(row.aspectRatio)) ||
     (row.frameRate !== undefined &&
-      ![24, 25, 30, 60].includes(row.frameRate as number)) ||
+      !exportFrameRates.includes(row.frameRate as ExportFrameRate)) ||
     (row.captionStyle !== undefined && typeof row.captionStyle !== "string") ||
     typeof row.duration !== "number" ||
     !Number.isFinite(row.duration) ||

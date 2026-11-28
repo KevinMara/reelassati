@@ -107,6 +107,35 @@ const keys = [
   "Your media and tools",
 ];
 
+const startFromTimeline: Record<string, string> = {
+  it: "Inizia da una timeline",
+  es: "Empezar desde una secuencia",
+  fr: "Partir d’une séquence",
+  de: "Mit einer Sequenz beginnen",
+  pt: "Começar com uma sequência",
+  nl: "Begin met een tijdlijn",
+  pl: "Zacznij od osi czasu",
+  ro: "Pornește de la o secvență",
+  tr: "Bir zaman çizelgesiyle başla",
+  uk: "Почати з монтажної шкали",
+  ru: "Начать с монтажной шкалы",
+  ar: "البدء من مخطط زمني",
+  hi: "टाइमलाइन से शुरू करें",
+  ja: "タイムラインから作成",
+  ko: "타임라인으로 시작",
+  zh: "从时间线开始",
+  vi: "Bắt đầu từ dòng thời gian",
+  da: "Start med en tidslinje",
+  sv: "Börja med en tidslinje",
+  no: "Start med en tidslinje",
+  fi: "Aloita aikajanalta",
+  cs: "Začít z časové osy",
+  hu: "Kezdés idővonalból",
+  el: "Έναρξη από χρονογραμμή",
+  he: "התחלה מציר זמן",
+  id: "Mulai dari linimasa",
+  th: "เริ่มจากไทม์ไลน์",
+};
 const sectionConflict: Record<string, string> = {
   it: "Questa sezione è cambiata durante la modifica. Riaprila per usare la versione aggiornata.",
   es: "Esta sección cambió mientras la editabas. Ábrela de nuevo para usar la versión actualizada.",
@@ -151,6 +180,7 @@ function add(language: string, text: string) {
     ...editorStyleCardUi[language as InterfaceLanguage],
     ...editorModelPickerUi[language as InterfaceLanguage],
     ...editorColorUi[language as InterfaceLanguage],
+    "Start from a timeline": startFromTimeline[language],
     "This section changed while you were editing it. Reopen it to use the latest version.":
       sectionConflict[language],
   };

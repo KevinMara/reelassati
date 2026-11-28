@@ -191,7 +191,20 @@ import type {
   TimelineClip,
   TranscriptSegment,
 } from "@contracts/workspace";
-import { captureUploadRequestScope, platformApi } from "@/lib/platform-api";
+import {
+  exportFrameRates,
+  type ExportFrameRate,
+} from "@contracts/export-settings";
+import {
+  bundledSequences,
+  instantiateBundledSequence,
+} from "@contracts/bundled-sequences";
+import { resolveSharedCatalogAsset } from "@/lib/shared-media-catalog";
+import {
+  captureUploadRequestScope,
+  verifyUploadRequestScope,
+  platformApi,
+} from "@/lib/platform-api";
 import { useWorkspace } from "@/providers/workspace";
 import { useFileDropZone } from "@/hooks/useFileDropZone";
 import type { ContentProvenance } from "@contracts/compliance";
@@ -631,29 +644,65 @@ export default function EditorPage() {
       qualitySignals: [],
       revisions: [],
     };
-    const nextProject = {
-      ...base,
-      revisions: [snapshotProject(base, "Project created")],
-      revisionIndex: 0,
-    };
-
     setBusyAction("create");
     setLocalError(null);
     try {
-      await updateWorkspace(current => ({
-        ...current,
-        projects: [nextProject, ...current.projects],
-        activity: [
-          {
-            id: createId("event"),
-            type: "project",
-            label: "Project created",
-            detail: nextProject.title,
-            createdAt: now,
-          },
-          ...current.activity,
-        ],
-      }));
+      const sequence = bundledSequences.find(item => item.id === template);
+      const imported = new Map<string, Asset>();
+      const owner = workspace.profile.email.toLowerCase();
+      const brand = selectedBrand(owner);
+      if (sequence) {
+        const scope = await captureUploadRequestScope();
+        for (const id of new Set(sequence.clips.map(clip => clip.catalogId))) {
+          await verifyUploadRequestScope(scope);
+          imported.set(
+            id,
+            await resolveSharedCatalogAsset(id, workspace.assets)
+          );
+        }
+        await verifyUploadRequestScope(scope);
+      }
+      const initial = sequence
+        ? instantiateBundledSequence(base, sequence, imported)
+        : base;
+      const nextProject = {
+        ...initial,
+        revisions: [snapshotProject(initial, "Project created")],
+        revisionIndex: 0,
+      };
+      const importedAssets = [...imported.values()];
+      await updateWorkspace(current => {
+        if (
+          current.profile.email.toLowerCase() !== owner ||
+          selectedBrand(owner) !== brand
+        )
+          throw new Error(
+            ui("Your account or brand changed. Reopen the intended workspace.")
+          );
+        return {
+          ...current,
+          assets: importedAssets.length
+            ? [
+                ...current.assets,
+                ...importedAssets.filter(
+                  asset =>
+                    !current.assets.some(existing => existing.id === asset.id)
+                ),
+              ]
+            : current.assets,
+          projects: [nextProject, ...current.projects],
+          activity: [
+            {
+              id: createId("event"),
+              type: "project",
+              label: "Project created",
+              detail: nextProject.title,
+              createdAt: now,
+            },
+            ...current.activity,
+          ],
+        };
+      });
       openProject(nextProject);
       return nextProject.id;
     } catch (cause) {
@@ -2210,6 +2259,7 @@ export default function EditorPage() {
         <ProjectBrowser
           busy={Boolean(busyAction)}
           onCreate={() => void createProject("blank")}
+          onCreateSequence={id => void createProject(id)}
           onOpen={item =>
             void (pendingAsset
               ? addPendingAssetToProject(item)
@@ -2255,7 +2305,7 @@ export default function EditorPage() {
           aria-label={ui("Project frame rate")}
           value={String(project.frameRate ?? 30)}
           disabled={Boolean(busyAction)}
-          options={[24, 25, 30, 60].map(value => ({
+          options={exportFrameRates.map(value => ({
             value: String(value),
             label: `${value} fps`,
           }))}
@@ -2264,7 +2314,7 @@ export default function EditorPage() {
               () =>
                 commitProject("Changed project frame rate", p => ({
                   ...p,
-                  frameRate: Number(value) as 24 | 25 | 30 | 60,
+                  frameRate: Number(value) as ExportFrameRate,
                 })),
               "Could not change frame rate."
             )
@@ -3079,17 +3129,36 @@ export default function EditorPage() {
             project={project}
             playhead={playhead}
             onInsert={addLibraryAssetAtPlayhead}
-            onApplyLook={selectedClip && !selectedClip.locked && !selectedClip.graphic &&
-              ["video", "overlay"].includes(selectedClip.track) && !busyAction ? async look => {
-                await commitProject("Color adjusted", p => {
-                  const clip = p.clips.find(c => c.id === selectedClip.id);
-                  if (!clip || clip.locked || clip.graphic || !["video", "overlay"].includes(clip.track)) {
-                    throw new Error(ui("Select footage on the timeline to adjust its color."));
+            onApplyLook={
+              selectedClip &&
+              !selectedClip.locked &&
+              !selectedClip.graphic &&
+              ["video", "overlay"].includes(selectedClip.track) &&
+              !busyAction
+                ? async look => {
+                    await commitProject("Color adjusted", p => {
+                      const clip = p.clips.find(c => c.id === selectedClip.id);
+                      if (
+                        !clip ||
+                        clip.locked ||
+                        clip.graphic ||
+                        !["video", "overlay"].includes(clip.track)
+                      ) {
+                        throw new Error(
+                          ui(
+                            "Select footage on the timeline to adjust its color."
+                          )
+                        );
+                      }
+                      return replaceTimelineClip(p, clip.id, {
+                        ...clip,
+                        colorLut: look,
+                      });
+                    });
+                    setColorPreview(undefined);
                   }
-                  return replaceTimelineClip(p, clip.id, {...clip, colorLut: look});
-                });
-                setColorPreview(undefined);
-              } : undefined}
+                : undefined
+            }
             onMotionKit={async draft => {
               const identity = createId("motion-kit");
               await commitProject("Added motion kit", p =>
