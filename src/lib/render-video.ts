@@ -3,7 +3,7 @@ import { FFmpeg, FFFSType } from "@ffmpeg/ffmpeg";
 import { withFfmpegLease } from "./ffmpeg-lease";
 import { beginNativeGraphicExport } from "./native-graphic-activity";
 import type { Asset, EditProject } from "@contracts/workspace";
-import { platformApi } from "./platform-api";
+import { loadRenderSource } from "./render-source-asset";
 import { buildRenderPlan } from "./render-plan";
 import { stockRenderSections } from "./render-stock-sections";
 import { editorFont } from "@contracts/editor-fonts";
@@ -145,7 +145,7 @@ async function renderVideoWithLease(
             new Uint8Array(await options.loadAsset(asset.id, options.signal))
               .buffer,
           ])
-        : await platformApi.downloadAssetBlob(asset.id, options.signal);
+        : await loadRenderSource(asset, options.signal);
       sourceBlobs.push({ name: `input-${i}`, data });
     }
     if (sourceBlobs.length) {

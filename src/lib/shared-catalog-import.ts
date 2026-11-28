@@ -133,7 +133,7 @@ export async function prepareSharedCatalogImport(
 /** Hash one MiB at a time, yielding through Blob reads. Large catalogs never
  * become one in-memory buffer and stopping is checked between each chunk. */
 export async function verifyCatalogFile(
-  file: File,
+  file: Blob,
   object: CatalogObject,
   signal: AbortSignal,
   onBytes?: (bytes: number) => void
