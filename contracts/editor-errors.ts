@@ -77,11 +77,14 @@ export function editorFailureMessage(error: unknown): string {
     "Your edit changed. Please try again with the current timeline.",
     "Reel couldn't read the audio. Please try again.",
     "Reel couldn't finish this edit. Please try again.",
+    "The video review is incomplete. Please refresh before analyzing again.",
     "Reel is unavailable right now. Please try again.",
     "Reel is temporarily busy. Wait before sending your request again.",
     "Reel is paused by a service billing issue. Please contact support.",
   ];
   if (publicMessages.includes(text)) return text;
+  if (row?.reason === "review-output-limit")
+    return "The video review is incomplete. Please refresh before analyzing again.";
   // Provider credit belongs to the service, not the customer's Reel balance.
   // Preserve the actionable category through saving and rendering chat history.
   if (

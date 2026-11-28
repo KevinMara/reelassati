@@ -8076,7 +8076,13 @@ async function handleAi(
       6,
       Math.min(120, Math.ceil((analysisDuration || 1) / 2))
     );
-    const maximumOutputTokens = 2200 + maximumIntervals * 260;
+    // The provider counts reasoning against the same ceiling as its JSON.
+    // Even a short shot needs the fixed layout, story and protection sections.
+    // Preserve the existing maximum reservation for full-length reviews.
+    const maximumOutputTokens = Math.min(
+      33_400,
+      (input.extractStyle === true ? 11_264 : 8_192) + maximumIntervals * 384
+    );
     const requestedLanguage = stringValue(input.language)
       .toLowerCase()
       .split("-")[0];
@@ -15197,11 +15203,22 @@ export default {
               } catch (cause) {
                 if (cause instanceof Response) return cause;
                 const reference = crypto.randomUUID();
+                const diagnostic = runtimeFailureDiagnostic(cause);
                 console.error("REELassati foreground analysis failed", {
                   reference,
                   stage: control.diagnosticStage,
-                  ...runtimeFailureDiagnostic(cause),
+                  ...diagnostic,
                 });
+                if (
+                  url.pathname === "/api/ai/analyze" &&
+                  diagnostic.providerCheck === "output-limit"
+                )
+                  return json({
+                    error: "The video review is incomplete. Please refresh before analyzing again.",
+                    analysisIncomplete: true,
+                    reason: "review-output-limit",
+                    reference,
+                  }, 422);
                 return json(
                   {
                     error:

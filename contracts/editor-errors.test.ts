@@ -2,6 +2,11 @@ import { describe, expect, it } from "vitest";
 import { editorFailureMessage, editorRateLimitRetryAt } from "./editor-errors";
 
 describe("editor failure copy", () => {
+  it("keeps the specific incomplete-review reason after reopening chat", () => {
+    const text = editorFailureMessage({ status: 422, reason: "review-output-limit" });
+    expect(text).toContain("video review is incomplete");
+    expect(editorFailureMessage(text)).toBe(text);
+  });
   it("starts a new attempt only after a confirmed provider rejection", () => {
     expect(editorRateLimitRetryAt({ status: 429 }, 1000)).toBeUndefined();
     expect(

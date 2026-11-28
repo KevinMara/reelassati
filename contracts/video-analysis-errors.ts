@@ -1,6 +1,8 @@
 /** Fixed, safe explanations only. Never reflect arbitrary provider text. */
 export function videoReviewFailureMessage(reason: unknown): string | undefined {
   switch (reason) {
+    case "review-output-limit":
+      return "The video review is incomplete. Please refresh before analyzing again.";
     case "incomplete-coverage":
       return "The review did not cover the full video.";
     case "invalid-intervals":
