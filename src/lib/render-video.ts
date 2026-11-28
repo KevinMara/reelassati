@@ -275,6 +275,13 @@ async function renderVideoWithLease(
         frameRate: firstPlan.frameRate,
         prefix: `title-${index}`,
         signal: options.signal,
+        loadPhoto: async (id, signal) => {
+          const photo = assets.find(a => a.id === id && a.kind === "image" && a.status === "ready");
+          if (!photo) throw Error("Choose an available Library photo before exporting this graphic.");
+          if (options.loadAsset)
+            return new Blob([new Uint8Array(await options.loadAsset(id, signal)).buffer], { type: photo.contentType });
+          return loadRenderSource(photo, signal);
+        },
         onProgress: (frame, total) =>
           options.onProgress(
             15 +

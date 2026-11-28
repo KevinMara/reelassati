@@ -10,6 +10,7 @@ import {
 } from "@contracts/native-graphics";
 
 interface Engine {
+  put_picture(path: string, width: number, height: number, rgba: Uint8Array): void;
   add_font(bytes: Uint8Array): number;
   load_project(json: string): void;
   set_fitted_text(
@@ -36,6 +37,7 @@ let engine: Engine | undefined,
   selected = "",
   main = 0;
 let cachedFrame: { key: string; pixels: Uint8Array } | undefined;
+let boundPortrait: string | undefined;
 const scenes = new Map<string, { project: unknown; main: number }>(),
   fonts = new Set<string>();
 async function bytes(url: string, compressed = false, digest?: string) {
@@ -58,7 +60,7 @@ async function bytes(url: string, compressed = false, digest?: string) {
   }
   return data;
 }
-async function configure(g: MotionGraphic) {
+async function configure(g: MotionGraphic, photo?: Blob) {
   const template = nativeGraphicTemplate(g.native?.id);
   if (!template || !g.native) throw Error("Unknown motion template");
   if (!engine) {
@@ -102,6 +104,26 @@ async function configure(g: MotionGraphic) {
   cachedFrame = undefined;
   engine.load_project(JSON.stringify(scene.project));
   main = scene.main;
+  const portraitKey = template.portrait && `${template.id}:${g.native.photoAssetId ?? ""}`;
+  if (template.portrait && portraitKey !== boundPortrait) {
+    const { width, height } = template.portrait;
+    const frame = new OffscreenCanvas(width, height);
+    const context = frame.getContext("2d")!;
+    if (g.native.photoAssetId) {
+      if (!photo) throw Error("The selected portrait could not load.");
+      const bitmap = await createImageBitmap(photo);
+      try {
+        const scale = Math.max(width / bitmap.width, height / bitmap.height);
+        const w = bitmap.width * scale, h = bitmap.height * scale;
+        context.drawImage(bitmap, (width - w) / 2, (height - h) / 2, w, h);
+      } finally {
+        bitmap.close();
+      }
+    }
+    engine.put_picture("portrait", width, height,
+      new Uint8Array(context.getImageData(0, 0, width, height).data.buffer));
+    boundPortrait = portraitKey;
+  }
   const fits = new Map<string, number>();
   const points = new Map<
     number,
@@ -209,7 +231,7 @@ self.onmessage = ({ data }) => {
         duration <= 0
       )
         throw Error("Invalid animation frame");
-      const template = await configure(g);
+      const template = await configure(g, data.portrait);
       self.postMessage({ id: data.id, phase: "rendering" });
       const pose = graphicFrame(g, elapsed, duration),
         box = template.bounds;

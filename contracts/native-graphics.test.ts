@@ -13,11 +13,25 @@ import { editorPresetCatalog, resolveEditorPresetOperation } from "./editor-pres
 import { normalizeEditorChatState } from "./editor-chat-state";
 import { graphicReadabilityProblems } from "./graphic-readability";
 import type { TimelineClip } from "./workspace";
+import { editSourceAssetIds } from "./media-attribution";
 
 const template = NATIVE_GRAPHIC_TEMPLATES.find(
   t => t.name === "Stacked outline"
 )!;
 describe("editable native graphic contract", () => {
+  it("retains the selected Library portrait through reopening and export attribution", () => {
+    const preset = GRAPHIC_PRESETS.find(p => p.name === "Stacked portrait credit")!;
+    const content = { values: { "text-1": "Ada", "text-2": "Rossi" } };
+    expect(() => instantiateGraphicPreset(preset.graphic, { native: content })).toThrow(/Library photo/);
+    const graphic = normalizeGraphic(JSON.parse(JSON.stringify(instantiateGraphicPreset(preset.graphic, {
+      native: { ...content, photoAssetId: "image-portrait" },
+    }))))!;
+    expect(graphic.native?.photoAssetId).toBe("image-portrait");
+    expect(editSourceAssetIds({ clips: [{ graphic } as TimelineClip] })).toEqual(new Set(["image-portrait"]));
+    expect(() => instantiateGraphicPreset(preset.graphic, {
+      native: { ...content, photoAssetId: "https://example.com/photo.png" },
+    })).toThrow(/Library photo/);
+  });
   it("keeps an offset poster's headline and its shadow bound to one editable field", () => {
     const preset = GRAPHIC_PRESETS.find(p => p.name === "Offset poster · Portrait")!;
     const template = nativeGraphicTemplate(preset.id)!;
@@ -41,7 +55,9 @@ describe("editable native graphic contract", () => {
       for (const field of fields) values[field.key] = `Prøva ${field.slot} – 你好`;
       for (const c of template.controls.filter(c => c.displayedValue)) values[c.key] = c.min!;
       const resolved = resolveEditorPresetOperation({
-        type: "graphic", parameters: { presetId: template.id, graphic: { native: { values } } },
+        type: "graphic", parameters: { presetId: template.id, graphic: { native: {
+          values, ...(template.portrait ? { photoAssetId: "image-fixture" } : {})
+        } } },
       }) as {parameters: {graphic: unknown}};
       const saved = normalizeGraphic(JSON.parse(JSON.stringify(resolved.parameters.graphic)))!;
       expect(saved.native?.id).toBe(template.id);

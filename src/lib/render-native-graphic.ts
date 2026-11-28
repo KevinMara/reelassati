@@ -1,5 +1,6 @@
 import type { FFmpeg } from "@ffmpeg/ffmpeg";
 import type { TimelineClip } from "@contracts/workspace";
+import { nativeGraphicTemplate } from "@contracts/native-graphics";
 import { NativeGraphicRenderer } from "./native-graphic-renderer";
 
 /** Transparent, lossless intermediate. The final export keeps ordinary layer
@@ -13,12 +14,18 @@ export async function renderNativeGraphic(
     frameRate: number;
     prefix: string;
     signal: AbortSignal;
+    loadPhoto?: (assetId: string, signal: AbortSignal) => Promise<Blob>;
     onProgress: (frame: number, total: number) => void;
   }
 ) {
   if (!clip.graphic?.native || !/^[a-z0-9_-]{1,64}$/i.test(options.prefix))
     throw Error("Invalid animation export");
-  const renderer = new NativeGraphicRenderer(),
+  if (
+    nativeGraphicTemplate(clip.graphic.native.id)?.portrait &&
+    !clip.graphic.native.photoAssetId
+  )
+    throw Error("Choose a Library photo for the portrait credit before exporting.");
+  const renderer = new NativeGraphicRenderer(options.loadPhoto),
     cancel = () => renderer.close();
   options.signal.throwIfAborted();
   options.signal.addEventListener("abort", cancel, { once: true });

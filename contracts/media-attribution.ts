@@ -1,11 +1,14 @@
 import type { Asset, EditProject } from "./workspace";
+export function editSourceAssetIds(project: Pick<EditProject, "clips">) {
+  return new Set(project.clips.flatMap(clip =>
+    [clip.assetId, clip.graphic?.native?.photoAssetId].filter((id): id is string => Boolean(id))
+  ));
+}
 export function editAttribution(
   project: Pick<EditProject, "clips">,
   assets: Asset[]
 ) {
-  const used = new Set(
-    project.clips.flatMap(clip => (clip.assetId ? [clip.assetId] : []))
-  );
+  const used = editSourceAssetIds(project);
   return [
     ...new Map(
       assets

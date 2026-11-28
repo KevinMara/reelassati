@@ -5,6 +5,7 @@ import {
   type EditTemplateBlueprint,
 } from "./edit-template-blueprint";
 import type { EditProject } from "./workspace";
+import { editSourceAssetIds } from "./media-attribution";
 import { EditPlanValidationError } from "./edit-plan-validation";
 import { normalizeStyleMetadata, type StyleMetadata } from "./style-metadata";
 import { getCaptionPreset, type CaptionAppearance } from "./editor-presets";
@@ -638,10 +639,10 @@ export function editStyleSourceAssetIds(
   return new Set(
     [
       template?.referenceAssetId,
-      ...(template?.blueprint?.clips.map(clip => clip.assetId) ?? []),
+      ...(template?.blueprint ? editSourceAssetIds(template.blueprint) : []),
       ...(template?.examples?.flatMap(example => [
         example.assetId,
-        ...(example.blueprint?.clips.map(clip => clip.assetId) ?? []),
+        ...(example.blueprint ? editSourceAssetIds(example.blueprint) : []),
       ]) ?? []),
     ].filter((id): id is string => Boolean(id))
   );

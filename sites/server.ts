@@ -40,6 +40,7 @@ import {
   sharedCatalogPlanningAssets,
 } from "../contracts/shared-media-catalog";
 import { normalizeClipColorLut } from "../contracts/color-lut";
+import { editSourceAssetIds } from "../contracts/media-attribution";
 import {
   EDIT_PLAN_GRAPHIC_REFINEMENT_DIRECTION,
   allowsAutomaticGraphicPlacement,
@@ -5325,8 +5326,9 @@ async function finalizeTimelineUpload(
       );
     }
   }
+  const sourceIds = editSourceAssetIds(project);
   const sources = workspace.assets
-    .filter(a => project.clips.some(c => c.assetId === a.id))
+    .filter(a => sourceIds.has(a.id))
     .flatMap(a => (a.provenance ? [a.provenance] : []));
   if (project.transcriptProvenance) sources.push(project.transcriptProvenance);
   if (

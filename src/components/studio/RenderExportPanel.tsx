@@ -1,4 +1,4 @@
-import { editAttribution } from "@contracts/media-attribution";
+import { editAttribution, editSourceAssetIds } from "@contracts/media-attribution";
 import { useUiText } from "@/lib/i18n/ui";
 import posthog from "@/lib/posthog";
 import { useEffect, useId, useRef, useState } from "react";
@@ -48,10 +48,11 @@ export function RenderExportPanel({
   const ui = useUiText();
   const { workspace, updateWorkspace, getWorkspaceSnapshot } = useWorkspace();
   const attribution = editAttribution(project, workspace.assets);
+  const sourceIds = editSourceAssetIds(project);
   const requiresMarking = Boolean(
     project.transcriptProvenance ||
     workspace.assets.some(
-      a => a.provenance && project.clips.some(c => c.assetId === a.id)
+      a => a.provenance && sourceIds.has(a.id)
     )
   );
   const [destination, setDestination] = useState<ExportDestination>("download");

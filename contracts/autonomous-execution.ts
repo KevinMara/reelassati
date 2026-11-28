@@ -394,6 +394,9 @@ export function executeAutonomousPlan(
         `${operation.label}: a requested clip is locked.`
       );
     let execution = operation;
+    const photoId = operation.type === "graphic" && operation.parameters?.graphic?.native?.photoAssetId;
+    if (photoId && !assets.some(a => a.id === photoId && a.kind === "image" && a.status === "ready"))
+      throw fail("missing_media", "The portrait graphic needs an available Library image.");
     if (["style", "audio", "split", "delete"].includes(operation.type)) {
       const targetClipIds = working.clips
         .filter(

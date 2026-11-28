@@ -1,5 +1,5 @@
 import { graphicFrame, type MotionGraphic } from "./motion-graphics";
-import { nativeGraphicTemplate } from "./native-graphics";
+import { isNativePhotoAssetId, nativeGraphicTemplate } from "./native-graphics";
 
 const TEXT_KINDS = new Set(["text", "callout", "spatial-title"]);
 
@@ -26,6 +26,9 @@ export function graphicDesignEvidence(g: MotionGraphic, duration: number) {
             description: template?.description,
             design: template?.design,
             platform: template?.platform,
+            ...(template?.portrait ? {
+              photo: "Supply the ID of the requested person's Library image in parameters.graphic.native.photoAssetId.",
+            } : {}),
             sizeUnit: "size × 10% of canvas width",
             authoredBounds: template?.bounds,
             enter: g.native.enter,
@@ -158,6 +161,8 @@ export function instantiateGraphicPreset(
           : {}),
       },
     };
+    if (template?.portrait && !isNativePhotoAssetId(supplied.photoAssetId))
+      throw new PresetContentError("Choose a Library photo for this graphic.");
     for (const c of template?.controls ?? []) {
       if (c.displayedValue) {
         const v =

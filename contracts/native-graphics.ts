@@ -51,12 +51,15 @@ export interface NativeGraphicTemplate {
   entranceEnd: number;
   exitStart: number;
   staticHold?: boolean;
+  /** Source composition dimensions for an editable Library photo. */
+  portrait?: { width: number; height: number };
   bounds: { x: number; y: number; width: number; height: number };
   fonts: { url: string; sha256: string }[];
   controls: NativeGraphicControl[];
 }
 export interface NativeGraphicSettings {
   id: string;
+  photoAssetId?: string;
   values: Record<string, string | number>;
   enter: number;
   exit: number;
@@ -65,6 +68,8 @@ export const NATIVE_GRAPHIC_TEMPLATES = data as NativeGraphicTemplate[];
 const catalog = new Map(NATIVE_GRAPHIC_TEMPLATES.map(t => [t.id, t]));
 export const nativeGraphicTemplate = (id: string | undefined) =>
   id ? catalog.get(id) : undefined;
+export const isNativePhotoAssetId = (id: unknown): id is string =>
+  typeof id === "string" && /^[A-Za-z0-9][A-Za-z0-9_-]{0,199}$/.test(id);
 export function normalizeNativeGraphic(
   value: unknown
 ): NativeGraphicSettings | undefined {
@@ -101,6 +106,9 @@ export function normalizeNativeGraphic(
       : fallback;
   return {
     id: template.id,
+    ...(template.portrait && isNativePhotoAssetId(input.photoAssetId)
+      ? { photoAssetId: input.photoAssetId }
+      : {}),
     values,
     enter: seconds(input.enter, 0.65),
     exit: seconds(input.exit, 0.45),
@@ -194,6 +202,8 @@ export function nativeGraphicTextProblems(
   if (!template) return [];
   const issues: string[] = [],
     shortEdge = aspectRatio === "16:9" ? 56.25 : 100;
+  if (template.portrait && !g.native?.photoAssetId)
+    issues.push("Choose a Library photo for this graphic.");
   const measurements: { control: NativeGraphicControl; fit: number }[] = [];
   for (const c of template.controls.filter(c => c.type === "text")) {
     const text = nativeTextValue(c, g),

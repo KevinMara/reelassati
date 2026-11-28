@@ -13,6 +13,7 @@ import { MotionGraphicLayer } from "./MotionGraphicLayer";
 import { useUiText } from "@/lib/i18n/ui";
 import { ColorPicker } from "@/components/ui/color-picker";
 import { NativeGraphicRenderer } from "@/lib/native-graphic-renderer";
+import { useWorkspace } from "@/providers/workspace";
 
 export function nativeControlLabel(c: NativeGraphicControl) {
   if (c.displayLabel) return c.displayLabel;
@@ -59,6 +60,7 @@ export function NativeGraphicComposer({
     [error, setError] = useState(""),
     [saving, setSaving] = useState(false);
   const validation = useRef<NativeGraphicRenderer | undefined>(undefined);
+  const { workspace } = useWorkspace();
   useEffect(
     () => () => {
       validation.current?.close();
@@ -129,6 +131,17 @@ export function NativeGraphicComposer({
       }}
     >
       <p className="text-sm font-medium">{ui(template.name)}</p>
+      {template.portrait && (
+        <label className="block text-sm">
+          {ui("Library photo")}
+          <select className={field} value={graphic.native?.photoAssetId ?? ""}
+            onChange={event => native({ photoAssetId: event.target.value })}>
+            <option value="">{ui("Choose a photo")}</option>
+            {workspace.assets.filter(a => a.kind === "image" && a.status === "ready")
+              .map(a => <option key={a.id} value={a.id}>{a.name}</option>)}
+          </select>
+        </label>
+      )}
       <div
         className="relative mx-auto overflow-hidden rounded-lg bg-[#252A32]"
         style={{

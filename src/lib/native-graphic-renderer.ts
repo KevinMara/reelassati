@@ -1,4 +1,10 @@
 import type { MotionGraphic } from "@contracts/motion-graphics";
+type PhotoLoader = (assetId: string, signal: AbortSignal) => Promise<Blob>;
+const loadLibraryPhoto: PhotoLoader = async (assetId, signal) => {
+  const api = await import("./platform-api");
+  const scope = await api.captureUploadRequestScope();
+  return api.platformApi.downloadAssetBlob(assetId, signal, { scope });
+};
 export interface NativeGraphicFrame {
   width: number;
   height: number;
@@ -8,6 +14,9 @@ export interface NativeGraphicFrame {
  * No code, expressions, paths or arbitrary projects are accepted from a user. */
 export class NativeGraphicRenderer {
   private worker: Worker;
+  private photo?: { assetId: string; bytes: Promise<Blob> };
+  private mediaRequest = new AbortController();
+  private readonly loadPhoto: PhotoLoader;
   private next = 0;
   private closed = false;
   private pending = new Map<
@@ -18,7 +27,8 @@ export class NativeGraphicRenderer {
       timer: ReturnType<typeof setTimeout>;
     }
   >();
-  constructor() {
+  constructor(loadPhoto: PhotoLoader = loadLibraryPhoto) {
+    this.loadPhoto = loadPhoto;
     this.worker = new Worker(
       new URL("./native-graphic-worker.ts", import.meta.url),
       { type: "module" }
@@ -65,13 +75,32 @@ export class NativeGraphicRenderer {
         120_000
       );
       this.pending.set(id, { resolve, reject, timer });
-      this.worker.postMessage({
+      const message = {
         id,
         graphic,
         elapsed,
         duration,
         width,
         height,
+      };
+      const assetId = graphic.native?.photoAssetId;
+      if (!assetId) {
+        this.worker.postMessage(message);
+        return;
+      }
+      if (this.photo?.assetId !== assetId) {
+        const bytes = this.loadPhoto(assetId, this.mediaRequest.signal);
+        this.photo = { assetId, bytes };
+      }
+      this.photo.bytes.then(portrait => {
+        if (!this.closed) this.worker.postMessage({ ...message, portrait });
+      }).catch(error => {
+        if (this.photo?.assetId === assetId) this.photo = undefined;
+        const task = this.pending.get(id);
+        if (!task) return;
+        clearTimeout(task.timer);
+        this.pending.delete(id);
+        task.reject(error instanceof Error ? error : new Error("The portrait could not load."));
       });
     });
   }
@@ -83,6 +112,8 @@ export class NativeGraphicRenderer {
   ) {
     if (this.closed) return;
     this.closed = true;
+    this.mediaRequest.abort();
+    this.photo = undefined;
     this.worker.terminate();
     for (const task of this.pending.values()) {
       clearTimeout(task.timer);

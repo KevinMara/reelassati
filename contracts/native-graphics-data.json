@@ -33320,5 +33320,232 @@
         "default": "#0065D8"
       }
     ]
+  },
+  {
+    "id": "motion-7458fe9d1a96",
+    "name": "Stacked portrait credit",
+    "description": "A framed portrait above two bold name lines. The surname sits on a contrast strip.",
+    "category": "title",
+    "presentation": "lower-third",
+    "design": {
+      "layout": "A framed portrait above two bold name lines. The surname sits on a contrast strip.",
+      "motion": "The photo and name reveal in stages and leave in the authored outro.",
+      "bestFor": "Introduce a named speaker when their actual portrait is available in the Library.",
+      "avoid": "Someone else's portrait, small caption space or shots where the face would be obscured."
+    },
+    "sourceSha256": "7458fe9d1a966ee74b64d3d0fe1bde0691613e19eb7845d8344fc34937ecedaf",
+    "url": "/native-graphics/motion-7458fe9d1a96.bin",
+    "sha256": "712c38aaf36ffae2ed542755b34396ee6eff280ae8672bfaedf502643a5f2220",
+    "duration": 6.4,
+    "entranceEnd": 2.7333333333333334,
+    "exitStart": 3.6666666666666665,
+    "portrait": {
+      "width": 651,
+      "height": 663
+    },
+    "compWidth": 3840,
+    "compHeight": 2160,
+    "bounds": {
+      "x": 0.3541666666666667,
+      "y": 0.2222222222222222,
+      "width": 0.2916666666666667,
+      "height": 0.5037037037037037
+    },
+    "fonts": [
+      {
+        "url": "/fonts/native/montserrat-black.ttf",
+        "sha256": "f079897b9689a4348608b94b63d2566c7aa496474796b65ba1b67c85137d6fcf"
+      }
+    ],
+    "controls": [
+      {
+        "key": "text-1",
+        "type": "text",
+        "comp": 7,
+        "layer": 38,
+        "property": 40,
+        "textSlot": 0,
+        "label": "First name",
+        "displayLabel": "First name",
+        "default": "FIRST",
+        "font": "Montserrat-Black",
+        "fontSize": 200
+      },
+      {
+        "key": "text-2",
+        "type": "text",
+        "comp": 8,
+        "layer": 77,
+        "property": 79,
+        "textSlot": 1,
+        "label": "Last name",
+        "displayLabel": "Last name",
+        "default": "LAST",
+        "font": "Montserrat-Black",
+        "fontSize": 200
+      },
+      {
+        "key": "color-493",
+        "type": "color",
+        "comp": 11,
+        "layer": 469,
+        "property": 493,
+        "label": "First name color",
+        "displayLabel": "First name color",
+        "colorSlot": 0,
+        "default": "#FFFFFF"
+      },
+      {
+        "key": "color-495",
+        "type": "color",
+        "comp": 11,
+        "layer": 469,
+        "property": 495,
+        "label": "Last name color",
+        "displayLabel": "Last name color",
+        "colorSlot": 1,
+        "default": "#000000"
+      },
+      {
+        "key": "color-497",
+        "type": "color",
+        "comp": 11,
+        "layer": 469,
+        "property": 497,
+        "label": "Box 1 color",
+        "displayLabel": "Box 1 color",
+        "default": "#FFFFFF"
+      },
+      {
+        "key": "color-499",
+        "type": "color",
+        "comp": 11,
+        "layer": 469,
+        "property": 499,
+        "label": "Box 2 color",
+        "displayLabel": "Box 2 color",
+        "default": "#FFFFFF"
+      }
+    ]
+  },
+  {
+    "id": "motion-76f09405a7cd",
+    "name": "Portrait and role credit",
+    "description": "A framed portrait with two name lines and a separate smaller role.",
+    "category": "title",
+    "presentation": "lower-third",
+    "design": {
+      "layout": "A framed portrait with two name lines and a separate smaller role.",
+      "motion": "The photo and name reveal in stages and leave in the authored outro.",
+      "bestFor": "Introduce a named speaker when their actual portrait is available in the Library.",
+      "avoid": "Someone else's portrait, small caption space or shots where the face would be obscured."
+    },
+    "sourceSha256": "76f09405a7cda86f51bd1c33be71ab56a800c47bd14c532675fdcbeb3afada57",
+    "url": "/native-graphics/motion-76f09405a7cd.bin",
+    "sha256": "083e233c776eb58dd91da8037b9ed30217ddd4347245fa30fae5b37028aafbf2",
+    "duration": 8.4,
+    "entranceEnd": 3.7,
+    "exitStart": 4.666666666666667,
+    "portrait": {
+      "width": 700,
+      "height": 755
+    },
+    "compWidth": 3840,
+    "compHeight": 2160,
+    "bounds": {
+      "x": 0.3020833333333333,
+      "y": 0.31851851851851853,
+      "width": 0.4,
+      "height": 0.37037037037037035
+    },
+    "fonts": [
+      {
+        "url": "/fonts/native/montserrat-black.ttf",
+        "sha256": "f079897b9689a4348608b94b63d2566c7aa496474796b65ba1b67c85137d6fcf"
+      }
+    ],
+    "controls": [
+      {
+        "key": "text-1",
+        "type": "text",
+        "comp": 7,
+        "layer": 38,
+        "property": 40,
+        "textSlot": 0,
+        "label": "Role",
+        "displayLabel": "Role",
+        "default": "SPEAKER ROLE",
+        "font": "Montserrat-Black",
+        "fontSize": 80
+      },
+      {
+        "key": "text-2",
+        "type": "text",
+        "comp": 8,
+        "layer": 111,
+        "property": 113,
+        "textSlot": 1,
+        "label": "First name",
+        "displayLabel": "First name",
+        "default": "FIRST",
+        "font": "Montserrat-Black",
+        "fontSize": 200
+      },
+      {
+        "key": "text-3",
+        "type": "text",
+        "comp": 9,
+        "layer": 184,
+        "property": 186,
+        "textSlot": 2,
+        "label": "Last name",
+        "displayLabel": "Last name",
+        "default": "LAST",
+        "font": "Montserrat-Black",
+        "fontSize": 200
+      },
+      {
+        "key": "color-566",
+        "type": "color",
+        "comp": 12,
+        "layer": 542,
+        "property": 566,
+        "label": "Box color",
+        "displayLabel": "Box color",
+        "default": "#FFFFFF"
+      },
+      {
+        "key": "color-568",
+        "type": "color",
+        "comp": 12,
+        "layer": 542,
+        "property": 568,
+        "label": "Role color",
+        "displayLabel": "Role color",
+        "colorSlot": 0,
+        "default": "#FFFFFF"
+      },
+      {
+        "key": "color-570",
+        "type": "color",
+        "comp": 12,
+        "layer": 542,
+        "property": 570,
+        "label": "First name color",
+        "displayLabel": "First name color",
+        "colorSlot": 1,
+        "default": "#FFFFFF"
+      },
+      {
+        "key": "color-572",
+        "type": "color",
+        "comp": 12,
+        "layer": 542,
+        "property": 572,
+        "label": "Last name color",
+        "displayLabel": "Last name color",
+        "default": "#FFFFFF"
+      }
+    ]
   }
 ]

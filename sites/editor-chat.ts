@@ -3,6 +3,7 @@ import {
   missingEditorFontCharacters,
 } from "../contracts/editor-fonts";
 import { EDIT_CUT_GUIDANCE } from "../contracts/edit-cut-semantics";
+import { editSourceAssetIds } from "../contracts/media-attribution";
 import {
   editorPresetCatalog,
   EDITOR_PRESET_GUIDANCE,
@@ -290,7 +291,7 @@ export function editorChatModelContext(context: EditorChatContext) {
       );
   }
   const relevantIds = new Set([
-    ...project.clips.map(clip => clip.assetId),
+    ...editSourceAssetIds(project),
     ...(request.references || []).flatMap(reference =>
       "assetId" in reference ? [reference.assetId] : []
     ),
