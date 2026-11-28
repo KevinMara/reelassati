@@ -32835,5 +32835,490 @@
         "default": "#5F0C0F"
       }
     ]
+  },
+  {
+    "id": "motion-1181ce516f32",
+    "name": "Cobalt eased speaker credit",
+    "description": "Two lines of white lettering on a compact blue lower-third card.",
+    "category": "title",
+    "presentation": "lower-third",
+    "design": {
+      "layout": "Two lines of white lettering on a compact blue lower-third card.",
+      "motion": "The card eases in from the side, holds, then slides through its left crop.",
+      "bestFor": "Identify a speaker using their supplied name and role when the lower-left area of the shot is clear.",
+      "avoid": "Captions, faces and important details in the lower left."
+    },
+    "url": "/native-graphics/motion-1181ce516f32.bin",
+    "sha256": "4be059af9bb2b0be9fb9f77001b05ed60c648e6ddbd8c734833a93447e9b6175",
+    "sourceSha256": "1181ce516f3261dc02fc20f0d9b546e52840e70de691babd75bbf33b82fde060",
+    "compWidth": 1920,
+    "compHeight": 1080,
+    "duration": 4,
+    "entranceEnd": 0.9583333333333334,
+    "exitStart": 3.5,
+    "staticHold": true,
+    "bounds": {
+      "x": 0.053125,
+      "y": 0.5833333333333334,
+      "width": 0.2947916666666667,
+      "height": 0.31296296296296294
+    },
+    "fonts": [
+      {
+        "url": "/fonts/native/bebasneue-regular.ttf",
+        "sha256": "f10c681b10d3d7377f1bf75fbfad70ee31d674108bbf80b783f0ea6f54f50c56"
+      }
+    ],
+    "controls": [
+      {
+        "key": "text-1",
+        "type": "text",
+        "comp": 1,
+        "layer": 2,
+        "property": 5,
+        "default": "Studio name",
+        "font": "BebasNeue-Regular",
+        "allCaps": false,
+        "fontSize": 92.04545454545455,
+        "label": "Name",
+        "textSlot": 0,
+        "displayLabel": "Name"
+      },
+      {
+        "key": "text-2",
+        "type": "text",
+        "comp": 1,
+        "layer": 41,
+        "property": 44,
+        "default": "Speaker role",
+        "font": "BebasNeue-Regular",
+        "allCaps": false,
+        "fontSize": 69.3,
+        "label": "Role",
+        "textSlot": 1,
+        "displayLabel": "Role"
+      },
+      {
+        "type": "color",
+        "key": "palette-0",
+        "colorSlot": 0,
+        "label": "Lettering",
+        "displayLabel": "Lettering",
+        "comp": 1,
+        "layer": 2,
+        "property": 83,
+        "default": "#FFFFFF"
+      },
+      {
+        "type": "color",
+        "key": "palette-0",
+        "colorSlot": 0,
+        "label": "Lettering",
+        "displayLabel": "Lettering",
+        "comp": 1,
+        "layer": 41,
+        "property": 91,
+        "default": "#FFFFFF"
+      },
+      {
+        "type": "color",
+        "key": "palette-1",
+        "colorSlot": 1,
+        "label": "Plate color",
+        "displayLabel": "Plate color",
+        "comp": 1,
+        "layer": 97,
+        "property": 104,
+        "default": "#005DD0"
+      }
+    ]
+  },
+  {
+    "id": "motion-485b9c242148",
+    "name": "Sliding blue speaker card",
+    "description": "Two left-aligned white lines on a rounded blue card.",
+    "category": "title",
+    "presentation": "lower-third",
+    "design": {
+      "layout": "Two left-aligned white lines on a rounded blue card.",
+      "motion": "The plate and its text slide in and out on separate timings.",
+      "bestFor": "Identify a speaker using their supplied name and role when the lower-left area of the shot is clear.",
+      "avoid": "Captions, faces and important details in the lower left."
+    },
+    "url": "/native-graphics/motion-485b9c242148.bin",
+    "sha256": "6a4b801b55d4421db7c7d85b2043eb36c5e651c221c7c13d846641a20e91e752",
+    "sourceSha256": "485b9c2421480fb4b26fac5ab97f3f58e0a4dc6e1233215cdc7fcf4902ae773b",
+    "compWidth": 1920,
+    "compHeight": 1080,
+    "duration": 4,
+    "entranceEnd": 0.75,
+    "exitStart": 3.25,
+    "staticHold": true,
+    "bounds": {
+      "x": 0.04375,
+      "y": 0.6666666666666666,
+      "width": 0.33229166666666665,
+      "height": 0.3055555555555556
+    },
+    "fonts": [
+      {
+        "url": "/fonts/native/bebasneue-regular.ttf",
+        "sha256": "f10c681b10d3d7377f1bf75fbfad70ee31d674108bbf80b783f0ea6f54f50c56"
+      }
+    ],
+    "controls": [
+      {
+        "key": "text-1",
+        "type": "text",
+        "comp": 1,
+        "layer": 2,
+        "property": 5,
+        "default": "Studio name",
+        "font": "BebasNeue-Regular",
+        "allCaps": false,
+        "fontSize": 130.6914893617021,
+        "label": "Name",
+        "textSlot": 0,
+        "displayLabel": "Name"
+      },
+      {
+        "key": "text-2",
+        "type": "text",
+        "comp": 1,
+        "layer": 41,
+        "property": 44,
+        "default": "Speaker role",
+        "font": "BebasNeue-Regular",
+        "allCaps": false,
+        "fontSize": 97.2972972972973,
+        "label": "Role",
+        "textSlot": 1,
+        "displayLabel": "Role"
+      },
+      {
+        "type": "color",
+        "key": "palette-0",
+        "colorSlot": 0,
+        "label": "Lettering",
+        "displayLabel": "Lettering",
+        "comp": 1,
+        "layer": 2,
+        "property": 83,
+        "default": "#FFFFFF"
+      },
+      {
+        "type": "color",
+        "key": "palette-0",
+        "colorSlot": 0,
+        "label": "Lettering",
+        "displayLabel": "Lettering",
+        "comp": 1,
+        "layer": 41,
+        "property": 91,
+        "default": "#FFFFFF"
+      },
+      {
+        "type": "color",
+        "key": "palette-1",
+        "colorSlot": 1,
+        "label": "Plate color",
+        "displayLabel": "Plate color",
+        "comp": 1,
+        "layer": 97,
+        "property": 104,
+        "default": "#0084FA"
+      }
+    ]
+  },
+  {
+    "id": "motion-629345689c87",
+    "name": "Expanding blue speaker card",
+    "description": "A horizontal blue plate beneath two white lines.",
+    "category": "title",
+    "presentation": "lower-third",
+    "design": {
+      "layout": "A horizontal blue plate beneath two white lines.",
+      "motion": "The plate expands and contracts horizontally while the lettering slides.",
+      "bestFor": "Identify a speaker using their supplied name and role when the lower-left area of the shot is clear.",
+      "avoid": "Captions, faces and important details in the lower left."
+    },
+    "url": "/native-graphics/motion-629345689c87.bin",
+    "sha256": "0d0d1426f8cffab3a35eaf338eaf7f7b763786de8d60667c1e6e05c7ebe2cef9",
+    "sourceSha256": "629345689c87ee1525ed145ff2b1c2b9e48eb202d90b58807228ff0b3e1491ce",
+    "compWidth": 1920,
+    "compHeight": 1080,
+    "duration": 4,
+    "entranceEnd": 1.1666666666666667,
+    "exitStart": 3.25,
+    "staticHold": true,
+    "bounds": {
+      "x": 0.04895833333333333,
+      "y": 0.662962962962963,
+      "width": 0.3229166666666667,
+      "height": 0.32407407407407407
+    },
+    "fonts": [
+      {
+        "url": "/fonts/native/bebasneue-regular.ttf",
+        "sha256": "f10c681b10d3d7377f1bf75fbfad70ee31d674108bbf80b783f0ea6f54f50c56"
+      }
+    ],
+    "controls": [
+      {
+        "key": "text-1",
+        "type": "text",
+        "comp": 1,
+        "layer": 2,
+        "property": 5,
+        "default": "Studio name",
+        "font": "BebasNeue-Regular",
+        "allCaps": false,
+        "fontSize": 130.6914893617021,
+        "label": "Name",
+        "textSlot": 0,
+        "displayLabel": "Name"
+      },
+      {
+        "key": "text-2",
+        "type": "text",
+        "comp": 1,
+        "layer": 41,
+        "property": 44,
+        "default": "Speaker role",
+        "font": "BebasNeue-Regular",
+        "allCaps": false,
+        "fontSize": 97.2972972972973,
+        "label": "Role",
+        "textSlot": 1,
+        "displayLabel": "Role"
+      },
+      {
+        "type": "color",
+        "key": "palette-0",
+        "colorSlot": 0,
+        "label": "Lettering",
+        "displayLabel": "Lettering",
+        "comp": 1,
+        "layer": 2,
+        "property": 83,
+        "default": "#FFFFFF"
+      },
+      {
+        "type": "color",
+        "key": "palette-0",
+        "colorSlot": 0,
+        "label": "Lettering",
+        "displayLabel": "Lettering",
+        "comp": 1,
+        "layer": 41,
+        "property": 91,
+        "default": "#FFFFFF"
+      },
+      {
+        "type": "color",
+        "key": "palette-1",
+        "colorSlot": 1,
+        "label": "Plate color",
+        "displayLabel": "Plate color",
+        "comp": 1,
+        "layer": 97,
+        "property": 104,
+        "default": "#0084FA"
+      }
+    ]
+  },
+  {
+    "id": "motion-76ec0f837d40",
+    "name": "Fading blue speaker card",
+    "description": "Two white lines over a blue rounded plate.",
+    "category": "title",
+    "presentation": "lower-third",
+    "design": {
+      "layout": "Two white lines over a blue rounded plate.",
+      "motion": "The plate fades behind sliding lettering.",
+      "bestFor": "Identify a speaker using their supplied name and role when the lower-left area of the shot is clear.",
+      "avoid": "Captions, faces and important details in the lower left."
+    },
+    "url": "/native-graphics/motion-76ec0f837d40.bin",
+    "sha256": "bfd57cf584a57bdd3a86ee4ab2a21bdaceb8bb45ed389b36b01ad43c58f8a270",
+    "sourceSha256": "76ec0f837d40c43616bb46d7a083f3fad5ddce18feb41e513d8a63abf996a21c",
+    "compWidth": 1920,
+    "compHeight": 1080,
+    "duration": 4,
+    "entranceEnd": 0.875,
+    "exitStart": 3.25,
+    "staticHold": true,
+    "bounds": {
+      "x": 0.04375,
+      "y": 0.6666666666666666,
+      "width": 0.33229166666666665,
+      "height": 0.3055555555555556
+    },
+    "fonts": [
+      {
+        "url": "/fonts/native/bebasneue-regular.ttf",
+        "sha256": "f10c681b10d3d7377f1bf75fbfad70ee31d674108bbf80b783f0ea6f54f50c56"
+      }
+    ],
+    "controls": [
+      {
+        "key": "text-1",
+        "type": "text",
+        "comp": 1,
+        "layer": 2,
+        "property": 5,
+        "default": "Studio name",
+        "font": "BebasNeue-Regular",
+        "allCaps": false,
+        "fontSize": 130.6914893617021,
+        "label": "Name",
+        "textSlot": 0,
+        "displayLabel": "Name"
+      },
+      {
+        "key": "text-2",
+        "type": "text",
+        "comp": 1,
+        "layer": 41,
+        "property": 44,
+        "default": "Speaker role",
+        "font": "BebasNeue-Regular",
+        "allCaps": false,
+        "fontSize": 97.2972972972973,
+        "label": "Role",
+        "textSlot": 1,
+        "displayLabel": "Role"
+      },
+      {
+        "type": "color",
+        "key": "palette-0",
+        "colorSlot": 0,
+        "label": "Lettering",
+        "displayLabel": "Lettering",
+        "comp": 1,
+        "layer": 2,
+        "property": 83,
+        "default": "#FFFFFF"
+      },
+      {
+        "type": "color",
+        "key": "palette-0",
+        "colorSlot": 0,
+        "label": "Lettering",
+        "displayLabel": "Lettering",
+        "comp": 1,
+        "layer": 41,
+        "property": 91,
+        "default": "#FFFFFF"
+      },
+      {
+        "type": "color",
+        "key": "palette-1",
+        "colorSlot": 1,
+        "label": "Plate color",
+        "displayLabel": "Plate color",
+        "comp": 1,
+        "layer": 97,
+        "property": 104,
+        "default": "#0084FA"
+      }
+    ]
+  },
+  {
+    "id": "motion-f08aabf59c39",
+    "name": "Blue cropped speaker credit",
+    "description": "Two white lines inside a compact blue lower-third.",
+    "category": "title",
+    "presentation": "lower-third",
+    "design": {
+      "layout": "Two white lines inside a compact blue lower-third.",
+      "motion": "The blue plate opens beneath lettering revealed by a second crop, then closes.",
+      "bestFor": "Identify a speaker using their supplied name and role when the lower-left area of the shot is clear.",
+      "avoid": "Captions, faces and important details in the lower left."
+    },
+    "url": "/native-graphics/motion-f08aabf59c39.bin",
+    "sha256": "ddd6f7d525441237737bd0a3fbe249eaa8e3ad588644beca2d61e82e7615ce18",
+    "sourceSha256": "f08aabf59c391995c33be24260fc6dadeec58ba16b7298d283d45a5296f892c3",
+    "compWidth": 1920,
+    "compHeight": 1080,
+    "duration": 4,
+    "entranceEnd": 0.9583333333333334,
+    "exitStart": 3.375,
+    "staticHold": true,
+    "bounds": {
+      "x": 0.030208333333333334,
+      "y": 0.6129629629629629,
+      "width": 0.353125,
+      "height": 0.3074074074074074
+    },
+    "fonts": [
+      {
+        "url": "/fonts/native/bebasneue-regular.ttf",
+        "sha256": "f10c681b10d3d7377f1bf75fbfad70ee31d674108bbf80b783f0ea6f54f50c56"
+      }
+    ],
+    "controls": [
+      {
+        "key": "text-1",
+        "type": "text",
+        "comp": 1,
+        "layer": 2,
+        "property": 5,
+        "default": "Studio name",
+        "font": "BebasNeue-Regular",
+        "allCaps": false,
+        "fontSize": 123.26086956521739,
+        "label": "Name",
+        "textSlot": 0,
+        "displayLabel": "Name"
+      },
+      {
+        "key": "text-2",
+        "type": "text",
+        "comp": 1,
+        "layer": 41,
+        "property": 44,
+        "default": "Speaker role",
+        "font": "BebasNeue-Regular",
+        "allCaps": false,
+        "fontSize": 97.2972972972973,
+        "label": "Role",
+        "textSlot": 1,
+        "displayLabel": "Role"
+      },
+      {
+        "type": "color",
+        "key": "palette-0",
+        "colorSlot": 0,
+        "label": "Lettering",
+        "displayLabel": "Lettering",
+        "comp": 1,
+        "layer": 2,
+        "property": 83,
+        "default": "#FFFFFF"
+      },
+      {
+        "type": "color",
+        "key": "palette-0",
+        "colorSlot": 0,
+        "label": "Lettering",
+        "displayLabel": "Lettering",
+        "comp": 1,
+        "layer": 41,
+        "property": 91,
+        "default": "#FFFFFF"
+      },
+      {
+        "type": "color",
+        "key": "palette-1",
+        "colorSlot": 1,
+        "label": "Plate color",
+        "displayLabel": "Plate color",
+        "comp": 1,
+        "layer": 97,
+        "property": 104,
+        "default": "#0065D8"
+      }
+    ]
   }
 ]
