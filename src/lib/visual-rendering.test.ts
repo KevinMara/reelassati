@@ -407,6 +407,53 @@ describe("footage transforms and visual transitions", () => {
     expect(pixel(c, 1.8, 1, 40)[3]).toBeGreaterThan(190);
     expect(pixel(c, 0, 40, 40)[0]).toBeGreaterThan(245);
   });
+  it.each([
+    [true, false],
+    [false, true],
+    [true, true],
+  ])("permutes every RGBA pixel of a still flip (%s, %s)", (flipX, flipY) => {
+    const width = 7,
+      height = 5;
+    const source = Buffer.from(
+      Array.from({ length: width * height * 4 }, (_, i) => (i * 31) % 256)
+    );
+    const visual = normalizeVisual({ flipX, flipY });
+    const filter = visualRenderFilter({ ...clip, visual }, { width, height });
+    expect(filter).not.toContain("geq");
+    const result = execFileSync(
+      "ffmpeg",
+      [
+        "-v",
+        "error",
+        "-f",
+        "rawvideo",
+        "-pix_fmt",
+        "rgba",
+        "-s",
+        "7x5",
+        "-i",
+        "pipe:0",
+        "-vf",
+        filter,
+        "-frames:v",
+        "1",
+        "-f",
+        "rawvideo",
+        "pipe:1",
+      ],
+      { input: source }
+    );
+    const expected = Buffer.alloc(source.length);
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const from =
+          4 *
+          ((flipY ? height - 1 - y : y) * width + (flipX ? width - 1 - x : x));
+        source.copy(expected, 4 * (y * width + x), from, from + 4);
+      }
+    }
+    expect(result).toEqual(expected);
+  });
   it("flips and rotates without losing boundary pixels", () => {
     for (const patch of [{ flipX: true }, { flipY: true }, { rotation: 180 }]) {
       const transformed = { ...clip, visual: normalizeVisual(patch) };

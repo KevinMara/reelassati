@@ -212,8 +212,6 @@ export function visualRenderFilter(
     v.y === 0 &&
     v.scale === 1 &&
     v.rotation === 0 &&
-    !v.flipX &&
-    !v.flipY &&
     !Object.values(v.crop).some(Boolean) &&
     v.mask === "none";
   // Static contained logos need only scale + transparent padding, rather than
@@ -266,6 +264,8 @@ export function visualRenderFilter(
     )
   ) {
     const filters = ["format=rgba", "settb=AVTB"];
+    if (v.flipX) filters.push("hflip");
+    if (v.flipY) filters.push("vflip");
     if (containedPose)
       filters.push(
         `scale=${scaledWidth}:${scaledHeight}:flags=bilinear`,
