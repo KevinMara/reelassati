@@ -33691,5 +33691,77 @@
         "default": "#FFFFFF"
       }
     ]
+  },
+  {
+    "id": "motion-1d61c611d656",
+    "name": "Sliding indigo strap",
+    "description": "A narrow indigo strip carries a single line of white text across the middle of the shot.",
+    "category": "title",
+    "presentation": "title",
+    "design": {
+      "layout": "A narrow indigo strip carries a single line of white text across the middle of the shot.",
+      "motion": "The strip slides in from the left, slows near center, then slides back out to the left.",
+      "bestFor": "Use over an establishing shot with a clear center when a headline benefits from lateral movement.",
+      "avoid": "Covering captions or faces, or displaying private editing notes."
+    },
+    "sourceSha256": "1d61c611d656bc169229345659a1dae43c294b6a6e1723e7ed09ca2a79d74822",
+    "url": "/native-graphics/motion-1d61c611d656.bin",
+    "sha256": "edd185dcc0f396629daada9a6ceb0807a840f071170f0c1ab1f3a523b38dc6c8",
+    "duration": 4.437766666666667,
+    "entranceEnd": 2.736066666666667,
+    "exitStart": 3.4367666666666667,
+    "staticHold": false,
+    "compWidth": 1920,
+    "compHeight": 1080,
+    "bounds": {
+      "x": 0.0,
+      "y": 0.4537037037037037,
+      "width": 0.49583333333333335,
+      "height": 0.09444444444444444
+    },
+    "fonts": [
+      {
+        "url": "/fonts/native/bebasneue-regular.ttf",
+        "sha256": "f10c681b10d3d7377f1bf75fbfad70ee31d674108bbf80b783f0ea6f54f50c56"
+      }
+    ],
+    "controls": [
+      {
+        "key": "text-1",
+        "type": "text",
+        "comp": 1,
+        "layer": 2,
+        "property": 5,
+        "default": "Inside the studios bringing independent films to life",
+        "font": "BebasNeue-Regular",
+        "allCaps": false,
+        "fontSize": 51.42857142857143,
+        "label": "Headline",
+        "textSlot": 0,
+        "displayLabel": "Headline"
+      },
+      {
+        "type": "color",
+        "key": "palette-0",
+        "colorSlot": 0,
+        "label": "Text color",
+        "displayLabel": "Text color",
+        "comp": 1,
+        "layer": 2,
+        "property": 44,
+        "default": "#FFFFFF"
+      },
+      {
+        "type": "color",
+        "key": "palette-1",
+        "colorSlot": 1,
+        "label": "Plate color",
+        "displayLabel": "Plate color",
+        "comp": 1,
+        "layer": 50,
+        "property": 57,
+        "default": "#2F2F71"
+      }
+    ]
   }
 ]
