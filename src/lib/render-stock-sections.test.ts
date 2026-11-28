@@ -1,11 +1,19 @@
 import { describe, expect, it } from "vitest";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   bundledSequences,
   instantiateBundledSequence,
 } from "@contracts/bundled-sequences";
 import type { Asset, EditProject } from "@contracts/workspace";
 import { normalizeEditBlueprint } from "@contracts/edit-template-blueprint";
-import { stockRenderSections } from "./render-stock-sections";
+import {
+  joinStockSectionsArgs,
+  stockRenderSections,
+} from "./render-stock-sections";
+import { buildRenderPlan } from "./render-plan";
 
 function load(index: number) {
   const sequence = bundledSequences[index];
@@ -69,4 +77,79 @@ describe("bundled timeline sources", () => {
     p.clips[0].muted = false;
     expect(stockRenderSections(p, 50)).toEqual([]);
   });
+  it("joins 50 fps sections with every picture frame and one full-length audio track", () => {
+    const dir = mkdtempSync(join(tmpdir(), "reel-section-clock-"));
+    const run = (args: string[]) =>
+      execFileSync("ffmpeg", ["-v", "error", ...args], { cwd: dir });
+    try {
+      run([
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc2=s=64x36:r=50:d=0.12",
+        "-c:v",
+        "libx264",
+        "-pix_fmt",
+        "yuv420p",
+        "-f",
+        "mp4",
+        "input-0",
+      ]);
+      const base = load(6);
+      const clip = {
+        ...base.clips[0],
+        assetId: "source",
+        inPoint: 0,
+        outPoint: 0.06,
+        speed: 1,
+        duration: 0.06,
+        start: 0,
+        colorLut: undefined,
+        visual: undefined,
+      };
+      const asset = {
+        id: "source",
+        status: "ready",
+        kind: "video",
+        duration: 0.12,
+      } as Asset;
+      const plan = buildRenderPlan(
+        { ...base, clips: [clip], duration: 0.06 },
+        [asset],
+        new Set(),
+        { resolution: 720, frameRate: 50, format: "mp4", videoOnly: true }
+      );
+      run(plan.args);
+      writeFileSync(
+        join(dir, "sections.txt"),
+        `file '${plan.filename}'\nduration 0.06\nfile '${plan.filename}'\nduration 0.06`
+      );
+      run(joinStockSectionsArgs(0.12, "joined.mp4"));
+      const report = JSON.parse(
+        execFileSync(
+          "ffprobe",
+          [
+            "-v",
+            "error",
+            "-count_frames",
+            "-show_streams",
+            "-of",
+            "json",
+            "joined.mp4",
+          ],
+          { cwd: dir, encoding: "utf8" }
+        )
+      );
+      expect(
+        report.streams.map((s: { codec_name: string }) => s.codec_name)
+      ).toEqual(["h264", "aac"]);
+      expect(Number(report.streams[0].nb_read_frames)).toBe(6);
+      for (const s of report.streams) {
+        expect(Number(s.start_time)).toBe(0);
+        expect(Number(s.duration)).toBeCloseTo(0.12, 5);
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 45000);
 });

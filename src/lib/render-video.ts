@@ -5,7 +5,10 @@ import { beginNativeGraphicExport } from "./native-graphic-activity";
 import type { Asset, EditProject } from "@contracts/workspace";
 import { loadRenderSource } from "./render-source-asset";
 import { buildRenderPlan } from "./render-plan";
-import { stockRenderSections } from "./render-stock-sections";
+import {
+  joinStockSectionsArgs,
+  stockRenderSections,
+} from "./render-stock-sections";
 import { editorFont } from "@contracts/editor-fonts";
 import { fetchEditorFont } from "./editor-fonts";
 import { nativeTransitionRecipes } from "@contracts/native-transitions";
@@ -351,7 +354,7 @@ async function renderVideoWithLease(
           section,
           renderAssets,
           audioIds,
-          plan,
+          { ...plan, videoOnly: true },
           sourceMetadata,
           colorLuts
         );
@@ -374,32 +377,9 @@ async function renderVideoWithLease(
       }
       if (code === 0) {
         await ffmpeg.writeFile("sections.txt", parts.join("\n"));
-        code = await ffmpeg.exec([
-          "-y",
-          "-f",
-          "concat",
-          "-safe",
-          "0",
-          "-i",
-          "sections.txt",
-          "-f",
-          "lavfi",
-          "-i",
-          "anullsrc=r=48000:cl=stereo",
-          "-map",
-          "0:v:0",
-          "-map",
-          "1:a:0",
-          "-c:v",
-          "copy",
-          "-c:a",
-          "aac",
-          "-t",
-          String(plan.duration),
-          "-movflags",
-          "+faststart",
-          plan.filename,
-        ]);
+        code = await ffmpeg.exec(
+          joinStockSectionsArgs(plan.duration, plan.filename)
+        );
       }
     } else {
       ffmpeg.on("progress", renderProgress);

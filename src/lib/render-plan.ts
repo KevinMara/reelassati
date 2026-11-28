@@ -29,7 +29,9 @@ export function buildRenderPlan(
   project: EditProject,
   assets: Asset[],
   audioIds: Set<string>,
-  options: ExportResolution | Partial<ExportSettings> = 720,
+  options:
+    | ExportResolution
+    | (Partial<ExportSettings> & { videoOnly?: boolean }) = 720,
   sourceMetadata: ReadonlyMap<string, RenderSourceMetadata> = new Map(),
   colorLuts: ReadonlyMap<string, CubeLut> = new Map(),
   nativeGraphics: ReadonlyMap<string, Asset> = new Map(),
@@ -90,10 +92,14 @@ export function buildRenderPlan(
   const inputs = used as Asset[];
   const { width, height } = exportDimensions(project.aspectRatio, resolution);
   const args: string[] = ["-y", "-filter_complex_threads", "1"];
+  const includeAudio = typeof options === "number" || !options.videoOnly;
   const filters = [
     `color=c=black:s=${width}x${height}:r=${frameRate}:d=${number(duration)}[base]`,
-    `anullsrc=r=48000:cl=stereo,atrim=duration=${number(duration)}[silence]`,
   ];
+  if (includeAudio)
+    filters.push(
+      `anullsrc=r=48000:cl=stereo,atrim=duration=${number(duration)}[silence]`
+    );
   let visual = "base";
   const audio = ["silence"];
   mediaClips.forEach((clip, index) => {
@@ -143,7 +149,7 @@ export function buildRenderPlan(
       );
       visual = `layer${index}`;
     }
-    if (audioIds.has(asset.id) && !clip.muted && volume > 0) {
+    if (includeAudio && audioIds.has(asset.id) && !clip.muted && volume > 0) {
       const tempo =
         speed < 0.5
           ? `atempo=0.5,atempo=${speed / 0.5}`
@@ -231,9 +237,10 @@ export function buildRenderPlan(
     filters.push(`[${visual}]subtitles=captions.ass:fontsdir=.[video]`);
     visual = "video";
   }
-  filters.push(
-    `${audio.map(a => `[${a}]`).join("")}amix=inputs=${audio.length}:normalize=0:duration=longest,alimiter=limit=0.95:latency=1,atrim=duration=${number(duration)}[audio]`
-  );
+  if (includeAudio)
+    filters.push(
+      `${audio.map(a => `[${a}]`).join("")}amix=inputs=${audio.length}:normalize=0:duration=longest,alimiter=limit=0.95:latency=1,atrim=duration=${number(duration)}[audio]`
+    );
   const videoRate =
     resolution === 720
       ? 6_000_000
@@ -245,8 +252,7 @@ export function buildRenderPlan(
     filters.join(";"),
     "-map",
     `[${visual}]`,
-    "-map",
-    "[audio]",
+    ...(includeAudio ? ["-map", "[audio]"] : ["-an"]),
     "-r",
     String(frameRate),
     ...(format === "mp4"
@@ -277,11 +283,10 @@ export function buildRenderPlan(
         ]),
     "-pix_fmt",
     "yuv420p",
-    "-c:a",
     // The shipped Opus encoder crashes on non-silent stereo; Vorbis fully decodes.
-    format === "mp4" ? "aac" : "libvorbis",
-    "-b:a",
-    "128k",
+    ...(includeAudio
+      ? ["-c:a", format === "mp4" ? "aac" : "libvorbis", "-b:a", "128k"]
+      : []),
     "-t",
     String(number(duration)),
     ...(format === "mp4" ? ["-movflags", "+faststart"] : ["-f", "webm"]),

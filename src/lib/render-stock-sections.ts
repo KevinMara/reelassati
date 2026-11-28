@@ -1,6 +1,40 @@
 import type { EditProject } from "@contracts/workspace";
 import { effectiveTimelineClips } from "@contracts/timeline-mixer";
 
+/** Give all cuts a single audio clock. Per-section AAC priming can shift the
+ * first frame by 21 ms and truncate the last video frame at 50 fps. */
+export function joinStockSectionsArgs(
+  duration: number,
+  filename: string
+): string[] {
+  return [
+    "-y",
+    "-f",
+    "concat",
+    "-safe",
+    "0",
+    "-i",
+    "sections.txt",
+    "-f",
+    "lavfi",
+    "-t",
+    String(duration),
+    "-i",
+    "anullsrc=r=48000:cl=stereo",
+    "-map",
+    "0:v:0",
+    "-map",
+    "1:a:0",
+    "-c:v",
+    "copy",
+    "-c:a",
+    "aac",
+    "-movflags",
+    "+faststart",
+    filename,
+  ];
+}
+
 /** Prevent long stock assemblies from keeping every 4K decoder open at once.
  * Restrict slicing to silent, frame-aligned cuts with static visual treatment. */
 export function stockRenderSections(
