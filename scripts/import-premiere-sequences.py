@@ -99,6 +99,16 @@ def compile_sequences(args):
                                 raise ValueError("Unsupported effect " + str(match))
                     rows.append(clip)
                 title = titles[len(templates)]
+                if title == "Mountain film gates":
+                    # The source leaves only a transparent film border for 65 frames.
+                    # Retain the mountain take's full source range and the next cut.
+                    first, following = sorted(
+                        (clip for clip in rows if clip["lane"] == 1),
+                        key=lambda clip: clip["start"],
+                    )[:2]
+                    assert (first["start"], first["duration"], following["start"]) == (0, 24.24, 26.84)
+                    first["duration"] = following["start"] - first["start"]
+                    first["speed"] = (first["outPoint"] - first["inPoint"]) / first["duration"]
                 templates.append({"id": "-".join(title.lower().split()), "name": title,
                                   "frameRate": int(frame_rate), "clips": rows})
     assert len(templates) == 7 and sum(len(t["clips"]) for t in templates) == 90

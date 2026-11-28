@@ -1,3 +1,4 @@
+import type { CubeLut } from "@contracts/color-lut";
 import type { TimelineClip } from "@contracts/workspace";
 
 /** A single sRGB transform for the browser and exported frames. */
@@ -39,9 +40,46 @@ export function colorGradeMatrix(clip: Partial<TimelineClip>): number[] {
   ];
 }
 
+/** Eight corners completely describe an affine RGB transform. Keep values
+ * outside [0,1] until interpolation so saturated colors clip at the right point. */
+export function matrixColorLookup(matrix: number[]): {
+  file: string;
+  lut: CubeLut;
+} {
+  const rows = [0, 1, 2].map(row => [
+    ...matrix.slice(row * 5, row * 5 + 3).map(n => Number(n.toFixed(8))),
+    Number((matrix[row * 5 + 4] * 255).toFixed(8)),
+  ]);
+  const identifier = rows
+    .flat()
+    .map(n => Math.round(n * 1e8).toString(36))
+    .join("_");
+  const data = new Float32Array(24);
+  for (let corner = 0; corner < 8; corner++) {
+    rows.forEach(([red, green, blue, offset], channel) => {
+      data[corner * 3 + channel] =
+        red * (corner & 1) +
+        green * ((corner >> 1) & 1) +
+        blue * ((corner >> 2) & 1) +
+        offset / 255;
+    });
+  }
+  return {
+    file: `grade-${identifier}.cube`,
+    lut: {
+      dimension: 3,
+      size: 2,
+      domainMin: [0, 0, 0],
+      domainMax: [1, 1, 1],
+      data,
+    },
+  };
+}
+
 export function colorGradeFilter(
   clip: Partial<TimelineClip>,
-  scope = 0
+  scope = 0,
+  registerMatrix?: (matrix: number[]) => string
 ): string {
   if (
     [
@@ -120,6 +158,8 @@ export function colorGradeFilter(
     ]);
     return `format=gbrap,split[${prefix}alphaIn][${prefix}rgbIn];[${prefix}alphaIn]alphaextract[${prefix}alpha];[${prefix}rgbIn]format=gbrap16le,lutrgb=a=65535,colorchannelmixer=${coefficients.join(":")},format=gbrp[${prefix}rgb];[${prefix}rgb][${prefix}alpha]alphamerge${colorToneFilter(clip)}`;
   }
+  if (registerMatrix)
+    return `format=gbrap,lut3d=file=${registerMatrix(matrix)}:interp=trilinear${colorToneFilter(clip)}`;
   const channels = ["r", "g", "b"];
   const expressions = channels.map((channel, row) => {
     const values = matrix.slice(row * 5, row * 5 + 5);

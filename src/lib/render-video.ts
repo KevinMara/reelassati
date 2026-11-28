@@ -276,10 +276,18 @@ async function renderVideoWithLease(
         prefix: `title-${index}`,
         signal: options.signal,
         loadPhoto: async (id, signal) => {
-          const photo = assets.find(a => a.id === id && a.kind === "image" && a.status === "ready");
-          if (!photo) throw Error("Choose an available Library photo before exporting this graphic.");
+          const photo = assets.find(
+            a => a.id === id && a.kind === "image" && a.status === "ready"
+          );
+          if (!photo)
+            throw Error(
+              "Choose an available Library photo before exporting this graphic."
+            );
           if (options.loadAsset)
-            return new Blob([new Uint8Array(await options.loadAsset(id, signal)).buffer], { type: photo.contentType });
+            return new Blob(
+              [new Uint8Array(await options.loadAsset(id, signal)).buffer],
+              { type: photo.contentType }
+            );
           return loadRenderSource(photo, signal);
         },
         onProgress: (frame, total) =>
@@ -314,6 +322,7 @@ async function renderVideoWithLease(
       renderAssets,
       audioIds,
       {
+        useGradeLookups: true,
         resolution: options.resolution,
         frameRate: options.frameRate,
         format: options.format,
@@ -322,6 +331,8 @@ async function renderVideoWithLease(
       colorLuts,
       nativeGraphics
     );
+    for (const [file, lut] of plan.gradeLuts)
+      await ffmpeg.writeFile(file, serializeCubeLut(lut));
     await ffmpeg.writeFile("captions.ass", plan.ass);
     for (const file of plan.assFiles)
       await ffmpeg.writeFile(file.filename, file.data);
@@ -361,7 +372,7 @@ async function renderVideoWithLease(
           section,
           renderAssets,
           audioIds,
-          { ...plan, videoOnly: true },
+          { ...plan, videoOnly: true, useGradeLookups: true },
           sourceMetadata,
           colorLuts
         );

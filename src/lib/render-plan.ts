@@ -1,3 +1,4 @@
+import { matrixColorLookup } from "./color-grade";
 import { visualLayerSourceFilter } from "./visual-layer-rendering";
 import {
   colorLutFilename,
@@ -31,12 +32,24 @@ export function buildRenderPlan(
   audioIds: Set<string>,
   options:
     | ExportResolution
-    | (Partial<ExportSettings> & { videoOnly?: boolean }) = 720,
+    | (Partial<ExportSettings> & {
+        videoOnly?: boolean;
+        useGradeLookups?: boolean;
+      }) = 720,
   sourceMetadata: ReadonlyMap<string, RenderSourceMetadata> = new Map(),
   colorLuts: ReadonlyMap<string, CubeLut> = new Map(),
   nativeGraphics: ReadonlyMap<string, Asset> = new Map(),
   prepareOnly = false
 ) {
+  const gradeLuts = new Map<string, CubeLut>();
+  const registerMatrix =
+    typeof options === "object" && options.useGradeLookups
+      ? (matrix: number[]) => {
+          const { file, lut } = matrixColorLookup(matrix);
+          gradeLuts.set(file, lut);
+          return file;
+        }
+      : undefined;
   const luts = projectColorLuts(project).map(reference => {
     const lut = colorLuts.get(reference.sha256);
     if (!lut)
@@ -136,7 +149,7 @@ export function buildRenderPlan(
     const trim = `start=${number(clip.inPoint)}:end=${end}`;
     if (!clip.hidden && clip.track !== "audio" && asset.kind !== "audio") {
       filters.push(
-        `[${index}:v]${visualLayerSourceFilter(clip, { width, height, frameRate }, { scope: index, still: asset.kind === "image", metadata: sourceMetadata.get(asset.id), colorLuts })}[v${index}]`
+        `[${index}:v]${visualLayerSourceFilter(clip, { width, height, frameRate }, { scope: index, still: asset.kind === "image", metadata: sourceMetadata.get(asset.id), colorLuts, registerMatrix })}[v${index}]`
       );
       filters.push(
         ...visualCompositeFilters(
@@ -296,6 +309,7 @@ export function buildRenderPlan(
     args,
     inputs,
     luts,
+    gradeLuts,
     ass: finalAss,
     assFiles,
     duration,

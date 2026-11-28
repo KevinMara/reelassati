@@ -48,6 +48,17 @@ describe("bundled timeline sources", () => {
     expect(projects[2].clips[0].saturation).toBe(0);
     expect(projects[2].clips[0].colorLut?.sha256).toHaveLength(64);
   });
+  it("keeps moving footage beneath every film gate, including the first reel change", () => {
+    const project = load(5);
+    let end = 0;
+    const footage = project.clips.filter(c => c.primaryFootage).sort((a, b) => a.start - b.start);
+    for (const c of footage) {
+      expect(c.start).toBeCloseTo(end, 7);
+      expect(c.inPoint + c.duration * c.speed!).toBeCloseTo(c.outPoint!, 7);
+      end = c.start + c.duration;
+    }
+    expect(end).toBeCloseTo(project.duration, 7);
+  });
   it.each([5, 6])(
     "preserves source time and active layers across export cuts in sequence %i",
     i => {

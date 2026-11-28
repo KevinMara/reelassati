@@ -3,8 +3,13 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { colorGradeFilter, colorGradeMatrix } from "./color-grade";
+import {
+  colorGradeFilter,
+  colorGradeMatrix,
+  matrixColorLookup,
+} from "./color-grade";
 import type { Asset, EditProject, TimelineClip } from "@contracts/workspace";
+import { serializeCubeLut } from "@contracts/color-lut";
 import { buildRenderPlan } from "./render-plan";
 
 const basicGrades = [
@@ -223,6 +228,29 @@ describe("color-grade lookup acceleration", () => {
           outputs[1],
           basicGrades.includes(grade as (typeof basicGrades)[number]) ? 1 : 0
         );
+      }
+      for (const grade of [
+        ...preservedGrades,
+        { exposure: 1.125, saturation: 0.725, contrast: 0.975, tint: -0.125 },
+      ]) {
+        const filter = colorGradeFilter(grade, 0, matrix => {
+          const { file, lut } = matrixColorLookup(matrix);
+          core.FS.writeFile(
+            file,
+            new TextEncoder().encode(serializeCubeLut(lut))
+          );
+          return file;
+        });
+        expect(filter).toContain("lut3d");
+        const outputs = [filter, originalMatrixFilter(grade)].map(graph => {
+          core.exec(...gridArgs(graph, "matrix-source.rgba", "result.rgba"));
+          expect(core.ret).toBe(0);
+          const bytes = core.FS.readFile("result.rgba").slice();
+          core.FS.unlink("result.rgba");
+          core.reset();
+          return bytes;
+        });
+        checkMatrixParity(outputs[0], outputs[1], 2);
       }
       core.FS.unlink("matrix-source.rgba");
     } finally {

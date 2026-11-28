@@ -17,6 +17,7 @@ export function visualLayerSourceFilter(
   canvas: { width: number; height: number; frameRate: number },
   options: {
     scope: number;
+    registerMatrix?: (matrix: number[]) => string;
     still: boolean;
     metadata?: RenderSourceMetadata;
     colorLuts?: ReadonlyMap<string, CubeLut>;
@@ -85,5 +86,5 @@ export function visualLayerSourceFilter(
   const placement = window
     ? `setpts=PTS+${number(clip.start)}/TB`
     : `settb=1/${frameRate},setpts=PTS+${firstFrame}`;
-  return `${clock},format=rgba,${fit},setsar=1,${padding}${lut}${colorGradeFilter(clip, options.scope)}${transform ? `,${transform}` : ""}${fades ? `,${fades}` : ""},${placement}`;
+  return `${clock},format=rgba,${fit},setsar=1,${padding}${lut}${colorGradeFilter(clip, options.scope, options.registerMatrix)}${transform ? `,${transform}` : ""}${fades ? `,${fades}` : ""},${placement}`;
 }
