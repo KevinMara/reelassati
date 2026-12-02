@@ -21,6 +21,8 @@ export interface NativeCropSample {
   bottom: number;
 }
 export type NativeFrameNode =
+  | { id: string; kind: "directionalBlur"; input: string; samples: { length: number; angle: number }[] }
+  | { id: string; kind: "radialBlur"; input: string; samples: { strength: number }[] }
   | { id: string; kind: "gain"; input: string; samples: { gain: number }[] }
   | { id: string; kind: "matte"; a: string; b: string; matteId: NativeMatteId; samples: { mix: number }[] }
   | { id: string; kind: "crop"; input: string; samples: NativeCropSample[] }
@@ -110,7 +112,18 @@ export function readNativeFrameProgram(value: unknown): NativeFrameProgram {
     )
       throw new Error("Invalid native graph node");
     let node: NativeFrameNode;
-    if (n.kind === "gain") {
+    if (n.kind === "directionalBlur") {
+      node = { id: n.id, kind: "directionalBlur", input: input(n.input),
+        samples: n.samples.map(raw => {
+          const s = record(raw);
+          return { length: numeric(s.length, 0, 4), angle: numeric(s.angle, -100000, 100000) };
+        }),
+      };
+    } else if (n.kind === "radialBlur") {
+      node = { id: n.id, kind: "radialBlur", input: input(n.input),
+        samples: n.samples.map(s => ({ strength: numeric(record(s).strength, -1, 1) })),
+      };
+    } else if (n.kind === "gain") {
       node = { id: n.id, kind: "gain", input: input(n.input),
         samples: n.samples.map(s => ({ gain: numeric(record(s).gain, 0, 1024) })),
       };
@@ -191,7 +204,7 @@ export function readNativeFrameProgram(value: unknown): NativeFrameProgram {
 /** Integer frames are exact samples; fractional preview positions interpolate
  * between them. Neither wall-clock time nor playback order changes the result. */
 export function nativeSampleAt<
-  T extends { mix: number } | { gain: number } | NativeTransformSample | NativeCropSample,
+  T extends { mix: number } | { gain: number } | { strength: number } | { length: number; angle: number } | NativeTransformSample | NativeCropSample,
 >(samples: T[], frame: number): T {
   if (!Number.isFinite(frame) || !samples.length)
     throw new Error("Invalid native frame time");
@@ -201,6 +214,10 @@ export function nativeSampleAt<
   const a = samples[i],
     b = samples[Math.min(i + 1, samples.length - 1)];
   if (f === 0) return a;
+  if ("length" in a && "length" in b)
+    return { length: a.length + (b.length - a.length) * f, angle: a.angle + (b.angle - a.angle) * f } as T;
+  if ("strength" in a && "strength" in b)
+    return { strength: a.strength + (b.strength - a.strength) * f } as T;
   if ("gain" in a && "gain" in b) return { gain: a.gain + (b.gain - a.gain) * f } as T;
   if ("mix" in a && "mix" in b)
     return { mix: a.mix + (b.mix - a.mix) * f } as T;

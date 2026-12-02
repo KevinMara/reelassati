@@ -2,6 +2,8 @@ import roots from "./native-transition-data.json";
 import expanded from "./native-fusion-expanded.json";
 import shutterGraphs from "./native-fusion-shutter.json";
 import gainGraphs from "./native-fusion-gain.json";
+import zoomGraphs from "./native-fusion-zoom.json";
+import directionalGraphs from "./native-fusion-directional.json";
 import { shutterDefinitions, shutterIds, type NativeShutterId } from "./native-shutter-transitions";
 import motionRoots from "./native-motion-data.json";
 import { isNativeMatteId, matteDefinition, nativeMattes, type NativeMatteId } from "./native-motion-mattes";
@@ -16,6 +18,8 @@ export type NativeTransitionId =
   | NativeMatteId
   | NativeShutterId
   | keyof typeof gainGraphs
+  | keyof typeof zoomGraphs
+  | keyof typeof directionalGraphs
   | keyof typeof expanded
   | "stretch"
   | "slide"
@@ -47,9 +51,51 @@ export const nativeTransitionIds: readonly NativeTransitionId[] = [
   ...(Object.keys(expanded) as (keyof typeof expanded)[]),
   ...shutterIds,
   ...(Object.keys(gainGraphs) as (keyof typeof gainGraphs)[]),
+  ...(Object.keys(zoomGraphs) as (keyof typeof zoomGraphs)[]),
+  ...(Object.keys(directionalGraphs) as (keyof typeof directionalGraphs)[]),
   ...(Object.keys(nativeMattes) as NativeMatteId[]),
 ];
 export const nativeTransitionDefinitions = {
+  "streak-pan-down-diagonal": {
+    name: "Diagonal pan · down", inputOrder: ["outgoing", "incoming"], intentionalEmptyMidpoint: false,
+    description: "A tiled picture travels diagonally up and right as the shots blend. A brief angled streak carries the movement. Use to follow a diagonal camera pan.",
+  },
+  "streak-pan-up-diagonal": {
+    name: "Diagonal pan · up", inputOrder: ["outgoing", "incoming"], intentionalEmptyMidpoint: false,
+    description: "The shots blend during a diagonal down-right move with wrapped picture edges and a short angled streak. Use when the camera or subject already moves on that diagonal.",
+  },
+  "streak-whip-down": {
+    name: "Streak whip · down", inputOrder: ["incoming", "outgoing"], intentionalEmptyMidpoint: false,
+    description: "The picture rushes upward through mirrored repeats as the shots cross. Use for a fast downward camera move between shots with matching framing.",
+  },
+  "streak-whip-up": {
+    name: "Streak whip · up", inputOrder: ["incoming", "outgoing"], intentionalEmptyMidpoint: false,
+    description: "The picture sweeps downward through reflected repeats and resolves on the second shot. Use to continue a fast upward camera movement.",
+  },
+  "streak-whip-left": {
+    name: "Streak whip · left", inputOrder: ["incoming", "outgoing"], intentionalEmptyMidpoint: false,
+    description: "A fast rightward image sweep with mirrored edges, a horizontal streak and a dissolve. Use across a leftward whip-pan cut.",
+  },
+  "streak-whip-right": {
+    name: "Streak whip · right", inputOrder: ["incoming", "outgoing"], intentionalEmptyMidpoint: false,
+    description: "A fast leftward image sweep with mirrored edges, a horizontal streak and a dissolve. Use across a rightward whip-pan cut.",
+  },
+  "focus-rush-in": {
+    name: "Focus rush in", inputOrder: ["incoming", "outgoing"], intentionalEmptyMidpoint: false,
+    description: "The outgoing picture enlarges behind a rapidly growing incoming frame. A short centered radial streak emphasizes the arrival. Use to move from a wide shot to a matching detail.",
+  },
+  "focus-rush-out": {
+    name: "Focus rush out", inputOrder: ["outgoing", "incoming"], intentionalEmptyMidpoint: false,
+    description: "The outgoing picture shrinks over an enlarged incoming shot that settles to full frame. Use to reveal the surroundings of a centered subject.",
+  },
+  "focus-slide": {
+    name: "Sliding focus exchange", inputOrder: ["incoming", "outgoing"], intentionalEmptyMidpoint: false,
+    description: "Both shots travel laterally at changing scales. The picture trails radially as the incoming shot takes over. Use across a moving subject or a directional scene change.",
+  },
+  "focus-spin": {
+    name: "Spinning focus dissolve", inputOrder: ["outgoing", "incoming"], intentionalEmptyMidpoint: false,
+    description: "The two pictures dissolve while the frame rotates, zooms and briefly streaks around the center. Use on a motivated turn or an explicitly requested energetic change.",
+  },
   "vertical-card-exchange": {
     name: "Rising card exchange",
     inputOrder: ["incoming", "outgoing"],
@@ -183,7 +229,7 @@ export const nativeTransitionDefinitions = {
   },
 } as const;
 const cache = new Map<string, NativeFrameProgram>();
-const fusionSources = { ...roots, ...expanded, ...shutterGraphs, ...gainGraphs };
+const fusionSources = { ...roots, ...expanded, ...shutterGraphs, ...gainGraphs, ...zoomGraphs, ...directionalGraphs };
 /** Re-evaluate the authored native curves on the actual effect clock. Do not
  * scale a fixed list of poses or substitute a generic animation. */
 export function nativeTransitionProgram(

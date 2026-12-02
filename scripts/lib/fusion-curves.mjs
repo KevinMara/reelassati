@@ -52,12 +52,12 @@ export function evaluateFusionSpline(knots, time) {
   if (b.linear || !a.right || !b.left)
     return a.value + ((b.value - a.value) * (time - a.at)) / (b.at - a.at);
   // Authored tangent X is time, not the parameter t. Invert X before sampling Y.
-  if (
-    a.right[0] < a.at ||
-    a.right[0] > b.at ||
-    b.left[0] < a.at ||
-    b.left[0] > b.at
-  )
+  // The time derivative is a quadratic in Bernstein form. A handle may
+  // cross the other handle while the curve remains single-valued.
+  const first = a.right[0] - a.at;
+  const middle = b.left[0] - a.right[0];
+  const last = b.at - b.left[0];
+  if (first < 0 || last < 0 || middle < -Math.sqrt(first * last))
     throw new Error("Non-monotonic spline time handles need native evaluation");
   let lo = 0,
     hi = 1;
@@ -193,6 +193,7 @@ export function fusionParameterEvaluator(root, { frames }) {
             fusionSpline(fields(node).KeyFrames),
             time
           );
+        case "ReelWidescreenVector":
         case "Vector": {
           allow(["Distance", "Angle", "Origin"]);
           if (port !== "Position")
@@ -213,7 +214,7 @@ export function fusionParameterEvaluator(root, { frames }) {
                 distance * Math.cos(angle),
               2:
                 finite(origin["2"], "vector origin") +
-                distance * Math.sin(angle),
+                distance * Math.sin(angle) * (node.tag === "ReelWidescreenVector" ? 16 / 9 : 1),
             },
           };
         }

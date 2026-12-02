@@ -79,13 +79,18 @@ export function compileFusionFrameProgram(
     if (ids.has(name)) return ids.get(name);
     const node = tools.get(name);
     if (!node) throw new Error(`Unresolved native image node ${name}`);
-    if (!["Dissolve", "Transform", "Merge", "BrightnessContrast"].includes(node.tag))
+    const dissolve = node.tag === "Dissolve" || node.tag === "ReelUnitDissolve";
+    if (!dissolve && !["Transform", "Merge", "BrightnessContrast", "ReelRadialBlur", "DirectionalBlur"].includes(node.tag))
       throw new Error(`Native renderer operation not implemented: ${node.tag}`);
     visiting.add(name);
     const allowed =
-      node.tag === "BrightnessContrast"
+      node.tag === "DirectionalBlur"
+        ? ["Input", "Length", "Angle"]
+        : node.tag === "ReelRadialBlur"
+        ? ["Input", "Amount", "Strength"]
+        : node.tag === "BrightnessContrast"
         ? ["Input", "Gain"]
-        : node.tag === "Dissolve"
+        : dissolve
         ? ["Background", "Foreground", "Mix"]
         : node.tag === "Merge"
           ? [
@@ -125,7 +130,19 @@ export function compileFusionFrameProgram(
           `Native renderer input not implemented: ${node.tag}.${key}`
         );
     let record;
-    if (node.tag === "BrightnessContrast") {
+    if (node.tag === "DirectionalBlur") {
+      record = { kind: "directionalBlur", input: imageInput(name, "Input"),
+        samples: Array.from({ length: frames }, (_, t) => ({
+          length: number(name, "Length", t, 0), angle: number(name, "Angle", t, 0),
+        })),
+      };
+    } else if (node.tag === "ReelRadialBlur") {
+      record = { kind: "radialBlur", input: imageInput(name, "Input"),
+        samples: Array.from({ length: frames }, (_, t) => ({
+          strength: number(name, "Amount", t, 0) * number(name, "Strength", t, 1),
+        })),
+      };
+    } else if (node.tag === "BrightnessContrast") {
       record = {
         kind: "gain",
         input: imageInput(name, "Input"),
@@ -133,7 +150,7 @@ export function compileFusionFrameProgram(
           gain: number(name, "Gain", t, 1),
         })),
       };
-    } else if (node.tag === "Dissolve") {
+    } else if (dissolve) {
       const transitions = Object.values(fields(fields(node).Transitions));
       if (transitions.some(v => v !== "DFTDissolve"))
         throw new Error("Native custom dissolve plug-in is not implemented");
@@ -141,9 +158,10 @@ export function compileFusionFrameProgram(
         kind: "mix",
         a: imageInput(name, "Background"),
         b: imageInput(name, "Foreground"),
-        samples: Array.from({ length: frames }, (_, t) => ({
-          mix: number(name, "Mix", t, 0.5),
-        })),
+        samples: Array.from({ length: frames }, (_, t) => {
+          const mix = number(name, "Mix", t, 0.5);
+          return { mix: node.tag === "ReelUnitDissolve" ? Math.max(0, Math.min(1, mix)) : mix };
+        }),
       };
     } else if (node.tag === "Merge") {
       const background = imageInput(name, "Background");

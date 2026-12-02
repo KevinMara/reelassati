@@ -69,6 +69,20 @@ void main(){
   }
   if(operation==0){result=texelFetch(imageA,ivec2(p.x,int(size.y)-1-p.y),0);return;}
   if(operation==7){vec4 src=texelFetch(imageA,p,0);result=vec4(src.rgb*weight,src.a);return;}
+  if(operation==8||operation==9){
+    if(abs(weight)<1e-6){result=texelFetch(imageA,p,0);return;}
+    vec2 ray=gl_FragCoord.xy-size*.5;
+    if(operation==9)ray=vec2(cos(angle),-sin(angle))*size.x;
+    vec4 sum=vec4(0.);
+    for(int i=0;i<16;i++){
+      float t=float(i)/15.;
+      vec2 at=vec2(p)-ray*weight*(operation==9?t-.5:t);
+      ivec2 base=ivec2(floor(at));vec2 f=fract(at);
+      sum+=mix(mix(pixel(base),pixel(base+ivec2(1,0)),f.x),
+               mix(pixel(base+ivec2(0,1)),pixel(base+ivec2(1,1)),f.x),f.y);
+    }
+    result=sum/16.;return;
+  }
   if(operation==1){result=mix(texelFetch(imageA,p,0),texelFetch(imageB,p,0),weight);return;}
   if(operation==5){
     vec2 uv=(gl_FragCoord.xy/size-.5)*maskScale+.5;
@@ -315,8 +329,23 @@ export function createNativeFrameRenderer(
       });
       for (const node of program.nodes) {
         framebuffer(node.id);
-        if (node.kind === "gain") {
+        if (node.kind === "directionalBlur") {
+          const s = nativeSampleAt(node.samples, frame);
           bind(node.input, 0);
+          bind(node.input, 1);
+          gl.uniform1i(uniforms.edges, 2);
+          gl.uniform1i(uniforms.operation, 9);
+          gl.uniform1f(uniforms.weight, s.length);
+          gl.uniform1f(uniforms.angle, s.angle * Math.PI / 180);
+        } else if (node.kind === "radialBlur") {
+          bind(node.input, 0);
+          bind(node.input, 1);
+          gl.uniform1i(uniforms.edges, 2);
+          gl.uniform1i(uniforms.operation, 8);
+          gl.uniform1f(uniforms.weight, nativeSampleAt(node.samples, frame).strength);
+        } else if (node.kind === "gain") {
+          bind(node.input, 0);
+          bind(node.input, 1);
           gl.uniform1i(uniforms.operation, 7);
           gl.uniform1f(uniforms.weight, nativeSampleAt(node.samples, frame).gain);
         } else if (node.kind === "matte") {

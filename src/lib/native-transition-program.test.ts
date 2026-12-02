@@ -5,6 +5,24 @@ import {
   nativeTransitionIds,
 } from "@contracts/native-transition-program";
 describe("authored native transition clocks", () => {
+  it("keeps the short zoom exposure on the source clock", () => {
+    const graph = nativeTransitionProgram("focus-rush-in", 61, 30);
+    const node = graph.nodes.at(-1);
+    if (node?.kind !== "radialBlur") throw Error("Missing radial exposure");
+    const strength = node.samples.map(s => s.strength);
+    expect(strength[0]).toBe(0);
+    expect(strength[60]).toBe(0);
+    expect(Math.max(...strength.map(Math.abs))).toBeCloseTo(0.272757, 5);
+    expect(graph.nodes.some(n => n.kind === "over")).toBe(true);
+  });
+  it("finishes a diagonal pan on an integer wrap in both dimensions", () => {
+    const graph = nativeTransitionProgram("streak-pan-up-diagonal", 61, 30);
+    const transform = graph.nodes.find(n => n.kind === "transform");
+    const dissolve = graph.nodes.find(n => n.kind === "mix");
+    expect(transform?.samples.at(-1)?.center[0]).toBeCloseTo(1.5, 2);
+    expect(transform?.samples.at(-1)?.center[1]).toBeCloseTo(-0.5, 2);
+    expect(dissolve?.samples.at(-1)?.mix).toBe(1);
+  });
   it.each(["zoom-out-return", "deep-zoom-dissolve"] as const)("retains the original shot order and distinct zoom curve for %s", id => {
     const program = nativeTransitionProgram(id, 61, 30);
     const [outgoing, incoming, dissolve] = program.nodes;
