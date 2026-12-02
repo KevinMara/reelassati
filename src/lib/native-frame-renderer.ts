@@ -69,6 +69,13 @@ void main(){
   }
   if(operation==0){result=texelFetch(imageA,ivec2(p.x,int(size.y)-1-p.y),0);return;}
   if(operation==7){vec4 src=texelFetch(imageA,p,0);result=vec4(src.rgb*weight,src.a);return;}
+  if(operation==10){
+    float block=weight*size.x;
+    if(block<=1.){result=texelFetch(imageA,p,0);return;}
+    vec2 origin=vec2(size.x,0.);
+    vec2 sampleAt=(floor((gl_FragCoord.xy-origin)/block)+.5)*block+origin;
+    result=sampleImage(sampleAt-.5);return;
+  }
   if(operation==8||operation==9){
     if(abs(weight)<1e-6){result=texelFetch(imageA,p,0);return;}
     vec2 ray=gl_FragCoord.xy-size*.5;
@@ -329,7 +336,15 @@ export function createNativeFrameRenderer(
       });
       for (const node of program.nodes) {
         framebuffer(node.id);
-        if (node.kind === "directionalBlur") {
+        if (node.kind === "pixelCut") {
+          const s = node.samples[Math.floor(Math.max(0, Math.min(program.frames - 1, frame)))];
+          const input = s.incoming ? node.b : node.a;
+          bind(input, 0);
+          bind(input, 1);
+          gl.uniform1i(uniforms.edges, 2);
+          gl.uniform1i(uniforms.operation, 10);
+          gl.uniform1f(uniforms.weight, s.block);
+        } else if (node.kind === "directionalBlur") {
           const s = nativeSampleAt(node.samples, frame);
           bind(node.input, 0);
           bind(node.input, 1);

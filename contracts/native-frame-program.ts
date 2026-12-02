@@ -21,6 +21,7 @@ export interface NativeCropSample {
   bottom: number;
 }
 export type NativeFrameNode =
+  | { id: string; kind: "pixelCut"; a: string; b: string; samples: { incoming: boolean; block: number }[] }
   | { id: string; kind: "directionalBlur"; input: string; samples: { length: number; angle: number }[] }
   | { id: string; kind: "radialBlur"; input: string; samples: { strength: number }[] }
   | { id: string; kind: "gain"; input: string; samples: { gain: number }[] }
@@ -112,7 +113,15 @@ export function readNativeFrameProgram(value: unknown): NativeFrameProgram {
     )
       throw new Error("Invalid native graph node");
     let node: NativeFrameNode;
-    if (n.kind === "directionalBlur") {
+    if (n.kind === "pixelCut") {
+      node = { id: n.id, kind: "pixelCut", a: input(n.a), b: input(n.b),
+        samples: n.samples.map(raw => {
+          const s = record(raw);
+          if (typeof s.incoming !== "boolean") throw new Error("Invalid native cut source");
+          return { incoming: s.incoming, block: numeric(s.block, 0, 1) };
+        }),
+      };
+    } else if (n.kind === "directionalBlur") {
       node = { id: n.id, kind: "directionalBlur", input: input(n.input),
         samples: n.samples.map(raw => {
           const s = record(raw);

@@ -26,6 +26,11 @@ const asset = {
   duration: 4.12345,
 } as Asset;
 describe("Library → timeline insertion", () => {
+  it("places verified full-frame stock on the first picture lane and preserves its sound", () => {
+    const footage = { ...asset, catalog: { id: "stock-2fe135e30e8bd6b2b93d768e", kind: "video" } } as Asset;
+    const added = placeLibraryAsset({ ...project, clips: [] }, footage, "stock-picture", 0);
+    expect(added).toMatchObject({ track: "video", lane: 1, muted: false, assetId: footage.id });
+  });
   it("adds at the exact playhead on a free lane without moving or replacing existing clips", () => {
     const before = structuredClone(project);
     const added = placeLibraryAsset(project, asset, "added", project.playhead);

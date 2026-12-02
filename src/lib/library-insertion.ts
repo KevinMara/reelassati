@@ -25,8 +25,8 @@ export function placeLibraryAsset(
   if (!Number.isFinite(at) || at < 0)
     throw new Error("Choose a valid timeline position.");
   const track = asset.kind === "audio" ? "audio" : "video";
-  const effect =
-    catalogEffectForAsset(asset) || (asset.catalog && asset.kind !== "audio");
+  const catalogDefaults = sharedCatalogClipDefaults(asset);
+  const effect = catalogDefaults.track === "overlay" || (!asset.catalog && catalogEffectForAsset(asset));
   if (destination && destination.kind !== track)
     throw new Error("Choose a matching media track.");
   return {
@@ -51,6 +51,6 @@ export function placeLibraryAsset(
     volume: 1,
     color: track === "audio" ? "#B45F7A" : "#6F5AD8",
     ...catalogEffectClipDefaults(asset),
-    ...sharedCatalogClipDefaults(asset),
+    ...catalogDefaults,
   };
 }

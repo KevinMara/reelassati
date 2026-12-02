@@ -146,6 +146,8 @@ describe("catalog look timeline operations", () => {
   });
 
   it("rejects non-picture-only targets and invalid identities or strengths before mutation", () => {
+    const layered = fixture([{ ...picture, track: "overlay", lane: 2 }]);
+    expect(applyEditOperation(layered, operation()).clips.some(c => c.colorLut?.id === look.id)).toBe(true);
     const source = fixture();
     for (const invalid of [
       { ...look, id: "stock-unverified" },

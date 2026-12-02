@@ -4,6 +4,7 @@ import shutterGraphs from "./native-fusion-shutter.json";
 import gainGraphs from "./native-fusion-gain.json";
 import zoomGraphs from "./native-fusion-zoom.json";
 import directionalGraphs from "./native-fusion-directional.json";
+import { isNativePixelId, pixelIds, pixelProgram, type NativePixelId } from "./native-pixel-transitions";
 import { shutterDefinitions, shutterIds, type NativeShutterId } from "./native-shutter-transitions";
 import motionRoots from "./native-motion-data.json";
 import { isNativeMatteId, matteDefinition, nativeMattes, type NativeMatteId } from "./native-motion-mattes";
@@ -15,6 +16,7 @@ import {
 } from "./native-frame-program";
 
 export type NativeTransitionId =
+  | NativePixelId
   | NativeMatteId
   | NativeShutterId
   | keyof typeof gainGraphs
@@ -35,6 +37,7 @@ export type NativeTransitionId =
   | "motion-wipe-up"
   | "motion-wipe-down";
 export const nativeTransitionIds: readonly NativeTransitionId[] = [
+  ...pixelIds,
   "stretch",
   "slide",
   "zoom",
@@ -56,6 +59,18 @@ export const nativeTransitionIds: readonly NativeTransitionId[] = [
   ...(Object.keys(nativeMattes) as NativeMatteId[]),
 ];
 export const nativeTransitionDefinitions = {
+  "mosaic-cut-fast": {
+    name: "Quick mosaic cut", inputOrder: ["outgoing", "incoming"], intentionalEmptyMidpoint: false,
+    description: "A short burst of square pixels conceals a hard cut. The outgoing shot coarsens for eight source frames and the incoming picture resolves in six. Use for a quick digital accent.",
+  },
+  "mosaic-cut-normal": {
+    name: "Mosaic cut", inputOrder: ["outgoing", "incoming"], intentionalEmptyMidpoint: false,
+    description: "The outgoing picture breaks into a square grid over fourteen source frames. The second shot comes into focus over eleven. Use at a deliberate change of subject.",
+  },
+  "mosaic-cut-slow": {
+    name: "Slow mosaic cut", inputOrder: ["outgoing", "incoming"], intentionalEmptyMidpoint: false,
+    description: "A gradual square mosaic obscures the cut and clears over thirteen source frames. Use when the interruption can occupy a full beat; keep text outside the effect.",
+  },
   "streak-pan-down-diagonal": {
     name: "Diagonal pan · down", inputOrder: ["outgoing", "incoming"], intentionalEmptyMidpoint: false,
     description: "A tiled picture travels diagonally up and right as the shots blend. A brief angled streak carries the movement. Use to follow a diagonal camera pan.",
@@ -245,7 +260,7 @@ export function nativeTransitionProgram(
     if (!Number.isInteger(frames) || frames < 2 || frames > 18000)
       throw new Error("Invalid native transition clock");
     program = readNativeFrameProgram(
-      isNativeMatteId(id)
+      isNativePixelId(id) ? pixelProgram(id, frames, fps) : isNativeMatteId(id)
         ? {
             schema: "reel-native-frame-program-v1", frames, fps, inputs: ["input-0", "input-1"],
             output: "node-0", admission: "requires-renderer-and-native-parity",

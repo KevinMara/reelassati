@@ -113,6 +113,7 @@ export function insertChatAsset(
     );
   const duration = Math.min(available, requestedDuration ?? available);
   const audio = asset.kind === "audio";
+  const catalogDefaults = sharedCatalogClipDefaults(asset);
   const clip: TimelineClip = {
     id: `chat-clip-${id}`,
     assetId: asset.id,
@@ -123,7 +124,7 @@ export function insertChatAsset(
       audio ? "audio" : "video",
       start,
       duration,
-      catalogEffectForAsset(asset) || (asset.catalog && asset.kind !== "audio")
+      catalogDefaults.track === "overlay" || (!asset.catalog && catalogEffectForAsset(asset))
         ? 2
         : 1
     ),
@@ -135,7 +136,7 @@ export function insertChatAsset(
     color: audio ? "#157D98" : asset.kind === "image" ? "#A35A35" : "#6553BE",
     fit: "contain",
     ...catalogEffectClipDefaults(asset),
-    ...sharedCatalogClipDefaults(asset),
+    ...catalogDefaults,
     ...requestedClipGain(volume),
   };
   const clips = [...project.clips, clip];

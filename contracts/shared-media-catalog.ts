@@ -1,5 +1,6 @@
 import type { Asset, TimelineClip } from "./workspace";
 import { normalizeVisual, type ClipVisual } from "./clip-visual";
+import sequences from "./bundled-sequences-data.json";
 
 export const CATALOG_SINGLE_REQUEST_MAX_BYTES = 96 * 1024 * 1024;
 export const CATALOG_CHUNK_BYTES = 16 * 1024 * 1024;
@@ -362,8 +363,16 @@ export function sharedCatalogPlanningAssets(
       variantGroupId: `shared-catalog:${item.id}`,
     }));
 }
+// The approved sequence placements identify source footage by its immutable
+// catalog ID, including workspace copies with a different library asset ID.
+const verifiedSourceFootage = new Set(sequences.flatMap(sequence =>
+  sequence.clips.filter(placement => placement.lane === 1).map(placement => placement.catalogId)
+));
+
 export function sharedCatalogClipDefaults(asset: Asset): Partial<TimelineClip> {
   const item = asset.catalog;
+  if (item?.kind === "video" && verifiedSourceFootage.has(item.id))
+    return { track: "video", fit: "contain" };
   return item && item.kind !== "audio" && item.kind !== "lut"
     ? {
         track: "overlay",

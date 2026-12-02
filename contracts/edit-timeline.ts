@@ -8,6 +8,7 @@ import { normalizeGraphic } from "./motion-graphics";
 import { patchVisual, visualClock } from "./clip-visual";
 import { assertNoShotTransition } from "./adjacent-transition";
 import { normalizeClipColorLut } from "./color-lut";
+import { clipLaneKind } from "./timeline-layers";
 import {
   assertLinkedEditTargets,
   normalizeClipGroups,
@@ -251,7 +252,7 @@ export function applyEditOperation(
   const targeted = (c: TimelineClip) => targets.has(c.id) && !c.locked;
   if (
     changesLook &&
-    !project.clips.some(c => targeted(c) && c.track === "video")
+    !project.clips.some(c => targeted(c) && clipLaneKind(c) === "video")
   )
     throw new Error("Choose an unlocked picture clip for the color look.");
   if (
@@ -519,7 +520,7 @@ export function applyEditOperation(
       if (op.type === "style") {
         // Linked audio may need matching interval splits, but its sound and
         // saved visual state do not change when a picture look is applied.
-        if (changesLook && c.track !== "video") return c;
+        if (changesLook && clipLaneKind(c) !== "video") return c;
         // One authored entrance/exit spans the complete operation even when a
         // prior local treatment split its targets. Keep its clock separate
         // from pose keyframes, whose existing timing must remain unchanged.

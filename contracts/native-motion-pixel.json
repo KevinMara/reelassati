@@ -1,0 +1,59 @@
+{
+  "mosaic-cut-fast": {
+    "width": 1920,
+    "frames": 60,
+    "outgoing": {
+      "active": 16,
+      "first": 22,
+      "last": 30,
+      "start": 4.0,
+      "end": 100.0
+    },
+    "incoming": {
+      "active": 31,
+      "first": 31,
+      "last": 37,
+      "start": 100.0,
+      "end": 1.0
+    },
+    "cut": 31
+  },
+  "mosaic-cut-normal": {
+    "width": 1920,
+    "frames": 60,
+    "outgoing": {
+      "active": 16,
+      "first": 16,
+      "last": 30,
+      "start": 4.0,
+      "end": 100.0
+    },
+    "incoming": {
+      "active": 31,
+      "first": 31,
+      "last": 42,
+      "start": 100.0,
+      "end": 1.0
+    },
+    "cut": 31
+  },
+  "mosaic-cut-slow": {
+    "width": 1920,
+    "frames": 60,
+    "outgoing": {
+      "active": 14,
+      "first": 13,
+      "last": 30,
+      "start": 4.0,
+      "end": 100.0
+    },
+    "incoming": {
+      "active": 31,
+      "first": 31,
+      "last": 44,
+      "start": 100.0,
+      "end": 1.0
+    },
+    "cut": 31
+  }
+}

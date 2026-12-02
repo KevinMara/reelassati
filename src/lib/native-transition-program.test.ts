@@ -5,6 +5,15 @@ import {
   nativeTransitionIds,
 } from "@contracts/native-transition-program";
 describe("authored native transition clocks", () => {
+  it("uses the Motion pixel scale and cuts to the incoming image on its authored frame", () => {
+    const node = nativeTransitionProgram("mosaic-cut-fast", 60, 30).nodes[0];
+    if (node.kind !== "pixelCut") throw Error("Missing pixel cut");
+    expect(node.samples[15].block).toBe(0);
+    expect(node.samples[28].block).toBeCloseTo(76 / 1920, 8);
+    expect(node.samples[30]).toEqual({ incoming: false, block: 100 / 1920 });
+    expect(node.samples[31]).toEqual({ incoming: true, block: 100 / 1920 });
+    expect(node.samples[37]).toEqual({ incoming: true, block: 0 });
+  });
   it("keeps the short zoom exposure on the source clock", () => {
     const graph = nativeTransitionProgram("focus-rush-in", 61, 30);
     const node = graph.nodes.at(-1);
@@ -21,7 +30,8 @@ describe("authored native transition clocks", () => {
     const dissolve = graph.nodes.find(n => n.kind === "mix");
     expect(transform?.samples.at(-1)?.center[0]).toBeCloseTo(1.5, 2);
     expect(transform?.samples.at(-1)?.center[1]).toBeCloseTo(-0.5, 2);
-    expect(dissolve?.samples.at(-1)?.mix).toBe(1);
+    if (dissolve?.kind !== "mix") throw Error("Missing diagonal pan dissolve");
+    expect(dissolve.samples.at(-1)?.mix).toBe(1);
   });
   it.each(["zoom-out-return", "deep-zoom-dissolve"] as const)("retains the original shot order and distinct zoom curve for %s", id => {
     const program = nativeTransitionProgram(id, 61, 30);
