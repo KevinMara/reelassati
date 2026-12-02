@@ -36,6 +36,29 @@ function fakeEngine(reports: unknown[]) {
 }
 
 describe("verified short source-video tails", () => {
+  it("uses opaque square-pixel geometry only when the stream has no rotation", async () => {
+    const v = {
+      codec_type: "video",
+      width: 1920,
+      height: 1080,
+      pix_fmt: "yuv420p",
+      sample_aspect_ratio: "1:1",
+    };
+    for (const [stream, eligible] of [
+      [v, true],
+      [{ ...v, tags: { alpha_mode: "1" } }, false],
+      [{ ...v, sample_aspect_ratio: "4:3" }, false],
+      [{ ...v, side_data_list: [{ rotation: -90 }] }, false],
+    ] as const) {
+      const result = await probeRenderSource(
+        fakeEngine([{ streams: [stream] }]),
+        "source"
+      );
+      expect(result.opaquePicture).toEqual(
+        eligible ? { width: 1920, height: 1080 } : undefined
+      );
+    }
+  });
   it("requires freshly decoded terminal frames and removes each fresh report", async () => {
     const engine = fakeEngine([header(), lastFrame()]);
     const metadata = await probeRenderSource(engine, "source");

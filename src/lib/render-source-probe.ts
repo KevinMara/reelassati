@@ -8,6 +8,7 @@ type ProbeEngine = {
 
 export interface RenderSourceMetadata {
   hasAudio: boolean;
+  opaquePicture?: { width: number; height: number };
   /** Only present after decoding the terminal video frames in this render. */
   terminalVideo?: {
     lastFrameStart: number;
@@ -74,6 +75,30 @@ export async function probeRenderSource(
   const video = streams.find(stream => stream.codec_type === "video");
   const audio = streams.find(stream => stream.codec_type === "audio");
   const result: RenderSourceMetadata = { hasAudio: Boolean(audio) };
+  if (video) {
+    const width = numeric(video.width),
+      height = numeric(video.height);
+    const rotation =
+      Array.isArray(video.side_data_list) &&
+      video.side_data_list.some(side => Number(object(side).rotation));
+    if (
+      Number.isSafeInteger(width) &&
+      width > 0 &&
+      Number.isSafeInteger(height) &&
+      height > 0 &&
+      !rotation &&
+      !Number(object(video.tags).rotate) &&
+      !Number(object(video.tags).alpha_mode) &&
+      [undefined, "1:1", "N/A", "0:1"].includes(
+        video.sample_aspect_ratio as string | undefined
+      ) &&
+      /^(?:yuvj?(?:420|422|444)p(?:10le|12le)?|nv12|rgb24|bgr24)$/.test(
+        String(video.pix_fmt)
+      )
+    ) {
+      result.opaquePicture = { width, height };
+    }
+  }
   if (!video || !audio) return result;
   const videoEnd = numeric(video.duration);
   const audioEnd = numeric(audio.duration);

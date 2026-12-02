@@ -85,12 +85,26 @@ export function nativeGraphicDesign(name, platform) {
     const [family, variant] = name.split(" · ");
     const app = {
       "01": "Messages",
+      "03": "Messages",
       "04": "WhatsApp",
+      "06": "WhatsApp",
       "07": "YouTube",
       "08": "YouTube",
+      "09": "YouTube",
       "10": "Facebook",
+      "12": "Facebook",
       "13": "Instagram",
+      "15": "Instagram",
     }[variant];
+    if (family === "Reminder card" && ["02", "03"].includes(variant)) {
+      const success = variant === "02";
+      return {
+        layout: "Compact white status card with two editable lines below a " + (success ? "green circular checkmark." : "red circular cross."),
+        motion: "The badge and panel animate into a centered reading hold and leave together.",
+        bestFor: success ? "Demonstrating a confirmed success or a user-supplied payment confirmation." : "Demonstrating a failed transaction or a user-supplied error message.",
+        avoid: "Keep real transaction claims tied to supplied evidence. Give the icon and both text lines clear space.",
+      };
+    }
     const banner = family === "Message card" && app;
     const phoneLayout =
       ["05", "06", "07"].includes(variant)

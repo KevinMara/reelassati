@@ -14,6 +14,7 @@ import { materializeNativeTransition } from "@contracts/native-transition-materi
 import { normalizeVisual, visualFrame } from "@contracts/clip-visual";
 import type { Asset, EditProject, TimelineClip } from "@contracts/workspace";
 import { buildRenderPlan } from "./render-plan";
+import { fittedTransitionSize } from "./render-native-transition";
 import { effectiveTimelineClips } from "@contracts/timeline-mixer";
 import {
   buildAutonomousTransitionContext,
@@ -68,11 +69,39 @@ const apply = (p = source()) =>
   applyNativeAdjacentTransition(p, assets, "a", "b", "native-stretch", 0.4);
 
 describe("native transitions on real source handles", () => {
+  it("keeps matching landscape footage inside its original portrait letterbox", () => {
+    const [recipe] = nativeTransitionRecipes(apply());
+    const canvas = { width: 720, height: 1280 };
+    const metadata = new Map(
+      assets.map(a => [
+        a.id,
+        {
+          hasAudio: true,
+          opaquePicture: { width: 1920, height: 1080 },
+        },
+      ])
+    );
+    expect(fittedTransitionSize(recipe, canvas, metadata)).toEqual({
+      width: 720,
+      height: 405,
+    });
+    expect(
+      fittedTransitionSize(
+        { ...recipe, outgoing: { ...recipe.outgoing, fit: "cover" } },
+        canvas,
+        metadata
+      )
+    ).toEqual(canvas);
+    metadata.delete(assets[0].id);
+    expect(fittedTransitionSize(recipe, canvas, metadata)).toEqual(canvas);
+  });
   it("has a rendered 14-frame browser preview for each selectable native transition", () => {
     for (const id of nativeTransitionIds) {
       const png = readFileSync(`public/native-transition-previews/${id}.png`);
-      expect([png.readUInt32BE(0), png.readUInt32BE(16), png.readUInt32BE(20)], id)
-        .toEqual([0x89504e47, 240 * 14, 135]);
+      expect(
+        [png.readUInt32BE(0), png.readUInt32BE(16), png.readUInt32BE(20)],
+        id
+      ).toEqual([0x89504e47, 240 * 14, 135]);
     }
   });
   it.each(nativeTransitionIds.map(id => `native-${id}` as const))(

@@ -12,6 +12,36 @@ import {
 } from "@contracts/native-transition-program";
 import { encodeNativeFrameProgram } from "./native-frame-encoding";
 import { visualLayerSourceFilter } from "./visual-layer-rendering";
+import { visualRenderFilter } from "./visual-rendering";
+import type { RenderSourceMetadata } from "./render-source-probe";
+
+type FrameSize = { width: number; height: number };
+
+// Animate inside a shared fitted picture. Baking the surrounding canvas into
+// both inputs would move the letterbox bars across the other shot during a zoom.
+export function fittedTransitionSize(
+  recipe: NativeTransitionRecipe,
+  canvas: FrameSize,
+  metadata: ReadonlyMap<string, RenderSourceMetadata>
+): FrameSize {
+  const pictures = (["outgoing", "incoming"] as const).map(role => {
+    const clip = nativeTransitionInput(recipe, role);
+    if (
+      clip.fit === "cover" ||
+      !clip.assetId ||
+      visualRenderFilter(clip, canvas)
+    )
+      return;
+    return metadata.get(clip.assetId)?.opaquePicture;
+  });
+  const [a, b] = pictures;
+  if (!a || !b || a.width * b.height !== b.width * a.height) return canvas;
+  const scale = Math.min(canvas.width / a.width, canvas.height / a.height);
+  return {
+    width: Math.max(1, Math.round(a.width * scale)),
+    height: Math.max(1, Math.round(a.height * scale)),
+  };
+}
 
 /** Decode the same composed input treatment used by ordinary export, then
  * execute the authored two-input graph. Source clocks and original audio stay
@@ -22,6 +52,7 @@ export async function renderNativeTransition(
   options: {
     assets: Asset[];
     filenames: ReadonlyMap<string, string>;
+    sourceMetadata: ReadonlyMap<string, RenderSourceMetadata>;
     colorLuts: ReadonlyMap<string, CubeLut>;
     width: number;
     height: number;
@@ -31,8 +62,12 @@ export async function renderNativeTransition(
     onProgress?: (frame: number, total: number) => void;
   }
 ) {
-  const { width, height, signal } = options,
-    fps = options.frameRate;
+  const { signal, frameRate: fps } = options;
+  const { width, height } = fittedTransitionSize(
+    recipe,
+    options,
+    options.sourceMetadata
+  );
   const frames = Math.max(2, Math.ceil(recipe.duration * fps - 1e-8));
   const program = nativeTransitionProgram(recipe.reference.id, frames, fps);
   const roles = nativeTransitionDefinitions[recipe.reference.id].inputOrder;
@@ -109,8 +144,8 @@ export async function renderNativeTransition(
     for (let p = 0; p < width * height; p++) {
       const at = offset + p * 4,
         alpha = batch.bytes[at + 3] / 255;
-      // A native adjacent-shot input is its whole composed frame over the
-      // project's black canvas, including transparent source/fit boundaries.
+      // Each shot is flattened over its own canvas. Shared fitted margins are
+      // restored only after the two shots have been composed.
       pixels[p * 4] = (batch.bytes[at] / 255) * alpha;
       pixels[p * 4 + 1] = (batch.bytes[at + 1] / 255) * alpha;
       pixels[p * 4 + 2] = (batch.bytes[at + 2] / 255) * alpha;
@@ -125,6 +160,7 @@ export async function renderNativeTransition(
       { width, height },
       {
         prefix: options.prefix,
+        outputSize: { width: options.width, height: options.height },
         signal,
         onProgress: options.onProgress,
         loadInputs: async frame => [

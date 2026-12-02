@@ -13,12 +13,15 @@ export async function encodeNativeFrameProgram(
   options: Omit<
     Parameters<typeof renderNativeFrameSequence>[2],
     "format" | "writeFrame"
-  > & { prefix: string }
+  > & { prefix: string; outputSize?: { width: number; height: number } }
 ) {
   if (!/^[a-z0-9_-]{1,64}$/i.test(options.prefix))
     throw new Error("Invalid native render file prefix");
   const prefix = options.prefix,
     frameBytes = size.width * size.height * 3;
+  const outputSize = options.outputSize ?? size;
+  const pad =
+    size.width !== outputSize.width || size.height !== outputSize.height;
   if (
     !Number.isSafeInteger(frameBytes) ||
     frameBytes < 3 ||
@@ -71,6 +74,12 @@ export async function encodeNativeFrameProgram(
       "-frames:v",
       String(count),
       "-an",
+      ...(pad
+        ? [
+            "-vf",
+            `pad=${outputSize.width}:${outputSize.height}:floor((ow-iw)/2):floor((oh-ih)/2):black`,
+          ]
+        : []),
       "-c:v",
       "libx264rgb",
       "-crf",
@@ -131,8 +140,8 @@ export async function encodeNativeFrameProgram(
       frames: program.frames,
       fps: program.fps,
       duration: program.frames / program.fps,
-      width: size.width,
-      height: size.height,
+      width: outputSize.width,
+      height: outputSize.height,
     };
   } finally {
     batch = [];

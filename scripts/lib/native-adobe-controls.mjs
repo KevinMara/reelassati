@@ -19,17 +19,46 @@ export function applyNotificationDefaults(main, definition) {
   for (const c of controls.values()) {
     if (c.type === 6 || c.type === 10) continue;
     const groupName = parents.get(c.id) ?? "Global";
-    const group = effects.find(
-      g => g.name === groupName || g.name === groupName + " Control"
+    const nested =
+      ["Glow", "Shadow"].includes(groupName) &&
+      definition.clientControls.some(
+        parent =>
+          parent.type === 10 &&
+          name(parent) === "Stylize" &&
+          parent.value.some(
+            id =>
+              controls.get(id)?.type === 10 &&
+              name(controls.get(id)) === groupName
+          )
+      );
+    const group = nested
+      ? effects.find(
+          g => g.name === "Stylize" && g.kind.effect === "Pseudo/196832"
+        )
+      : effects.find(
+          g => g.name === groupName || g.name === groupName + " Control"
+        );
+    const properties = group?.children.filter(
+      v =>
+        !nested ||
+        (groupName === "Shadow"
+          ? ["param2", "param3", "param4", "param5", "param6", "param7"]
+          : ["param10", "param11", "param12", "param13"]
+        ).includes(v.match)
     );
-    const p = group?.children.find(v => v.name === name(c));
+    const p = properties?.find(v => v.name === name(c));
     if (!p || p.keys?.length || p.expr?.enabled)
       throw Error(
         "Unresolved published control: " + groupName + " / " + name(c)
       );
-    const type = { 1: "Bool", 2: "Scalar", 4: "Color", 5: "Vec2", 13: "Enum" }[
-      c.type
-    ];
+    const type = {
+      1: "Bool",
+      2: "Scalar",
+      3: "Scalar",
+      4: "Color",
+      5: "Vec2",
+      13: "Enum",
+    }[c.type];
     if (p.value.t !== type)
       throw Error("Unexpected published control type: " + name(c));
     const v =
@@ -70,7 +99,10 @@ export function controlOnlyAdobeReport(report, fontAliases = {}) {
               /\((Pseudo\/[^)]+)\), kept without rendering(?:, and [1-9]\d* more like it)?$/.exec(
                 detail
               )?.[1];
-            return id && Object.hasOwn(signatures, id);
+            return (
+              (id && Object.hasOwn(signatures, id)) ||
+              shadowDiagnostic.test(detail)
+            );
           }))
     )
   );
@@ -141,3 +173,6 @@ export function adobeStrictExpressionProbe(project) {
     }
   return { project: diagnostic, changed };
 }
+
+export const shadowDiagnostic =
+  /^(.*?)\: '([^']+)' effect 'Drop Shadow' \(ADBE Drop Shadow\): the expression on parameter Opacity \(ADBE Drop Shadow-0002\) is not imported \(the value is converted here\)$/;

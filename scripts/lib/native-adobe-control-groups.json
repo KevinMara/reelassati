@@ -146,5 +146,65 @@
     ["Text D Color", "Color"],
     ["Text E Color", "Color"],
     ["Line Control", "Color"]
+  ],
+  "Pseudo/255723": [
+    ["Box Color 1", "Color"],
+    ["Box Color 2", "Color"],
+    ["Text A Color", "Color"],
+    ["Text B Color", "Color"],
+    ["Text C Color", "Color"],
+    ["Text D Color", "Color"],
+    ["Icon Color 1", "Color"],
+    ["Icon Color 2", "Color"]
+  ],
+  "Pseudo/196832": [
+    ["On/Off", "Bool"],
+    ["Color", "Color"],
+    ["Opacity", "Scalar"],
+    ["Direction", "Scalar"],
+    ["Distance", "Scalar"],
+    ["Softness", "Scalar"],
+    ["On/Off", "Bool"],
+    ["Amount", "Scalar"],
+    ["Radius", "Scalar"],
+    ["Feather", "Scalar"]
+  ],
+  "Pseudo/628767": [
+    ["Box Color 1", "Color"],
+    ["Box Color 2", "Color"],
+    ["Text A Color", "Color"],
+    ["Text B Color", "Color"],
+    ["Text C Color", "Color"],
+    ["Text D Color", "Color"],
+    ["Icon Color 1", "Color"],
+    ["Icon Color 2", "Color"],
+    ["Icon Color 3", "Color"]
+  ],
+  "Pseudo/303199": [
+    ["Box Color", "Color"],
+    ["Text A Color", "Color"],
+    ["Text B Color", "Color"],
+    ["Icon Color 1", "Color"],
+    ["Icon Color 2", "Color"],
+    ["Icon Color 3", "Color"]
+  ],
+  "Pseudo/546281": [
+    ["Width", "Scalar"],
+    ["Height", "Scalar"],
+    ["Roundness", "Scalar"]
+  ],
+  "Pseudo/658582": [
+    ["Scale", "Scalar"],
+    ["Position", "Vec2"]
+  ],
+  "Pseudo/981319": [
+    ["Scale", "Scalar"],
+    ["Position", "Vec2"],
+    ["Glow On/Off", "Bool"],
+    ["Glow Color", "Color"],
+    ["Glow Opacity", "Scalar"],
+    ["Distance", "Scalar"],
+    ["Softness", "Scalar"],
+    ["Direction", "Scalar"]
   ]
 }

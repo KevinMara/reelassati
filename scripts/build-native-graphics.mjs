@@ -1,3 +1,4 @@
+import { restoreShadows } from "./lib/native-adobe-shadow.mjs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { createRequire } from "node:module";
@@ -127,7 +128,7 @@ for (const row of selected) {
     const controlGroups = verifyAdobeControlGroups(project);
     if (controlGroups.length !== row.report.imported.placeholderEffects)
       throw Error("A placeholder operation has no verified control group");
-    repairs.push(...aliases);
+    repairs.push(...aliases, ...restoreShadows(project, source, row.report));
     if (Object.values(project.items).some(item => item.kind.type === "Footage"))
       throw Error("External footage requires a verified runtime asset binding");
     const definition = JSON.parse(

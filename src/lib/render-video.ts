@@ -199,6 +199,7 @@ async function renderVideoWithLease(
       const rendered = await renderNativeTransition(ffmpeg, recipe, {
         assets,
         filenames,
+        sourceMetadata,
         colorLuts,
         width: firstPlan.width,
         height: firstPlan.height,
