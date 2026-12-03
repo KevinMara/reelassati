@@ -181,6 +181,7 @@ export interface BillingSummary {
   adjustmentDebt?: number;
   canUseCredits: boolean;
   creditAccess?: "subscription" | "operator" | "none";
+  ownerRefillAvailable?: boolean;
   canManageBilling?: boolean;
   plan: null | {
     id: PlanId;

@@ -96,6 +96,19 @@ type CreditLedgerRow = {
   created_at: string;
 };
 
+const OWNER_REFILL_REFERENCE = "reel-owner-refill-20261203-01";
+const OPERATOR_GRANT_CREDITS = 1000;
+
+function ownerRefillReceipt(env: BillingEnvironment) {
+  return env.DB.prepare(
+    `SELECT id, owner_email, amount FROM credit_ledger
+     WHERE operation_key = ? AND category = 'adjustment'
+     AND status = 'settled' AND applied = 1`
+  )
+    .bind(`operator-grant:${OWNER_REFILL_REFERENCE}`)
+    .first<{ id: string; owner_email: string; amount: number }>();
+}
+
 type StripePriceConfiguration = {
   plans: Record<PlanId, Partial<Record<BillingCycle, string>>>;
   topUps: Partial<Record<CreditTopUpId, string>>;
@@ -1093,6 +1106,8 @@ export async function billingSummary(
         }
       : null;
   const readiness = await stripeReadiness(env);
+  const ownerRefillAvailable =
+    operatorCreditAccess(env, user) && !(await ownerRefillReceipt(env));
   return {
     configured: readiness.ready,
     availableCredits: Math.max(
@@ -1109,6 +1124,7 @@ export async function billingSummary(
       : operatorCreditAccess(env, user)
         ? "operator"
         : "none",
+    ...(ownerRefillAvailable ? { ownerRefillAvailable: true } : {}),
     canManageBilling:
       hasStripeKey(env.STRIPE_SECRET_KEY) &&
       Boolean(subscription?.stripe_customer_id),
@@ -1455,6 +1471,45 @@ export async function handleBillingApi(
 ): Promise<Response> {
   if (url.pathname === "/api/billing/summary" && request.method === "GET") {
     return json({ billing: await billingSummary(env, user) });
+  }
+  if (url.pathname === "/api/billing/owner-refill") {
+    if (!operatorCreditAccess(env, user)) return error("Not found", 404);
+    if (request.method !== "POST") return error("Method not allowed", 405);
+    if (!request.headers.get("content-type")?.startsWith("application/json"))
+      return error("Use a JSON request", 415);
+
+    await initializeBillingSchema(env);
+    const existing = await env.DB.prepare(
+      "SELECT owner_email FROM credit_accounts WHERE owner_email = ?"
+    )
+      .bind(user.email)
+      .first();
+    if (!existing) return error("Credit account not found", 404);
+
+    await applyTopUpGrant(
+      env,
+      user.email,
+      OPERATOR_GRANT_CREDITS,
+      `operator-grant:${OWNER_REFILL_REFERENCE}`,
+      "adjustment",
+      "Operator-approved 1,000-credit grant",
+      OWNER_REFILL_REFERENCE
+    );
+    const receipt = await ownerRefillReceipt(env);
+    if (
+      receipt?.owner_email !== user.email ||
+      receipt.amount !== OPERATOR_GRANT_CREDITS
+    )
+      return error("This refill is unavailable", 409);
+
+    return json({
+      receipt: {
+        id: receipt.id,
+        credits: receipt.amount,
+        reference: OWNER_REFILL_REFERENCE,
+      },
+      billing: await billingSummary(env, user),
+    });
   }
   if (
     url.pathname === "/api/billing/checkout-status" &&

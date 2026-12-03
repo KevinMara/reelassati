@@ -255,6 +255,22 @@ export default function BillingPage() {
     }
   };
 
+  const claimOwnerRefill = async () => {
+    setBusy("owner-refill");
+    setError(null);
+    try {
+      const { billing } = await platformApi.claimOwnerRefill();
+      setSummary(billing);
+      window.dispatchEvent(new Event("reelassati:credits-changed"));
+    } catch (cause) {
+      setError(
+        cause instanceof Error ? cause.message : ui("Save failed")
+      );
+    } finally {
+      setBusy(null);
+    }
+  };
+
   return (
     <div className="mx-auto max-w-6xl">
       <div className="mb-5 flex flex-col justify-between gap-3 sm:flex-row sm:items-start">
@@ -325,6 +341,16 @@ export default function BillingPage() {
             "AI access is enabled for this account. Generations use your available credits; no paid subscription is active."
           )}
         </p>
+      )}
+      {summary?.ownerRefillAvailable && (
+        <button
+          type="button"
+          className="mt-4 rounded-lg border border-primary/30 bg-primary/5 px-4 py-2 text-sm font-medium hover:border-primary focus-visible:ring-2 focus-visible:ring-primary disabled:opacity-50"
+          disabled={loading || busy !== null}
+          onClick={() => void claimOwnerRefill()}
+        >
+          {ui("Add credits")} · {new Intl.NumberFormat(locale).format(1000)}
+        </button>
       )}
 
       <section className="mt-5 rounded-lg border border-border bg-surface p-4 sm:p-5">

@@ -449,6 +449,72 @@ it("does not create a new account from an operator grant typo", async () => {
   ).rejects.toThrow("Credit account not found");
 });
 
+it("exposes one manual refill only to the configured credit operator", async () => {
+  const runtime = {
+    ...env,
+    AI_CREDIT_ACCESS_EMAIL: owner,
+  };
+  const route = new URL("https://example.com/api/billing/owner-refill");
+  const user = { email: owner, name: "Owner" };
+  const claim = (method = "POST") =>
+    new Request(route, {
+      method,
+      headers: { "Content-Type": "application/json" },
+      ...(method === "POST"
+        ? {
+            body: JSON.stringify({ email: "other@example.com", credits: 5000 }),
+          }
+        : {}),
+    });
+
+  expect((await billingSummary(runtime, user)).ownerRefillAvailable).toBe(true);
+  expect(
+    (
+      await handleBillingApi(
+        claim(),
+        runtime,
+        { ...user, email: "other@example.com" },
+        route
+      )
+    ).status
+  ).toBe(404);
+  expect(
+    (
+      await handleBillingApi(
+        claim(),
+        { ...runtime, AI_CREDIT_ACCESS_EMAIL: undefined },
+        user,
+        route
+      )
+    ).status
+  ).toBe(404);
+  expect(
+    (await handleBillingApi(claim("GET"), runtime, user, route)).status
+  ).toBe(405);
+  expect(credits().topup_balance).toBe(0);
+
+  const result = await handleBillingApi(claim(), runtime, user, route);
+  expect(result.status).toBe(200);
+  const first = await result.json();
+  expect(first).toMatchObject({
+    billing: { availableCredits: 1700 },
+    receipt: { credits: 1000, reference: "reel-owner-refill-20261203-01" },
+  });
+  expect(first.billing.ownerRefillAvailable).toBeUndefined();
+  expect(
+    await (await handleBillingApi(claim(), runtime, user, route)).json()
+  ).toMatchObject({ receipt: first.receipt });
+  expect(credits().topup_balance).toBe(1000);
+  expect(account().plan_id).toBe("creator");
+  expect(
+    sqlite
+      .prepare(
+        "SELECT COUNT(*) AS count FROM credit_ledger WHERE category = 'adjustment'"
+      )
+      .get()!.count
+  ).toBe(1);
+});
+
 function stripeFixture(
   options: {
     tax?: boolean;

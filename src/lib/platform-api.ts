@@ -833,6 +833,11 @@ export const platformApi = {
 
   billingSummary: () =>
     requestJson<{ billing: BillingSummary }>("/api/billing/summary"),
+  claimOwnerRefill: () =>
+    requestJson<{
+      billing: BillingSummary;
+      receipt: { id: string; credits: number; reference: string };
+    }>("/api/billing/owner-refill", { method: "POST" }),
 
   checkoutStatus: (sessionId: string) =>
     requestJson<{ status: "pending" | "processing" | "complete" | "expired" }>(

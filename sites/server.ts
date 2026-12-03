@@ -14531,6 +14531,16 @@ async function handleApi(
     await initializeSchema(env);
     return handleSignedMedia(request, env, url);
   }
+
+  if (
+    url.pathname === "/api/billing/owner-refill" &&
+    (!env.SUPABASE_URL ||
+      !env.SUPABASE_PUBLISHABLE_KEY ||
+      !request.headers.get("authorization")?.trim().startsWith("Bearer "))
+  ) {
+    return errorResponse("Sign in to access this workspace", 401);
+  }
+
   const user = await getUser(request, env);
   if (!user) {
     return errorResponse("Sign in to access this workspace", 401);
