@@ -126,6 +126,32 @@ export function visualRenderFilter(
     v.entrance.kind === "none" &&
     v.exit.kind === "none";
   if (identity) return "";
+  const dissolveOnly = [v.entrance.kind, v.exit.kind].every(
+    kind => kind === "none" || kind === "dissolve"
+  );
+  const appendDissolves = (filters: string[]) => {
+    if (v.entrance.kind === "none" && v.exit.kind === "none") return;
+    filters.push("settb=AVTB");
+    for (const [type, effect] of [
+      ["in", v.entrance],
+      ["out", v.exit],
+    ] as const) {
+      if (effect.kind === "none") continue;
+      const duration = visualTransitionDuration(effect, clock.duration, speed);
+      const anchor =
+        type === "in"
+          ? (effect.at ?? clock.start)
+          : (effect.at ?? clock.start + clock.duration);
+      const start =
+        (anchor - clip.inPoint) / speed - (type === "out" ? duration : 0);
+      const phase = Math.max(0, -start);
+      if (phase) filters.push(`setpts=PTS+${n(phase)}/TB`);
+      filters.push(
+        `fade=t=${type}:st=${n(Math.max(0, start))}:d=${n(duration)}:alpha=1`
+      );
+      if (phase) filters.push(`setpts=PTS-${n(phase)}/TB`);
+    }
+  };
   const coveringAnimation =
     canvas &&
     canvas.width > 0 &&
@@ -144,8 +170,7 @@ export function visualRenderFilter(
     !v.flipY &&
     !Object.values(v.crop).some(Boolean) &&
     v.mask === "none" &&
-    v.entrance.kind === "none" &&
-    v.exit.kind === "none";
+    dissolveOnly;
   if (coveringAnimation) {
     // scale evaluates the same source-clock/easing curve once per frame. Even
     // dimensions keep the crop on whole pixels; the rounding error is
@@ -159,7 +184,12 @@ export function visualRenderFilter(
     // frame. Derive its per-frame offsets from the same curve, not cached sizes.
     // Each segment interpolates all pose components with the same easing.
     // Coverage is a convex constraint, so covered endpoints cover every frame.
-    return `format=rgba,scale=w='${width}':h='${height}':eval=frame:flags=bilinear,crop=${canvas!.width}:${canvas!.height}:x='(${width}-${canvas!.width})/2-${canvas!.width}*(${shiftX})/100':y='(${height}-${canvas!.height})/2-${canvas!.height}*(${shiftY})/100',setsar=1`;
+    const filters = [
+      `format=rgba,scale=w='${width}':h='${height}':eval=frame:flags=bilinear,crop=${canvas!.width}:${canvas!.height}:x='(${width}-${canvas!.width})/2-${canvas!.width}*(${shiftX})/100':y='(${height}-${canvas!.height})/2-${canvas!.height}*(${shiftY})/100',setsar=1`,
+    ];
+    // Dissolves affect only alpha and can run on the fixed-size output.
+    appendDissolves(filters);
+    return filters.join(",");
   }
   // Plain animated pans can expose canvas edges. A fixed transparent work
   // surface keeps those edges without evaluating the affine curve for every
@@ -197,14 +227,17 @@ export function visualRenderFilter(
     !v.flipY &&
     !Object.values(v.crop).some(Boolean) &&
     v.mask === "none" &&
-    v.entrance.kind === "none" &&
-    v.exit.kind === "none" &&
+    dissolveOnly &&
     paddedWidth * paddedHeight <= canvas.width * canvas.height * 4
   ) {
     const zoom = scale.replace(/\bT\b/g, "t"),
       shiftX = x.replace(/\bT\b/g, "t"),
       shiftY = y.replace(/\bT\b/g, "t");
-    return `format=rgba,scale=w='max(2,2*round(${canvas.width}*(${zoom})/2))':h='max(2,2*round(${canvas.height}*(${zoom})/2))':eval=frame:flags=bilinear,pad=${paddedWidth}:${paddedHeight}:(ow-iw)/2:(oh-ih)/2:color=black@0:eval=frame,crop=${canvas.width}:${canvas.height}:x='(${paddedWidth}-${canvas.width})/2-${canvas.width}*(${shiftX})/100':y='(${paddedHeight}-${canvas.height})/2-${canvas.height}*(${shiftY})/100',setsar=1`;
+    const filters = [
+      `format=rgba,scale=w='max(2,2*round(${canvas.width}*(${zoom})/2))':h='max(2,2*round(${canvas.height}*(${zoom})/2))':eval=frame:flags=bilinear,pad=${paddedWidth}:${paddedHeight}:(ow-iw)/2:(oh-ih)/2:color=black@0:eval=frame,crop=${canvas.width}:${canvas.height}:x='(${paddedWidth}-${canvas.width})/2-${canvas.width}*(${shiftX})/100':y='(${paddedHeight}-${canvas.height})/2-${canvas.height}*(${shiftY})/100',setsar=1`,
+    ];
+    appendDissolves(filters);
+    return filters.join(",");
   }
   const plainGeometry =
     !v.keyframes.length &&
@@ -257,13 +290,8 @@ export function visualRenderFilter(
     topPad <= 0 &&
     leftPad + scaledWidth >= canvas.width &&
     topPad + scaledHeight >= canvas.height;
-  if (
-    (plainGeometry || containedPose || coveringPose) &&
-    [v.entrance.kind, v.exit.kind].every(
-      kind => kind === "none" || kind === "dissolve"
-    )
-  ) {
-    const filters = ["format=rgba", "settb=AVTB"];
+  if ((plainGeometry || containedPose || coveringPose) && dissolveOnly) {
+    const filters = ["format=rgba"];
     if (v.flipX) filters.push("hflip");
     if (v.flipY) filters.push("vflip");
     if (containedPose)
@@ -277,33 +305,16 @@ export function visualRenderFilter(
         `crop=${canvas!.width}:${canvas!.height}:${-leftPad}:${-topPad}`
       );
     if (v.opacity !== 1) filters.push(`colorchannelmixer=aa=${n(v.opacity)}`);
-    for (const [type, effect] of [
-      ["in", v.entrance],
-      ["out", v.exit],
-    ] as const) {
-      if (effect.kind === "none") continue;
-      const duration = visualTransitionDuration(effect, clock.duration, speed);
-      const anchor =
-        type === "in"
-          ? (effect.at ?? clock.start)
-          : (effect.at ?? clock.start + clock.duration);
-      const start =
-        (anchor - clip.inPoint) / speed - (type === "out" ? duration : 0);
-      const phase = Math.max(0, -start);
-      if (phase) filters.push(`setpts=PTS+${n(phase)}/TB`);
-      filters.push(
-        `fade=t=${type}:st=${n(Math.max(0, start))}:d=${n(duration)}:alpha=1`
-      );
-      if (phase) filters.push(`setpts=PTS-${n(phase)}/TB`);
-    }
+    appendDissolves(filters);
     return filters.join(",");
   }
+  const alphaOnlyGeometry = plainGeometry && !v.flipX && !v.flipY;
   const transitionEnable =
-    plainGeometry && v.opacity === 1
+    alphaOnlyGeometry && v.opacity === 1
       ? `:enable='${activeReveals.join("+").replace(/\bT\b/g, "t") || "0"}'`
       : "";
   if (
-    plainGeometry &&
+    alphaOnlyGeometry &&
     [v.entrance.kind, v.exit.kind].every(
       kind => kind === "none" || kind === "dissolve" || kind.startsWith("wipe-")
     )

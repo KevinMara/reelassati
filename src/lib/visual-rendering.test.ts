@@ -31,9 +31,14 @@ const zoomClip = (easing = "ease-in-out"): TimelineClip => ({
     ],
   }),
 });
-const zoomInput = (duration: number) =>
-  `nullsrc=s=${zoomCanvas.width}x${zoomCanvas.height}:r=10:d=${duration},format=gbrap,geq=r='255*X/(W-1)':g='255*Y/(H-1)':b='N*8':a='255',format=rgba`;
-const zoomArgs = (c: TimelineClip, optimized: boolean, output = "pipe:1") => [
+const zoomInput = (duration: number, alpha: number) =>
+  `nullsrc=s=${zoomCanvas.width}x${zoomCanvas.height}:r=10:d=${duration},format=gbrap,geq=r='255*X/(W-1)':g='255*Y/(H-1)':b='N*8':a='${alpha}',format=rgba`;
+const zoomArgs = (
+  c: TimelineClip,
+  optimized: boolean,
+  output = "pipe:1",
+  alpha = 255
+) => [
   "-v",
   "error",
   "-filter_threads",
@@ -41,7 +46,7 @@ const zoomArgs = (c: TimelineClip, optimized: boolean, output = "pipe:1") => [
   "-f",
   "lavfi",
   "-i",
-  zoomInput(c.duration),
+  zoomInput(c.duration, alpha),
   "-vf",
   `${visualRenderFilter(c, optimized ? zoomCanvas : undefined)},format=rgba`,
   "-fps_mode",
@@ -215,7 +220,7 @@ describe("footage transforms and visual transitions", () => {
     { mask: "ellipse" },
     { flipX: true },
     { flipY: true },
-    { entrance: { kind: "dissolve" } },
+    { entrance: { kind: "wipe-left" } },
     { exit: { kind: "zoom" } },
   ])(
     "retains inverse sampling for masked, rotated or alpha-changing animation: %j",
@@ -338,6 +343,58 @@ describe("footage transforms and visual transitions", () => {
         core.FS.unlink("pan.rgba");
       }
       checkPanFrames(frames[0], frames[1], pan);
+
+      for (const sample of [translated, pan]) {
+        const dissolve = {
+          ...sample,
+          speed: 0.5,
+          outPoint: 2,
+          visual: normalizeVisual({
+            ...sample.visual,
+            entrance: { kind: "dissolve", at: 0.875, duration: 0.55 },
+            exit: { kind: "dissolve", at: 1.975, duration: 0.64 },
+          }),
+        };
+        const filter = visualRenderFilter(dissolve, zoomCanvas);
+        expect(filter).toContain("eval=frame");
+        expect(filter).not.toContain("geq");
+        const sourceAlpha = 173;
+        const frames = [];
+        for (const optimized of [true, false]) {
+          core.exec(
+            ...zoomArgs(dissolve, optimized, "dissolve.rgba", sourceAlpha)
+          );
+          expect(core.ret).toBe(0);
+          core.reset();
+          frames.push(core.FS.readFile("dissolve.rgba") as Uint8Array);
+          core.FS.unlink("dissolve.rgba");
+        }
+        const { width, height } = zoomCanvas;
+        const frameSize = width * height * 4;
+        expect(frames[0].length).toBe(20 * frameSize);
+        expect(frames[0].length).toBe(frames[1].length);
+        for (let frame = 0; frame < 20; frame++) {
+          const center =
+            frame * frameSize + ((height / 2) * width + width / 2) * 4;
+          const pose = visualFrame(dissolve, frame / 10);
+          expect(
+            Math.abs(frames[0][center + 3] - sourceAlpha * pose.opacity)
+          ).toBeLessThanOrEqual(2);
+          expect(
+            Math.abs(frames[0][center + 3] - frames[1][center + 3])
+          ).toBeLessThanOrEqual(2);
+          expect(
+            Math.abs(frames[0][center] - frames[1][center])
+          ).toBeLessThanOrEqual(6);
+          expect(frames[0][center + 2]).toBe(frame * 8);
+        }
+        if (sample === pan) {
+          // The translated foreground exposes transparent pixels on its left.
+          const exposed = 8 * frameSize + (height / 2) * width * 4 + 3;
+          expect(frames[0][exposed]).toBe(0);
+          expect(frames[1][exposed]).toBe(0);
+        }
+      }
     } finally {
       vi.unstubAllGlobals();
     }
