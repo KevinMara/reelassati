@@ -2152,8 +2152,7 @@ export default function EditorPage() {
           </div>
           {workspace.projects.length > 0 && (
             <span className="text-xs text-foreground/70">
-              {workspace.projects.length} {ui("saved")}{" "}
-              {workspace.projects.length === 1 ? ui("project") : ui("projects")}
+              {ui("Saved projects")} · {workspace.projects.length}
             </span>
           )}
         </div>
@@ -2189,7 +2188,7 @@ export default function EditorPage() {
                   {ui(
                     "Choose an existing project below or start a new timeline with this"
                   )}{" "}
-                  {pendingAsset.kind} {ui("already placed.")}
+                  {ui("file")} {ui("already placed.")}
                 </p>
               </div>
               <div className="flex items-center gap-2">

@@ -204,10 +204,42 @@ const audioRows: Record<string, string> = {
   th: "เสียงที่ส่งออกไม่มีเสียงหรือเบามาก|เสียงที่ส่งออกถึงระดับสูงสุด|ระดับเสียงสูงสุดของไฟล์ส่งออก {{level}} dBFS",
 };
 
+const verifyExportKey = "Checking the exported file…";
+const verifyExportRows: Record<string, string> = {
+  it: "Verifica del file esportato…",
+  es: "Comprobando el archivo exportado…",
+  fr: "Vérification du fichier exporté…",
+  de: "Exportierte Datei wird geprüft…",
+  pt: "Verificando o arquivo exportado…",
+  nl: "Geëxporteerd bestand controleren…",
+  pl: "Sprawdzanie wyeksportowanego pliku…",
+  ro: "Se verifică fișierul exportat…",
+  tr: "Dışa aktarılan dosya kontrol ediliyor…",
+  uk: "Перевіряємо експортований файл…",
+  ru: "Проверяем экспортированный файл…",
+  ar: "جارٍ التحقق من الملف المصدّر…",
+  hi: "एक्सपोर्ट की गई फ़ाइल की जाँच हो रही है…",
+  ja: "書き出したファイルを確認中…",
+  ko: "내보낸 파일을 확인하는 중…",
+  zh: "正在检查导出的文件…",
+  vi: "Đang kiểm tra tệp đã xuất…",
+  da: "Kontrollerer den eksporterede fil…",
+  sv: "Kontrollerar den exporterade filen…",
+  no: "Kontrollerer den eksporterte filen…",
+  fi: "Tarkistetaan vietyä tiedostoa…",
+  cs: "Kontroluje se exportovaný soubor…",
+  hu: "Az exportált fájl ellenőrzése…",
+  el: "Έλεγχος του εξαγόμενου αρχείου…",
+  he: "הקובץ שיוצא נבדק…",
+  id: "Memeriksa file yang diekspor…",
+  th: "กำลังตรวจสอบไฟล์ที่ส่งออก…",
+};
+
 export const exportRecoveryUi = Object.fromEntries(
   Object.entries(rows).map(([language, values]) => [
     language,
     Object.fromEntries([
+      [verifyExportKey, verifyExportRows[language] ?? verifyExportKey],
       ...keys.map((key, index) => [key, values[index]]),
       ...audioKeys.map((key, index) => [
         key,

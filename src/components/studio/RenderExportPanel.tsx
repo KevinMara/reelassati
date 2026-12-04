@@ -68,6 +68,13 @@ export function RenderExportPanel({
   const [format, setFormat] = useState<ExportFormat>("mp4");
   const [progress, setProgress] = useState(0);
   const [stage, setStage] = useState("");
+  const stageLabel = stage.startsWith("Checking ")
+    ? ui("Checking the exported file…")
+    : stage.startsWith("Saving ")
+      ? ui("Saving…")
+      : stage === "Rendering your video" || stage.startsWith("Rendering ")
+        ? ui("Exporting…")
+        : ui("Loading");
   const [busy, setBusy] = useState(false);
   const [hasRender, setHasRender] = useState(false);
   const [audioPeakDbfs, setAudioPeakDbfs] = useState<number>();
@@ -359,7 +366,7 @@ export function RenderExportPanel({
         {busy && (
           <div role="status" aria-live="polite">
             <p className="mb-2 text-sm">
-              {stage} · {progress}%
+              {stageLabel} · {progress}%
             </p>
             <progress
               className="h-2 w-full accent-primary"
