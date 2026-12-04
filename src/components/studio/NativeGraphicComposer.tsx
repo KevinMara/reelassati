@@ -263,7 +263,7 @@ export function NativeGraphicComposer({
               type="number"
               min={0.1}
               max={3}
-              step={0.05}
+              step="any"
               value={graphic.native![key]}
               onChange={e => native({ [key]: Number(e.target.value) })}
             />
