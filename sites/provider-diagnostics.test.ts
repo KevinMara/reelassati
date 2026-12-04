@@ -14,6 +14,19 @@ describe("bounded provider error diagnostics", () => {
     const result = openRouterErrorDiagnostics({ error: { code: 402, message } }, new Headers());
     expect(result).toEqual({ upstreamCode: "402", ...(reportedIssue ? { reportedIssue } : {}) });
   });
+  it.each([
+    ["openrouter_credits", "provider-credit-balance"],
+    ["openrouter_key_limit", "provider-key-limit"],
+    ["openrouter_in_flight_budget", "provider-in-flight-budget"],
+  ] as const)("identifies the documented 402 limit %s even without a body code", (limit, issue) => {
+    const result = openRouterErrorDiagnostics({ error: { metadata: {
+      limit_source: limit, private_value: "secret", reason: "unrecognized reason",
+    } } }, new Headers(), 402);
+    expect(result).toEqual({ billingLimitSource: limit, reportedIssue: issue });
+    expect(openRouterErrorDiagnostics({ error: { metadata: {
+      limit_source: "secret",
+    } } }, new Headers(), 402)).toEqual({});
+  });
   it("retains canonical streamed errors without leaking unknown metadata", () => {
     expect(openRouterErrorDiagnostics({error: {code: 502, metadata: {
       error_type: "provider_unavailable", provider_code: "UNAVAILABLE",

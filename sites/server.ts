@@ -4161,7 +4161,7 @@ async function providerError(
   const reference = logProviderFailure(provider, "provider-request", {
     status,
     ...(provider === "OpenRouter"
-      ? { diagnostics: openRouterErrorDiagnostics(payload, response.headers) }
+      ? { diagnostics: openRouterErrorDiagnostics(payload, response.headers, status) }
       : {}),
     ...(invocation ? { invocation } : {}),
   });

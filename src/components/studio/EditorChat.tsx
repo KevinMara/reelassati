@@ -98,7 +98,7 @@ type Props = {
     sections?: import("@contracts/story-beats").StoryBeat[];
   };
   onSeek: (time: number) => void;
-  onAutoEdit: () => void;
+  onAutoEdit: (retryActivityId?: string) => void;
   onBusyChange?: (busy: boolean) => void;
   externalBusy?: boolean;
   hasAutoActivity?: boolean;
@@ -585,7 +585,7 @@ export function EditorChat({
           <div className="ml-auto flex min-w-0 items-center gap-1.5">
             <button
               type="button"
-              onClick={onAutoEdit}
+              onClick={() => onAutoEdit()}
               title={ui("AI auto-edit")}
               className="ai-magic flex h-10 min-w-0 items-center justify-center gap-1.5 rounded-lg px-2 text-sm font-semibold"
             >
@@ -2012,7 +2012,7 @@ function RunControls({
   message: EditorChatMessage;
   busy: boolean;
   onResume: (cap?: number, applyPlan?: boolean) => void;
-  onAutoEdit: () => void;
+  onAutoEdit: (retryActivityId?: string) => void;
 }) {
   const ui = useUiText();
   const retryAt = message.rateLimitRetryAt;
@@ -2020,7 +2020,7 @@ function RunControls({
   const plan = message.plan;
   if (!plan && message.status === "failed" &&
       (retryAt !== undefined || message.activity?.kind === "auto-edit")) {
-    return <button type="button" disabled={busy || Boolean(retryTime)} onClick={() => message.activity?.kind === "auto-edit" ? onAutoEdit() : onResume()}
+    return <button type="button" disabled={busy || Boolean(retryTime)} onClick={() => message.activity?.kind === "auto-edit" ? onAutoEdit(message.id) : onResume()}
       className="mt-3 rounded-lg border border-border px-3 py-2 text-sm text-primary disabled:opacity-50">
       {ui("Retry")}{retryTime && " · " + retryTime}
     </button>;

@@ -354,6 +354,7 @@ export default function EditorPage() {
     oy: number;
   } | null>(null);
   const [autoEditOpen, setAutoEditOpen] = useState(false);
+  const [autoEditRetryActivity, setAutoEditRetryActivity] = useState<string>();
   const optimizationOpenedFor = useRef<string | null>(null);
   useEffect(() => {
     if (
@@ -2092,10 +2093,15 @@ export default function EditorPage() {
           key={runningProject.id}
           project={runningProject}
           activityHost={autoEditActivityHost}
+          retryActivityId={autoEditRetryActivity}
           open={autoEditOpen && runningProject.id === selectedProjectId}
           onBusyChange={setAutoEditing}
-          onOpenChange={setAutoEditOpen}
+          onOpenChange={open => {
+            if (!open) setAutoEditRetryActivity(undefined);
+            setAutoEditOpen(open);
+          }}
           onFinished={summary => {
+            setAutoEditRetryActivity(undefined);
             setAutoEditSummary(summary);
             setAutoEditOpen(false);
           }}
@@ -3950,9 +3956,10 @@ export default function EditorPage() {
               onSeek={seekTimeline}
               onFindSections={() => void findStorySections()}
               findingSections={findingSections}
-              onAutoEdit={() => {
+              onAutoEdit={retryActivityId => {
                 if (!reelBusy && !autoEditing && !findingSections) {
                   setAutoEditProjectId(project.id);
+                  setAutoEditRetryActivity(retryActivityId);
                   setAutoEditOpen(true);
                 }
               }}

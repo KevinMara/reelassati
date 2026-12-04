@@ -1,15 +1,25 @@
 /** Fixed diagnostic categories and redacted field paths only. Never retain a
  * provider's raw error, prompt, media, URL, headers or free-form message. */
+const openRouterBillingLimits = [
+  "openrouter_credits",
+  "openrouter_key_limit",
+  "openrouter_in_flight_budget",
+] as const;
+type OpenRouterBillingLimit = (typeof openRouterBillingLimits)[number];
+
 export type ProviderDiagnostics = {
   upstreamRequestId?: string;
   upstreamCode?: string;
   errorType?: string;
+  billingLimitSource?: OpenRouterBillingLimit;
   reportedIssue?:
     | "response-schema"
     | "media-input"
     | "context-limit"
     | "output-reservation"
     | "provider-credit-balance"
+    | "provider-key-limit"
+    | "provider-in-flight-budget"
     | "unsupported-parameter"
     | "rate-limit";
   reportedField?: string;
@@ -129,7 +139,8 @@ function diagnosticField(value: unknown): string | undefined {
 
 export function openRouterErrorDiagnostics(
   payload: unknown,
-  headers: Headers
+  headers: Headers,
+  httpStatus?: number
 ): ProviderDiagnostics {
   const root = object(payload),
     error = object(root.error),
@@ -166,10 +177,18 @@ export function openRouterErrorDiagnostics(
   // Distinguish a refused token reservation from an exhausted service
   // balance without retaining amounts, account IDs or the provider message.
   let billingIssue: ProviderDiagnostics["reportedIssue"];
-  if (Number(error.code) === 402) {
-    if (/can (?:only afford|afford only)\s+\d|fewer\s+max_tokens/i.test(message))
+  let billingLimitSource: OpenRouterBillingLimit | undefined;
+  if ((httpStatus ?? Number(error.code)) === 402) {
+    billingLimitSource = openRouterBillingLimits.find(source => source === metadata.limit_source);
+    if (billingLimitSource === "openrouter_in_flight_budget" ||
+        metadata.reason === "in_flight_budget_exhausted")
+      billingIssue = "provider-in-flight-budget";
+    else if (billingLimitSource === "openrouter_key_limit")
+      billingIssue = "provider-key-limit";
+    else if (/can (?:only afford|afford only)\s+\d|fewer\s+max_tokens/i.test(message))
       billingIssue = "output-reservation";
-    else if (/insufficient (?:funds|credits|balance)|(?:credits|balance) (?:are |is )?(?:exhausted|insufficient)|negative (?:credit )?balance/i.test(message))
+    else if (billingLimitSource === "openrouter_credits" ||
+        /insufficient (?:funds|credits|balance)|(?:credits|balance) (?:are |is )?(?:exhausted|insufficient)|negative (?:credit )?balance/i.test(message))
       billingIssue = "provider-credit-balance";
   }
   const reportedIssue = billingIssue ?? (
@@ -217,6 +236,7 @@ export function openRouterErrorDiagnostics(
   );
   return {
     ...(errorType ? { errorType } : {}),
+    ...(billingLimitSource ? { billingLimitSource } : {}),
     ...(upstreamRequestId
       ? { upstreamRequestId: String(upstreamRequestId) }
       : {}),

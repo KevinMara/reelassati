@@ -1,4 +1,5 @@
 import { sharedCatalogPlanningAssets } from "@contracts/shared-media-catalog";
+import { uiLocales } from "@/lib/i18n/locales/ui";
 import { excludesStockMedia } from "@contracts/editorial-stock";
 import {
   editorRunDiagnostic,
@@ -115,8 +116,10 @@ export function AutonomousEditor({
   onOpenChange,
   onBusyChange,
   activityHost,
+  retryActivityId,
 }: {
   activityHost: HTMLElement | null;
+  retryActivityId?: string;
   onBusyChange: (busy: boolean) => void;
   open: boolean;
   onOpenChange: (value: boolean) => void;
@@ -142,6 +145,21 @@ export function AutonomousEditor({
       new URLSearchParams(window.location.search).get("style") ??
       ""
   );
+  const retryInput = retryActivityId
+    ? project.editorChat?.messages.find(
+        message => message.role === "user" && message.id === `${retryActivityId}-input`
+      )?.inputDetails?.[0]
+    : undefined;
+  const retryLabel = retryInput?.label;
+  const retryBrief = retryLabel && (
+    retryLabel === "Describe the style and outcome" ||
+    Object.values(uiLocales).some(locale => locale["Describe the style and outcome"] === retryLabel)
+  ) && retryInput
+    ? retryInput.value === "Automatic" ? "" : retryInput.value
+    : undefined;
+  useEffect(() => {
+    if (open && retryBrief !== undefined) setStyle(retryBrief);
+  }, [open, retryActivityId, retryBrief]);
   const [referenceBrief, setReferenceBrief] = useState(
     project.editStyleTemplate ? "" : (project.referenceStyleBrief ?? "")
   );
