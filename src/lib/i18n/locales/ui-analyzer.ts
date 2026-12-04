@@ -1157,3 +1157,36 @@ for (const [language, values] of Object.entries(storyRoles))
   ].forEach((key, i) => {
     analyzerUi[language][`${key}_story`] = values[i];
   });
+
+const sourceAudioPeakKey = "Source audio peak {{level}} dBFS";
+const sourceAudioPeakLabels: Record<string, string> = {
+  it: "Picco dell’audio originale {{level}} dBFS",
+  es: "Pico del audio original {{level}} dBFS",
+  fr: "Crête de l’audio source {{level}} dBFS",
+  de: "Spitzenpegel des Quelltons {{level}} dBFS",
+  pt: "Pico do áudio original {{level}} dBFS",
+  nl: "Piek van het brongeluid {{level}} dBFS",
+  pl: "Szczyt dźwięku źródłowego {{level}} dBFS",
+  ro: "Vârful sunetului sursă {{level}} dBFS",
+  tr: "Kaynak sesin tepe düzeyi {{level}} dBFS",
+  uk: "Пік вихідного аудіо {{level}} дБFS",
+  ru: "Пик исходного звука {{level}} дБFS",
+  ar: "ذروة الصوت الأصلي {{level}} dBFS",
+  hi: "स्रोत ऑडियो का पीक {{level}} dBFS",
+  ja: "元の音声のピーク {{level}} dBFS",
+  ko: "원본 오디오 피크 {{level}} dBFS",
+  zh: "源音频峰值 {{level}} dBFS",
+  vi: "Đỉnh âm thanh nguồn {{level}} dBFS",
+  da: "Kildelydens spidsniveau {{level}} dBFS",
+  sv: "Källjudets toppnivå {{level}} dBFS",
+  no: "Kildelydens toppnivå {{level}} dBFS",
+  fi: "Lähdeäänen huipputaso {{level}} dBFS",
+  cs: "Špička zdrojového zvuku {{level}} dBFS",
+  hu: "A forráshang csúcsszintje {{level}} dBFS",
+  el: "Κορυφή ήχου πηγής {{level}} dBFS",
+  he: "שיא עוצמת השמע המקורי {{level}} dBFS",
+  id: "Puncak audio sumber {{level}} dBFS",
+  th: "ระดับเสียงสูงสุดของต้นฉบับ {{level}} dBFS",
+};
+for (const [language, label] of Object.entries(sourceAudioPeakLabels))
+  analyzerUi[language][sourceAudioPeakKey] = label;

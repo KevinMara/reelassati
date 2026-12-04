@@ -1,4 +1,4 @@
-import { useId, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type CSSProperties } from "react";
 import { useTranslation } from "react-i18next";
 import {
   Activity,
@@ -140,6 +140,28 @@ export function AnalysisReview({
   const chartId = useId().replace(/:/g, "");
   const video = useRef<HTMLVideoElement>(null);
   const pendingSeek = useRef<number | null>(null);
+  const audioRequest = useRef<AbortController | null>(null);
+  const [sourceAudio, setSourceAudio] = useState<
+    { duration: number; peak: number } | "measuring" | "unavailable" | null
+  >(null);
+  useEffect(() => () => audioRequest.current?.abort(), []);
+  async function measureSourceAudio() {
+    if (audioRequest.current) return;
+    const request = new AbortController();
+    audioRequest.current = request;
+    setSourceAudio("measuring");
+    try {
+      const { timelineWaveform } = await import("@/lib/timeline-media");
+      const { duration, peaks } = await timelineWaveform(asset, request.signal);
+      request.signal.throwIfAborted();
+      const peak = peaks.reduce((maximum, sample) => Math.max(maximum, sample), 0);
+      setSourceAudio({ duration, peak });
+    } catch {
+      if (!request.signal.aborted) setSourceAudio("unavailable");
+    } finally {
+      if (audioRequest.current === request) audioRequest.current = null;
+    }
+  }
   const [time, setTime] = useState(0);
   const [playing, setPlaying] = useState(false);
   const [muted, setMuted] = useState(false);
@@ -155,6 +177,12 @@ export function AnalysisReview({
   );
   const [hoverTime, setHoverTime] = useState<number | null>(null);
   const [playbackError, setPlaybackError] = useState("");
+  const measuredAudio = sourceAudio && typeof sourceAudio === "object";
+  const audioPeak = measuredAudio
+    ? sourceAudio.peak > 0
+      ? (20 * Math.log10(sourceAudio.peak)).toFixed(1)
+      : "−∞"
+    : null;
   const versioned = result.schemaVersion === VIDEO_ANALYSIS_SCHEMA_VERSION;
   // Legacy retention notes do not establish multi-signal or story evidence.
   const intervals = useMemo(
@@ -394,6 +422,21 @@ export function AnalysisReview({
               {playbackError}
             </p>
           ) : null}
+          <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
+            <button
+              type="button"
+              onClick={() => void measureSourceAudio()}
+              disabled={sourceAudio === "measuring"}
+              className="rounded border border-border px-2 py-1 text-start disabled:opacity-60"
+            >
+              {ui(sourceAudio === "measuring" ? "Loading" : "Measure source audio")}
+            </button>
+            <span role="status" className="text-muted-foreground">
+              {sourceAudio === "unavailable" && ui("Waveform unavailable")}
+              {measuredAudio &&
+                `${ui("Source audio peak {{level}} dBFS", { level: audioPeak })} · ${mediaTime(sourceAudio.duration)}`}
+            </span>
+          </div>
         </div>
         <aside className="ar-intelligence">
           <div className="ar-overall">
