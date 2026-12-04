@@ -130,6 +130,38 @@ const panLabels: Partial<Record<InterfaceLanguage, string>> = {
   id: "Tahan Alt dan seret untuk menggeser tampilan. Zoom tidak mengubah bingkai hasil ekspor.",
   th: "กด Alt ค้างไว้แล้วลากเพื่อเลื่อนมุมมอง การซูมไม่เปลี่ยนกรอบภาพที่ส่งออก",
 };
+const overlapCutKey = "Select all overlapping words to cut them together.";
+const overlapCutLabels: Record<InterfaceLanguage, string> = {
+  en: overlapCutKey,
+  it: "Seleziona tutte le parole sovrapposte per tagliarle insieme.",
+  es: "Selecciona todas las palabras superpuestas para cortarlas juntas.",
+  fr: "Sélectionnez tous les mots qui se chevauchent pour les couper ensemble.",
+  de: "Wähle alle überlappenden Wörter aus, um sie gemeinsam zu schneiden.",
+  pt: "Selecione todas as palavras sobrepostas para cortá-las juntas.",
+  nl: "Selecteer alle overlappende woorden om ze samen weg te knippen.",
+  pl: "Zaznacz wszystkie nakładające się słowa, aby wyciąć je razem.",
+  ro: "Selectează toate cuvintele suprapuse pentru a le tăia împreună.",
+  tr: "Birlikte kesmek için çakışan tüm sözcükleri seçin.",
+  uk: "Виберіть усі слова, що накладаються, щоб вирізати їх разом.",
+  ru: "Выберите все пересекающиеся слова, чтобы вырезать их вместе.",
+  ar: "حدّد جميع الكلمات المتداخلة لقصها معًا.",
+  hi: "सभी ओवरलैप होते शब्द चुनें ताकि उन्हें एक साथ काटा जा सके।",
+  ja: "重なっている単語をすべて選択し、まとめてカットしてください。",
+  ko: "겹치는 단어를 모두 선택해 함께 잘라내세요.",
+  zh: "请选择所有重叠的词语并一起剪切。",
+  vi: "Chọn tất cả các từ chồng lấn để cắt chúng cùng nhau.",
+  da: "Vælg alle overlappende ord for at klippe dem sammen.",
+  sv: "Markera alla överlappande ord för att klippa bort dem tillsammans.",
+  no: "Velg alle overlappende ord for å klippe dem sammen.",
+  fi: "Valitse kaikki päällekkäiset sanat, jotta ne voidaan leikata yhdessä.",
+  cs: "Vyberte všechna překrývající se slova a vystřihněte je společně.",
+  hu: "Jelöld ki az összes átfedő szót, hogy együtt vághasd ki őket.",
+  el: "Επιλέξτε όλες τις επικαλυπτόμενες λέξεις για να τις κόψετε μαζί.",
+  he: "בחרו את כל המילים החופפות כדי לחתוך אותן יחד.",
+  id: "Pilih semua kata yang bertumpang tindih untuk memotongnya bersama.",
+  th: "เลือกคำที่ซ้อนกันทั้งหมดเพื่อตัดออกพร้อมกัน",
+};
+
 export const editorInteractionUi = Object.fromEntries(
   Object.entries(rows).map(([language, row]) => {
     const values = row.split("|");
@@ -147,6 +179,7 @@ export const editorInteractionUi = Object.fromEntries(
       language,
       Object.fromEntries([
         [panKey, panLabels[language as InterfaceLanguage]],
+        [overlapCutKey, overlapCutLabels[language as InterfaceLanguage]],
         ...editorInteractionKeys.map((key, index) => [key, values[index]]),
         ...inspectorKeys.map((key, index) => [key, inspectorValues[index]]),
       ]),

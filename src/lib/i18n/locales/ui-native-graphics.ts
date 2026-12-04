@@ -146,6 +146,36 @@ const posters: Record<string, string> = {
   id: "Judul poster yang dapat diedit.|Poster tulisan kuas|Poster bayangan bergeser",
   th: "ชื่อโปสเตอร์ที่แก้ไขได้|โปสเตอร์ตัวอักษรพู่กัน|โปสเตอร์เงาเหลื่อม",
 };
+const portraitPhotoLabels: Record<string, string> = {
+  it: "Foto dalla Libreria|Scegli una foto",
+  es: "Foto de la Biblioteca|Elige una foto",
+  fr: "Photo de la bibliothèque|Choisir une photo",
+  de: "Foto aus der Bibliothek|Foto auswählen",
+  pt: "Foto da biblioteca|Escolha uma foto",
+  nl: "Foto uit de bibliotheek|Kies een foto",
+  pl: "Zdjęcie z biblioteki|Wybierz zdjęcie",
+  ro: "Fotografie din bibliotecă|Alege o fotografie",
+  tr: "Kitaplıktaki fotoğraf|Bir fotoğraf seçin",
+  uk: "Фото з бібліотеки|Виберіть фото",
+  ru: "Фото из библиотеки|Выберите фото",
+  ar: "صورة من المكتبة|اختر صورة",
+  hi: "लाइब्रेरी की फ़ोटो|एक फ़ोटो चुनें",
+  ja: "ライブラリの写真|写真を選択",
+  ko: "라이브러리 사진|사진 선택",
+  zh: "资料库照片|选择照片",
+  vi: "Ảnh trong thư viện|Chọn ảnh",
+  da: "Foto fra biblioteket|Vælg et foto",
+  sv: "Foto från biblioteket|Välj ett foto",
+  no: "Bilde fra biblioteket|Velg et bilde",
+  fi: "Kuva kirjastosta|Valitse kuva",
+  cs: "Fotka z knihovny|Vyberte fotku",
+  hu: "Fotó a könyvtárból|Válassz fotót",
+  el: "Φωτογραφία από τη βιβλιοθήκη|Επιλέξτε φωτογραφία",
+  he: "תמונה מהספרייה|בחרו תמונה",
+  id: "Foto dari pustaka|Pilih foto",
+  th: "รูปภาพจากคลัง|เลือกรูปภาพ",
+};
+
 export function nativeGraphicsTranslations(
   code: string,
   catalog: Record<string, string>
@@ -167,6 +197,9 @@ export function nativeGraphicsTranslations(
   const [posterDescription, brushName, offsetName] = posters[code].split("|");
   const posterNames: Record<string, string> = { "Brush poster": brushName, "Offset poster": offsetName };
   result["Editable poster title."] = posterDescription;
+  const [libraryPhoto, choosePhoto] = portraitPhotoLabels[code].split("|");
+  result["Library photo"] = libraryPhoto;
+  result["Choose a photo"] = choosePhoto;
   result["Complete every text field for this animation."] = missing;
   for (const t of NATIVE_GRAPHIC_TEMPLATES) {
     if (t.presentation === "poster") {

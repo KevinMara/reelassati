@@ -228,6 +228,21 @@ export function buildTranscriptCutPlan(
     if (last && word.start <= last.end) last.end = Math.max(last.end, word.end);
     else intervals.push({ start: word.start, end: word.end });
   }
+  // Measured speech may overlap across words or speakers. A ripple cut affects
+  // all tracks, so each unselected word must keep its measured range.
+  let intervalIndex = 0;
+  const spoken = [...available.values()].sort((a, b) => a.start - b.start);
+  for (const word of spoken) {
+    if (words.has(transcriptWordSelectionKey(word))) continue;
+    while (
+      intervalIndex < intervals.length &&
+      intervals[intervalIndex].end <= word.start + EPSILON
+    )
+      intervalIndex++;
+    const interval = intervals[intervalIndex];
+    if (interval && interval.start < word.end - EPSILON)
+      throw new Error("Select all overlapping words to cut them together.");
+  }
   const earliest = intervals[0].start;
   const affected = project.clips.filter(
     clip => clip.start + clip.duration > earliest
@@ -267,8 +282,7 @@ export function cutTranscriptWords(
         rippleRemove(current, interval.start, interval.end),
       project
     );
-  // Overlapping provider words can retain an audible fragment at a cut boundary.
-  // Keep its measured span inside its new cue/source piece.
+  // Keep measured word spans inside their remapped cue and source piece.
   const transcript = cut.transcript.map(segment => {
     // The source-clock projection can introduce tiny floating-point changes in
     // untouched earlier cues. Preserve their exact measured clocks and evidence.

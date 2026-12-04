@@ -194,6 +194,9 @@ describe("real transcript word cuts", () => {
     const input = project();
     input.transcript[0].words![1].start = 0.9;
     input.transcript[0].words![1].end = 1.4;
+    expect(() =>
+      buildTranscriptCutPlan(input, assets, [{ segmentId: "cue", wordIndex: 0 }])
+    ).toThrow(/overlapping words/);
     const selections = [
       { segmentId: "cue", wordIndex: 0 },
       { segmentId: "cue", wordIndex: 1 },

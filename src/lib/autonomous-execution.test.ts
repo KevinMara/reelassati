@@ -266,6 +266,22 @@ describe("complete auto-edit draft execution", () => {
     ).toThrow(/sound placement/);
   });
 
+  it("omits an automatic double accent while keeping the same sound at a different beat", () => {
+    const sound = { ...asset, id: "accent", kind: "audio", duration: 0.3 } as Asset;
+    const actions = [
+      op("first", "sound", 1, 1.4, { assetId: sound.id }),
+      op("duplicate", "sound", 1, 1.6, { assetId: sound.id }),
+      op("next-beat", "sound", 4, 4.3, { assetId: sound.id }),
+    ];
+    const original = structuredClone(actions);
+    const review = preflightAutonomousPlan(project, actions, [asset, sound], undefined, "automatic");
+    expect(review.changes.map(action => action.id)).toEqual(["first", "next-beat"]);
+    expect(review.omittedSounds).toMatchObject([{ operationId: "duplicate", duplicate: true }]);
+    expect(autonomousGraphicReceipt(review)).toBe("Skipped 1 duplicate sound cue.");
+    expect(actions).toEqual(original);
+    expect(preflightAutonomousPlan(project, actions, [asset, sound]).changes).toEqual(actions);
+  });
+
   it("still rejects destructive picture changes after omitting an invalid cue", () => {
     expect(() =>
       preflightAutonomousPlan(

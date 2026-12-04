@@ -15,6 +15,7 @@ import { nativeTransitionRecipes } from "@contracts/native-transitions";
 import { effectiveTimelineClips } from "@contracts/timeline-mixer";
 import { materializeNativeTransition } from "@contracts/native-transition-materialize";
 import { probeExportMetadata } from "./export-probe";
+import { exportAudioCheckFilter, exportAudioPeak } from "./export-audio-check";
 import {
   probeRenderSource,
   type RenderSourceMetadata,
@@ -71,6 +72,7 @@ async function renderVideoWithLease(
   duration: number;
   frameRate: ExportFrameRate;
   format: ExportFormat;
+  audioPeakDbfs?: number;
 }> {
   const ffmpeg = new FFmpeg();
   const cancel = () => ffmpeg.terminate();
@@ -416,20 +418,33 @@ async function renderVideoWithLease(
     options.onProgress(96, "Checking duration, picture, frame rate and format");
     const verified = await probeExportMetadata(ffmpeg, plan);
     options.onProgress(98, "Checking video and audio playback");
-    const decodeCode = await ffmpeg.exec([
-      "-v",
-      "error",
-      "-xerror",
-      "-i",
-      plan.filename,
-      "-map",
-      "0:v:0",
-      "-map",
-      "0:a?",
-      "-f",
-      "null",
-      "-",
-    ]);
+    const audioStats: string[] = [];
+    const collectAudioStats = ({ message }: { message: string }) => {
+      if (message.startsWith("[Parsed_astats_")) audioStats.push(message);
+    };
+    ffmpeg.on("log", collectAudioStats);
+    let decodeCode: number;
+    try {
+      decodeCode = await ffmpeg.exec([
+        "-v",
+        "info",
+        "-nostats",
+        "-xerror",
+        "-i",
+        plan.filename,
+        "-map",
+        "0:v:0",
+        "-map",
+        "0:a?",
+        "-af",
+        exportAudioCheckFilter,
+        "-f",
+        "null",
+        "-",
+      ]);
+    } finally {
+      ffmpeg.off("log", collectAudioStats);
+    }
     options.signal.throwIfAborted();
     if (decodeCode !== 0)
       throw new Error(
@@ -457,6 +472,7 @@ async function renderVideoWithLease(
       ...verified,
       frameRate: plan.frameRate,
       format: plan.format,
+      audioPeakDbfs: exportAudioPeak(audioStats),
     };
   } finally {
     options.signal.removeEventListener("abort", cancel);

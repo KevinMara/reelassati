@@ -252,7 +252,7 @@ export function buildRenderPlan(
   }
   if (includeAudio)
     filters.push(
-      `${audio.map(a => `[${a}]`).join("")}amix=inputs=${audio.length}:normalize=0:duration=longest,alimiter=limit=0.95:latency=1,atrim=duration=${number(duration)}[audio]`
+      `${audio.map(a => `[${a}]`).join("")}amix=inputs=${audio.length}:normalize=0:duration=longest,alimiter=limit=0.95:level=0:latency=1,atrim=duration=${number(duration)}[audio]`
     );
   const videoRate =
     resolution === 720

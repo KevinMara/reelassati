@@ -126,11 +126,13 @@ function ExternalStockLibrary() {
       setHasMore(result.hasMore);
       setItems(previous => {
         const all = more ? [...previous, ...result.items] : result.items;
-        const seen = new Set<string>();
+        const seenIds = new Set<string>();
+        const seenUrls = new Set<string>();
         return all.filter(item => {
           const id = `${item.provider}:${item.id}`;
-          if (seen.has(id)) return false;
-          seen.add(id);
+          if (seenIds.has(id) || seenUrls.has(item.url)) return false;
+          seenIds.add(id);
+          seenUrls.add(item.url);
           return true;
         });
       });
@@ -273,29 +275,10 @@ function ExternalStockLibrary() {
             key={`${item.provider}:${item.id}`}
             className="overflow-hidden rounded-xl border border-border bg-background"
           >
-            {item.kind === "image" ? (
-              <img
-                src={item.thumbnail || item.url}
-                alt=""
-                loading="lazy"
-                className="aspect-video w-full object-cover"
-              />
-            ) : item.kind === "video" ? (
-              <video
-                controls
-                preload="none"
-                poster={item.thumbnail}
-                src={item.url}
-                className="aspect-video w-full bg-black"
-              />
-            ) : (
-              <audio
-                controls
-                preload="none"
-                src={item.url}
-                className="my-4 w-full"
-              />
-            )}
+            <StockPreview
+              key={`${item.url}:${item.thumbnail ?? ""}`}
+              item={item}
+            />
             <div className="space-y-2 p-3">
               <p className="line-clamp-2 text-sm font-medium">{item.title}</p>
               <p className="line-clamp-2 text-xs text-muted-foreground">
@@ -363,5 +346,50 @@ function ExternalStockLibrary() {
         </p>
       )}
     </section>
+  );
+}
+
+function StockPreview({ item }: { item: StockMedia }) {
+  const ui = useUiText();
+  const [src, setSrc] = useState(
+    item.kind === "image" ? item.thumbnail || item.url : item.url
+  );
+  const onError = () =>
+    setSrc(current => (current === item.url ? "" : item.url));
+  if (!src)
+    return (
+      <p role="status" className="p-3 text-xs text-muted-foreground">
+        {ui("Preview unavailable")}
+      </p>
+    );
+  if (item.kind === "image")
+    return (
+      <img
+        src={src}
+        alt=""
+        loading="lazy"
+        onError={onError}
+        className="aspect-video w-full object-cover"
+      />
+    );
+  if (item.kind === "video")
+    return (
+      <video
+        src={src}
+        controls
+        preload="none"
+        poster={item.thumbnail}
+        onError={onError}
+        className="aspect-video w-full bg-black"
+      />
+    );
+  return (
+    <audio
+      src={src}
+      controls
+      preload="none"
+      onError={onError}
+      className="my-4 w-full"
+    />
   );
 }

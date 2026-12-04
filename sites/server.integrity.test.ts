@@ -1065,6 +1065,7 @@ describe("script writing pack route", () => {
     expect(system.content).toContain("exactly ten distinct opening options");
     expect(system.content).toContain("not observed transcript");
     expect(system.content).toContain("Never promise an automated DM");
+    expect(system.content).toContain("distinguish a planned question from a recorded quote");
     expect(system.content).toContain(HOOK_STORY_GUIDANCE);
     expect(system.content).not.toContain(brandVoice);
     expect(JSON.parse(providerCalls[0].messages[1].content)).toMatchObject({

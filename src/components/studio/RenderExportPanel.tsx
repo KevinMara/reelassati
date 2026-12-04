@@ -70,6 +70,7 @@ export function RenderExportPanel({
   const [stage, setStage] = useState("");
   const [busy, setBusy] = useState(false);
   const [hasRender, setHasRender] = useState(false);
+  const [audioPeakDbfs, setAudioPeakDbfs] = useState<number>();
   const [error, setError] = useState<string | null>(null);
   const [needsRefresh, setNeedsRefresh] = useState(false);
   const [saved, setSaved] = useState<Asset | null>(null);
@@ -141,6 +142,7 @@ export function RenderExportPanel({
         );
         pending.current = result;
         setHasRender(true);
+        setAudioPeakDbfs(result.audioPeakDbfs);
         assertTarget();
         if (!requiresMarking)
           setDownload({
@@ -456,6 +458,17 @@ export function RenderExportPanel({
           >
             {ui("Cancel export")}
           </button>
+        )}
+        {!workspaceChanged && audioPeakDbfs !== undefined && (
+          <p role="status" className="text-sm text-muted-foreground">
+            {audioPeakDbfs <= -60
+              ? ui("The exported audio is silent or very quiet.")
+              : audioPeakDbfs >= 0
+                ? ui("The exported audio reaches full scale.")
+                : ui("Exported audio peak {{level}} dBFS", {
+                    level: audioPeakDbfs.toFixed(1),
+                  })}
+          </p>
         )}
         {download && !workspaceChanged && (
           <a

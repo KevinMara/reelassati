@@ -4,9 +4,19 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Asset, EditProject } from "@contracts/workspace";
 import { buildRenderPlan } from "./render-plan";
+import { exportAudioCheckFilter, exportAudioPeak } from "./export-audio-check";
 
 describe("export audio source-clock continuity in the shipped WASM decoder", () => {
-  let core: any;
+  let core: {
+    ret: number;
+    exec: (...args: string[]) => void;
+    reset: () => void;
+    setLogger: (logger: (data: { message: string }) => void) => void;
+    FS: {
+      readFile: (name: string) => Uint8Array;
+      writeFile: (name: string, data: Uint8Array) => void;
+    };
+  };
   const run = (...args: string[]) => {
     core.exec("-y", "-v", "error", ...args);
     const code = core.ret;
@@ -14,7 +24,7 @@ describe("export audio source-clock continuity in the shipped WASM decoder", () 
     expect(code).toBe(0);
   };
   const pcm = (name: string) => {
-    const data = (core.FS.readFile(name) as Uint8Array).slice();
+    const data = core.FS.readFile(name).slice();
     return new Float32Array(data.buffer);
   };
   beforeAll(async () => {
@@ -59,8 +69,38 @@ describe("export audio source-clock continuity in the shipped WASM decoder", () 
         dot += x * y; a += x * x; b += y * y;
       }
       expect(dot / Math.sqrt(a * b)).toBeGreaterThan(0.9999);
+      expect(Math.sqrt(b / a)).toBeCloseTo(1, 3);
     }
     const gap = actual.slice(Math.round(1.91 * 48000) * 2, Math.round(2.09 * 48000) * 2);
     expect(Math.max(...gap.map(Math.abs))).toBeLessThan(0.00001);
+  }, 20000);
+
+  it("measures sample peaks and distinguishes silence from missing measurements", () => {
+    run("-i", "source.m4a", "-f", "f32le", "peak-reference.pcm");
+    const logs: string[] = [];
+    core.setLogger(({ message }: { message: string }) => logs.push(message));
+    try {
+      run(
+        "-v", "info", "-nostats", "-i", "source.m4a",
+        "-af", exportAudioCheckFilter, "-f", "null", "-"
+      );
+      const observed = exportAudioPeak(logs);
+      const referencePeak = pcm("peak-reference.pcm").reduce(
+        (peak, sample) => Math.max(peak, Math.abs(sample)),
+        0
+      );
+      expect(observed).toBeCloseTo(20 * Math.log10(referencePeak), 2);
+
+      logs.length = 0;
+      run(
+        "-v", "info", "-nostats", "-f", "lavfi", "-i",
+        "anullsrc=r=48000:cl=stereo:d=0.1",
+        "-af", exportAudioCheckFilter, "-f", "null", "-"
+      );
+      expect(exportAudioPeak(logs)).toBe(-Infinity);
+      expect(exportAudioPeak([])).toBeUndefined();
+    } finally {
+      core.setLogger(() => {});
+    }
   }, 20000);
 });

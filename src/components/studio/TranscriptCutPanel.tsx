@@ -226,7 +226,7 @@ function TranscriptCutPanelBody({
           role="alert"
           className="rounded-lg bg-destructive/10 p-3 text-xs text-destructive"
         >
-          {error || validationError}
+          {ui(error || validationError)}
         </p>
       )}
     </section>

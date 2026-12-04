@@ -169,9 +169,50 @@ const rows: Record<string, string[]> = {
     "บันทึกและรีเฟรช",
   ],
 };
+const audioKeys = [
+  "The exported audio is silent or very quiet.",
+  "The exported audio reaches full scale.",
+  "Exported audio peak {{level}} dBFS",
+];
+const audioRows: Record<string, string> = {
+  it: "L’audio esportato è muto o molto basso.|L’audio esportato raggiunge il livello massimo.|Picco dell’audio esportato {{level}} dBFS",
+  es: "El audio exportado está en silencio o es muy bajo.|El audio exportado alcanza el nivel máximo.|Pico del audio exportado {{level}} dBFS",
+  fr: "L’audio exporté est silencieux ou très faible.|L’audio exporté atteint le niveau maximal.|Crête de l’audio exporté {{level}} dBFS",
+  de: "Der exportierte Ton ist stumm oder sehr leise.|Der exportierte Ton erreicht den maximalen Pegel.|Spitzenpegel des exportierten Tons {{level}} dBFS",
+  pt: "O áudio exportado está silencioso ou muito baixo.|O áudio exportado atinge o nível máximo.|Pico do áudio exportado {{level}} dBFS",
+  nl: "De geëxporteerde audio is stil of erg zacht.|De geëxporteerde audio bereikt het maximale niveau.|Piek van geëxporteerde audio {{level}} dBFS",
+  pl: "Wyeksportowany dźwięk jest cichy lub niesłyszalny.|Wyeksportowany dźwięk osiąga maksymalny poziom.|Szczyt wyeksportowanego dźwięku {{level}} dBFS",
+  ro: "Sunetul exportat este mut sau foarte slab.|Sunetul exportat atinge nivelul maxim.|Vârful sunetului exportat {{level}} dBFS",
+  tr: "Dışa aktarılan ses sessiz veya çok düşük.|Dışa aktarılan ses en yüksek düzeye ulaşıyor.|Dışa aktarılan sesin tepe düzeyi {{level}} dBFS",
+  uk: "Експортоване аудіо беззвучне або дуже тихе.|Експортоване аудіо досягає максимального рівня.|Пік експортованого аудіо {{level}} дБFS",
+  ru: "Экспортированный звук отсутствует или очень тихий.|Экспортированный звук достигает максимального уровня.|Пик экспортированного звука {{level}} дБFS",
+  ar: "الصوت المصدّر صامت أو خافت جدًا.|يصل الصوت المصدّر إلى المستوى الأقصى.|ذروة الصوت المصدّر {{level}} dBFS",
+  hi: "एक्सपोर्ट किया गया ऑडियो मौन है या बहुत धीमा है।|एक्सपोर्ट किया गया ऑडियो अधिकतम स्तर तक पहुँचता है।|एक्सपोर्ट किए गए ऑडियो का पीक {{level}} dBFS",
+  ja: "書き出した音声は無音か、非常に小さいです。|書き出した音声が最大レベルに達しています。|書き出した音声のピーク {{level}} dBFS",
+  ko: "내보낸 오디오가 무음이거나 매우 작습니다.|내보낸 오디오가 최대 레벨에 도달했습니다.|내보낸 오디오 피크 {{level}} dBFS",
+  zh: "导出的音频无声或音量很低。|导出的音频达到最大电平。|导出音频峰值 {{level}} dBFS",
+  vi: "Âm thanh xuất ra im lặng hoặc rất nhỏ.|Âm thanh xuất ra đạt mức tối đa.|Đỉnh âm thanh xuất ra {{level}} dBFS",
+  da: "Den eksporterede lyd er lydløs eller meget lav.|Den eksporterede lyd når det maksimale niveau.|Spidsniveau for eksporteret lyd {{level}} dBFS",
+  sv: "Det exporterade ljudet är tyst eller mycket svagt.|Det exporterade ljudet når maximal nivå.|Toppnivå för exporterat ljud {{level}} dBFS",
+  no: "Den eksporterte lyden er lydløs eller svært lav.|Den eksporterte lyden når maksimalt nivå.|Toppnivå for eksportert lyd {{level}} dBFS",
+  fi: "Viety ääni on mykkä tai erittäin hiljainen.|Viety ääni saavuttaa enimmäistason.|Viedyn äänen huipputaso {{level}} dBFS",
+  cs: "Exportovaný zvuk je tichý nebo velmi slabý.|Exportovaný zvuk dosahuje maximální úrovně.|Špička exportovaného zvuku {{level}} dBFS",
+  hu: "Az exportált hang néma vagy nagyon halk.|Az exportált hang eléri a maximális szintet.|Az exportált hang csúcsszintje {{level}} dBFS",
+  el: "Ο εξαγόμενος ήχος είναι αθόρυβος ή πολύ χαμηλός.|Ο εξαγόμενος ήχος φτάνει στη μέγιστη στάθμη.|Κορυφή εξαγόμενου ήχου {{level}} dBFS",
+  he: "השמע שיוצא שקט או חלש מאוד.|השמע שיוצא מגיע לעוצמה המרבית.|שיא עוצמת השמע שיוצא {{level}} dBFS",
+  id: "Audio yang diekspor senyap atau sangat pelan.|Audio yang diekspor mencapai level maksimum.|Puncak audio yang diekspor {{level}} dBFS",
+  th: "เสียงที่ส่งออกไม่มีเสียงหรือเบามาก|เสียงที่ส่งออกถึงระดับสูงสุด|ระดับเสียงสูงสุดของไฟล์ส่งออก {{level}} dBFS",
+};
+
 export const exportRecoveryUi = Object.fromEntries(
   Object.entries(rows).map(([language, values]) => [
     language,
-    Object.fromEntries(keys.map((key, index) => [key, values[index]])),
+    Object.fromEntries([
+      ...keys.map((key, index) => [key, values[index]]),
+      ...audioKeys.map((key, index) => [
+        key,
+        audioRows[language]?.split("|")[index] ?? key,
+      ]),
+    ]),
   ])
 );

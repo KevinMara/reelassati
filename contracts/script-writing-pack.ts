@@ -189,6 +189,13 @@ with a short creative reason. Ranking is a creative choice, never a measured
 viral score, reach prediction or performance guarantee.
 Write one coherent chosen script, beginning with its promise, providing context
 and concrete value beats, delivering the payoff and ending on one relevant CTA.
+Use the brief and available footage to choose a structure. In a reaction, give
+enough of the original material to understand the response. In a visual explanation,
+pair each step with something the audience can see. In a story, establish the
+change and show its outcome. In an interview, keep the question or context the
+answer needs, and distinguish a planned question from a recorded quote.
+When the brief supplies an audience objection or supporting evidence, use it
+where it helps the audience understand the promise and the next step.
 Its beat table separates spoken narration, on-screen emphasis and a shootable
 visual for every beat. Use one to twenty-four contiguous planned beat intervals
 starting at 0 and ending exactly at the requested duration; end must exceed

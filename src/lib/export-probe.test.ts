@@ -14,6 +14,7 @@ import { createRequire } from "node:module";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { probeExportMetadata } from "./export-probe";
+import { exportAudioCheckFilter, exportAudioPeak } from "./export-audio-check";
 import { buildRenderPlan } from "./render-plan";
 import { verifyExportContainer } from "./export-verification";
 import type { EditProject, Asset } from "@contracts/workspace";
@@ -438,23 +439,29 @@ describe("the installed browser WASM export verifier", () => {
         expect(lateRight).toBeGreaterThan(earlyRight * 3);
         expect(lateRight).toBeGreaterThan(lateLeft * 4);
         // The sine amplitude is 1/8; volume 0.8 and track gain 0.5 keep
-        // the late right-channel RMS near 0.034, including limiter gain.
+        // the late right-channel RMS near 0.034.
         expect(Math.sqrt(lateRight)).toBeGreaterThan(0.027);
         expect(Math.sqrt(lateRight)).toBeLessThan(0.044);
         runCore(`${format} full decode`, [
           "-v",
-          "error",
+          "info",
+          "-nostats",
           "-xerror",
           "-i",
           plan.filename,
           "-map",
           "0:v:0",
           "-map",
-          "0:a:0",
+          "0:a?",
+          "-af",
+          exportAudioCheckFilter,
           "-f",
           "null",
           "-",
         ]);
+        const peak = exportAudioPeak(logs);
+        expect(peak).toBeGreaterThan(-35);
+        expect(peak).toBeLessThan(-15);
       }
     } finally {
       core = originalCore;

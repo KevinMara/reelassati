@@ -151,7 +151,12 @@ export interface AutonomousGraphicReview {
   changes: EditOperation[];
   omitted: AutonomousGraphicDecision[];
   warnings: AutonomousGraphicDecision[];
-  omittedSounds?: Array<{ operationId: string; label: string; reason: string }>;
+  omittedSounds?: Array<{
+    operationId: string;
+    label: string;
+    reason: string;
+    duplicate?: true;
+  }>;
 }
 
 function soundExecution(
@@ -278,9 +283,17 @@ export function filterAutonomousGraphics(
 
 export function autonomousGraphicReceipt(review: AutonomousGraphicReview) {
   const parts: string[] = [];
-  if (review.omittedSounds?.length)
+  const duplicateSounds =
+    review.omittedSounds?.filter(sound => sound.duplicate).length ?? 0;
+  const unavailableSounds =
+    (review.omittedSounds?.length ?? 0) - duplicateSounds;
+  if (unavailableSounds)
     parts.push(
-      `Skipped ${review.omittedSounds.length} unavailable sound cue${review.omittedSounds.length === 1 ? "" : "s"}.`
+      `Skipped ${unavailableSounds} unavailable sound cue${unavailableSounds === 1 ? "" : "s"}.`
+    );
+  if (duplicateSounds)
+    parts.push(
+      `Skipped ${duplicateSounds} duplicate sound cue${duplicateSounds === 1 ? "" : "s"}.`
     );
   if (review.omitted.length)
     parts.push(
@@ -304,6 +317,7 @@ export function preflightAutonomousPlan(
 ): AutonomousGraphicReview {
   const omittedSounds: NonNullable<AutonomousGraphicReview["omittedSounds"]> =
     [];
+  const soundPlacements = new Map<string, string>();
   // Unusable decorative cues must not discard an otherwise valid automatic edit.
   // Never invent a replacement, change the signed proposal, or relax manual edits.
   const executable =
@@ -313,7 +327,24 @@ export function preflightAutonomousPlan(
           if (operation.type !== "sound") return true;
           checkpoint();
           try {
-            soundExecution(project, operation, assets);
+            const placed = soundExecution(project, operation, assets);
+            const key = JSON.stringify([
+              placed.parameters?.assetId,
+              placed.start.toFixed(6),
+              placed.end.toFixed(6),
+              (placed.parameters?.sourceIn ?? 0).toFixed(6),
+            ]);
+            const first = soundPlacements.get(key);
+            if (first !== undefined && first !== operation.id) {
+              omittedSounds.push({
+                operationId: operation.id,
+                label: operation.label,
+                reason: "The same source interval already plays at this beat.",
+                duplicate: true,
+              });
+              return false;
+            }
+            soundPlacements.set(key, operation.id);
             return true;
           } catch (error) {
             omittedSounds.push({
