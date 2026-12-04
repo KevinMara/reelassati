@@ -27,6 +27,11 @@ import { platformApiUrl } from "@/lib/runtime";
 import { resolveSharedCatalogAsset } from "@/lib/shared-media-catalog";
 import { selectedBrand } from "@/lib/workspace-scope";
 
+function displayVariant(variant: string) {
+  // Earlier bundled stock encoded the multiplication sign as Windows-1252.
+  return variant.replace(/^(\d+) \u00c3\u2014 (\d+)$/, "$1 × $2");
+}
+
 export function SharedCatalogLibrary({
   kind,
   onInsert,
@@ -312,13 +317,13 @@ export function SharedCatalogLibrary({
                   >
                     {variants.map(variant => (
                       <option key={variant.id} value={variant.id}>
-                        {variant.variant}
+                        {displayVariant(variant.variant)}
                       </option>
                     ))}
                   </select>
                 )}
                 <p className="truncate text-[11px] text-muted-foreground">
-                  {item.variant}
+                  {displayVariant(item.variant)}
                   {item.kind !== "image"
                     ? ` · ${item.duration.toFixed(2)}s`
                     : ""}
