@@ -153,10 +153,18 @@ export function AutonomousEditor({
         : null
   );
   const [matching, setMatching] = useState(false);
+  const [useStyleCanvas, setUseStyleCanvas] = useState(false);
+  const styleCanvas = project.editStyleTemplate?.blueprint;
+  const projectFrameRate = project.frameRate ?? 30;
+  const styleCanvasDiffers =
+    styleCanvas &&
+    (styleCanvas.aspectRatio !== project.aspectRatio ||
+      styleCanvas.frameRate !== projectFrameRate);
   async function chooseMatch(mode: "style" | "reference" | null) {
     if (busy || matching) return;
     setMatchMode(mode);
     if (mode === "style") setReferenceBrief("");
+    if (mode === "reference") setUseStyleCanvas(false);
     setMatching(true);
     try {
       await updateWorkspace(w => ({
@@ -283,6 +291,7 @@ export function AutonomousEditor({
     maximumDuration,
     automaticDuration,
     captions,
+    useStyleCanvas,
     media: "plan-directed",
   };
   const quoteKey = autonomousPlanCacheKey({
@@ -702,7 +711,7 @@ export function AutonomousEditor({
           working.editStyleTemplate
         );
         const blueprint = working.editStyleTemplate?.blueprint;
-        if (blueprint) {
+        if (blueprint && useStyleCanvas) {
           working.aspectRatio = blueprint.aspectRatio;
           working.frameRate = blueprint.frameRate;
         }
@@ -985,7 +994,7 @@ export function AutonomousEditor({
               assetName: op.label,
               prompt: op.parameters.prompt,
               duration: 5,
-              aspectRatio: project.aspectRatio,
+              aspectRatio: working.aspectRatio,
               resolution: "720p",
               generateAudio: false,
               projectId: project.id,
@@ -1027,7 +1036,7 @@ export function AutonomousEditor({
               requestId: createUuid(),
               prompt: op.parameters.prompt,
               assetName: op.label,
-              aspectRatio: project.aspectRatio,
+              aspectRatio: working.aspectRatio,
               resolution: "1K",
               rightsConfirmed: true,
               referenceContainsRealPerson: false,
@@ -1271,9 +1280,35 @@ export function AutonomousEditor({
                     <EditStyleTemplates
                       project={project}
                       disabled={busy || matching}
-                      onSelect={() => setReferenceBrief("")}
+                      onSelect={() => {
+                        setReferenceBrief("");
+                        setUseStyleCanvas(false);
+                      }}
                       compact
                     />
+                    {styleCanvasDiffers && (
+                      <label className="mt-3 block text-xs">
+                        {ui("Aspect ratio")} · {ui("Frame rate")}
+                        <StudioSelect
+                          aria-label={`${ui("Aspect ratio")} · ${ui("Frame rate")}`}
+                          value={useStyleCanvas ? "style" : "project"}
+                          disabled={busy || matching}
+                          onChange={event =>
+                            setUseStyleCanvas(event.target.value === "style")
+                          }
+                          className="mt-1 h-10 w-full rounded-lg border border-border bg-background px-2"
+                        >
+                          <option value="project">
+                            {ui("Original")} · {project.aspectRatio} ·{" "}
+                            {projectFrameRate} fps
+                          </option>
+                          <option value="style">
+                            {ui("Style")} · {styleCanvas.aspectRatio} ·{" "}
+                            {styleCanvas.frameRate} fps
+                          </option>
+                        </StudioSelect>
+                      </label>
+                    )}
                   </div>
                 </details>
                 <div className="auto-edit-reference mb-4 rounded-xl border border-primary/40 bg-primary/10 px-3 py-1">
