@@ -37,6 +37,7 @@ export type SavedAnalyzerReport = {
   duration: number;
   platform: string;
   createdAt: string;
+  creditsUsed?: number;
   audience?: AudienceResponse;
   result: {
     schemaVersion: typeof VIDEO_ANALYSIS_SCHEMA_VERSION;
@@ -96,6 +97,12 @@ export function normalizeSavedAnalyzerReports(
     return [
       {
         ...candidate,
+        creditsUsed:
+          typeof candidate.creditsUsed === "number" &&
+          Number.isSafeInteger(candidate.creditsUsed) &&
+          candidate.creditsUsed >= 0
+            ? candidate.creditsUsed
+            : undefined,
         audience: normalizeAudienceResponse(
           candidate.audience,
           candidate.assetId,

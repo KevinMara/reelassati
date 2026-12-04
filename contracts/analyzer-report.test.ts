@@ -39,6 +39,30 @@ const metadata = {
 };
 const csv = "time_seconds,retention_percent\n0,100\n2,110\n4,70\n6,60";
 describe("measured analysis credit quote", () => {
+  it("preserves settled report credit counts and leaves old or invalid totals unknown", () => {
+    const report: SavedAnalyzerReport = {
+      assetId: metadata.assetId,
+      duration: metadata.duration,
+      platform: "youtube",
+      createdAt: "2026-10-23",
+      result: {
+        schemaVersion: "video-analysis-v2",
+        summary: "Saved",
+        hook: { score: 70, note: "Opening" },
+        pacing: { score: 70, note: "Pacing" },
+        insights: [{ ...moment, end: metadata.duration }],
+        retention: [],
+        changes: [],
+        provenance: {} as never,
+      },
+    };
+    const totals = [10, 0, undefined, -1, 1.5, "10"];
+    expect(
+      normalizeSavedAnalyzerReports(
+        totals.map(creditsUsed => ({ ...report, creditsUsed }))
+      ).map(saved => saved.creditsUsed)
+    ).toEqual([10, 0, undefined, undefined, undefined, undefined]);
+  });
   it.each([
     [59.9, 60.1],
     [60.1, 59.9],

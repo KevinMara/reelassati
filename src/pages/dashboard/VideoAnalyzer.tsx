@@ -267,6 +267,7 @@ export default function VideoAnalyzer() {
         );
         return;
       }
+      let creditsUsed: number | undefined;
       const analysis = await (
         await import("@/lib/analyze-media")
       ).analyzeMedia(
@@ -278,7 +279,11 @@ export default function VideoAnalyzer() {
         },
         abort.signal,
         scope,
-        i18n.resolvedLanguage || i18n.language
+        i18n.resolvedLanguage || i18n.language,
+        false,
+        receipt => {
+          if (receipt?.status === "settled") creditsUsed = receipt.credits;
+        }
       );
       abort.signal.throwIfAborted();
       await verifyUploadRequestScope(scope);
@@ -318,6 +323,7 @@ export default function VideoAnalyzer() {
               duration: readyAsset.duration!,
               platform,
               createdAt: new Date().toISOString(),
+              creditsUsed,
               result: {
                 ...analysis,
                 schemaVersion: VIDEO_ANALYSIS_SCHEMA_VERSION,
@@ -923,8 +929,13 @@ export default function VideoAnalyzer() {
                   <strong className="block">{asset.name}</strong>
                   <span className="text-foreground/60">
                     {report.platform} ·{" "}
-                    {new Date(report.createdAt).toLocaleDateString()} ·{" "}
-                    {ui("No AI credits")}
+                    {new Date(report.createdAt).toLocaleDateString()}
+                    {report.creditsUsed !== undefined && (
+                      <>
+                        {" · "}
+                        {ui("Credits used")} {report.creditsUsed}
+                      </>
+                    )}
                   </span>
                 </button>
               ) : null;
