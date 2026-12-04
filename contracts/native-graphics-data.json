@@ -38281,5 +38281,199 @@
         "max": 100
       }
     ]
+  },
+  {
+    "id": "motion-8f285098fc89",
+    "name": "Blue vertical divider",
+    "description": "Two small type blocks sit on opposite sides of a blue vertical rule in the lower left.",
+    "category": "title",
+    "presentation": "lower-third",
+    "design": {
+      "layout": "Two small type blocks sit on opposite sides of a blue vertical rule in the lower left.",
+      "motion": "The label group rises into view. The vertical rule lengthens. A left-to-right crop clears it.",
+      "bestFor": "Introduce two short labels with a clear area at the lower left.",
+      "avoid": "Placing over existing captions or the subject's face."
+    },
+    "sourceSha256": "8f285098fc89b4704c28a297c00b7af8a0303f65897c52680f2c56393daf700d",
+    "url": "/native-graphics/motion-8f285098fc89.bin",
+    "sha256": "a93b4f71c0492c5cc4e5fdb8e2c2f29f3d2de8672e38fdf9555002293c59a415",
+    "duration": 4,
+    "entranceEnd": 0.4583333333333333,
+    "exitStart": 3.5416666666666665,
+    "staticHold": false,
+    "compWidth": 1920,
+    "compHeight": 1080,
+    "bounds": {
+      "x": 0.11041666666666666,
+      "y": 0.6407407407407407,
+      "width": 0.19166666666666668,
+      "height": 0.32222222222222224
+    },
+    "fonts": [
+      {
+        "url": "/fonts/native/bebasneue-regular.ttf",
+        "sha256": "f10c681b10d3d7377f1bf75fbfad70ee31d674108bbf80b783f0ea6f54f50c56"
+      }
+    ],
+    "controls": [
+      {
+        "key": "text-1",
+        "type": "text",
+        "comp": 1,
+        "layer": 2,
+        "property": 5,
+        "default": "FIELD\nNOTES",
+        "font": "BebasNeue-Regular",
+        "allCaps": false,
+        "fontSize": 60.51724137931034,
+        "label": "Left label",
+        "textSlot": 1,
+        "displayLabel": "Left label"
+      },
+      {
+        "key": "text-2",
+        "type": "text",
+        "comp": 1,
+        "layer": 41,
+        "property": 44,
+        "default": "STUDIO\nUPDATE",
+        "font": "BebasNeue-Regular",
+        "allCaps": false,
+        "fontSize": 78.46153846153845,
+        "label": "Right label",
+        "textSlot": 0,
+        "displayLabel": "Right label"
+      },
+      {
+        "type": "color",
+        "key": "palette-0",
+        "colorSlot": 0,
+        "label": "Lettering",
+        "displayLabel": "Lettering",
+        "comp": 1,
+        "layer": 2,
+        "property": 83,
+        "default": "#FFFFFF"
+      },
+      {
+        "type": "color",
+        "key": "palette-0",
+        "colorSlot": 0,
+        "label": "Lettering",
+        "displayLabel": "Lettering",
+        "comp": 1,
+        "layer": 41,
+        "property": 91,
+        "default": "#FFFFFF"
+      },
+      {
+        "type": "color",
+        "key": "palette-1",
+        "colorSlot": 1,
+        "label": "Accent",
+        "displayLabel": "Accent",
+        "comp": 1,
+        "layer": 97,
+        "property": 104,
+        "default": "#006ADE"
+      }
+    ]
+  },
+  {
+    "id": "motion-ea5943a5381a",
+    "name": "Red vertical divider",
+    "description": "Two small type blocks sit on opposite sides of a red vertical rule in the lower left.",
+    "category": "title",
+    "presentation": "lower-third",
+    "design": {
+      "layout": "Two small type blocks sit on opposite sides of a red vertical rule in the lower left.",
+      "motion": "The label group rises into view. The vertical rule lengthens. A left-to-right crop clears it.",
+      "bestFor": "Introduce two short labels with a clear area at the lower left.",
+      "avoid": "Placing over existing captions or the subject's face."
+    },
+    "sourceSha256": "ea5943a5381adade34c3931e798f53c3745b3c0321fcf77779ffd9514537570e",
+    "url": "/native-graphics/motion-ea5943a5381a.bin",
+    "sha256": "ea1db3c0ac7f49ac1518bbe100de7255722d6be19f44f4180c01c57a6480bbe4",
+    "duration": 4,
+    "entranceEnd": 0.4583333333333333,
+    "exitStart": 3.5416666666666665,
+    "staticHold": false,
+    "compWidth": 1920,
+    "compHeight": 1080,
+    "bounds": {
+      "x": 0.11041666666666666,
+      "y": 0.6666666666666666,
+      "width": 0.19166666666666668,
+      "height": 0.26666666666666666
+    },
+    "fonts": [
+      {
+        "url": "/fonts/native/bebasneue-regular.ttf",
+        "sha256": "f10c681b10d3d7377f1bf75fbfad70ee31d674108bbf80b783f0ea6f54f50c56"
+      }
+    ],
+    "controls": [
+      {
+        "key": "text-1",
+        "type": "text",
+        "comp": 1,
+        "layer": 2,
+        "property": 5,
+        "default": "FIELD\nNOTES",
+        "font": "BebasNeue-Regular",
+        "allCaps": false,
+        "fontSize": 60.51724137931034,
+        "label": "Left label",
+        "textSlot": 1,
+        "displayLabel": "Left label"
+      },
+      {
+        "key": "text-2",
+        "type": "text",
+        "comp": 1,
+        "layer": 41,
+        "property": 44,
+        "default": "STUDIO\nUPDATE",
+        "font": "BebasNeue-Regular",
+        "allCaps": false,
+        "fontSize": 78.46153846153845,
+        "label": "Right label",
+        "textSlot": 0,
+        "displayLabel": "Right label"
+      },
+      {
+        "type": "color",
+        "key": "palette-0",
+        "colorSlot": 0,
+        "label": "Lettering",
+        "displayLabel": "Lettering",
+        "comp": 1,
+        "layer": 2,
+        "property": 83,
+        "default": "#FFFFFF"
+      },
+      {
+        "type": "color",
+        "key": "palette-0",
+        "colorSlot": 0,
+        "label": "Lettering",
+        "displayLabel": "Lettering",
+        "comp": 1,
+        "layer": 41,
+        "property": 91,
+        "default": "#FFFFFF"
+      },
+      {
+        "type": "color",
+        "key": "palette-1",
+        "colorSlot": 1,
+        "label": "Accent",
+        "displayLabel": "Accent",
+        "comp": 1,
+        "layer": 97,
+        "property": 104,
+        "default": "#E9100F"
+      }
+    ]
   }
 ]
