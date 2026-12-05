@@ -38745,6 +38745,7 @@
   {
     "id": "motion-137298889ee4",
     "name": "Stacked speaker cards · bottom first",
+    "defaultEditorSize": 5.5,
     "description": "Two editable rounded cards in the lower left for a speaker's name and role.",
     "category": "title",
     "presentation": "lower-third",
@@ -38853,6 +38854,7 @@
   {
     "id": "motion-bdab3587029d",
     "name": "Stacked speaker cards · top first",
+    "defaultEditorSize": 5.5,
     "description": "Two editable rounded cards in the lower left for a speaker's name and role.",
     "category": "title",
     "presentation": "lower-third",

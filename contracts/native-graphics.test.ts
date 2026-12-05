@@ -4,6 +4,7 @@ import {
   NATIVE_GRAPHIC_TEMPLATES,
   nativeGraphicTemplate,
   nativeGraphicSourceTime,
+  nativeGraphicTextProblems,
   nativeTextValue,
 } from "./native-graphics";
 import { GRAPHIC_PRESETS } from "./editor-presets";
@@ -19,6 +20,13 @@ const template = NATIVE_GRAPHIC_TEMPLATES.find(
   t => t.name === "Stacked outline"
 )!;
 describe("editable native graphic contract", () => {
+  it("seeds both stacked speaker cards with readable default portrait copy", () => {
+    const cards = GRAPHIC_PRESETS.filter(p => p.name.startsWith("Stacked speaker cards ·"));
+    expect(cards).toHaveLength(2);
+    for (const card of cards) {
+      expect(nativeGraphicTextProblems(card.graphic, "9:16")).toEqual([]);
+    }
+  });
   it("retains the selected Library portrait through reopening and export attribution", () => {
     const preset = GRAPHIC_PRESETS.find(p => p.name === "Stacked portrait credit")!;
     const content = { values: { "text-1": "Ada", "text-2": "Rossi" } };

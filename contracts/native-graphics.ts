@@ -51,6 +51,8 @@ export interface NativeGraphicTemplate {
   entranceEnd: number;
   exitStart: number;
   staticHold?: boolean;
+  /** Editor width in tenths of the canvas, for a tested legibility adjustment. */
+  defaultEditorSize?: number;
   /** Source composition dimensions for an editable Library photo. */
   portrait?: { width: number; height: number };
   bounds: { x: number; y: number; width: number; height: number };

@@ -977,7 +977,7 @@ export const GRAPHIC_PRESETS: readonly GraphicPreset[] = [
         animation: "none",
         x: sourcePlacement ? 100 * (template.bounds.x + template.bounds.width / 2) : 50,
         y: sourcePlacement ? 100 * (template.bounds.y + template.bounds.height / 2) : template.category === "social" ? 65 : 38,
-        size:
+        size: template.defaultEditorSize ?? (
           sourcePlacement
             ? template.bounds.width * 10
             : template.category === "notification"
@@ -986,7 +986,7 @@ export const GRAPHIC_PRESETS: readonly GraphicPreset[] = [
               ? texts.length > 1
                 ? 8
                 : 6
-              : 7,
+              : 7),
       },
       sourcePlacement ? template.duration : 4
     );
