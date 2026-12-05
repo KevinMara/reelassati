@@ -9,7 +9,7 @@ import type { CubeLut } from "@contracts/color-lut";
 import { visualCompositeFilters } from "./visual-rendering";
 import { captionAssStyle, captionAssEvents } from "./caption-rendering";
 import { compareTimelineLayers } from "@/lib/timeline-lanes";
-import type { Asset, EditProject } from "@contracts/workspace";
+import type { Asset, EditProject, TimelineClip } from "@contracts/workspace";
 import { normalizeGraphic } from "@contracts/motion-graphics";
 import { graphicAssEvents } from "./graphic-ass";
 import { audioMixFilter } from "@contracts/audio-mix";
@@ -25,6 +25,42 @@ import { effectiveTimelineClips } from "@contracts/timeline-mixer";
 import { type RenderSourceMetadata } from "./render-source-probe";
 
 const number = (n: number) => Number(n.toFixed(4));
+
+export type RenderedNativeGraphic = Asset & {
+  joinedClipIds?: readonly string[];
+};
+
+function orderedGraphicLayers(project: EditProject, clips: TimelineClip[]) {
+  return clips
+    .filter(c => c.graphic && !c.hidden && c.start < project.duration)
+    .sort(compareTimelineLayers);
+}
+
+/**
+ * Adjacent, frame-aligned graphics can share one transparent video input.
+ * The run stops at any intervening layer, overlap, gap or fractional cut.
+ */
+export function adjacentNativeGraphicRuns(project: EditProject, fps: number) {
+  const align = (time: number) => Math.abs(time * fps - Math.round(time * fps)) < 1e-6;
+  const runs: TimelineClip[][] = [];
+  let run: TimelineClip[] = [];
+  for (const clip of orderedGraphicLayers(project, effectiveTimelineClips(project))) {
+    const end = clip.start + clip.duration;
+    if (!clip.graphic?.native || end > project.duration || !align(clip.start) ||
+      !align(end) || Math.ceil(clip.duration * fps) !== Math.round(clip.duration * fps)) {
+      run = [];
+      continue;
+    }
+    const previous = run.at(-1);
+    if (!previous || Math.abs(previous.start + previous.duration - clip.start) >= 1e-6) {
+      run = [];
+      runs.push(run);
+    }
+    run.push(clip);
+  }
+  return runs.filter(clips => clips.length > 1);
+}
+
 /** Pure, deterministic FFmpeg plan, also exercised against native FFmpeg. */
 export function buildRenderPlan(
   project: EditProject,
@@ -38,7 +74,7 @@ export function buildRenderPlan(
       }) = 720,
   sourceMetadata: ReadonlyMap<string, RenderSourceMetadata> = new Map(),
   colorLuts: ReadonlyMap<string, CubeLut> = new Map(),
-  nativeGraphics: ReadonlyMap<string, Asset> = new Map(),
+  nativeGraphics: ReadonlyMap<string, RenderedNativeGraphic> = new Map(),
   prepareOnly = false
 ) {
   const gradeLuts = new Map<string, CubeLut>();
@@ -181,9 +217,7 @@ export function buildRenderPlan(
     s => s.text.trim() && s.end > s.start && s.start < duration
   );
   const graphics = graphicAssEvents(effectiveClips, width, height, duration);
-  const orderedGraphics = effectiveClips
-    .filter(c => c.graphic && !c.hidden && c.start < duration)
-    .sort(compareTimelineLayers);
+  const orderedGraphics = orderedGraphicLayers(project, effectiveClips);
   const hasNative = orderedGraphics.some(c => c.graphic?.native);
   const assFiles: Array<{ filename: string; data: string }> = [];
   const ass =
@@ -217,9 +251,11 @@ export function buildRenderPlan(
         { width, height, frameRate }
       );
     let nativeIndex = 0;
+    const joined = new Set<string>();
     for (const [index, clip] of orderedGraphics.entries()) {
       const label = `graphiclayer${index}`;
       if (clip.graphic!.native) {
+        if (joined.has(clip.id)) continue;
         const asset = nativeGraphics.get(clip.id);
         if (!asset) {
           if (prepareOnly) continue;
@@ -230,11 +266,15 @@ export function buildRenderPlan(
         if (!inputs.includes(asset)) inputs.push(asset);
         args.push("-i", `input-${inputs.indexOf(asset)}`);
         const stream = mediaClips.length + nativeIndex++;
+        const graphicDuration = asset.joinedClipIds?.length
+          ? asset.duration ?? clip.duration
+          : clip.duration;
+        asset.joinedClipIds?.forEach(id => joined.add(id));
         filters.push(
-          `[${stream}:v]trim=duration=${number(clip.duration)},setpts=PTS-STARTPTS+${number(clip.start)}/TB,format=rgba[nativegraphic${index}]`
+          `[${stream}:v]trim=duration=${number(graphicDuration)},setpts=PTS-STARTPTS+${number(clip.start)}/TB,format=rgba[nativegraphic${index}]`
         );
         filters.push(
-          `[${visual}][nativegraphic${index}]overlay=eof_action=pass:shortest=0:enable='gte(t,${number(clip.start)})*lt(t,${number(clip.start + clip.duration)})'[${label}]`
+          `[${visual}][nativegraphic${index}]overlay=eof_action=pass:shortest=0:enable='gte(t,${number(clip.start)})*lt(t,${number(clip.start + graphicDuration)})'[${label}]`
         );
       } else {
         const events = graphicAssEvents([clip], width, height, duration);

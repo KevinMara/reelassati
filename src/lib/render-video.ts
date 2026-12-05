@@ -4,7 +4,11 @@ import { withFfmpegLease } from "./ffmpeg-lease";
 import { beginNativeGraphicExport } from "./native-graphic-activity";
 import type { Asset, EditProject } from "@contracts/workspace";
 import { loadRenderSource } from "./render-source-asset";
-import { buildRenderPlan } from "./render-plan";
+import {
+  adjacentNativeGraphicRuns,
+  buildRenderPlan,
+  type RenderedNativeGraphic,
+} from "./render-plan";
 import {
   joinStockSectionsArgs,
   stockRenderSections,
@@ -269,7 +273,7 @@ async function renderVideoWithLease(
       filenames.set(materialized.asset.id, rendered.filename);
       sourceMetadata.set(materialized.asset.id, { hasAudio: false });
     }
-    const nativeGraphics = new Map<string, Asset>();
+    const nativeGraphics = new Map<string, RenderedNativeGraphic>();
     for (const [index, clip] of nativeClips.entries()) {
       const { renderNativeGraphic } = await import("./render-native-graphic");
       const rendered = await renderNativeGraphic(ffmpeg, clip, {
@@ -319,6 +323,38 @@ async function renderVideoWithLease(
       };
       nativeGraphics.set(clip.id, asset);
       filenames.set(asset.id, rendered.filename);
+    }
+    const nativeRuns = adjacentNativeGraphicRuns(renderProject, firstPlan.frameRate);
+    for (const [index, run] of nativeRuns.entries()) {
+      options.signal.throwIfAborted();
+      const inputs = run.map(clip => {
+        const asset = nativeGraphics.get(clip.id);
+        const filename = asset && filenames.get(asset.id);
+        if (!asset || !filename) throw new Error("An animated title did not render.");
+        return { asset, filename };
+      });
+      const list = `title-run-${index}.txt`;
+      const filename = `title-run-${index}.mov`;
+      await ffmpeg.writeFile(
+        list,
+        inputs.map(({ filename }) => `file '${filename}'`).join("\n") + "\n"
+      );
+      const code = await ffmpeg.exec([
+        "-v", "error", "-y", "-f", "concat", "-safe", "1",
+        "-i", list, "-map", "0:v:0", "-c", "copy", filename,
+      ]);
+      options.signal.throwIfAborted();
+      if (code !== 0) throw new Error("The adjacent animated titles could not be joined.");
+      const first = inputs[0].asset;
+      const last = run[run.length - 1];
+      nativeGraphics.set(run[0].id, {
+        ...first,
+        duration: last.start + last.duration - run[0].start,
+        joinedClipIds: run.slice(1).map(clip => clip.id),
+      });
+      filenames.set(first.id, filename);
+      await ffmpeg.deleteFile(list);
+      for (const input of inputs) await ffmpeg.deleteFile(input.filename);
     }
     const plan = buildRenderPlan(
       renderProject,

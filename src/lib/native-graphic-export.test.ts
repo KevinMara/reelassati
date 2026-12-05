@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, writeFileSync, copyFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
-import { buildRenderPlan } from "./render-plan";
+import { adjacentNativeGraphicRuns, buildRenderPlan } from "./render-plan";
 import { normalizeGraphic } from "@contracts/motion-graphics";
 import { NATIVE_GRAPHIC_TEMPLATES } from "@contracts/native-graphics";
 import type { EditProject, Asset, TimelineClip } from "@contracts/workspace";
@@ -78,6 +78,41 @@ try {
   /* Unit guards run on hosts without a native codec binary. */
 }
 describe("native graphic export integration", () => {
+  it("uses one lossless input for adjacent native graphics without joining through a gap or another layer", () => {
+    const adjacent = { ...native, id: "adjacent", start: 1 };
+    const afterGap = { ...native, id: "gap", start: 3 };
+    const result = {
+      ...project,
+      duration: 5,
+      clips: [native, adjacent, afterGap],
+    };
+    expect(adjacentNativeGraphicRuns(result, 30).map(run => run.map(c => c.id)))
+      .toEqual([["native", "adjacent"]]);
+    expect(adjacentNativeGraphicRuns({
+      ...result,
+      clips: [native, { ...project.clips[2], lane: native.lane, track: native.track }, adjacent],
+    }, 30)).toEqual([]);
+    expect(adjacentNativeGraphicRuns({
+      ...result,
+      clips: [native, { ...adjacent, start: 0.991 }],
+    }, 30)).toEqual([]);
+    const media = {
+      id: "packed",
+      name: "Packed animation",
+      kind: "video",
+      status: "ready",
+    } as Asset;
+    const plan = buildRenderPlan(result, [], new Set(), 720, new Map(), new Map(),
+      new Map([
+        [native.id, { ...media, duration: 2, joinedClipIds: [adjacent.id] }],
+        [afterGap.id, { ...media, id: "gap-input", duration: 1 }],
+      ]));
+    const graph = plan.args[plan.args.indexOf("-filter_complex") + 1];
+    expect(plan.inputs.map(input => input.id)).toEqual(["packed", "gap-input"]);
+    expect(graph).toContain("gte(t,0)*lt(t,2)");
+    expect(graph).toContain("gte(t,3)*lt(t,4)");
+  });
+
   it("never silently drops an unrendered animation", () => {
     expect(() => buildRenderPlan(project, [], new Set())).toThrow(
       "has not rendered"
