@@ -39067,5 +39067,437 @@
         "default": "#FFFFFF"
       }
     ]
+  },
+  {
+    "id": "motion-6933cb4e83a6",
+    "name": "Blue lower thirds · opposing slide",
+    "description": "Two editable blue labels on offset rounded blocks in the bottom left.",
+    "category": "title",
+    "presentation": "lower-third",
+    "design": {
+      "layout": "Two editable blue labels on offset rounded blocks in the bottom left.",
+      "motion": "Two offset plates reveal together and slide in opposite directions before a bottom crop.",
+      "bestFor": "Introduce a speaker when the lower left is clear.",
+      "avoid": "Covering captions, faces, or essential details."
+    },
+    "sourceSha256": "6933cb4e83a6db3da11715e136283b5fc638e268fb898e46a2a71e9575a75834",
+    "url": "/native-graphics/motion-6933cb4e83a6.bin",
+    "sha256": "053e00050fe13ee74e8f7333c9205bed3a7e52b515f3076036b58fb045441c69",
+    "duration": 4,
+    "entranceEnd": 1.8333333333333333,
+    "exitStart": 3.6666666666666665,
+    "staticHold": true,
+    "compWidth": 1920,
+    "compHeight": 1080,
+    "bounds": {
+      "x": 0.07916666666666666,
+      "y": 0.7833333333333333,
+      "width": 0.478125,
+      "height": 0.15925925925925927
+    },
+    "fonts": [
+      {
+        "url": "/fonts/native/bebasneue-regular.ttf",
+        "sha256": "f10c681b10d3d7377f1bf75fbfad70ee31d674108bbf80b783f0ea6f54f50c56"
+      }
+    ],
+    "controls": [
+      {
+        "key": "text-1",
+        "type": "text",
+        "comp": 1,
+        "layer": 2,
+        "property": 5,
+        "default": "Guest name",
+        "font": "BebasNeue-Regular",
+        "allCaps": false,
+        "fontSize": 75.60000000000001,
+        "label": "Upper label",
+        "textSlot": 0,
+        "displayLabel": "Upper label"
+      },
+      {
+        "key": "text-2",
+        "type": "text",
+        "comp": 1,
+        "layer": 41,
+        "property": 44,
+        "default": "Field role",
+        "font": "BebasNeue-Regular",
+        "allCaps": false,
+        "fontSize": 63.58695652173913,
+        "label": "Lower label",
+        "textSlot": 1,
+        "displayLabel": "Lower label"
+      },
+      {
+        "type": "color",
+        "key": "palette-0",
+        "colorSlot": 0,
+        "label": "Text color",
+        "displayLabel": "Text color",
+        "comp": 1,
+        "layer": 2,
+        "property": 83,
+        "default": "#FFFFFF"
+      },
+      {
+        "type": "color",
+        "key": "palette-0",
+        "colorSlot": 0,
+        "label": "Text color",
+        "displayLabel": "Text color",
+        "comp": 1,
+        "layer": 41,
+        "property": 91,
+        "default": "#FFFFFF"
+      },
+      {
+        "type": "color",
+        "key": "palette-1",
+        "colorSlot": 1,
+        "label": "Plate color",
+        "displayLabel": "Plate color",
+        "comp": 1,
+        "layer": 97,
+        "property": 104,
+        "default": "#0052C3"
+      },
+      {
+        "type": "color",
+        "key": "palette-2",
+        "colorSlot": 2,
+        "label": "Second plate color",
+        "displayLabel": "Second plate color",
+        "comp": 1,
+        "layer": 129,
+        "property": 136,
+        "default": "#0051C2"
+      }
+    ]
+  },
+  {
+    "id": "motion-fe0b89a4b4e2",
+    "name": "Blue lower thirds · side crop",
+    "description": "Two editable slim blue banners extend from the left and right edges.",
+    "category": "title",
+    "presentation": "lower-third",
+    "design": {
+      "layout": "Two editable slim blue banners extend from the left and right edges.",
+      "motion": "Two slim plates slide from the screen edges, then a left crop wipes them off together.",
+      "bestFor": "Introduce a speaker when the lower left is clear.",
+      "avoid": "Covering captions, faces, or essential details."
+    },
+    "sourceSha256": "fe0b89a4b4e29ee7b185a33aa2ec750f6c14fe501963fe9feecd3817f024119c",
+    "url": "/native-graphics/motion-fe0b89a4b4e2.bin",
+    "sha256": "1f994ff15c0e2f991ad81f744a9f61989b1dd592249b62caf0ade641e15b3ff4",
+    "duration": 4,
+    "entranceEnd": 1.4166666666666667,
+    "exitStart": 3.375,
+    "staticHold": true,
+    "compWidth": 1920,
+    "compHeight": 1080,
+    "bounds": {
+      "x": 0.0,
+      "y": 0.8703703703703703,
+      "width": 1.0,
+      "height": 0.09814814814814815
+    },
+    "fonts": [
+      {
+        "url": "/fonts/native/bebasneue-regular.ttf",
+        "sha256": "f10c681b10d3d7377f1bf75fbfad70ee31d674108bbf80b783f0ea6f54f50c56"
+      }
+    ],
+    "controls": [
+      {
+        "key": "text-1",
+        "type": "text",
+        "comp": 1,
+        "layer": 2,
+        "property": 5,
+        "default": "Guest name",
+        "font": "BebasNeue-Regular",
+        "allCaps": false,
+        "fontSize": 50.82352941176471,
+        "label": "Left label",
+        "textSlot": 0,
+        "displayLabel": "Left label"
+      },
+      {
+        "key": "text-2",
+        "type": "text",
+        "comp": 1,
+        "layer": 41,
+        "property": 44,
+        "default": "Field role",
+        "font": "BebasNeue-Regular",
+        "allCaps": false,
+        "fontSize": 50.82352941176471,
+        "label": "Right label",
+        "textSlot": 1,
+        "displayLabel": "Right label"
+      },
+      {
+        "type": "color",
+        "key": "palette-0",
+        "colorSlot": 0,
+        "label": "Text color",
+        "displayLabel": "Text color",
+        "comp": 1,
+        "layer": 2,
+        "property": 83,
+        "default": "#FFFFFF"
+      },
+      {
+        "type": "color",
+        "key": "palette-0",
+        "colorSlot": 0,
+        "label": "Text color",
+        "displayLabel": "Text color",
+        "comp": 1,
+        "layer": 41,
+        "property": 91,
+        "default": "#FFFFFF"
+      },
+      {
+        "type": "color",
+        "key": "palette-1",
+        "colorSlot": 1,
+        "label": "Plate color",
+        "displayLabel": "Plate color",
+        "comp": 1,
+        "layer": 97,
+        "property": 104,
+        "default": "#0076EC"
+      },
+      {
+        "type": "color",
+        "key": "palette-1",
+        "colorSlot": 1,
+        "label": "Plate color",
+        "displayLabel": "Plate color",
+        "comp": 1,
+        "layer": 129,
+        "property": 136,
+        "default": "#0076EC"
+      }
+    ]
+  },
+  {
+    "id": "motion-13753b973019",
+    "name": "Blue badge · above title",
+    "description": "An editable blue title with a separate compact badge above.",
+    "category": "title",
+    "presentation": "lower-third",
+    "design": {
+      "layout": "An editable blue title with a separate compact badge above.",
+      "motion": "The main label reveals right to left, then a smaller badge scales in above it before the group fades.",
+      "bestFor": "Introduce a speaker when the lower left is clear.",
+      "avoid": "Covering captions, faces, or essential details."
+    },
+    "sourceSha256": "13753b973019ec35d480b16246c0a031ae6bb1f423e18abc3398d1ad0fe58eda",
+    "url": "/native-graphics/motion-13753b973019.bin",
+    "sha256": "be024ccaa9185fdacc3cdbd2155f1428c4f6776618db8fb863732f41d2a9c297",
+    "duration": 4,
+    "entranceEnd": 0.9166666666666666,
+    "exitStart": 3.625,
+    "staticHold": true,
+    "compWidth": 1920,
+    "compHeight": 1080,
+    "bounds": {
+      "x": 0.11666666666666667,
+      "y": 0.6240740740740741,
+      "width": 0.24895833333333334,
+      "height": 0.24444444444444444
+    },
+    "fonts": [
+      {
+        "url": "/fonts/native/bebasneue-regular.ttf",
+        "sha256": "f10c681b10d3d7377f1bf75fbfad70ee31d674108bbf80b783f0ea6f54f50c56"
+      }
+    ],
+    "controls": [
+      {
+        "key": "text-1",
+        "type": "text",
+        "comp": 1,
+        "layer": 2,
+        "property": 5,
+        "default": "Guest name",
+        "font": "BebasNeue-Regular",
+        "allCaps": false,
+        "fontSize": 50.82352941176471,
+        "label": "Title",
+        "textSlot": 1,
+        "displayLabel": "Title"
+      },
+      {
+        "key": "text-2",
+        "type": "text",
+        "comp": 1,
+        "layer": 41,
+        "property": 44,
+        "default": "QA",
+        "font": "BebasNeue-Regular",
+        "allCaps": false,
+        "fontSize": 72.32142857142857,
+        "label": "Badge",
+        "textSlot": 0,
+        "displayLabel": "Badge"
+      },
+      {
+        "type": "color",
+        "key": "palette-0",
+        "colorSlot": 0,
+        "label": "Text color",
+        "displayLabel": "Text color",
+        "comp": 1,
+        "layer": 2,
+        "property": 83,
+        "default": "#FFFFFF"
+      },
+      {
+        "type": "color",
+        "key": "palette-0",
+        "colorSlot": 0,
+        "label": "Text color",
+        "displayLabel": "Text color",
+        "comp": 1,
+        "layer": 41,
+        "property": 91,
+        "default": "#FFFFFF"
+      },
+      {
+        "type": "color",
+        "key": "palette-1",
+        "colorSlot": 1,
+        "label": "Plate color",
+        "displayLabel": "Plate color",
+        "comp": 1,
+        "layer": 97,
+        "property": 104,
+        "default": "#0048C1"
+      },
+      {
+        "type": "color",
+        "key": "palette-1",
+        "colorSlot": 1,
+        "label": "Plate color",
+        "displayLabel": "Plate color",
+        "comp": 1,
+        "layer": 129,
+        "property": 136,
+        "default": "#0048C1"
+      }
+    ]
+  },
+  {
+    "id": "motion-319d06dacd78",
+    "name": "Blue badge · below title",
+    "description": "An editable blue title with a separate compact badge below.",
+    "category": "title",
+    "presentation": "lower-third",
+    "design": {
+      "layout": "An editable blue title with a separate compact badge below.",
+      "motion": "The main label reveals right to left, then a smaller badge scales in below it before the group fades.",
+      "bestFor": "Introduce a speaker when the lower left is clear.",
+      "avoid": "Covering captions, faces, or essential details."
+    },
+    "sourceSha256": "319d06dacd781c2c19265ae46c669e6700491ef98739c21bea0762a38dd12698",
+    "url": "/native-graphics/motion-319d06dacd78.bin",
+    "sha256": "f2b153148ade5c0764ea4aa87664f59319391c16627afc23f83dfa5ae8ecd6c7",
+    "duration": 4,
+    "entranceEnd": 0.9166666666666666,
+    "exitStart": 3.625,
+    "staticHold": true,
+    "compWidth": 1920,
+    "compHeight": 1080,
+    "bounds": {
+      "x": 0.11666666666666667,
+      "y": 0.7074074074074074,
+      "width": 0.24895833333333334,
+      "height": 0.24259259259259258
+    },
+    "fonts": [
+      {
+        "url": "/fonts/native/bebasneue-regular.ttf",
+        "sha256": "f10c681b10d3d7377f1bf75fbfad70ee31d674108bbf80b783f0ea6f54f50c56"
+      }
+    ],
+    "controls": [
+      {
+        "key": "text-1",
+        "type": "text",
+        "comp": 1,
+        "layer": 2,
+        "property": 5,
+        "default": "Guest name",
+        "font": "BebasNeue-Regular",
+        "allCaps": false,
+        "fontSize": 72.32142857142857,
+        "label": "Title",
+        "textSlot": 0,
+        "displayLabel": "Title"
+      },
+      {
+        "key": "text-2",
+        "type": "text",
+        "comp": 1,
+        "layer": 41,
+        "property": 44,
+        "default": "QA",
+        "font": "BebasNeue-Regular",
+        "allCaps": false,
+        "fontSize": 50.82352941176471,
+        "label": "Badge",
+        "textSlot": 1,
+        "displayLabel": "Badge"
+      },
+      {
+        "type": "color",
+        "key": "palette-0",
+        "colorSlot": 0,
+        "label": "Text color",
+        "displayLabel": "Text color",
+        "comp": 1,
+        "layer": 2,
+        "property": 83,
+        "default": "#FFFFFF"
+      },
+      {
+        "type": "color",
+        "key": "palette-0",
+        "colorSlot": 0,
+        "label": "Text color",
+        "displayLabel": "Text color",
+        "comp": 1,
+        "layer": 41,
+        "property": 91,
+        "default": "#FFFFFF"
+      },
+      {
+        "type": "color",
+        "key": "palette-1",
+        "colorSlot": 1,
+        "label": "Plate color",
+        "displayLabel": "Plate color",
+        "comp": 1,
+        "layer": 97,
+        "property": 104,
+        "default": "#0048C1"
+      },
+      {
+        "type": "color",
+        "key": "palette-1",
+        "colorSlot": 1,
+        "label": "Plate color",
+        "displayLabel": "Plate color",
+        "comp": 1,
+        "layer": 129,
+        "property": 136,
+        "default": "#0048C1"
+      }
+    ]
   }
 ]
