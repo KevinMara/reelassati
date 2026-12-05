@@ -862,9 +862,11 @@
 .studio-help-anchor:hover::after,.studio-help-anchor:focus-visible::after { opacity: 1; transition-delay: 1050ms; }
 .editor-workspace { display: grid; grid-template-columns: minmax(0,1fr); gap: 12px; min-width: 0; }
 .editor-resizer { display: none; }
-#editor-preview-panel:fullscreen { --editor-upper: 100dvh; display: flex; flex-direction: column; height: 100dvh !important; width: 100vw; border: none; border-radius: 0; background: #08090b; }
-#editor-preview-panel:fullscreen .editor-preview-stage { flex: 1; height: calc(100dvh - 110px) !important; }
-#editor-preview-panel:fullscreen .editor-preview-stage > div { max-width: calc((100dvh - 120px)*9/16) !important; }
+html:has(#editor-preview-panel[data-viewport-expanded]) { overflow: hidden; }
+.studio-route-enter:has(#editor-preview-panel[data-viewport-expanded]) { animation: none; transform: none; }
+#editor-preview-panel[data-viewport-expanded] { position: fixed; inset: 0; z-index: 90; margin: 0; }
+#editor-preview-panel:is(:fullscreen, [data-viewport-expanded]) { --editor-upper: 100dvh; display: flex; flex-direction: column; height: 100dvh !important; width: 100vw; border: none; border-radius: 0; background: #08090b; }
+#editor-preview-panel:is(:fullscreen, [data-viewport-expanded]) .editor-preview-stage { flex: 1; height: calc(100dvh - 110px) !important; }
 @media(min-width:1100px) {
   .editor-workspace { grid-template-columns: minmax(180px,min(var(--editor-media),30%)) 8px minmax(240px,1fr) 8px minmax(220px,min(var(--editor-chat),35%)); grid-template-rows: var(--editor-upper) 8px minmax(220px,auto); gap: 0; align-items: stretch; }
   .editor-workspace > #editor-media-panel { grid-column:1; grid-row:1; height:100%; max-height:none; }
@@ -886,7 +888,7 @@
 
 .editor-workspace[data-media-hidden="true"] > #editor-media-panel { display:none; }
 @media(max-width:1099px) { .editor-workspace > #editor-media-panel,.editor-workspace #editor-preview-panel,.editor-workspace > #editor-chat-panel,.editor-workspace #editor-timeline-panel { grid-column:1; grid-row:auto; } }
-#editor-preview-panel:fullscreen .editor-preview-stage > div { max-width:min(100%,calc((100dvh - 120px)*var(--preview-aspect,0.5625))) !important; }
+#editor-preview-panel:is(:fullscreen, [data-viewport-expanded]) .editor-preview-stage > div { max-width:min(100%,calc((100dvh - 120px)*var(--preview-aspect,0.5625))) !important; }
 
 @keyframes native-transition-strip {
   from { transform: translateX(0); }

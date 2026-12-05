@@ -335,15 +335,40 @@ export default function EditorPage() {
     patch: Partial<TimelineClip>;
   }>();
   const [mediaHidden, setMediaHidden] = useState(false);
-  const [previewFullscreen, setPreviewFullscreen] = useState(false);
+  const [nativePreviewFullscreen, setNativePreviewFullscreen] = useState(false);
+  const [previewExpanded, setPreviewExpanded] = useState(false);
+  const previewFullscreen = nativePreviewFullscreen || previewExpanded;
   useEffect(() => {
     const changed = () =>
-      setPreviewFullscreen(
+      setNativePreviewFullscreen(
         document.fullscreenElement?.id === "editor-preview-panel"
       );
     document.addEventListener("fullscreenchange", changed);
     return () => document.removeEventListener("fullscreenchange", changed);
   }, []);
+  useEffect(() => {
+    if (!previewExpanded) return;
+    const handleKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return;
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setPreviewExpanded(false);
+      } else if (event.key === "Tab") {
+        const panel = document.getElementById("editor-preview-panel");
+        const controls = Array.from(panel?.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex="0"]'
+        ) ?? []).filter(control => control.getClientRects().length > 0);
+        const first = controls[0];
+        const last = controls.at(-1);
+        if (event.shiftKey ? document.activeElement === first : document.activeElement === last) {
+          event.preventDefault();
+          (event.shiftKey ? last : first)?.focus();
+        }
+      }
+    };
+    document.addEventListener("keydown", handleKey);
+    return () => document.removeEventListener("keydown", handleKey);
+  }, [previewExpanded]);
   const [selectedSections, setSelectedSections] = useState<string[]>([]);
   const [previewZoom, setPreviewZoom] = useState(100);
   const [previewPan, setPreviewPan] = useState({ x: 0, y: 0 });
@@ -3253,6 +3278,7 @@ export default function EditorPage() {
           <section
             id="editor-preview-panel"
             {...previewDrop.dropZoneProps}
+            data-viewport-expanded={previewExpanded || undefined}
             className={`relative min-w-0 overflow-hidden rounded-xl border md:col-start-2 md:row-start-1 md:h-[540px] xl:h-[620px] bg-[#0D0C0E] shadow-card transition-all ${
               previewDrop.isDragging
                 ? "border-[#A894FF] ring-4 ring-[#A894FF]/20"
@@ -3310,10 +3336,26 @@ export default function EditorPage() {
               title={ui(
                 previewFullscreen ? "Exit fullscreen" : "Fullscreen preview"
               )}
-              onClick={() => {
+              onClick={async () => {
                 const panel = document.getElementById("editor-preview-panel");
-                if (document.fullscreenElement) void document.exitFullscreen();
-                else void panel?.requestFullscreen();
+                if (!panel) return;
+                if (previewExpanded) {
+                  setPreviewExpanded(false);
+                  return;
+                }
+                if (document.fullscreenElement === panel) {
+                  await document.exitFullscreen();
+                  return;
+                }
+                if (typeof panel.requestFullscreen === "function" && document.fullscreenEnabled !== false) {
+                  try {
+                    await panel.requestFullscreen();
+                    return;
+                  } catch {
+                    // Some embedded browsers deny native fullscreen.
+                  }
+                }
+                setPreviewExpanded(true);
               }}
               className="absolute right-2 top-10 z-20 rounded-lg border border-white/15 bg-black/40 p-2 text-white/70 hover:text-white"
             >
