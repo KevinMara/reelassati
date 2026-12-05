@@ -33,6 +33,25 @@ describe("authored native transition clocks", () => {
     if (dissolve?.kind !== "mix") throw Error("Missing diagonal pan dissolve");
     expect(dissolve.samples.at(-1)?.mix).toBe(1);
   });
+  it("keeps the measured moving edges of both panel wipes on the authored clock", () => {
+    const split = nativeTransitionProgram("split-panel-wipe", 178, 30);
+    const middle = split.nodes.find(node =>
+      node.kind === "shapeFill" && Math.abs(node.samples[74].extent[0] - 1 / 3) < 1e-8
+    );
+    if (middle?.kind !== "shapeFill") throw Error("Missing center wipe panel");
+    const splitEdge = (1.5 - middle.samples[74].center[1]) * 1080;
+    expect(Math.abs(splitEdge - 564.34)).toBeLessThan(2);
+
+    const vertical = nativeTransitionProgram("vertical-columns-wipe", 82, 30);
+    const columns = vertical.nodes
+      .filter(node => node.kind === "transform")
+      .filter(node => node.samples[40].center[1] !== 0.5);
+    expect(columns).toHaveLength(2);
+    const bottomEdge = (1.5 - columns[0].samples[40].center[1]) * 1080;
+    const topEdge = (0.5 - columns[1].samples[40].center[1]) * 1080;
+    expect(Math.abs(bottomEdge - 626.88)).toBeLessThan(2);
+    expect(Math.abs(topEdge - 454.53)).toBeLessThan(2);
+  });
   it.each(["zoom-out-return", "deep-zoom-dissolve"] as const)("retains the original shot order and distinct zoom curve for %s", id => {
     const program = nativeTransitionProgram(id, 61, 30);
     const [outgoing, incoming, dissolve] = program.nodes;

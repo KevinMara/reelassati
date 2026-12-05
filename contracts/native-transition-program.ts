@@ -82,6 +82,14 @@ export const nativeTransitionDefinitions = {
     name: "Before/after divider wipe", inputOrder: ["incoming", "outgoing"], intentionalEmptyMidpoint: false,
     description: "A moving white divider reveals the second picture while both shots stay fixed. Use with aligned footage for a before-and-after comparison.",
   },
+  "split-panel-wipe": {
+    name: "Split panel wipe", inputOrder: ["outgoing", "incoming"], intentionalEmptyMidpoint: false,
+    description: "Three vertical panels reveal the next shot in succession. The outer panels move sideways and the center panel drops from the top.",
+  },
+  "vertical-columns-wipe": {
+    name: "Alternating vertical columns", inputOrder: ["incoming", "outgoing"], intentionalEmptyMidpoint: false,
+    description: "Six columns reveal the next shot from alternating top and bottom edges while both pictures stay fixed.",
+  },
   "mosaic-cut-fast": {
     name: "Quick mosaic cut", inputOrder: ["outgoing", "incoming"], intentionalEmptyMidpoint: false,
     description: "A short burst of square pixels conceals a hard cut. The outgoing shot coarsens for eight source frames and the incoming picture resolves in six. Use for a quick digital accent.",
