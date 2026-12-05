@@ -38741,5 +38741,221 @@
         "default": "#2F2F71"
       }
     ]
+  },
+  {
+    "id": "motion-137298889ee4",
+    "name": "Stacked speaker cards · bottom first",
+    "description": "Two editable rounded cards in the lower left for a speaker's name and role.",
+    "category": "title",
+    "presentation": "lower-third",
+    "design": {
+      "layout": "Two editable rounded cards in the lower left for a speaker's name and role.",
+      "motion": "Two offset white cards reveal from the bottom card toward the name, then fade.",
+      "bestFor": "Introduce a speaker when the lower left is clear.",
+      "avoid": "Covering captions, faces, or essential details."
+    },
+    "sourceSha256": "137298889ee489e7b92d369e1f1b511ea80c59f9b6e105a39f54165f20658a6b",
+    "url": "/native-graphics/motion-137298889ee4.bin",
+    "sha256": "2d2047d0f2571a89618b441533982a9910146b6dc394a5d79f0d9230ef6ef523",
+    "duration": 5.005,
+    "entranceEnd": 0.6673333333333333,
+    "exitStart": 4.337666666666666,
+    "staticHold": true,
+    "compWidth": 1920,
+    "compHeight": 1080,
+    "bounds": {
+      "x": 0.16458333333333333,
+      "y": 0.662962962962963,
+      "width": 0.303125,
+      "height": 0.14814814814814814
+    },
+    "fonts": [
+      {
+        "url": "/fonts/native/bebasneue-regular.ttf",
+        "sha256": "f10c681b10d3d7377f1bf75fbfad70ee31d674108bbf80b783f0ea6f54f50c56"
+      }
+    ],
+    "controls": [
+      {
+        "key": "text-1",
+        "type": "text",
+        "comp": 1,
+        "layer": 2,
+        "property": 5,
+        "default": "Guest name",
+        "font": "BebasNeue-Regular",
+        "allCaps": false,
+        "fontSize": 56.7,
+        "label": "Name",
+        "textSlot": 0,
+        "displayLabel": "Name"
+      },
+      {
+        "key": "text-2",
+        "type": "text",
+        "comp": 1,
+        "layer": 41,
+        "property": 44,
+        "default": "Field role",
+        "font": "BebasNeue-Regular",
+        "allCaps": false,
+        "fontSize": 44.1,
+        "label": "Role",
+        "textSlot": 1,
+        "displayLabel": "Role"
+      },
+      {
+        "type": "color",
+        "key": "palette-0",
+        "colorSlot": 0,
+        "label": "Name color",
+        "displayLabel": "Name color",
+        "comp": 1,
+        "layer": 2,
+        "property": 83,
+        "default": "#111111"
+      },
+      {
+        "type": "color",
+        "key": "palette-1",
+        "colorSlot": 1,
+        "label": "Role color",
+        "displayLabel": "Role color",
+        "comp": 1,
+        "layer": 41,
+        "property": 91,
+        "default": "#030303"
+      },
+      {
+        "type": "color",
+        "key": "palette-2",
+        "colorSlot": 2,
+        "label": "Card color",
+        "displayLabel": "Card color",
+        "comp": 1,
+        "layer": 97,
+        "property": 104,
+        "default": "#FFFFFF"
+      },
+      {
+        "type": "color",
+        "key": "palette-2",
+        "colorSlot": 2,
+        "label": "Card color",
+        "displayLabel": "Card color",
+        "comp": 1,
+        "layer": 129,
+        "property": 136,
+        "default": "#FFFFFF"
+      }
+    ]
+  },
+  {
+    "id": "motion-bdab3587029d",
+    "name": "Stacked speaker cards · top first",
+    "description": "Two editable rounded cards in the lower left for a speaker's name and role.",
+    "category": "title",
+    "presentation": "lower-third",
+    "design": {
+      "layout": "Two editable rounded cards in the lower left for a speaker's name and role.",
+      "motion": "Two offset white cards reveal from the name down toward the role, then fade.",
+      "bestFor": "Introduce a speaker when the lower left is clear.",
+      "avoid": "Covering captions, faces, or essential details."
+    },
+    "sourceSha256": "bdab3587029df8a0f0ada040b94b3675f1dc49d55f91a89df02e382a0e689783",
+    "url": "/native-graphics/motion-bdab3587029d.bin",
+    "sha256": "61e6cd8329edfb8835d6c36940e06db76b139bad52cee12a1ee2513334eb2572",
+    "duration": 5.005,
+    "entranceEnd": 0.6673333333333333,
+    "exitStart": 4.337666666666666,
+    "staticHold": true,
+    "compWidth": 1920,
+    "compHeight": 1080,
+    "bounds": {
+      "x": 0.16458333333333333,
+      "y": 0.662962962962963,
+      "width": 0.303125,
+      "height": 0.14814814814814814
+    },
+    "fonts": [
+      {
+        "url": "/fonts/native/bebasneue-regular.ttf",
+        "sha256": "f10c681b10d3d7377f1bf75fbfad70ee31d674108bbf80b783f0ea6f54f50c56"
+      }
+    ],
+    "controls": [
+      {
+        "key": "text-1",
+        "type": "text",
+        "comp": 1,
+        "layer": 2,
+        "property": 5,
+        "default": "Guest name",
+        "font": "BebasNeue-Regular",
+        "allCaps": false,
+        "fontSize": 56.7,
+        "label": "Name",
+        "textSlot": 0,
+        "displayLabel": "Name"
+      },
+      {
+        "key": "text-2",
+        "type": "text",
+        "comp": 1,
+        "layer": 41,
+        "property": 44,
+        "default": "Field role",
+        "font": "BebasNeue-Regular",
+        "allCaps": false,
+        "fontSize": 44.1,
+        "label": "Role",
+        "textSlot": 1,
+        "displayLabel": "Role"
+      },
+      {
+        "type": "color",
+        "key": "palette-0",
+        "colorSlot": 0,
+        "label": "Name color",
+        "displayLabel": "Name color",
+        "comp": 1,
+        "layer": 2,
+        "property": 83,
+        "default": "#111111"
+      },
+      {
+        "type": "color",
+        "key": "palette-1",
+        "colorSlot": 1,
+        "label": "Role color",
+        "displayLabel": "Role color",
+        "comp": 1,
+        "layer": 41,
+        "property": 91,
+        "default": "#030303"
+      },
+      {
+        "type": "color",
+        "key": "palette-2",
+        "colorSlot": 2,
+        "label": "Card color",
+        "displayLabel": "Card color",
+        "comp": 1,
+        "layer": 97,
+        "property": 104,
+        "default": "#FFFFFF"
+      },
+      {
+        "type": "color",
+        "key": "palette-2",
+        "colorSlot": 2,
+        "label": "Card color",
+        "displayLabel": "Card color",
+        "comp": 1,
+        "layer": 129,
+        "property": 136,
+        "default": "#FFFFFF"
+      }
+    ]
   }
 ]
