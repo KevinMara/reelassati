@@ -20,12 +20,22 @@ const template = NATIVE_GRAPHIC_TEMPLATES.find(
   t => t.name === "Stacked outline"
 )!;
 describe("editable native graphic contract", () => {
-  it("seeds both stacked speaker cards with readable default portrait copy", () => {
+  it("seeds the three stacked speaker cards with readable default portrait copy", () => {
     const cards = GRAPHIC_PRESETS.filter(p => p.name.startsWith("Stacked speaker cards ·"));
-    expect(cards).toHaveLength(2);
+    expect(cards).toHaveLength(3);
     for (const card of cards) {
       expect(nativeGraphicTextProblems(card.graphic, "9:16")).toEqual([]);
     }
+  });
+  it("opens the new blue lower thirds at a readable scale for their authored layout", () => {
+    const presets = GRAPHIC_PRESETS.filter(p => /^(Blue lower thirds|Blue badge) ·/.test(p.name));
+    expect(presets).toHaveLength(4);
+    for (const preset of presets) {
+      const aspect = preset.name.endsWith("side crop") ? "16:9" : "9:16";
+      expect(nativeGraphicTextProblems(preset.graphic, aspect)).toEqual([]);
+    }
+    const high = presets.find(p => p.name === "Blue badge · above title")!;
+    expect(high.graphic).toMatchObject({ text: "Guest name", secondaryText: "QA" });
   });
   it("retains the selected Library portrait through reopening and export attribution", () => {
     const preset = GRAPHIC_PRESETS.find(p => p.name === "Stacked portrait credit")!;
