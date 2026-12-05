@@ -8,6 +8,7 @@ import {
 } from "../contracts/stock-media";
 
 const MAX_MEDIA_BYTES = 40 * 1024 * 1024;
+const STOCK_USER_AGENT = "REELassati/1.0 (https://www.reelassati.app/)";
 const COMMONS_ID = /^[1-9]\d{0,13}$/;
 const OPENVERSE_ID =
   /^[a-f\d]{8}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{12}$/i;
@@ -120,9 +121,12 @@ async function read(url: URL, signal: AbortSignal) {
   signal.throwIfAborted();
   const response = await fetch(url, {
     signal,
-    redirect: "error",
+    // Workers supports manual or follow. Keep provider metadata requests on
+    // the configured origin by treating every redirect as an upstream failure.
+    redirect: "manual",
     headers: {
-      "User-Agent": "REELassati/1.0 (on-demand media search)",
+      "User-Agent": STOCK_USER_AGENT,
+      "Api-User-Agent": STOCK_USER_AGENT,
       Accept: "application/json",
     },
   });
@@ -417,7 +421,11 @@ export async function downloadStock(item: StockMedia, signal: AbortSignal) {
     signal.throwIfAborted();
     if (!source || stockUrlSource(url) !== source)
       throw new Error("Unsupported stock download host or path.");
-    const response = await fetch(url, { signal, redirect: "manual" });
+    const response = await fetch(url, {
+      signal,
+      redirect: "manual",
+      headers: { "User-Agent": STOCK_USER_AGENT },
+    });
     if ([301, 302, 303, 307, 308].includes(response.status)) {
       const location = response.headers.get("location");
       await response.body?.cancel();

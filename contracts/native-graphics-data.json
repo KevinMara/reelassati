@@ -38959,5 +38959,113 @@
         "default": "#FFFFFF"
       }
     ]
+  },
+  {
+    "id": "motion-04fa5a546c86",
+    "name": "Stacked speaker cards · side reveal",
+    "description": "Two editable white plates in the lower left, with a rounded name card and a rectangular role card.",
+    "category": "title",
+    "presentation": "lower-third",
+    "design": {
+      "layout": "Two editable white plates in the lower left, with a rounded name card and a rectangular role card.",
+      "motion": "The name card sweeps in first; the narrower role card sweeps in from the left on its own beat, then both fade.",
+      "bestFor": "Introduce a speaker when the lower left is clear.",
+      "avoid": "Covering captions, faces, or essential details."
+    },
+    "sourceSha256": "04fa5a546c86693529b8f44f196f29bd14795754539ee307f0a022e550504da0",
+    "url": "/native-graphics/motion-04fa5a546c86.bin",
+    "sha256": "7274a0f00fa52189810e6e47d6f4f3a2bb3dfc7f8c90bd42a930c1e0846e94ad",
+    "duration": 5.005,
+    "entranceEnd": 1.4681333333333333,
+    "exitStart": 4.471133333333333,
+    "staticHold": true,
+    "compWidth": 1920,
+    "compHeight": 1080,
+    "bounds": {
+      "x": 0.16458333333333333,
+      "y": 0.662962962962963,
+      "width": 0.303125,
+      "height": 0.14814814814814814
+    },
+    "fonts": [
+      {
+        "url": "/fonts/native/bebasneue-regular.ttf",
+        "sha256": "f10c681b10d3d7377f1bf75fbfad70ee31d674108bbf80b783f0ea6f54f50c56"
+      }
+    ],
+    "controls": [
+      {
+        "key": "text-1",
+        "type": "text",
+        "comp": 1,
+        "layer": 2,
+        "property": 5,
+        "default": "Guest name",
+        "font": "BebasNeue-Regular",
+        "allCaps": false,
+        "fontSize": 56.7,
+        "label": "Name",
+        "textSlot": 0,
+        "displayLabel": "Name"
+      },
+      {
+        "key": "text-2",
+        "type": "text",
+        "comp": 1,
+        "layer": 41,
+        "property": 44,
+        "default": "Field role",
+        "font": "BebasNeue-Regular",
+        "allCaps": false,
+        "fontSize": 44.1,
+        "label": "Role",
+        "textSlot": 1,
+        "displayLabel": "Role"
+      },
+      {
+        "type": "color",
+        "key": "palette-0",
+        "colorSlot": 0,
+        "label": "Name color",
+        "displayLabel": "Name color",
+        "comp": 1,
+        "layer": 2,
+        "property": 83,
+        "default": "#111111"
+      },
+      {
+        "type": "color",
+        "key": "palette-1",
+        "colorSlot": 1,
+        "label": "Role color",
+        "displayLabel": "Role color",
+        "comp": 1,
+        "layer": 41,
+        "property": 91,
+        "default": "#030303"
+      },
+      {
+        "type": "color",
+        "key": "palette-2",
+        "colorSlot": 2,
+        "label": "Card color",
+        "displayLabel": "Card color",
+        "comp": 1,
+        "layer": 97,
+        "property": 104,
+        "default": "#FFFFFF"
+      },
+      {
+        "type": "color",
+        "key": "palette-2",
+        "colorSlot": 2,
+        "label": "Card color",
+        "displayLabel": "Card color",
+        "comp": 1,
+        "layer": 129,
+        "property": 136,
+        "default": "#FFFFFF"
+      }
+    ]
   }
 ]

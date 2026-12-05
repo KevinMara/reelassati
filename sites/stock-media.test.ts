@@ -52,6 +52,21 @@ const openverse = (overrides: Record<string, unknown> = {}) => ({
 afterEach(() => vi.unstubAllGlobals());
 
 describe("on-demand licensed stock", () => {
+  it("rejects metadata redirects without leaving the provider origin in Workers", async () => {
+    const request = vi.fn(async (_url: URL, init: RequestInit) => {
+      expect(init.redirect).toBe("manual");
+      expect(new Headers(init.headers).get("Api-User-Agent")).toContain(
+        "https://www.reelassati.app/"
+      );
+      return Response.redirect("https://other.example/stock", 302);
+    });
+    vi.stubGlobal("fetch", request);
+    await expect(searchStockPage("video", "mountain", signal())).rejects.toThrow(
+      "The stock provider is unavailable"
+    );
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
   it("accepts provider-returned public CC BY music delivery without permitting arbitrary query services", async () => {
     const url =
       "https://prod-1.storage.jamendo.com/?trackid=1468788&format=mp32";
