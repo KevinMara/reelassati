@@ -78,8 +78,22 @@ async function renderVideoWithLease(
   format: ExportFormat;
   audioPeakDbfs?: number;
 }> {
-  const ffmpeg = new FFmpeg();
+  let ffmpeg = new FFmpeg();
   const cancel = () => ffmpeg.terminate();
+  const loadEngine = async (url: string) => {
+    options.signal.throwIfAborted();
+    const timeout = setTimeout(cancel, 60_000);
+    try {
+      await ffmpeg.load({
+        classWorkerURL: new URL("/vendor/render/worker.js", location.origin)
+          .href,
+        coreURL: new URL("/vendor/render/core.js", location.origin).href,
+        wasmURL: url,
+      });
+    } finally {
+      clearTimeout(timeout);
+    }
+  };
   options.signal.throwIfAborted();
   options.signal.addEventListener("abort", cancel, { once: true });
   let wasmUrl: string | undefined;
@@ -115,17 +129,7 @@ async function renderVideoWithLease(
       new Blob([wasm], { type: "application/wasm" })
     );
     options.onProgress(2, "Starting export engine");
-    const loadTimeout = setTimeout(() => ffmpeg.terminate(), 60000);
-    try {
-      await ffmpeg.load({
-        classWorkerURL: new URL("/vendor/render/worker.js", location.origin)
-          .href,
-        coreURL: new URL("/vendor/render/core.js", location.origin).href,
-        wasmURL: wasmUrl,
-      });
-    } finally {
-      clearTimeout(loadTimeout);
-    }
+    await loadEngine(wasmUrl);
     options.onProgress(3, "Loading caption styles");
     const font = await fetch("/fonts/DejaVuSans.ttf", {
       signal: options.signal,
@@ -452,7 +456,27 @@ async function renderVideoWithLease(
         "The video could not be rendered. Try 720p, a shorter timeline, or replace an unsupported source file."
       );
     options.onProgress(96, "Checking duration, picture, frame rate and format");
-    const verified = await probeExportMetadata(ffmpeg, plan);
+    if (nativeRuns.length) {
+      // Discard the encoder's accumulated state before probing a packed title
+      // export. The fresh worker receives only the completed, unchanged file.
+      const readTimeout = setTimeout(cancel, 60_000);
+      let encoded: Uint8Array | string;
+      try {
+        encoded = await ffmpeg.readFile(plan.filename);
+      } finally {
+        clearTimeout(readTimeout);
+      }
+      if (typeof encoded === "string" || !encoded.byteLength)
+        throw new Error("The export was empty. Your project is still saved.");
+      ffmpeg.terminate();
+      ffmpeg = new FFmpeg();
+      await loadEngine(wasmUrl);
+      await ffmpeg.writeFile(plan.filename, encoded, { signal: options.signal });
+    }
+    const probeTimeout = setTimeout(cancel, 60_000);
+    const verified = await probeExportMetadata(ffmpeg, plan).finally(() =>
+      clearTimeout(probeTimeout)
+    );
     options.onProgress(98, "Checking video and audio playback");
     const audioStats: string[] = [];
     const collectAudioStats = ({ message }: { message: string }) => {
