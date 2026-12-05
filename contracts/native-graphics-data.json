@@ -39504,5 +39504,659 @@
       }
     ],
     "defaultEditorSize": 3.5
+  },
+  {
+    "id": "motion-8fe360f467f8",
+    "name": "Blue lower thirds · crossing slide",
+    "description": "Two editable lower-third labels on colored plates.",
+    "category": "title",
+    "presentation": "lower-third",
+    "design": {
+      "layout": "Two editable lower-third labels on colored plates.",
+      "motion": "The two plates enter from opposite edges, then cross again on exit.",
+      "bestFor": "A speaker or segment introduction with space below the action.",
+      "avoid": "Covering source captions, faces, or essential details."
+    },
+    "sourceSha256": "8fe360f467f8c4b8c8d06bcbc0d4371eada64e894acf78ebf934fdaf7ea8788b",
+    "url": "/native-graphics/motion-8fe360f467f8.bin",
+    "sha256": "e763883767a3aa2b7e2b950f4b60582dbc3d94b803ae19030631325ffe7e27e5",
+    "duration": 4,
+    "entranceEnd": 0.6666666666666666,
+    "exitStart": 3.5,
+    "staticHold": true,
+    "compWidth": 1920,
+    "compHeight": 1080,
+    "defaultEditorSize": 5.2,
+    "bounds": {
+      "x": 0.08333333333333333,
+      "y": 0.7240740740740741,
+      "width": 0.5114583333333333,
+      "height": 0.20185185185185187
+    },
+    "fonts": [
+      {
+        "url": "/fonts/native/bebasneue-regular.ttf",
+        "sha256": "f10c681b10d3d7377f1bf75fbfad70ee31d674108bbf80b783f0ea6f54f50c56"
+      }
+    ],
+    "controls": [
+      {
+        "key": "text-1",
+        "type": "text",
+        "comp": 1,
+        "layer": 2,
+        "property": 5,
+        "default": "Guest name",
+        "font": "BebasNeue-Regular",
+        "allCaps": false,
+        "fontSize": 69.3,
+        "label": "Main label",
+        "textSlot": 0,
+        "displayLabel": "Main label"
+      },
+      {
+        "key": "text-2",
+        "type": "text",
+        "comp": 1,
+        "layer": 41,
+        "property": 44,
+        "default": "Host",
+        "font": "BebasNeue-Regular",
+        "allCaps": false,
+        "fontSize": 69.3,
+        "label": "Second label",
+        "textSlot": 1,
+        "displayLabel": "Second label"
+      },
+      {
+        "type": "color",
+        "key": "palette-0",
+        "colorSlot": 0,
+        "label": "Lettering",
+        "displayLabel": "Lettering",
+        "comp": 1,
+        "layer": 2,
+        "property": 83,
+        "default": "#FFFFFF"
+      },
+      {
+        "type": "color",
+        "key": "palette-0",
+        "colorSlot": 0,
+        "label": "Lettering",
+        "displayLabel": "Lettering",
+        "comp": 1,
+        "layer": 41,
+        "property": 91,
+        "default": "#FFFFFF"
+      },
+      {
+        "type": "color",
+        "key": "palette-1",
+        "colorSlot": 1,
+        "label": "Accent",
+        "displayLabel": "Accent",
+        "comp": 1,
+        "layer": 97,
+        "property": 104,
+        "default": "#005DD2"
+      },
+      {
+        "type": "color",
+        "key": "palette-2",
+        "colorSlot": 2,
+        "label": "Credits",
+        "displayLabel": "Credits",
+        "comp": 1,
+        "layer": 129,
+        "property": 136,
+        "default": "#005ED1"
+      }
+    ]
+  },
+  {
+    "id": "motion-0155c7d14f4e",
+    "name": "Grey lower thirds · two blocks",
+    "description": "Two editable lower-third labels on colored plates.",
+    "category": "title",
+    "presentation": "lower-third",
+    "design": {
+      "layout": "Two editable lower-third labels on colored plates.",
+      "motion": "A left-to-right reveal introduces the two grey plates. A vertical crop clears them.",
+      "bestFor": "A speaker or segment introduction with space below the action.",
+      "avoid": "Covering source captions, faces, or essential details."
+    },
+    "sourceSha256": "0155c7d14f4e07e6b1552a1ec007cde48265c48ee48da76f0601e8b6751e2688",
+    "url": "/native-graphics/motion-0155c7d14f4e.bin",
+    "sha256": "cf0f4054f8b033e17a1c0a593d7b9de8341d37b338805414bc29474ed8db5c2d",
+    "duration": 4,
+    "entranceEnd": 0.2916666666666667,
+    "exitStart": 3.3333333333333335,
+    "staticHold": true,
+    "compWidth": 1920,
+    "compHeight": 1080,
+    "defaultEditorSize": 3.6,
+    "bounds": {
+      "x": 0.11666666666666667,
+      "y": 0.6444444444444445,
+      "width": 0.35625,
+      "height": 0.19814814814814816
+    },
+    "fonts": [
+      {
+        "url": "/fonts/native/bebasneue-regular.ttf",
+        "sha256": "f10c681b10d3d7377f1bf75fbfad70ee31d674108bbf80b783f0ea6f54f50c56"
+      }
+    ],
+    "controls": [
+      {
+        "key": "text-1",
+        "type": "text",
+        "comp": 1,
+        "layer": 2,
+        "property": 5,
+        "default": "Guest name",
+        "font": "BebasNeue-Regular",
+        "allCaps": false,
+        "fontSize": 117.56250000000001,
+        "label": "Main label",
+        "textSlot": 0,
+        "displayLabel": "Main label"
+      },
+      {
+        "key": "text-2",
+        "type": "text",
+        "comp": 1,
+        "layer": 41,
+        "property": 44,
+        "default": "Host",
+        "font": "BebasNeue-Regular",
+        "allCaps": false,
+        "fontSize": 78.0,
+        "label": "Second label",
+        "textSlot": 1,
+        "displayLabel": "Second label"
+      },
+      {
+        "type": "color",
+        "key": "palette-0",
+        "colorSlot": 0,
+        "label": "Lettering",
+        "displayLabel": "Lettering",
+        "comp": 1,
+        "layer": 2,
+        "property": 83,
+        "default": "#FFFFFF"
+      },
+      {
+        "type": "color",
+        "key": "palette-0",
+        "colorSlot": 0,
+        "label": "Lettering",
+        "displayLabel": "Lettering",
+        "comp": 1,
+        "layer": 41,
+        "property": 91,
+        "default": "#FFFFFF"
+      },
+      {
+        "type": "color",
+        "key": "palette-1",
+        "colorSlot": 1,
+        "label": "Accent",
+        "displayLabel": "Accent",
+        "comp": 1,
+        "layer": 97,
+        "property": 104,
+        "default": "#848484"
+      },
+      {
+        "type": "color",
+        "key": "palette-2",
+        "colorSlot": 2,
+        "label": "Credits",
+        "displayLabel": "Credits",
+        "comp": 1,
+        "layer": 129,
+        "property": 136,
+        "default": "#A8A6A7"
+      }
+    ]
+  },
+  {
+    "id": "motion-6c55bd77a0a6",
+    "name": "Blue lower thirds · split exit",
+    "description": "Two editable lower-third labels on colored plates.",
+    "category": "title",
+    "presentation": "lower-third",
+    "design": {
+      "layout": "Two editable lower-third labels on colored plates.",
+      "motion": "The connected labels fade in. One travels left while the other drops out.",
+      "bestFor": "A speaker or segment introduction with space below the action.",
+      "avoid": "Covering source captions, faces, or essential details."
+    },
+    "sourceSha256": "6c55bd77a0a62be5278074ea94ce9c9fc94f3ab35584d557ff4f8e9c14090977",
+    "url": "/native-graphics/motion-6c55bd77a0a6.bin",
+    "sha256": "c4db67e751befe29ef8436f1b97974c0aca05b5668401187092d0feed1b0d7e2",
+    "duration": 4,
+    "entranceEnd": 0.4166666666666667,
+    "exitStart": 3.2083333333333335,
+    "staticHold": true,
+    "compWidth": 1920,
+    "compHeight": 1080,
+    "defaultEditorSize": 4.8,
+    "bounds": {
+      "x": 0.07916666666666666,
+      "y": 0.7666666666666667,
+      "width": 0.4822916666666667,
+      "height": 0.17962962962962964
+    },
+    "fonts": [
+      {
+        "url": "/fonts/native/bebasneue-regular.ttf",
+        "sha256": "f10c681b10d3d7377f1bf75fbfad70ee31d674108bbf80b783f0ea6f54f50c56"
+      }
+    ],
+    "controls": [
+      {
+        "key": "text-1",
+        "type": "text",
+        "comp": 1,
+        "layer": 2,
+        "property": 5,
+        "default": "Host",
+        "font": "BebasNeue-Regular",
+        "allCaps": false,
+        "fontSize": 76.23529411764706,
+        "label": "Second label",
+        "textSlot": 1,
+        "displayLabel": "Second label"
+      },
+      {
+        "key": "text-2",
+        "type": "text",
+        "comp": 1,
+        "layer": 41,
+        "property": 44,
+        "default": "Guest name",
+        "font": "BebasNeue-Regular",
+        "allCaps": false,
+        "fontSize": 72.32142857142857,
+        "label": "Main label",
+        "textSlot": 0,
+        "displayLabel": "Main label"
+      },
+      {
+        "type": "color",
+        "key": "palette-0",
+        "colorSlot": 0,
+        "label": "Lettering",
+        "displayLabel": "Lettering",
+        "comp": 1,
+        "layer": 41,
+        "property": 91,
+        "default": "#F0FAF7"
+      },
+      {
+        "type": "color",
+        "key": "palette-1",
+        "colorSlot": 1,
+        "label": "Accent",
+        "displayLabel": "Accent",
+        "comp": 1,
+        "layer": 2,
+        "property": 83,
+        "default": "#FFFFFF"
+      },
+      {
+        "type": "color",
+        "key": "palette-2",
+        "colorSlot": 2,
+        "label": "Credits",
+        "displayLabel": "Credits",
+        "comp": 1,
+        "layer": 97,
+        "property": 104,
+        "default": "#0084FA"
+      },
+      {
+        "type": "color",
+        "key": "palette-3",
+        "colorSlot": 3,
+        "label": "Credits",
+        "displayLabel": "Credits",
+        "comp": 1,
+        "layer": 129,
+        "property": 136,
+        "default": "#0084F8"
+      }
+    ]
+  },
+  {
+    "id": "motion-64866365c4c8",
+    "name": "Blue lower thirds · glide",
+    "description": "Two editable lower-third labels on colored plates.",
+    "category": "title",
+    "presentation": "lower-third",
+    "design": {
+      "layout": "Two editable lower-third labels on colored plates.",
+      "motion": "The two labels reveal from the right, then one travels horizontally while the other drops.",
+      "bestFor": "A speaker or segment introduction with space below the action.",
+      "avoid": "Covering source captions, faces, or essential details."
+    },
+    "sourceSha256": "64866365c4c8c4fc1ce84309bc698a721d8f0a8f2ff2602c874b026f924666a5",
+    "url": "/native-graphics/motion-64866365c4c8.bin",
+    "sha256": "78aed6a5580121c0e20055d3f7c5be48bede83d908dbc7ff81f74919935ee472",
+    "duration": 4,
+    "entranceEnd": 0.16666666666666666,
+    "exitStart": 2.9166666666666665,
+    "staticHold": false,
+    "compWidth": 1920,
+    "compHeight": 1080,
+    "defaultEditorSize": 3.6,
+    "bounds": {
+      "x": 0.246875,
+      "y": 0.774074074074074,
+      "width": 0.3572916666666667,
+      "height": 0.18518518518518517
+    },
+    "fonts": [
+      {
+        "url": "/fonts/native/bebasneue-regular.ttf",
+        "sha256": "f10c681b10d3d7377f1bf75fbfad70ee31d674108bbf80b783f0ea6f54f50c56"
+      }
+    ],
+    "controls": [
+      {
+        "key": "text-1",
+        "type": "text",
+        "comp": 1,
+        "layer": 2,
+        "property": 5,
+        "default": "Host",
+        "font": "BebasNeue-Regular",
+        "allCaps": false,
+        "fontSize": 75.60000000000001,
+        "label": "Second label",
+        "textSlot": 1,
+        "displayLabel": "Second label"
+      },
+      {
+        "key": "text-2",
+        "type": "text",
+        "comp": 1,
+        "layer": 41,
+        "property": 44,
+        "default": "Guest name",
+        "font": "BebasNeue-Regular",
+        "allCaps": false,
+        "fontSize": 78.0,
+        "label": "Main label",
+        "textSlot": 0,
+        "displayLabel": "Main label"
+      },
+      {
+        "type": "color",
+        "key": "palette-0",
+        "colorSlot": 0,
+        "label": "Lettering",
+        "displayLabel": "Lettering",
+        "comp": 1,
+        "layer": 2,
+        "property": 83,
+        "default": "#FFFFFF"
+      },
+      {
+        "type": "color",
+        "key": "palette-0",
+        "colorSlot": 0,
+        "label": "Lettering",
+        "displayLabel": "Lettering",
+        "comp": 1,
+        "layer": 41,
+        "property": 91,
+        "default": "#FFFFFF"
+      },
+      {
+        "type": "color",
+        "key": "palette-1",
+        "colorSlot": 1,
+        "label": "Accent",
+        "displayLabel": "Accent",
+        "comp": 1,
+        "layer": 97,
+        "property": 104,
+        "default": "#006DD4"
+      },
+      {
+        "type": "color",
+        "key": "palette-2",
+        "colorSlot": 2,
+        "label": "Credits",
+        "displayLabel": "Credits",
+        "comp": 1,
+        "layer": 129,
+        "property": 136,
+        "default": "#007BD6"
+      }
+    ]
+  },
+  {
+    "id": "motion-fbec20bd16cb",
+    "name": "Executive lower third · fixed badge",
+    "description": "Two editable lower-third labels on colored plates.",
+    "category": "title",
+    "presentation": "lower-third",
+    "design": {
+      "layout": "Two editable lower-third labels on colored plates.",
+      "motion": "The blue plate and pale badge fade in together, then clear to the left.",
+      "bestFor": "A speaker or segment introduction with space below the action.",
+      "avoid": "Covering source captions, faces, or essential details."
+    },
+    "sourceSha256": "fbec20bd16cbadcb6e9b1164192825875f1b94e89b9165fa3d164f313f739277",
+    "url": "/native-graphics/motion-fbec20bd16cb.bin",
+    "sha256": "792ed5f83297fd44d261f0088ca9fa109df2142911fd4af4a5035afd4c1019d6",
+    "duration": 4,
+    "entranceEnd": 0.375,
+    "exitStart": 3.5416666666666665,
+    "staticHold": true,
+    "compWidth": 1920,
+    "compHeight": 1080,
+    "defaultEditorSize": 5.3,
+    "bounds": {
+      "x": 0.29375,
+      "y": 0.7277777777777777,
+      "width": 0.5197916666666667,
+      "height": 0.1814814814814815
+    },
+    "fonts": [
+      {
+        "url": "/fonts/native/bebasneue-regular.ttf",
+        "sha256": "f10c681b10d3d7377f1bf75fbfad70ee31d674108bbf80b783f0ea6f54f50c56"
+      }
+    ],
+    "controls": [
+      {
+        "key": "text-1",
+        "type": "text",
+        "comp": 1,
+        "layer": 2,
+        "property": 5,
+        "default": "ID",
+        "font": "BebasNeue-Regular",
+        "allCaps": false,
+        "fontSize": 69.3,
+        "label": "Badge",
+        "textSlot": 1,
+        "displayLabel": "Badge"
+      },
+      {
+        "key": "text-2",
+        "type": "text",
+        "comp": 1,
+        "layer": 41,
+        "property": 44,
+        "default": "Guest name",
+        "font": "BebasNeue-Regular",
+        "allCaps": false,
+        "fontSize": 88.94117647058823,
+        "label": "Main label",
+        "textSlot": 0,
+        "displayLabel": "Main label"
+      },
+      {
+        "type": "color",
+        "key": "palette-0",
+        "colorSlot": 0,
+        "label": "Lettering",
+        "displayLabel": "Lettering",
+        "comp": 1,
+        "layer": 2,
+        "property": 83,
+        "default": "#FFFFFF"
+      },
+      {
+        "type": "color",
+        "key": "palette-0",
+        "colorSlot": 0,
+        "label": "Lettering",
+        "displayLabel": "Lettering",
+        "comp": 1,
+        "layer": 41,
+        "property": 91,
+        "default": "#FFFFFF"
+      },
+      {
+        "type": "color",
+        "key": "palette-1",
+        "colorSlot": 1,
+        "label": "Accent",
+        "displayLabel": "Accent",
+        "comp": 1,
+        "layer": 97,
+        "property": 104,
+        "default": "#CDE3EF"
+      },
+      {
+        "type": "color",
+        "key": "palette-2",
+        "colorSlot": 2,
+        "label": "Credits",
+        "displayLabel": "Credits",
+        "comp": 1,
+        "layer": 129,
+        "property": 136,
+        "default": "#0068D3"
+      }
+    ]
+  },
+  {
+    "id": "motion-d7adadd8f400",
+    "name": "Executive lower third · sliding badge",
+    "description": "Two editable lower-third labels on colored plates.",
+    "category": "title",
+    "presentation": "lower-third",
+    "design": {
+      "layout": "Two editable lower-third labels on colored plates.",
+      "motion": "After both labels fade in, the pale badge glides across the blue plate.",
+      "bestFor": "A speaker or segment introduction with space below the action.",
+      "avoid": "Covering source captions, faces, or essential details."
+    },
+    "sourceSha256": "d7adadd8f400acf9f815b78910d615194807647dea911e7899d489624b877ba8",
+    "url": "/native-graphics/motion-d7adadd8f400.bin",
+    "sha256": "45527ede9c77f91b1740320402d96fdc4363b2ec62776e870064f63d6d2fd9d1",
+    "duration": 4,
+    "entranceEnd": 0.375,
+    "exitStart": 3.9583333333333335,
+    "staticHold": false,
+    "compWidth": 1920,
+    "compHeight": 1080,
+    "defaultEditorSize": 4.6,
+    "bounds": {
+      "x": 0.29375,
+      "y": 0.7277777777777777,
+      "width": 0.4479166666666667,
+      "height": 0.1814814814814815
+    },
+    "fonts": [
+      {
+        "url": "/fonts/native/bebasneue-regular.ttf",
+        "sha256": "f10c681b10d3d7377f1bf75fbfad70ee31d674108bbf80b783f0ea6f54f50c56"
+      }
+    ],
+    "controls": [
+      {
+        "key": "text-1",
+        "type": "text",
+        "comp": 1,
+        "layer": 2,
+        "property": 5,
+        "default": "ID",
+        "font": "BebasNeue-Regular",
+        "allCaps": false,
+        "fontSize": 69.3,
+        "label": "Badge",
+        "textSlot": 1,
+        "displayLabel": "Badge"
+      },
+      {
+        "key": "text-2",
+        "type": "text",
+        "comp": 1,
+        "layer": 41,
+        "property": 44,
+        "default": "Guest name",
+        "font": "BebasNeue-Regular",
+        "allCaps": false,
+        "fontSize": 88.94117647058823,
+        "label": "Main label",
+        "textSlot": 0,
+        "displayLabel": "Main label"
+      },
+      {
+        "type": "color",
+        "key": "palette-0",
+        "colorSlot": 0,
+        "label": "Lettering",
+        "displayLabel": "Lettering",
+        "comp": 1,
+        "layer": 2,
+        "property": 83,
+        "default": "#FFFFFF"
+      },
+      {
+        "type": "color",
+        "key": "palette-0",
+        "colorSlot": 0,
+        "label": "Lettering",
+        "displayLabel": "Lettering",
+        "comp": 1,
+        "layer": 41,
+        "property": 91,
+        "default": "#FFFFFF"
+      },
+      {
+        "type": "color",
+        "key": "palette-1",
+        "colorSlot": 1,
+        "label": "Accent",
+        "displayLabel": "Accent",
+        "comp": 1,
+        "layer": 97,
+        "property": 104,
+        "default": "#CDE3EF"
+      },
+      {
+        "type": "color",
+        "key": "palette-2",
+        "colorSlot": 2,
+        "label": "Credits",
+        "displayLabel": "Credits",
+        "comp": 1,
+        "layer": 129,
+        "property": 136,
+        "default": "#0068D3"
+      }
+    ]
   }
 ]

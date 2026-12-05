@@ -27,9 +27,9 @@ describe("editable native graphic contract", () => {
       expect(nativeGraphicTextProblems(card.graphic, "9:16")).toEqual([]);
     }
   });
-  it("opens the new blue lower thirds at a readable scale for their authored layout", () => {
-    const presets = GRAPHIC_PRESETS.filter(p => /^(Blue lower thirds|Blue badge) ·/.test(p.name));
-    expect(presets).toHaveLength(4);
+  it("opens the reference-matched lower thirds at a readable scale", () => {
+    const presets = GRAPHIC_PRESETS.filter(p => /^(Blue lower thirds|Blue badge|Grey lower thirds|Executive lower third) ·/.test(p.name));
+    expect(presets).toHaveLength(10);
     for (const preset of presets) {
       const aspect = preset.name.endsWith("side crop") ? "16:9" : "9:16";
       expect(nativeGraphicTextProblems(preset.graphic, aspect)).toEqual([]);
