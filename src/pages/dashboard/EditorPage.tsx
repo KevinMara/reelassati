@@ -349,21 +349,16 @@ export default function EditorPage() {
   useEffect(() => {
     if (!previewExpanded) return;
     const handleKey = (event: KeyboardEvent) => {
-      if (event.defaultPrevented) return;
-      if (event.key === "Escape") {
+      if (event.defaultPrevented || event.key !== "Tab") return;
+      const panel = document.getElementById("editor-preview-panel");
+      const controls = Array.from(panel?.querySelectorAll<HTMLElement>(
+        'button:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex="0"]'
+      ) ?? []).filter(control => control.getClientRects().length > 0);
+      const first = controls[0];
+      const last = controls.at(-1);
+      if (event.shiftKey ? document.activeElement === first : document.activeElement === last) {
         event.preventDefault();
-        setPreviewExpanded(false);
-      } else if (event.key === "Tab") {
-        const panel = document.getElementById("editor-preview-panel");
-        const controls = Array.from(panel?.querySelectorAll<HTMLElement>(
-          'button:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex="0"]'
-        ) ?? []).filter(control => control.getClientRects().length > 0);
-        const first = controls[0];
-        const last = controls.at(-1);
-        if (event.shiftKey ? document.activeElement === first : document.activeElement === last) {
-          event.preventDefault();
-          (event.shiftKey ? last : first)?.focus();
-        }
+        (event.shiftKey ? last : first)?.focus();
       }
     };
     document.addEventListener("keydown", handleKey);
@@ -1769,6 +1764,12 @@ export default function EditorPage() {
         )
       )
         return;
+      if (previewExpanded && event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        setPreviewExpanded(false);
+        return;
+      }
       const actionId = matchEditorKeybinding(event, keybindings);
       if (!actionId) return;
       if (
