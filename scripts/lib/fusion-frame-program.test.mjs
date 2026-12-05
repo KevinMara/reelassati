@@ -36,7 +36,7 @@ test("evaluates the authored spline on each side of the exposure", () => {
 });
 test("does not silently flatten unsupported native effects or controls", () => {
   for (const node of [
-    'D=Merge{Inputs={Operator=Input{Value=FuID{"In"}}}}',
+    'D=Merge{Inputs={Operator=Input{Value=FuID{"Atop"}}}}',
     'D=Dissolve{Inputs={Mix=Input{Value=.5},EffectMask=Input{SourceOp="Mask",Source="Output"}}}',
     'D=Dissolve{Transitions={[0]="VendorPlugin"}}',
   ])
@@ -97,7 +97,7 @@ test("merge sizing transforms only its foreground before alpha compositing", () 
 
 test("merge sizing does not hide unsupported modes, masks or negative sizes", () => {
   for (const extra of [
-    'Operator=Input{Value=FuID{"In"}}',
+    'Operator=Input{Value=FuID{"Atop"}}',
     'EffectMask=Input{SourceOp="Mask",Source="Output"}',
     "Size=Input{Value=-1}",
     "FlipHoriz=Input{Value=.5}",
@@ -110,4 +110,30 @@ test("merge sizing does not hide unsupported modes, masks or negative sizes", ()
         { frames: 2 }
       )
     );
+});
+
+test("keeps an authored mask chain and foreground-in composite executable", () => {
+  const graph = parseFusionSetting(`{Tools={G=GroupOperator{
+    Inputs=ordered(){
+      Outgoing=InstanceInput{SourceOp="Finish",Source="Background"},
+      Incoming=InstanceInput{SourceOp="Matte",Source="Foreground"}
+    },
+    Outputs={Main=InstanceOutput{SourceOp="Finish",Source="Output"}},
+    Tools={
+      Left=RectangleMask{Inputs={Width=Input{Value=.3},Center=Input{Value={.3,.5}}}},
+      Right=RectangleMask{Inputs={Width=Input{Value=.3},Center=Input{Value={.7,.5}},
+        EffectMask=Input{SourceOp="Left",Source="Mask"}}},
+      Base=Background{Inputs={EffectMask=Input{SourceOp="Right",Source="Mask"}}},
+      Matte=Merge{Inputs={Operator=Input{Value=FuID{"In"}},
+        Background=Input{SourceOp="Base",Source="Output"}}},
+      Finish=Merge{Inputs={Foreground=Input{SourceOp="Matte",Source="Output"}}}
+    }
+  }}}`);
+  const program = compileFusionFrameProgram(graph, { frames: 2 });
+  assert.deepEqual(program.nodes.map(node => node.kind),
+    ["shapeFill", "shapeFill", "over", "shapeFill", "in", "in", "over"]);
+  assert.deepEqual(program.nodes[0].samples[0].center, [.3, .5]);
+  assert.deepEqual(program.nodes[1].samples[0].center, [.7, .5]);
+  assert.equal(program.nodes[5].b, "input-1");
+  assert.equal(program.nodes[6].a, "input-0");
 });

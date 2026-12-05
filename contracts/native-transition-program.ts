@@ -4,6 +4,7 @@ import shutterGraphs from "./native-fusion-shutter.json";
 import gainGraphs from "./native-fusion-gain.json";
 import zoomGraphs from "./native-fusion-zoom.json";
 import directionalGraphs from "./native-fusion-directional.json";
+import maskGraphs from "./native-fusion-masks.json";
 import { isNativePixelId, pixelIds, pixelProgram, type NativePixelId } from "./native-pixel-transitions";
 import { shutterDefinitions, shutterIds, type NativeShutterId } from "./native-shutter-transitions";
 import motionRoots from "./native-motion-data.json";
@@ -22,6 +23,7 @@ export type NativeTransitionId =
   | keyof typeof gainGraphs
   | keyof typeof zoomGraphs
   | keyof typeof directionalGraphs
+  | keyof typeof maskGraphs
   | keyof typeof expanded
   | "stretch"
   | "slide"
@@ -56,9 +58,30 @@ export const nativeTransitionIds: readonly NativeTransitionId[] = [
   ...(Object.keys(gainGraphs) as (keyof typeof gainGraphs)[]),
   ...(Object.keys(zoomGraphs) as (keyof typeof zoomGraphs)[]),
   ...(Object.keys(directionalGraphs) as (keyof typeof directionalGraphs)[]),
+  ...(Object.keys(maskGraphs) as (keyof typeof maskGraphs)[]),
   ...(Object.keys(nativeMattes) as NativeMatteId[]),
 ];
 export const nativeTransitionDefinitions = {
+  "diagonal-wipe-up": {
+    name: "Diagonal wipe up", inputOrder: ["outgoing", "incoming"], intentionalEmptyMidpoint: false,
+    description: "A diagonal edge sweeps upward across two fixed shots. Use to reveal a second angle or comparison without moving or scaling the footage.",
+  },
+  "diagonal-wipe-down": {
+    name: "Diagonal wipe down", inputOrder: ["incoming", "outgoing"], intentionalEmptyMidpoint: false,
+    description: "A diagonal edge sweeps downward, replacing the first shot while preserving the framing of both shots.",
+  },
+  "circle-draw-wipe": {
+    name: "Drawn circle wipe", inputOrder: ["incoming", "outgoing"], intentionalEmptyMidpoint: false,
+    description: "A curved stroke draws a circle, then expands around the center to reveal the next shot. Use with a subject near the center and room for the visible stroke.",
+  },
+  "radial-rings-wipe": {
+    name: "Radial rings wipe", inputOrder: ["incoming", "outgoing"], intentionalEmptyMidpoint: false,
+    description: "Expanding curved bands reveal sections of the next shot around the center. Use for an intentional graphic reveal with room around the main subject.",
+  },
+  "before-after-divider-wipe": {
+    name: "Before/after divider wipe", inputOrder: ["incoming", "outgoing"], intentionalEmptyMidpoint: false,
+    description: "A moving white divider reveals the second picture while both shots stay fixed. Use with aligned footage for a before-and-after comparison.",
+  },
   "mosaic-cut-fast": {
     name: "Quick mosaic cut", inputOrder: ["outgoing", "incoming"], intentionalEmptyMidpoint: false,
     description: "A short burst of square pixels conceals a hard cut. The outgoing shot coarsens for eight source frames and the incoming picture resolves in six. Use for a quick digital accent.",
@@ -244,7 +267,7 @@ export const nativeTransitionDefinitions = {
   },
 } as const;
 const cache = new Map<string, NativeFrameProgram>();
-const fusionSources = { ...roots, ...expanded, ...shutterGraphs, ...gainGraphs, ...zoomGraphs, ...directionalGraphs };
+const fusionSources = { ...roots, ...expanded, ...shutterGraphs, ...gainGraphs, ...zoomGraphs, ...directionalGraphs, ...maskGraphs };
 /** Re-evaluate the authored native curves on the actual effect clock. Do not
  * scale a fixed list of poses or substitute a generic animation. */
 export function nativeTransitionProgram(

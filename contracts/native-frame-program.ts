@@ -20,6 +20,14 @@ export interface NativeCropSample {
   top: number;
   bottom: number;
 }
+export interface NativeShapeFillSample {
+  rgba: [number, number, number, number];
+  center: [number, number];
+  extent: [number, number];
+  angle: number;
+  border: number | null;
+  write: [number, number];
+}
 export type NativeFrameNode =
   | { id: string; kind: "pixelCut"; a: string; b: string; samples: { incoming: boolean; block: number }[] }
   | { id: string; kind: "directionalBlur"; input: string; samples: { length: number; angle: number }[] }
@@ -29,7 +37,13 @@ export type NativeFrameNode =
   | { id: string; kind: "crop"; input: string; samples: NativeCropSample[] }
   | {
       id: string;
-      kind: "mix" | "over";
+      kind: "shapeFill";
+      shape: "frame" | "rectangle" | "ellipse";
+      samples: NativeShapeFillSample[];
+    }
+  | {
+      id: string;
+      kind: "mix" | "over" | "in";
       a: string;
       b: string;
       samples: { mix: number }[];
@@ -143,7 +157,7 @@ export function readNativeFrameProgram(value: unknown): NativeFrameProgram {
         id: n.id, kind: "matte", a: input(n.a), b: input(n.b), matteId: n.matteId,
         samples: n.samples.map(s => ({ mix: numeric(record(s).mix, 0, 1) })),
       };
-    } else if (n.kind === "mix" || n.kind === "over") {
+    } else if (n.kind === "mix" || n.kind === "over" || n.kind === "in") {
       node = {
         id: n.id,
         kind: n.kind,
@@ -154,6 +168,30 @@ export function readNativeFrameProgram(value: unknown): NativeFrameProgram {
         samples: n.samples.map(s => ({ mix: n.kind === "mix"
           ? numeric(record(s).mix, -0.0001, 1.0001)
           : numeric(record(s).mix, 0, 1) })),
+      };
+    } else if (n.kind === "shapeFill") {
+      if (n.shape !== "frame" && n.shape !== "rectangle" && n.shape !== "ellipse")
+        throw new Error("Unsupported native mask shape");
+      node = {
+        id: n.id,
+        kind: "shapeFill",
+        shape: n.shape,
+        samples: n.samples.map(rawSample => {
+          const sample = record(rawSample);
+          if (!Array.isArray(sample.rgba) || sample.rgba.length !== 4)
+            throw new Error("Invalid native fill");
+          const [red, green, blue, alpha] = sample.rgba.map(value => numeric(value, 0, 1));
+          const [width, height] = point(sample.extent);
+          const [position, length] = sample.write === undefined ? [0, 1] : point(sample.write);
+          return {
+            rgba: [red, green, blue, alpha],
+            center: point(sample.center),
+            extent: [numeric(width, 0, 100), numeric(height, 0, 100)],
+            angle: numeric(sample.angle, -100000, 100000),
+            border: sample.border === null ? null : numeric(sample.border, 0, 1),
+            write: [numeric(position, 0, 1), numeric(length, 0, 1)],
+          };
+        }),
       };
     } else if (n.kind === "crop") {
       node = {
@@ -213,7 +251,7 @@ export function readNativeFrameProgram(value: unknown): NativeFrameProgram {
 /** Integer frames are exact samples; fractional preview positions interpolate
  * between them. Neither wall-clock time nor playback order changes the result. */
 export function nativeSampleAt<
-  T extends { mix: number } | { gain: number } | { strength: number } | { length: number; angle: number } | NativeTransformSample | NativeCropSample,
+  T extends { mix: number } | { gain: number } | { strength: number } | { length: number; angle: number } | NativeTransformSample | NativeCropSample | NativeShapeFillSample,
 >(samples: T[], frame: number): T {
   if (!Number.isFinite(frame) || !samples.length)
     throw new Error("Invalid native frame time");
@@ -238,9 +276,19 @@ export function nativeSampleAt<
       bottom: a.bottom + (b.bottom - a.bottom) * f,
     } as T;
   }
-  if (!("center" in a) || !("center" in b))
-    throw new Error("Inconsistent native samples");
   const lerp = (a: number, b: number) => a + (b - a) * f;
+  if ("rgba" in a && "rgba" in b) {
+    return {
+      rgba: a.rgba.map((channel, index) => lerp(channel, b.rgba[index])),
+      center: [lerp(a.center[0], b.center[0]), lerp(a.center[1], b.center[1])],
+      extent: [lerp(a.extent[0], b.extent[0]), lerp(a.extent[1], b.extent[1])],
+      angle: lerp(a.angle, b.angle),
+      border: a.border === null || b.border === null ? a.border : lerp(a.border, b.border),
+      write: [lerp(a.write[0], b.write[0]), lerp(a.write[1], b.write[1])],
+    } as T;
+  }
+  if (!("pivot" in a) || !("pivot" in b))
+    throw new Error("Inconsistent native samples");
   const interpolate = (a: NativeTransformPose, b: NativeTransformPose): NativeTransformPose => ({
     center: [lerp(a.center[0], b.center[0]), lerp(a.center[1], b.center[1])],
     pivot: [lerp(a.pivot[0], b.pivot[0]), lerp(a.pivot[1], b.pivot[1])],

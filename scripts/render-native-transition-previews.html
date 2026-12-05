@@ -15,14 +15,18 @@ const inputs = ["outgoing", "incoming"].map((role, index) => {
   ctx.fillStyle = index ? "#72d9c4" : "#b6a0ff";
   ctx.beginPath(); ctx.arc(index ? 166 : 74, 67, 34, 0, Math.PI * 2); ctx.fill();
   ctx.fillStyle = "#fff"; ctx.font = "600 14px sans-serif"; ctx.fillText(index ? "B" : "A", index ? 161 : 69, 72);
-  return {role, sample};
+  // Match export's explicit float upload. Some browsers upload a transparent
+  // texture when an OffscreenCanvas is passed directly to a float texture.
+  const rgba = ctx.getImageData(0, 0, width, height).data;
+  return {role, sample: {width, height, pixels: Float32Array.from(rgba, value => value / 255)}};
 });
+const selected = new Set(new URLSearchParams(location.search).getAll("transition"));
 button.onclick = async () => {
   button.disabled = true;
   const canvas = new OffscreenCanvas(width, height), sheets = {};
   const renderer = createNativeFrameRenderer(canvas, width, height);
   try {
-    for (const id of nativeTransitionIds) {
+    for (const id of nativeTransitionIds.filter(id => !selected.size || selected.has(id))) {
       status.textContent = nativeTransitionDefinitions[id].name;
       const pictures = nativeTransitionDefinitions[id].inputOrder.map(role => inputs.find(p => p.role === role).sample);
       const program = nativeTransitionProgram(id, frames, 30);

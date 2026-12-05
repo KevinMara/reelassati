@@ -27,6 +27,10 @@ uniform vec2 scales;
 uniform float angle;
 uniform int edges;
 uniform vec4 cropEdges;
+uniform vec4 fillColor;
+uniform int fillShape;
+uniform float fillBorder;
+uniform vec2 fillWrite;
 uniform int shutterCount;
 uniform vec4 shutterX[21];
 uniform vec3 shutterY[21];
@@ -101,6 +105,46 @@ void main(){
   // Fusion Normal/Over uses premultiplied foreground + background*(1-alpha).
   // Blend mixes the finished composite back against its background input.
   if(operation==3){vec4 bg=texelFetch(imageA,p,0),fg=texelFetch(imageB,p,0);result=mix(bg,fg+bg*(1.-fg.a),weight);return;}
+  if(operation==11){
+    vec4 bg=texelFetch(imageA,p,0),fg=texelFetch(imageB,p,0);
+    result=mix(bg,fg*bg.a,weight);return;
+  }
+  if(operation==13){
+    float coverage=1.;
+    if(fillShape!=0){
+      vec2 d=gl_FragCoord.xy-vec2(center.x,1.-center.y)*size;
+      float c=cos(angle),s=sin(angle);
+      vec2 q=vec2(c*d.x-s*d.y,s*d.x+c*d.y);
+      vec2 halfExtent=scales*(fillShape==2?vec2(size.x):size)*.5;
+      vec2 normalized=q/max(halfExtent,vec2(.0001));
+      float ellipse=length(normalized);
+      float distanceToEdge;
+      if(fillShape==1){
+        vec2 edge=abs(q)-halfExtent;
+        distanceToEdge=length(max(edge,0.))+min(max(edge.x,edge.y),0.);
+      }else{
+        distanceToEdge=(ellipse-1.)*min(halfExtent.x,halfExtent.y);
+      }
+      if(fillBorder>=0.){
+        distanceToEdge=abs(distanceToEdge);
+        if(fillShape==2&&fillWrite.y<1.){
+          float turn=atan(-normalized.y,normalized.x)/6.28318530718;
+          if(fract(turn-fillWrite.x)>fillWrite.y){
+            vec2 pathAngles=vec2(fillWrite.x,fillWrite.x+fillWrite.y)*6.28318530718;
+            vec2 a=vec2(cos(pathAngles.x),-sin(pathAngles.x))*halfExtent;
+            vec2 b=vec2(cos(pathAngles.y),-sin(pathAngles.y))*halfExtent;
+            distanceToEdge=min(length(q-a),length(q-b));
+          }
+        }
+        distanceToEdge-=fillBorder*size.x*.5;
+      }
+      float antialias=max(.5,fwidth(distanceToEdge)*.5);
+      coverage=1.-smoothstep(-antialias,antialias,distanceToEdge);
+      if(min(halfExtent.x,halfExtent.y)<=0.)coverage=0.;
+    }
+    float opacity=fillColor.a*coverage;
+    result=vec4(fillColor.rgb*opacity,opacity);return;
+  }
   if(operation==4){
     // Crop removes picture; it never scales or stretches the retained region.
     // Pixel area coverage preserves fractional authored crop edges and alpha.
@@ -194,6 +238,10 @@ export function createNativeFrameRenderer(
       "angle",
       "edges",
       "cropEdges",
+      "fillColor",
+      "fillShape",
+      "fillBorder",
+      "fillWrite",
       "shutterCount",
       "shutterX[0]",
       "shutterY[0]",
@@ -389,10 +437,22 @@ export function createNativeFrameRenderer(
           gl.uniform2f(uniforms.maskScale, source.mirrorCanvas ? source.mirrorCanvas[0] / source.width : 1,
             source.mirrorCanvas ? source.mirrorCanvas[1] / source.height : 1);
           gl.uniform4f(uniforms.maskRegion, matte.left, matte.top, matte.width, matte.height);
-        } else if (node.kind === "mix" || node.kind === "over") {
+        } else if (node.kind === "shapeFill") {
+          const sample = nativeSampleAt(node.samples, frame);
+          bind("input-0", 0);
+          bind("input-0", 1);
+          gl.uniform1i(uniforms.operation, 13);
+          gl.uniform1i(uniforms.fillShape, node.shape === "frame" ? 0 : node.shape === "rectangle" ? 1 : 2);
+          gl.uniform4fv(uniforms.fillColor, sample.rgba);
+          gl.uniform2fv(uniforms.center, sample.center);
+          gl.uniform2fv(uniforms.scales, sample.extent);
+          gl.uniform1f(uniforms.angle, sample.angle * Math.PI / 180);
+          gl.uniform1f(uniforms.fillBorder, sample.border ?? -1);
+          gl.uniform2fv(uniforms.fillWrite, sample.write);
+        } else if (node.kind === "mix" || node.kind === "over" || node.kind === "in") {
           bind(node.a, 0);
           bind(node.b, 1);
-          gl.uniform1i(uniforms.operation, node.kind === "mix" ? 1 : 3);
+          gl.uniform1i(uniforms.operation, { mix: 1, over: 3, in: 11 }[node.kind]);
           gl.uniform1f(
             uniforms.weight,
             nativeSampleAt(node.samples, frame).mix

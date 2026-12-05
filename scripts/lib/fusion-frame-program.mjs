@@ -67,6 +67,101 @@ export function compileFusionFrameProgram(
       throw new Error(`Invalid point ${name}.${key}`);
     return [v[1], v[2]];
   };
+  function append(record) {
+    const id = `node-${nodes.length}`;
+    nodes.push({ id, ...record });
+    return id;
+  }
+  function shapeMask(link, colors, seen = new Set()) {
+    const mask = fields(link),
+      id = mask.SourceOp,
+      tool = tools.get(id);
+    if (!tool || mask.Source !== "Mask" || !["RectangleMask", "EllipseMask"].includes(tool.tag))
+      throw new Error("Unsupported native background mask");
+    if (seen.has(id)) throw new Error("Cyclic native mask graph");
+    const source = fields(fields(tool).Inputs);
+    const maskKeys = [
+      "Filter", "MaskWidth", "MaskHeight", "PixelAspect", "UseFrameFormatSettings",
+      "ClippingMode", "Center", "Width", "Height", "Angle", "Solid", "BorderWidth",
+      "EffectMask", "WritePosition", "WriteLength",
+    ];
+    if (Object.keys(source).some(key => !maskKeys.includes(key)))
+      throw new Error("Native mask contains an unverified input");
+    const centerModifier = fields(source.Center).SourceOp;
+    const centerUsesVector = tools.get(centerModifier)?.tag === "Vector";
+    const white = [1, 1, 1, 1];
+    const shape = {
+      kind: "shapeFill",
+      shape: tool.tag === "RectangleMask" ? "rectangle" : "ellipse",
+      samples: Array.from({ length: frames }, (_, t) => {
+        const aspect = fields(evaluator.input(id, "PixelAspect", t, {
+          tag: null, entries: { 1: 1, 2: 1 },
+        }));
+        const solid = number(id, "Solid", t, 1);
+        const writes = source.WritePosition || source.WriteLength;
+        if (number(id, "UseFrameFormatSettings", t, 1) !== 1 ||
+          aspect[1] !== 1 || aspect[2] !== 1 ||
+          evaluator.input(id, "ClippingMode", t, "None") !== "None" ||
+          evaluator.input(id, "Filter", t, "Fast Gaussian") !== "Fast Gaussian" ||
+          ![0, 1].includes(solid) ||
+          (writes && (tool.tag !== "EllipseMask" || solid !== 0)))
+          throw new Error("Unsupported native mask format");
+        const center = point(id, "Center", t);
+        if (centerUsesVector) {
+          // A mask's Vector distance is measured against source width, even
+          // for its Y component. Direct Center coordinates are normalized.
+          const width = number(id, "MaskWidth", t, 1920);
+          const height = number(id, "MaskHeight", t, 1080);
+          if (width <= 0 || height <= 0)
+            throw new Error("Invalid native mask dimensions");
+          const origin = point(centerModifier, "Origin", t);
+          center[1] = origin[1] + (center[1] - origin[1]) * width / height;
+        }
+        const height = number(id, "Height", t, .5);
+        const width = tool.tag === "EllipseMask" && fields(source.Width).Expression === "Height"
+          ? height
+          : number(id, "Width", t, .5);
+        return {
+          rgba: source.EffectMask || !colors ? white : colors[t],
+          center,
+          extent: [width, height],
+          angle: number(id, "Angle", t, 0),
+          border: solid ? null : number(id, "BorderWidth", t, 0),
+          write: [number(id, "WritePosition", t, 0), number(id, "WriteLength", t, 1)],
+        };
+      }),
+    };
+    if (!source.EffectMask) return shape;
+    seen.add(id);
+    // Fusion's default mask Paint Mode is Merge. Source chains with an
+    // explicit non-default mode fail the input allowlist above.
+    const base = append(shapeMask(source.EffectMask, null, seen));
+    seen.delete(id);
+    const samples = Array.from({ length: frames }, () => ({ mix: 1 }));
+    const union = { kind: "over", a: base, b: append(shape), samples };
+    if (!colors) return union;
+    return {
+      kind: "in", a: append(union), b: append(frameFill(colors)), samples,
+    };
+  }
+  function frameFill(colors) {
+    return {
+      kind: "shapeFill",
+      shape: "frame",
+      samples: colors.map(rgba => ({ rgba, center: [.5, .5], extent: [1, 1], angle: 0, border: null, write: [0, 1] })),
+    };
+  }
+  function shapeFill(name) {
+    const colors = Array.from({ length: frames }, (_, t) => {
+      if (number(name, "UseFrameFormatSettings", t, 1) !== 1 ||
+        evaluator.input(name, "Type", t, "Solid") !== "Solid")
+        throw new Error("Unsupported native background format or gradient");
+      return ["Red", "Green", "Blue", "Alpha"].map((key, index) =>
+        number(name, "TopLeft" + key, t, index === 3 ? 1 : 0));
+    });
+    const mask = fields(fields(tools.get(name)).Inputs).EffectMask;
+    return mask ? shapeMask(mask, colors) : frameFill(colors);
+  }
   function imageInput(name, key) {
     if (external.has(`${name}.${key}`)) return external.get(`${name}.${key}`);
     const p = fields(fields(fields(tools.get(name)).Inputs)[key]);
@@ -80,11 +175,14 @@ export function compileFusionFrameProgram(
     const node = tools.get(name);
     if (!node) throw new Error(`Unresolved native image node ${name}`);
     const dissolve = node.tag === "Dissolve" || node.tag === "ReelUnitDissolve";
-    if (!dissolve && !["Transform", "Merge", "BrightnessContrast", "ReelRadialBlur", "DirectionalBlur"].includes(node.tag))
+    if (!dissolve && !["Transform", "Merge", "Background", "BrightnessContrast", "ReelRadialBlur", "DirectionalBlur"].includes(node.tag))
       throw new Error(`Native renderer operation not implemented: ${node.tag}`);
     visiting.add(name);
     const allowed =
-      node.tag === "DirectionalBlur"
+      node.tag === "Background"
+        ? ["Type", "EffectMask", "GlobalOut", "Width", "Height", "UseFrameFormatSettings",
+            "Gamut.SLogVersion", "TopLeftRed", "TopLeftGreen", "TopLeftBlue", "TopLeftAlpha"]
+        : node.tag === "DirectionalBlur"
         ? ["Input", "Length", "Angle"]
         : node.tag === "ReelRadialBlur"
         ? ["Input", "Amount", "Strength"]
@@ -130,7 +228,9 @@ export function compileFusionFrameProgram(
           `Native renderer input not implemented: ${node.tag}.${key}`
         );
     let record;
-    if (node.tag === "DirectionalBlur") {
+    if (node.tag === "Background") {
+      record = shapeFill(name);
+    } else if (node.tag === "DirectionalBlur") {
       record = { kind: "directionalBlur", input: imageInput(name, "Input"),
         samples: Array.from({ length: frames }, (_, t) => ({
           length: number(name, "Length", t, 0), angle: number(name, "Angle", t, 0),
@@ -201,15 +301,19 @@ export function compileFusionFrameProgram(
         });
         foreground = transformId;
       }
+      const operator = evaluator.input(name, "Operator", 0, "Over");
+      const operators = { Over: "over", In: "in" };
+      if (!Object.hasOwn(operators, operator))
+        throw new Error("Native merge operator requires a separate implementation");
       record = {
-        kind: "over",
+        kind: operators[operator],
         a: background,
         b: foreground,
         samples: Array.from({ length: frames }, (_, t) => {
           if (
             number(name, "PerformDepthMerge", t, 0) !== 0 ||
             evaluator.input(name, "ApplyMode", t, "Normal") !== "Normal" ||
-            evaluator.input(name, "Operator", t, "Over") !== "Over"
+            evaluator.input(name, "Operator", t, "Over") !== operator
           )
             throw new Error(
               "Native merge mode requires a separate implementation"
@@ -281,9 +385,8 @@ export function compileFusionFrameProgram(
         }),
       };
     }
-    const id = `node-${nodes.length}`;
+    const id = append(record);
     ids.set(name, id);
-    nodes.push({ id, ...record });
     visiting.delete(name);
     return id;
   }
