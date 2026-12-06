@@ -1700,8 +1700,8 @@ export function EditorChat({
                     )
                   }
                   options={[
-                    { value: "ask", label: "Ask before extras" },
-                    { value: "auto", label: "Approve extras automatically" },
+                    { value: "ask", label: ui("Ask before extras") },
+                    { value: "auto", label: ui("Approve extras automatically") },
                   ]}
                 />
                 <p className="mt-2 text-xs leading-relaxed text-foreground/55">
