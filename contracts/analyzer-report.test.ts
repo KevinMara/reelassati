@@ -8,6 +8,7 @@ import {
   normalizeAudienceResponse,
   normalizeSavedAnalyzerReports,
   attachReportAudience,
+  measureAnalyzerSourceAudio,
   requiresAnalysisQuoteReview,
   type SavedAnalyzerReport,
 } from "./analyzer-report";
@@ -285,5 +286,26 @@ describe("source-clock story sections and optimization", () => {
         { id: metadata.assetId, duration: 4 },
       ])
     ).toBeUndefined();
+  });
+  it("keeps bounded quiet intervals on the decoded audio clock and with the exact source", () => {
+    const peaks = new Float32Array(60).fill(0.5);
+    peaks.fill(0.002, 0, 9);
+    peaks[3] = 0.02;
+    peaks.fill(0, 55);
+    const sourceAudio = measureAnalyzerSourceAudio(input.assetId, 6, peaks);
+    expect(sourceAudio).toMatchObject({
+      duration: 6,
+      peak: 0.5,
+      quietIntervalCount: 2,
+      quietIntervals: [{ start: 0.4, end: 0.9 }, { start: 5.5, end: 6 }],
+    });
+    const brief = buildAnalyzerOptimization({ ...input, sourceAudio }).brief;
+    expect(brief).toContain('"listedDecodedAudioIntervals":["0.40–0.90s","5.50–6.00s"]');
+    expect(brief).toContain("synchronize its clock to the source video");
+    const other = buildAnalyzerOptimization({
+      ...input,
+      sourceAudio: { ...sourceAudio, assetId: "another" },
+    });
+    expect(other.brief).not.toContain("MEASURED SOURCE AUDIO");
   });
 });

@@ -6,6 +6,7 @@ import {
   parseAudienceResponse,
   type AudienceResponse,
   type AnalyzerOptimization,
+  type AnalyzerSourceAudio,
 } from "@contracts/analyzer-report";
 import type { Asset } from "@contracts/workspace";
 import type { platformApi } from "@/lib/platform-api";
@@ -44,6 +45,7 @@ export function AnalyzerWorkspace({
   const [audience, setAudience] = useState<AudienceResponse | undefined>(
     initialAudience
   );
+  const [sourceAudio, setSourceAudio] = useState<AnalyzerSourceAudio>();
   const [source, setSource] = useState("");
   const [period, setPeriod] = useState("");
   const [views, setViews] = useState("");
@@ -62,12 +64,18 @@ export function AnalyzerWorkspace({
         insights: result.insights || [],
         recommendations: result.recommendations || [],
         response: audience,
+        sourceAudio,
       }),
-    [asset, result, platform, audience]
+    [asset, result, platform, audience, sourceAudio]
   );
   return (
     <div className="space-y-5">
-      <AnalysisReview asset={asset} result={result} audience={audience} />
+      <AnalysisReview
+        asset={asset}
+        result={result}
+        audience={audience}
+        onMeasureSourceAudio={setSourceAudio}
+      />
       <section className="analyzer-response rounded-2xl border border-border bg-surface p-5 sm:p-6">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
@@ -300,6 +308,7 @@ export function AnalyzerWorkspace({
                         scoringMethod:
                           "editorial-v1: duration-weighted 45% attention + 35% clarity + 20% processing ease; not a validated retention predictor",
                         audience,
+                        sourceAudio,
                         optimization,
                       },
                       null,

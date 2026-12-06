@@ -20,8 +20,10 @@ import {
 import type { Asset } from "@contracts/workspace";
 import {
   buildStorySections,
+  measureAnalyzerSourceAudio,
   STORY_ROLE_LABELS,
   responseForInterval,
+  type AnalyzerSourceAudio,
   type AudienceResponse,
 } from "@contracts/analyzer-report";
 import {
@@ -129,10 +131,12 @@ export function AnalysisReview({
   asset,
   result,
   audience,
+  onMeasureSourceAudio,
 }: {
   asset: Asset;
   result: Result;
   audience?: AudienceResponse;
+  onMeasureSourceAudio?: (audio: AnalyzerSourceAudio) => void;
 }) {
   const { t: ui } = useTranslation("ui");
   const roleName = (role: VideoRole) =>
@@ -142,7 +146,7 @@ export function AnalysisReview({
   const pendingSeek = useRef<number | null>(null);
   const audioRequest = useRef<AbortController | null>(null);
   const [sourceAudio, setSourceAudio] = useState<
-    { duration: number; peak: number } | "measuring" | "unavailable" | null
+    AnalyzerSourceAudio | "measuring" | "unavailable" | null
   >(null);
   useEffect(() => () => audioRequest.current?.abort(), []);
   async function measureSourceAudio() {
@@ -154,8 +158,9 @@ export function AnalysisReview({
       const { timelineWaveform } = await import("@/lib/timeline-media");
       const { duration, peaks } = await timelineWaveform(asset, request.signal);
       request.signal.throwIfAborted();
-      const peak = peaks.reduce((maximum, sample) => Math.max(maximum, sample), 0);
-      setSourceAudio({ duration, peak });
+      const measurement = measureAnalyzerSourceAudio(asset.id, duration, peaks);
+      setSourceAudio(measurement);
+      onMeasureSourceAudio?.(measurement);
     } catch {
       if (!request.signal.aborted) setSourceAudio("unavailable");
     } finally {
@@ -177,7 +182,7 @@ export function AnalysisReview({
   );
   const [hoverTime, setHoverTime] = useState<number | null>(null);
   const [playbackError, setPlaybackError] = useState("");
-  const measuredAudio = sourceAudio && typeof sourceAudio === "object";
+  const measuredAudio = sourceAudio !== null && typeof sourceAudio === "object";
   const audioPeak = measuredAudio
     ? sourceAudio.peak > 0
       ? (20 * Math.log10(sourceAudio.peak)).toFixed(1)
@@ -426,7 +431,7 @@ export function AnalysisReview({
             <button
               type="button"
               onClick={() => void measureSourceAudio()}
-              disabled={sourceAudio === "measuring"}
+              disabled={sourceAudio === "measuring" || measuredAudio}
               className="rounded border border-border px-2 py-1 text-start disabled:opacity-60"
             >
               {ui(sourceAudio === "measuring" ? "Loading" : "Measure source audio")}
@@ -437,6 +442,19 @@ export function AnalysisReview({
                 `${ui("Source audio peak {{level}} dBFS", { level: audioPeak })} · ${mediaTime(sourceAudio.duration)}`}
             </span>
           </div>
+          {measuredAudio && sourceAudio.quietIntervals.length > 0 && (
+            <details className="mt-2 text-xs text-muted-foreground">
+              <summary className="cursor-pointer">
+                {ui("Audio intervals below {{threshold}} dBFS", { threshold: sourceAudio.quietBelowDbfs })}
+                {` · ${sourceAudio.quietIntervalCount}`}
+              </summary>
+              <ul className="mt-2 flex flex-wrap gap-x-3 gap-y-1 tabular-nums">
+                {sourceAudio.quietIntervals.map(({ start, end }) => (
+                  <li key={start}>{`${start.toFixed(2)}–${end.toFixed(2)} s`}</li>
+                ))}
+              </ul>
+            </details>
+          )}
         </div>
         <aside className="ar-intelligence">
           <div className="ar-overall">

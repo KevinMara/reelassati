@@ -1190,3 +1190,36 @@ const sourceAudioPeakLabels: Record<string, string> = {
 };
 for (const [language, label] of Object.entries(sourceAudioPeakLabels))
   analyzerUi[language][sourceAudioPeakKey] = label;
+
+const quietAudioIntervalsKey = "Audio intervals below {{threshold}} dBFS";
+const quietAudioIntervalsLabels: Record<string, string> = {
+  it: "Intervalli audio sotto {{threshold}} dBFS",
+  es: "Intervalos de audio por debajo de {{threshold}} dBFS",
+  fr: "Intervalles audio sous {{threshold}} dBFS",
+  de: "Audiointervalle unter {{threshold}} dBFS",
+  pt: "Intervalos de áudio abaixo de {{threshold}} dBFS",
+  nl: "Audio-intervallen onder {{threshold}} dBFS",
+  pl: "Fragmenty dźwięku poniżej {{threshold}} dBFS",
+  ro: "Intervale audio sub {{threshold}} dBFS",
+  tr: "{{threshold}} dBFS altındaki ses aralıkları",
+  uk: "Інтервали аудіо нижче {{threshold}} dBFS",
+  ru: "Интервалы аудио ниже {{threshold}} dBFS",
+  ar: "الفترات الصوتية دون {{threshold}} dBFS",
+  hi: "{{threshold}} dBFS से नीचे के ऑडियो अंतराल",
+  ja: "{{threshold}} dBFS 未満の音声区間",
+  ko: "{{threshold}} dBFS 미만 오디오 구간",
+  zh: "低于 {{threshold}} dBFS 的音频区间",
+  vi: "Đoạn âm thanh dưới {{threshold}} dBFS",
+  da: "Lydintervaller under {{threshold}} dBFS",
+  sv: "Ljudintervall under {{threshold}} dBFS",
+  no: "Lydintervaller under {{threshold}} dBFS",
+  fi: "Äänijaksot alle {{threshold}} dBFS",
+  cs: "Zvukové úseky pod {{threshold}} dBFS",
+  hu: "{{threshold}} dBFS alatti hangszakaszok",
+  el: "Διαστήματα ήχου κάτω από {{threshold}} dBFS",
+  he: "מקטעי שמע מתחת ל־{{threshold}} dBFS",
+  id: "Interval audio di bawah {{threshold}} dBFS",
+  th: "ช่วงเสียงต่ำกว่า {{threshold}} dBFS",
+};
+for (const [language, label] of Object.entries(quietAudioIntervalsLabels))
+  analyzerUi[language][quietAudioIntervalsKey] = label;
