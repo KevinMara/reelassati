@@ -33,13 +33,17 @@ export const TRANSITION_PRESETS: TransitionPreset[] = [
         duration,
       }))
     ),
-  ...nativeTransitionIds.map(id => ({
-    id: `native-${id}-0_45`,
-    name: nativeTransitionDefinitions[id].name,
-    kind: `native-${id}` as NativeTransitionKind,
-    duration: 0.45,
-    description: nativeTransitionDefinitions[id].description,
-  })),
+  ...nativeTransitionIds.map(id => {
+    const definition = nativeTransitionDefinitions[id];
+    const duration = "defaultDuration" in definition ? definition.defaultDuration : 0.45;
+    return {
+      id: `native-${id}-${String(duration).replace(".", "_")}`,
+      name: definition.name,
+      kind: `native-${id}` as NativeTransitionKind,
+      duration,
+      description: definition.description,
+    };
+  }),
 ];
 export function normalizeTransitionPresets(value: unknown): TransitionPreset[] {
   if (!Array.isArray(value)) return [];

@@ -4,7 +4,26 @@ import {
   nativeTransitionDefinitions,
   nativeTransitionIds,
 } from "@contracts/native-transition-program";
+import { TRANSITION_PRESETS } from "@contracts/transition-presets";
 describe("authored native transition clocks", () => {
+  it("spreads the native layered panel motion across the chosen editor duration", () => {
+    const preset = TRANSITION_PRESETS.find(p => p.kind === "native-layered-panel-reveal");
+    expect(preset?.duration).toBe(1.2);
+    for (const frames of [14, 36, 63]) {
+      const { nodes } = nativeTransitionProgram("layered-panel-reveal", frames, 30);
+      const cut = nodes.find(node => node.kind === "mix");
+      const panels = nodes.filter(node => node.kind === "shapeFill");
+      expect(panels).toHaveLength(3);
+      if (cut?.kind !== "mix") throw Error("Missing authored shot change");
+      const cross = cut.samples.findIndex(sample => sample.mix >= 0.5);
+      expect(cross / (frames - 1)).toBeGreaterThan(0.5);
+      expect(cross / (frames - 1)).toBeLessThan(0.7);
+      expect(cut.samples.at(-1)?.mix).toBe(1);
+      expect(panels.every(panel =>
+        new Set(panel.samples.map(sample => sample.center[1])).size > 4
+      )).toBe(true);
+    }
+  });
   it("uses the Motion pixel scale and cuts to the incoming image on its authored frame", () => {
     const node = nativeTransitionProgram("mosaic-cut-fast", 60, 30).nodes[0];
     if (node.kind !== "pixelCut") throw Error("Missing pixel cut");

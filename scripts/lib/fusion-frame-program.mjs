@@ -7,7 +7,7 @@ import { fusionParameterEvaluator } from "./fusion-curves.mjs";
  */
 export function compileFusionFrameProgram(
   root,
-  { frames = 180, fps = 30 } = {}
+  { frames = 180, fps = 30, sourceClock } = {}
 ) {
   if (
     !Number.isInteger(frames) ||
@@ -46,19 +46,37 @@ export function compileFusionFrameProgram(
     fields(outputs[0]).Source !== "Output"
   )
     throw new Error("A single explicit native image output is required");
-  const evaluator = fusionParameterEvaluator(root, { frames });
+  if (
+    sourceClock &&
+    (!Number.isInteger(sourceClock.frames) ||
+      !Number.isInteger(sourceClock.lastFrame) ||
+      sourceClock.lastFrame < 1 ||
+      sourceClock.lastFrame >= sourceClock.frames)
+  )
+    throw new Error("Invalid authored transition window");
+  const evaluator = fusionParameterEvaluator(root, {
+    frames: sourceClock?.frames ?? frames,
+  });
+  // Keep the original curve clock when a reference includes a settled tail.
+  const input = (name, key, time, fallback) =>
+    evaluator.input(
+      name,
+      key,
+      sourceClock ? (time * sourceClock.lastFrame) / (frames - 1) : time,
+      fallback
+    );
   const ids = new Map(),
     visiting = new Set(),
     nodes = [];
   const number = (name, key, frame, fallback) => {
-    const v = evaluator.input(name, key, frame, fallback);
+    const v = input(name, key, frame, fallback);
     if (typeof v !== "number" || !Number.isFinite(v))
       throw new Error(`Invalid numeric input ${name}.${key}`);
     return v;
   };
   const point = (name, key, frame) => {
     const v = fields(
-      evaluator.input(name, key, frame, {
+      input(name, key, frame, {
         tag: null,
         entries: { 1: 0.5, 2: 0.5 },
       })
@@ -94,15 +112,15 @@ export function compileFusionFrameProgram(
       kind: "shapeFill",
       shape: tool.tag === "RectangleMask" ? "rectangle" : "ellipse",
       samples: Array.from({ length: frames }, (_, t) => {
-        const aspect = fields(evaluator.input(id, "PixelAspect", t, {
+        const aspect = fields(input(id, "PixelAspect", t, {
           tag: null, entries: { 1: 1, 2: 1 },
         }));
         const solid = number(id, "Solid", t, 1);
         const writes = source.WritePosition || source.WriteLength;
         if (number(id, "UseFrameFormatSettings", t, 1) !== 1 ||
           aspect[1] !== 1 || aspect[2] !== 1 ||
-          evaluator.input(id, "ClippingMode", t, "None") !== "None" ||
-          evaluator.input(id, "Filter", t, "Fast Gaussian") !== "Fast Gaussian" ||
+          input(id, "ClippingMode", t, "None") !== "None" ||
+          input(id, "Filter", t, "Fast Gaussian") !== "Fast Gaussian" ||
           ![0, 1].includes(solid) ||
           (writes && (tool.tag !== "EllipseMask" || solid !== 0)))
           throw new Error("Unsupported native mask format");
@@ -154,7 +172,7 @@ export function compileFusionFrameProgram(
   function shapeFill(name) {
     const colors = Array.from({ length: frames }, (_, t) => {
       if (number(name, "UseFrameFormatSettings", t, 1) !== 1 ||
-        evaluator.input(name, "Type", t, "Solid") !== "Solid")
+        input(name, "Type", t, "Solid") !== "Solid")
         throw new Error("Unsupported native background format or gradient");
       return ["Red", "Green", "Blue", "Alpha"].map((key, index) =>
         number(name, "TopLeft" + key, t, index === 3 ? 1 : 0));
@@ -301,7 +319,7 @@ export function compileFusionFrameProgram(
         });
         foreground = transformId;
       }
-      const operator = evaluator.input(name, "Operator", 0, "Over");
+      const operator = input(name, "Operator", 0, "Over");
       const operators = { Over: "over", In: "in" };
       if (!Object.hasOwn(operators, operator))
         throw new Error("Native merge operator requires a separate implementation");
@@ -312,8 +330,8 @@ export function compileFusionFrameProgram(
         samples: Array.from({ length: frames }, (_, t) => {
           if (
             number(name, "PerformDepthMerge", t, 0) !== 0 ||
-            evaluator.input(name, "ApplyMode", t, "Normal") !== "Normal" ||
-            evaluator.input(name, "Operator", t, "Over") !== operator
+            input(name, "ApplyMode", t, "Normal") !== "Normal" ||
+            input(name, "Operator", t, "Over") !== operator
           )
             throw new Error(
               "Native merge mode requires a separate implementation"

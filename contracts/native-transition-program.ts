@@ -93,6 +93,11 @@ export const nativeTransitionDefinitions = {
     name: "Alternating vertical columns", inputOrder: ["incoming", "outgoing"], intentionalEmptyMidpoint: false,
     description: "Six columns reveal the next shot from alternating top and bottom edges while both pictures stay fixed.",
   },
+  "layered-panel-reveal": {
+    name: "Layered panel reveal", inputOrder: ["outgoing", "incoming"], intentionalEmptyMidpoint: false,
+    description: "Dark and light panels sweep over the cut and clear to reveal the next shot. Use for a deliberate graphic change of scene.",
+    defaultDuration: 1.2,
+  },
   "split-diagonal-whip": {
     name: "Split diagonal whip left", inputOrder: ["outgoing", "incoming"], intentionalEmptyMidpoint: false,
     description: "The picture whips left on a diagonal through the cut. The center panel follows a separate wrap path with motion blur.",
@@ -311,7 +316,13 @@ export function nativeTransitionProgram(
           }
         : id === "motion-wipe-up" || id === "motion-wipe-down"
         ? compileMotionCropProgram(motionRoots[id], { frames, fps })
-        : compileFusionFrameProgram(fusionSources[id], { frames, fps })
+        : compileFusionFrameProgram(fusionSources[id], {
+          frames,
+          fps,
+          // Resolve confirms the remaining 315 reference frames contain only
+          // the settled incoming shot. Preserve the active authored motion.
+          sourceClock: id === "layered-panel-reveal" ? { frames: 378, lastFrame: 62 } : undefined,
+        })
     );
     if (cache.size >= 32) cache.delete(cache.keys().next().value!);
     cache.set(key, program);
