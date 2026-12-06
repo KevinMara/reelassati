@@ -139,7 +139,7 @@ test("compiles normal over without turning masks or other modes into dissolves",
   assert.equal(p.nodes[0].kind, "over");
   assert.deepEqual(p.nodes[0].samples, [{ mix: 0.25 }, { mix: 0.25 }]);
   for (const input of [
-    ',Operator=Input{Value=FuID{"In"}}',
+    ',Operator=Input{Value=FuID{"Atop"}}',
     ",Gain=Input{Value=.5}",
     ',EffectMask=Input{SourceOp="Mask",Source="Mask"}',
   ])

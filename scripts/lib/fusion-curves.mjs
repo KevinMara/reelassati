@@ -105,6 +105,15 @@ export function fusionParameterEvaluator(root, { frames }) {
     throw new Error("Native timeline needs at least two frames");
   const tools = resolvedFusionTools(root);
   const stack = new Set();
+  const parsedSplines = new WeakMap();
+  function splineAt(definition, time) {
+    let knots = parsedSplines.get(definition);
+    if (!knots) {
+      knots = fusionSpline(definition);
+      parsedSplines.set(definition, knots);
+    }
+    return evaluateFusionSpline(knots, time);
+  }
   function input(name, key, time, fallback) {
     const node = tools.get(name);
     if (!node) throw new Error(`Missing native tool: ${name}`);
@@ -173,10 +182,7 @@ export function fusionParameterEvaluator(root, { frames }) {
             const lut = tools.get(link.SourceOp);
             if (!lut || lut.tag !== "LUTBezier" || link.Source !== "Value")
               throw new Error("Missing native lookup spline");
-            p = evaluateFusionSpline(
-              fusionSpline(fields(fields(lut).KeyColorSplines)["0"]),
-              p
-            );
+            p = splineAt(fields(fields(lut).KeyColorSplines)["0"], p);
           } else throw new Error(`Unverified native curve: ${curve}`);
           const invert = n("Invert", 0);
           if (![0, 1].includes(invert))
@@ -189,10 +195,7 @@ export function fusionParameterEvaluator(root, { frames }) {
         case "BezierSpline":
           if (port !== "Value")
             throw new Error(`Unsupported modifier port: ${token}`);
-          return evaluateFusionSpline(
-            fusionSpline(fields(node).KeyFrames),
-            time
-          );
+          return splineAt(fields(node).KeyFrames, time);
         case "ReelWidescreenVector":
         case "Vector": {
           allow(["Distance", "Angle", "Origin"]);

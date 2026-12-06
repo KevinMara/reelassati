@@ -5,6 +5,7 @@ import gainGraphs from "./native-fusion-gain.json";
 import zoomGraphs from "./native-fusion-zoom.json";
 import directionalGraphs from "./native-fusion-directional.json";
 import maskGraphs from "./native-fusion-masks.json";
+import splitWhips from "./native-fusion-split-whips.json";
 import { isNativePixelId, pixelIds, pixelProgram, type NativePixelId } from "./native-pixel-transitions";
 import { shutterDefinitions, shutterIds, type NativeShutterId } from "./native-shutter-transitions";
 import motionRoots from "./native-motion-data.json";
@@ -24,6 +25,7 @@ export type NativeTransitionId =
   | keyof typeof zoomGraphs
   | keyof typeof directionalGraphs
   | keyof typeof maskGraphs
+  | keyof typeof splitWhips
   | keyof typeof expanded
   | "stretch"
   | "slide"
@@ -59,6 +61,7 @@ export const nativeTransitionIds: readonly NativeTransitionId[] = [
   ...(Object.keys(zoomGraphs) as (keyof typeof zoomGraphs)[]),
   ...(Object.keys(directionalGraphs) as (keyof typeof directionalGraphs)[]),
   ...(Object.keys(maskGraphs) as (keyof typeof maskGraphs)[]),
+  ...(Object.keys(splitWhips) as (keyof typeof splitWhips)[]),
   ...(Object.keys(nativeMattes) as NativeMatteId[]),
 ];
 export const nativeTransitionDefinitions = {
@@ -89,6 +92,14 @@ export const nativeTransitionDefinitions = {
   "vertical-columns-wipe": {
     name: "Alternating vertical columns", inputOrder: ["incoming", "outgoing"], intentionalEmptyMidpoint: false,
     description: "Six columns reveal the next shot from alternating top and bottom edges while both pictures stay fixed.",
+  },
+  "split-diagonal-whip": {
+    name: "Split diagonal whip left", inputOrder: ["outgoing", "incoming"], intentionalEmptyMidpoint: false,
+    description: "The picture whips left on a diagonal through the cut. The center panel follows a separate wrap path with motion blur.",
+  },
+  "split-diagonal-whip-reverse": {
+    name: "Split diagonal whip right", inputOrder: ["outgoing", "incoming"], intentionalEmptyMidpoint: false,
+    description: "The picture whips right on a diagonal through the cut. The center panel follows a separate wrap path with motion blur.",
   },
   "mosaic-cut-fast": {
     name: "Quick mosaic cut", inputOrder: ["outgoing", "incoming"], intentionalEmptyMidpoint: false,
@@ -275,7 +286,7 @@ export const nativeTransitionDefinitions = {
   },
 } as const;
 const cache = new Map<string, NativeFrameProgram>();
-const fusionSources = { ...roots, ...expanded, ...shutterGraphs, ...gainGraphs, ...zoomGraphs, ...directionalGraphs, ...maskGraphs };
+const fusionSources = { ...roots, ...expanded, ...shutterGraphs, ...gainGraphs, ...zoomGraphs, ...directionalGraphs, ...maskGraphs, ...splitWhips };
 /** Re-evaluate the authored native curves on the actual effect clock. Do not
  * scale a fixed list of poses or substitute a generic animation. */
 export function nativeTransitionProgram(

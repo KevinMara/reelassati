@@ -52,6 +52,23 @@ describe("authored native transition clocks", () => {
     expect(Math.abs(bottomEdge - 626.88)).toBeLessThan(2);
     expect(Math.abs(topEdge - 454.53)).toBeLessThan(2);
   });
+  it.each([
+    ["split-diagonal-whip", [0.079538461, -0.341167244], [1.079542552, -0.659014191]],
+    ["split-diagonal-whip-reverse", [-0.079775283, -0.659887246], [0.92029276, -0.340534092]],
+  ] as const)("keeps both captured diagonal transform paths in %s", (id, outerCenter, innerCenter) => {
+    const graph = nativeTransitionProgram(id, 48, 30);
+    const [outer, inner] = graph.nodes.filter(node => node.kind === "transform");
+    const dissolve = graph.nodes.find(node => node.kind === "mix");
+    if (!outer || !inner || dissolve?.kind !== "mix") throw Error("Missing whip graph inputs");
+    expect(dissolve.samples[22].mix).toBeCloseTo(0.477270454, 7);
+    for (const [node, center] of [[outer, outerCenter], [inner, innerCenter]] as const) {
+      const sample = node.samples[22];
+      expect(sample.center[0]).toBeCloseTo(center[0], 7);
+      expect(sample.center[1]).toBeCloseTo(center[1], 7);
+      expect(sample.shutter).toHaveLength(21);
+      expect(sample.shutter?.[0].center).not.toEqual(sample.shutter?.at(-1)?.center);
+    }
+  });
   it.each(["zoom-out-return", "deep-zoom-dissolve"] as const)("retains the original shot order and distinct zoom curve for %s", id => {
     const program = nativeTransitionProgram(id, 61, 30);
     const [outgoing, incoming, dissolve] = program.nodes;
