@@ -99,7 +99,8 @@ function easeOut(kind, p) {
   return 1 - easeIn(kind, 1 - p);
 }
 
-/** Evaluate saved modifier data only. Never evaluate an Expression string. */
+/** Evaluate saved modifier data and translate supported expressions to math.
+ * Expression strings are never executed as code. */
 export function fusionParameterEvaluator(root, { frames }) {
   if (!Number.isInteger(frames) || frames < 2)
     throw new Error("Native timeline needs at least two frames");
@@ -118,8 +119,23 @@ export function fusionParameterEvaluator(root, { frames }) {
     const node = tools.get(name);
     if (!node) throw new Error(`Missing native tool: ${name}`);
     const value = fields(fields(fields(node).Inputs)[key]);
-    if (value.Expression !== undefined)
+    if (value.Expression !== undefined) {
+      const expression = value.Expression;
+      if (node.tag === "RectangleMask" && key === "Width" && expression === "1.0-Mix.Value")
+        return 1 - finite(output("Mix", "Value", time), "mask width control");
+      if (key === "Center") {
+        const axis = node.tag === "RectangleMask" && expression === "Point(Width/2.0, 0.5)"
+          ? "Width"
+          : node.tag === "Transform" && expression === "Point(XSize*0.5, 0.5)"
+            ? "XSize"
+            : null;
+        if (axis) {
+          const x = finite(input(name, axis, time, 1), `${name}.${axis}`) / 2;
+          return { tag: null, entries: { 1: x, 2: 0.5 } };
+        }
+      }
       throw new Error(`Native expression requires compilation: ${name}.${key}`);
+    }
     if (value.SourceOp !== undefined)
       return output(value.SourceOp, value.Source, time);
     if (value.Value !== undefined) return id(value.Value);

@@ -106,7 +106,8 @@ export function compileFusionFrameProgram(
     if (Object.keys(source).some(key => !maskKeys.includes(key)))
       throw new Error("Native mask contains an unverified input");
     const centerModifier = fields(source.Center).SourceOp;
-    const centerUsesVector = tools.get(centerModifier)?.tag === "Vector";
+    const centerUsesVector = !fields(source.Center).Expression &&
+      tools.get(centerModifier)?.tag === "Vector";
     const white = [1, 1, 1, 1];
     const shape = {
       kind: "shapeFill",
@@ -182,9 +183,18 @@ export function compileFusionFrameProgram(
   }
   function imageInput(name, key) {
     if (external.has(`${name}.${key}`)) return external.get(`${name}.${key}`);
-    const p = fields(fields(fields(tools.get(name)).Inputs)[key]);
+    const node = tools.get(name);
+    return imageLink(fields(fields(node).Inputs)[key], `${name}.${key}`,
+      node.tag === "Transform" && key === "Input");
+  }
+  function imageLink(link, label, allowMask) {
+    const p = fields(link);
+    if (allowMask && p.Source === "Mask" && typeof p.SourceOp === "string") {
+      if (!ids.has(p.SourceOp)) ids.set(p.SourceOp, append(shapeMask(link, null)));
+      return ids.get(p.SourceOp);
+    }
     if (p.Source !== "Output" || typeof p.SourceOp !== "string")
-      throw new Error(`Unresolved native image input ${name}.${key}`);
+      throw new Error(`Unresolved native image input ${label}`);
     return compile(p.SourceOp);
   }
   function compile(name) {
@@ -193,6 +203,7 @@ export function compileFusionFrameProgram(
     const node = tools.get(name);
     if (!node) throw new Error(`Unresolved native image node ${name}`);
     const dissolve = node.tag === "Dissolve" || node.tag === "ReelUnitDissolve";
+    const luma = node.tag === "Dissolve" && input(name, "Operation", 0, "DFTDissolve") === "DFTLumaRamp";
     if (!dissolve && !["Transform", "Merge", "Background", "BrightnessContrast", "ReelRadialBlur", "DirectionalBlur"].includes(node.tag))
       throw new Error(`Native renderer operation not implemented: ${node.tag}`);
     visiting.add(name);
@@ -206,6 +217,8 @@ export function compileFusionFrameProgram(
         ? ["Input", "Amount", "Strength"]
         : node.tag === "BrightnessContrast"
         ? ["Input", "Gain"]
+        : luma
+        ? ["Background", "Foreground", "Mix", "Operation", "Map", "DFTLumaRamp.Softness"]
         : dissolve
         ? ["Background", "Foreground", "Mix"]
         : node.tag === "Merge"
@@ -235,6 +248,7 @@ export function compileFusionFrameProgram(
               "Angle",
               "Edges",
               "MotionBlur",
+              "FilterMethod",
               "Quality",
               "ShutterAngle",
               "FlipHoriz",
@@ -270,14 +284,21 @@ export function compileFusionFrameProgram(
       };
     } else if (dissolve) {
       const transitions = Object.values(fields(fields(node).Transitions));
-      if (transitions.some(v => v !== "DFTDissolve"))
+      if (luma ? transitions.length > 0 && !transitions.includes("DFTLumaRamp")
+        : transitions.some(v => v !== "DFTDissolve"))
         throw new Error("Native custom dissolve plug-in is not implemented");
+      const map = luma
+        ? imageLink(fields(fields(node).Inputs).Map, `${name}.Map`, true)
+        : null;
       record = {
-        kind: "mix",
+        ...(luma ? { kind: "lumaMix", map } : { kind: "mix" }),
         a: imageInput(name, "Background"),
         b: imageInput(name, "Foreground"),
         samples: Array.from({ length: frames }, (_, t) => {
+          if (luma && input(name, "Operation", t, "DFTDissolve") !== "DFTLumaRamp")
+            throw new Error("Unsupported native gradient wipe mode");
           const mix = number(name, "Mix", t, 0.5);
+          if (luma) return { mix, softness: number(name, "DFTLumaRamp.Softness", t, 0.2) };
           return { mix: node.tag === "ReelUnitDissolve" ? Math.max(0, Math.min(1, mix)) : mix };
         }),
       };
@@ -340,6 +361,7 @@ export function compileFusionFrameProgram(
         }),
       };
     } else {
+      const filter = fields(fields(node).Inputs).FilterMethod;
       const poseAt = t => {
         // Fusion displays Center and Pivot in pixels when Reference Size is on.
         // The serialized coordinates are still normalized. Explicit custom
@@ -377,7 +399,10 @@ export function compileFusionFrameProgram(
       record = {
         kind: "transform",
         input: imageInput(name, "Input"),
+        ...(filter ? { nearest: true } : {}),
         samples: Array.from({ length: frames }, (_, t) => {
+          if (filter && number(name, "FilterMethod", t, -1) !== 0)
+            throw new Error("Unsupported native transform filter");
           const pose = poseAt(t);
           const motionBlur = number(name, "MotionBlur", t, 0);
           const quality = number(name, "Quality", t, 2);

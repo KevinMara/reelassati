@@ -21,11 +21,13 @@ uniform vec2 maskScale;
 uniform vec2 size;
 uniform int operation;
 uniform float weight;
+uniform float softness;
 uniform vec2 center;
 uniform vec2 pivot;
 uniform vec2 scales;
 uniform float angle;
 uniform int edges;
+uniform bool nearestTransform;
 uniform vec4 cropEdges;
 uniform vec4 fillColor;
 uniform int fillShape;
@@ -58,6 +60,9 @@ vec4 sampleImage(vec2 p){
     sum+=pixel(base+ivec2(x,y))*cubic(float(x)-f.x)*cubic(float(y)-f.y);
   return sum;
 }
+vec4 sampleTransform(vec2 p){
+  return nearestTransform?pixel(ivec2(floor(p+.5))):sampleImage(p);
+}
 void main(){
   ivec2 p=ivec2(gl_FragCoord.xy);
   if(operation==6){
@@ -66,7 +71,7 @@ void main(){
     for(int i=0;i<21;i++){
       if(i>=shutterCount)break;
       if(shutterX[i].w>0.)
-        total+=sampleImage(vec2(dot(shutterX[i].xyz,pos),dot(shutterY[i],pos)));
+        total+=sampleTransform(vec2(dot(shutterX[i].xyz,pos),dot(shutterY[i],pos)));
     }
     result=total/float(shutterCount);
     return;
@@ -95,6 +100,15 @@ void main(){
     result=sum/16.;return;
   }
   if(operation==1){result=mix(texelFetch(imageA,p,0),texelFetch(imageB,p,0),weight);return;}
+  if(operation==14){
+    vec3 mapColor=texelFetch(maskSheet,p,0).rgb;
+    float luminance=dot(mapColor,vec3(.2126,.7152,.0722));
+    float amount=softness==0.?1.-step(weight,luminance)
+      :clamp((weight*(1.+softness)-luminance)/softness,0.,1.);
+    if(weight<=0.)amount=0.;
+    if(weight>=1.)amount=1.;
+    result=mix(texelFetch(imageA,p,0),texelFetch(imageB,p,0),amount);return;
+  }
   if(operation==5){
     vec2 uv=(gl_FragCoord.xy/size-.5)*maskScale+.5;
     uv=1.-abs(mod(uv,2.)-1.);
@@ -163,7 +177,7 @@ void main(){
   float c=cos(angle),s=sin(angle);
   vec2 source=vec2((c*d.x-s*d.y)/scales.x,(s*d.x+c*d.y)/scales.y)
     +anchor-.5;
-  result=sampleImage(source);
+  result=sampleTransform(source);
 }`;
 /** Shared browser/export frame renderer. Float intermediates preserve native
  * overshoot and dissolve math; only the displayed/encoded frame is clamped.
@@ -232,11 +246,13 @@ export function createNativeFrameRenderer(
       "size",
       "operation",
       "weight",
+      "softness",
       "center",
       "pivot",
       "scales",
       "angle",
       "edges",
+      "nearestTransform",
       "cropEdges",
       "fillColor",
       "fillShape",
@@ -384,6 +400,9 @@ export function createNativeFrameRenderer(
       });
       for (const node of program.nodes) {
         framebuffer(node.id);
+        // A map sampler from the last frame may reference this node's output.
+        // Alias the spare sampler to a normal input until a map is used.
+        gl.uniform1i(uniforms.maskSheet, 1);
         if (node.kind === "pixelCut") {
           const s = node.samples[Math.floor(Math.max(0, Math.min(program.frames - 1, frame)))];
           const input = s.incoming ? node.b : node.a;
@@ -449,6 +468,15 @@ export function createNativeFrameRenderer(
           gl.uniform1f(uniforms.angle, sample.angle * Math.PI / 180);
           gl.uniform1f(uniforms.fillBorder, sample.border ?? -1);
           gl.uniform2fv(uniforms.fillWrite, sample.write);
+        } else if (node.kind === "lumaMix") {
+          const sample = nativeSampleAt(node.samples, frame);
+          bind(node.a, 0);
+          bind(node.b, 1);
+          bind(node.map, 2);
+          gl.uniform1i(uniforms.maskSheet, 2);
+          gl.uniform1i(uniforms.operation, 14);
+          gl.uniform1f(uniforms.weight, sample.mix);
+          gl.uniform1f(uniforms.softness, sample.softness);
         } else if (node.kind === "mix" || node.kind === "over" || node.kind === "in") {
           bind(node.a, 0);
           bind(node.b, 1);
@@ -473,6 +501,7 @@ export function createNativeFrameRenderer(
           gl.uniform2f(uniforms.scales, s.scaleX, s.scaleY);
           gl.uniform1f(uniforms.angle, (s.angle * Math.PI) / 180);
           gl.uniform1i(uniforms.edges, s.edges);
+          gl.uniform1i(uniforms.nearestTransform, node.nearest ? 1 : 0);
           if (s.shutter) {
             for (const [i, pose] of s.shutter.entries()) {
               const ox = (pose.pivot[0] + pose.center[0] - .5) * width;

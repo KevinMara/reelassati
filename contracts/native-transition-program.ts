@@ -5,6 +5,7 @@ import gainGraphs from "./native-fusion-gain.json";
 import zoomGraphs from "./native-fusion-zoom.json";
 import directionalGraphs from "./native-fusion-directional.json";
 import maskGraphs from "./native-fusion-masks.json";
+import lumaWipeGraphs from "./native-fusion-luma-wipes.json";
 import splitWhips from "./native-fusion-split-whips.json";
 import { isNativePixelId, pixelIds, pixelProgram, type NativePixelId } from "./native-pixel-transitions";
 import { shutterDefinitions, shutterIds, type NativeShutterId } from "./native-shutter-transitions";
@@ -25,6 +26,7 @@ export type NativeTransitionId =
   | keyof typeof zoomGraphs
   | keyof typeof directionalGraphs
   | keyof typeof maskGraphs
+  | keyof typeof lumaWipeGraphs
   | keyof typeof splitWhips
   | keyof typeof expanded
   | "stretch"
@@ -61,6 +63,7 @@ export const nativeTransitionIds: readonly NativeTransitionId[] = [
   ...(Object.keys(zoomGraphs) as (keyof typeof zoomGraphs)[]),
   ...(Object.keys(directionalGraphs) as (keyof typeof directionalGraphs)[]),
   ...(Object.keys(maskGraphs) as (keyof typeof maskGraphs)[]),
+  ...(Object.keys(lumaWipeGraphs) as (keyof typeof lumaWipeGraphs)[]),
   ...(Object.keys(splitWhips) as (keyof typeof splitWhips)[]),
   ...(Object.keys(nativeMattes) as NativeMatteId[]),
 ];
@@ -92,6 +95,27 @@ export const nativeTransitionDefinitions = {
   "vertical-columns-wipe": {
     name: "Alternating vertical columns", inputOrder: ["incoming", "outgoing"], intentionalEmptyMidpoint: false,
     description: "Six columns reveal the next shot from alternating top and bottom edges while both pictures stay fixed.",
+  },
+  "luma-wipe-from-left": {
+    name: "Wipe from left", inputOrder: ["outgoing", "incoming"], intentionalEmptyMidpoint: false,
+    description: "The next shot fades in at the left edge, then sweeps across the frame while both shots stay fixed.",
+  },
+  "luma-wipe-from-right": {
+    name: "Wipe from right", inputOrder: ["outgoing", "incoming"], intentionalEmptyMidpoint: false,
+    description: "The next shot enters from the right and sweeps left while both shots stay fixed.",
+  },
+  "luma-wipe-from-top": {
+    name: "Wipe from top", inputOrder: ["outgoing", "incoming"], intentionalEmptyMidpoint: false,
+    description: "The next shot enters from the top and sweeps down while both shots stay fixed.",
+  },
+  "luma-wipe-from-bottom": {
+    name: "Wipe from bottom", inputOrder: ["outgoing", "incoming"], intentionalEmptyMidpoint: false,
+    description: "The next shot enters from the bottom and sweeps up while both shots stay fixed.",
+  },
+  "luma-blinds-left-to-right": {
+    name: "Left-to-right blinds", inputOrder: ["outgoing", "incoming"], intentionalEmptyMidpoint: false,
+    description: "Vertical bands fill from left to right with a short blended finish. Use for an intentional segmented reveal.",
+    defaultDuration: 0.8,
   },
   "layered-panel-reveal": {
     name: "Layered panel reveal", inputOrder: ["outgoing", "incoming"], intentionalEmptyMidpoint: false,
@@ -291,7 +315,7 @@ export const nativeTransitionDefinitions = {
   },
 } as const;
 const cache = new Map<string, NativeFrameProgram>();
-const fusionSources = { ...roots, ...expanded, ...shutterGraphs, ...gainGraphs, ...zoomGraphs, ...directionalGraphs, ...maskGraphs, ...splitWhips };
+const fusionSources = { ...roots, ...expanded, ...shutterGraphs, ...gainGraphs, ...zoomGraphs, ...directionalGraphs, ...maskGraphs, ...lumaWipeGraphs, ...splitWhips };
 /** Re-evaluate the authored native curves on the actual effect clock. Do not
  * scale a fixed list of poses or substitute a generic animation. */
 export function nativeTransitionProgram(

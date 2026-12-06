@@ -28,12 +28,17 @@ export interface NativeShapeFillSample {
   border: number | null;
   write: [number, number];
 }
+interface NativeLumaMixSample {
+  mix: number;
+  softness: number;
+}
 export type NativeFrameNode =
   | { id: string; kind: "pixelCut"; a: string; b: string; samples: { incoming: boolean; block: number }[] }
   | { id: string; kind: "directionalBlur"; input: string; samples: { length: number; angle: number }[] }
   | { id: string; kind: "radialBlur"; input: string; samples: { strength: number }[] }
   | { id: string; kind: "gain"; input: string; samples: { gain: number }[] }
   | { id: string; kind: "matte"; a: string; b: string; matteId: NativeMatteId; samples: { mix: number }[] }
+  | { id: string; kind: "lumaMix"; a: string; b: string; map: string; samples: NativeLumaMixSample[] }
   | { id: string; kind: "crop"; input: string; samples: NativeCropSample[] }
   | {
       id: string;
@@ -52,6 +57,7 @@ export type NativeFrameNode =
       id: string;
       kind: "transform";
       input: string;
+      nearest?: boolean;
       samples: NativeTransformSample[];
     };
 export interface NativeFrameProgram {
@@ -157,6 +163,18 @@ export function readNativeFrameProgram(value: unknown): NativeFrameProgram {
         id: n.id, kind: "matte", a: input(n.a), b: input(n.b), matteId: n.matteId,
         samples: n.samples.map(s => ({ mix: numeric(record(s).mix, 0, 1) })),
       };
+    } else if (n.kind === "lumaMix") {
+      node = {
+        id: n.id,
+        kind: "lumaMix",
+        a: input(n.a),
+        b: input(n.b),
+        map: input(n.map),
+        samples: n.samples.map(rawSample => {
+          const sample = record(rawSample);
+          return { mix: numeric(sample.mix, 0, 1), softness: numeric(sample.softness, 0, 1) };
+        }),
+      };
     } else if (n.kind === "mix" || n.kind === "over" || n.kind === "in") {
       node = {
         id: n.id,
@@ -209,10 +227,13 @@ export function readNativeFrameProgram(value: unknown): NativeFrameProgram {
         }),
       };
     } else if (n.kind === "transform") {
+      if (n.nearest !== undefined && typeof n.nearest !== "boolean")
+        throw new Error("Invalid native transform filter");
       node = {
         id: n.id,
         kind: "transform",
         input: input(n.input),
+        ...(n.nearest === undefined ? {} : { nearest: n.nearest }),
         samples: n.samples.map(rawSample => {
           const s = record(rawSample);
           const pose = readPose(s);
@@ -251,7 +272,7 @@ export function readNativeFrameProgram(value: unknown): NativeFrameProgram {
 /** Integer frames are exact samples; fractional preview positions interpolate
  * between them. Neither wall-clock time nor playback order changes the result. */
 export function nativeSampleAt<
-  T extends { mix: number } | { gain: number } | { strength: number } | { length: number; angle: number } | NativeTransformSample | NativeCropSample | NativeShapeFillSample,
+  T extends { mix: number } | NativeLumaMixSample | { gain: number } | { strength: number } | { length: number; angle: number } | NativeTransformSample | NativeCropSample | NativeShapeFillSample,
 >(samples: T[], frame: number): T {
   if (!Number.isFinite(frame) || !samples.length)
     throw new Error("Invalid native frame time");
@@ -266,6 +287,9 @@ export function nativeSampleAt<
   if ("strength" in a && "strength" in b)
     return { strength: a.strength + (b.strength - a.strength) * f } as T;
   if ("gain" in a && "gain" in b) return { gain: a.gain + (b.gain - a.gain) * f } as T;
+  if ("softness" in a && "softness" in b)
+    return { mix: a.mix + (b.mix - a.mix) * f,
+      softness: a.softness + (b.softness - a.softness) * f } as T;
   if ("mix" in a && "mix" in b)
     return { mix: a.mix + (b.mix - a.mix) * f } as T;
   if ("left" in a && "left" in b) {

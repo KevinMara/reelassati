@@ -6,6 +6,23 @@ import {
 } from "@contracts/native-transition-program";
 import { TRANSITION_PRESETS } from "@contracts/transition-presets";
 describe("authored native transition clocks", () => {
+  it("keeps the authored mask, edge motion and blend clock of the luma wipes", () => {
+    const directions = ["from-left", "from-right", "from-top", "from-bottom"] as const;
+    for (const direction of directions) {
+      const { nodes } = nativeTransitionProgram(`luma-wipe-${direction}`, 48, 30);
+      const mask = nodes[0], blend = nodes.at(-1);
+      if (mask.kind !== "shapeFill" || blend?.kind !== "lumaMix")
+        throw Error("Missing authored wipe mask or blend");
+      expect(mask.samples[24].extent[0]).toBeCloseTo(1 - 24 / 47, 7);
+      expect(mask.samples[24].center[0]).toBeCloseTo(mask.samples[24].extent[0] / 2, 7);
+      expect(blend.samples[5].softness).toBe(0.2);
+      expect(blend.map).toBe(nodes.at(-2)?.id);
+    }
+    const blinds = nativeTransitionProgram("luma-blinds-left-to-right", 48, 30);
+    const tiledMasks = blinds.nodes.filter(node => node.kind === "transform");
+    expect(tiledMasks.map(node => node.nearest)).toEqual([true, true]);
+    expect(tiledMasks.map(node => node.samples[24].edges)).toEqual([1, 1]);
+  });
   it("spreads the native layered panel motion across the chosen editor duration", () => {
     const preset = TRANSITION_PRESETS.find(p => p.kind === "native-layered-panel-reveal");
     expect(preset?.duration).toBe(1.2);
