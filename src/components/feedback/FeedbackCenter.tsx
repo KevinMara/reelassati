@@ -230,12 +230,40 @@ export function FeedbackCenter({
             : "grid gap-6 xl:grid-cols-[minmax(0,1fr)_320px]"
         }
       >
+        <aside
+          className={
+            compact
+              ? "space-y-2 lg:sticky lg:top-16 lg:col-start-2 lg:row-start-1"
+              : "space-y-4 xl:col-start-2 xl:row-start-1"
+          }
+        >
+          <InfoCard
+            compact={compact}
+            icon={Sparkles}
+            title={ui("What happens next")}
+            items={[
+              ui("Your report enters the product queue"),
+              ui("Bugs and ideas are triaged by impact"),
+              ui("The team updates its status"),
+            ]}
+          />
+          <InfoCard
+            compact={compact}
+            icon={ShieldCheck}
+            title={ui("Send safely")}
+            items={[
+              ui("Never include passwords or codes"),
+              ui("Never share API keys"),
+              ui("Remove personal data from media"),
+            ]}
+          />
+        </aside>
         <form
           onSubmit={submit}
           className={
             compact
-              ? "rounded-xl border border-primary/15 bg-surface p-4 sm:p-5"
-              : "rounded-2xl border border-border bg-surface p-5 shadow-card sm:p-7"
+              ? "rounded-xl border border-primary/15 bg-surface p-4 sm:p-5 lg:col-start-1 lg:row-start-1"
+              : "rounded-2xl border border-border bg-surface p-5 shadow-card sm:p-7 xl:col-start-1 xl:row-start-1"
           }
         >
           <div className="flex flex-wrap items-start justify-between gap-4">
@@ -481,30 +509,6 @@ export function FeedbackCenter({
           </p>
         </form>
 
-        <aside
-          className={compact ? "space-y-2 lg:sticky lg:top-16" : "space-y-4"}
-        >
-          <InfoCard
-            compact={compact}
-            icon={Sparkles}
-            title={ui("What happens next")}
-            items={[
-              ui("Your report enters the product queue"),
-              ui("Bugs and ideas are triaged by impact"),
-              ui("The team updates its status"),
-            ]}
-          />
-          <InfoCard
-            compact={compact}
-            icon={ShieldCheck}
-            title={ui("Send safely")}
-            items={[
-              ui("Never include passwords or codes"),
-              ui("Never share API keys"),
-              ui("Remove personal data from media"),
-            ]}
-          />
-        </aside>
       </section>
 
       {owner ? (
