@@ -97,24 +97,34 @@ export const nativeTransitionDefinitions = {
     description: "Six columns reveal the next shot from alternating top and bottom edges while both pictures stay fixed.",
   },
   "luma-wipe-from-left": {
-    name: "Wipe from left", inputOrder: ["outgoing", "incoming"], intentionalEmptyMidpoint: false,
+    name: "Luma wipe from left", inputOrder: ["outgoing", "incoming"], intentionalEmptyMidpoint: false,
     description: "The next shot fades in at the left edge, then sweeps across the frame while both shots stay fixed.",
   },
   "luma-wipe-from-right": {
-    name: "Wipe from right", inputOrder: ["outgoing", "incoming"], intentionalEmptyMidpoint: false,
+    name: "Luma wipe from right", inputOrder: ["outgoing", "incoming"], intentionalEmptyMidpoint: false,
     description: "The next shot enters from the right and sweeps left while both shots stay fixed.",
   },
   "luma-wipe-from-top": {
-    name: "Wipe from top", inputOrder: ["outgoing", "incoming"], intentionalEmptyMidpoint: false,
+    name: "Luma wipe from top", inputOrder: ["outgoing", "incoming"], intentionalEmptyMidpoint: false,
     description: "The next shot enters from the top and sweeps down while both shots stay fixed.",
   },
   "luma-wipe-from-bottom": {
-    name: "Wipe from bottom", inputOrder: ["outgoing", "incoming"], intentionalEmptyMidpoint: false,
+    name: "Luma wipe from bottom", inputOrder: ["outgoing", "incoming"], intentionalEmptyMidpoint: false,
     description: "The next shot enters from the bottom and sweeps up while both shots stay fixed.",
   },
   "luma-blinds-left-to-right": {
     name: "Left-to-right blinds", inputOrder: ["outgoing", "incoming"], intentionalEmptyMidpoint: false,
     description: "Vertical bands fill from left to right with a short blended finish. Use for an intentional segmented reveal.",
+    defaultDuration: 0.8,
+  },
+  "luma-blinds-bottom-to-top": {
+    name: "Bottom-to-top blinds", inputOrder: ["outgoing", "incoming"], intentionalEmptyMidpoint: false,
+    description: "Horizontal bands open in succession from the bottom and blend into the next shot.",
+    defaultDuration: 0.8,
+  },
+  "luma-blinds-opening": {
+    name: "Opening blinds", inputOrder: ["outgoing", "incoming"], intentionalEmptyMidpoint: false,
+    description: "Eight narrow openings widen in parallel to reveal the next shot across the frame.",
     defaultDuration: 0.8,
   },
   "layered-panel-reveal": {

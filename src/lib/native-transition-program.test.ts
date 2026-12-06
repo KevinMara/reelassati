@@ -22,6 +22,17 @@ describe("authored native transition clocks", () => {
     const tiledMasks = blinds.nodes.filter(node => node.kind === "transform");
     expect(tiledMasks.map(node => node.nearest)).toEqual([true, true]);
     expect(tiledMasks.map(node => node.samples[24].edges)).toEqual([1, 1]);
+    const vertical = nativeTransitionProgram("luma-blinds-bottom-to-top", 48, 30);
+    expect(vertical.nodes.filter(node => node.kind === "transform")
+      .map(node => node.samples[24].angle)).toEqual([90, 90]);
+    const opening = nativeTransitionProgram("luma-blinds-opening", 48, 30);
+    expect(opening.nodes.filter(node => node.kind === "transform")
+      .map(node => node.samples[24].scaleX)).toEqual([0.125, -0.125]);
+    for (const candidate of TRANSITION_PRESETS.filter(p => p.kind.startsWith("native-luma-"))) {
+      expect(TRANSITION_PRESETS.filter(p =>
+        p.name === candidate.name && p.duration === candidate.duration
+      )).toHaveLength(1);
+    }
   });
   it("spreads the native layered panel motion across the chosen editor duration", () => {
     const preset = TRANSITION_PRESETS.find(p => p.kind === "native-layered-panel-reveal");

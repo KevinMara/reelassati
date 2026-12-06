@@ -2553,4 +2553,25 @@ export const italianUi: Record<string, string> = {
   "Tell my founder story": "Racconta la mia storia da fondatore",
   "Video uploaded for analysis": "Video caricato per l'analisi",
   "Video analysis completed": "Analisi video completata",
+  "Luma wipe from left": "Tendina luma da sinistra",
+  "Luma wipe from right": "Tendina luma da destra",
+  "Luma wipe from top": "Tendina luma dall'alto",
+  "Luma wipe from bottom": "Tendina luma dal basso",
+  "Left-to-right blinds": "Veneziana da sinistra a destra",
+  "Bottom-to-top blinds": "Veneziana dal basso verso l'alto",
+  "Opening blinds": "Veneziana ad apertura simultanea",
+  "The next shot fades in at the left edge, then sweeps across the frame while both shots stay fixed.":
+    "La scena successiva compare con una dissolvenza sul bordo sinistro e attraversa l'inquadratura, mentre entrambe le immagini restano ferme.",
+  "The next shot enters from the right and sweeps left while both shots stay fixed.":
+    "La scena successiva entra da destra e scorre verso sinistra, mentre entrambe le immagini restano ferme.",
+  "The next shot enters from the top and sweeps down while both shots stay fixed.":
+    "La scena successiva entra dall'alto e scorre verso il basso, mentre entrambe le immagini restano ferme.",
+  "The next shot enters from the bottom and sweeps up while both shots stay fixed.":
+    "La scena successiva entra dal basso e scorre verso l'alto, mentre entrambe le immagini restano ferme.",
+  "Vertical bands fill from left to right with a short blended finish. Use for an intentional segmented reveal.":
+    "Le fasce verticali si aprono da sinistra a destra e terminano con una breve dissolvenza. Usala per rivelare la scena a segmenti.",
+  "Horizontal bands open in succession from the bottom and blend into the next shot.":
+    "Le fasce orizzontali si aprono in successione dal basso e sfumano nella scena successiva.",
+  "Eight narrow openings widen in parallel to reveal the next shot across the frame.":
+    "Otto aperture sottili si allargano in parallelo e rivelano la scena successiva su tutta l'inquadratura.",
 };
