@@ -341,6 +341,7 @@ export function TimelinePreview({
   assets: sourceAssets,
   time: requestedTime,
   playing,
+  prepareNativeTransitions = true,
   seekVersion = 0,
   zoom = 1,
   pan = { x: 0, y: 0 },
@@ -357,6 +358,7 @@ export function TimelinePreview({
   assets: Asset[];
   time: number;
   playing: boolean;
+  prepareNativeTransitions?: boolean;
   onBufferingChange?(blocked: boolean): void;
   seekVersion?: number;
   zoom?: number;
@@ -377,7 +379,8 @@ export function TimelinePreview({
   const nativePreview = useNativeTransitionPreviews(
     sourceProject,
     sourceAssets,
-    requestedTime
+    requestedTime,
+    prepareNativeTransitions
   );
   const { project, assets } = nativePreview;
   const time = previewEvaluationTime(

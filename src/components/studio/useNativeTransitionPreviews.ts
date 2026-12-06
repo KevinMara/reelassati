@@ -18,7 +18,8 @@ type Ready = {
 export function useNativeTransitionPreviews(
   source: EditProject,
   sourceAssets: Asset[],
-  time: number
+  time: number,
+  prepare: boolean
 ) {
   const recipes = useMemo(() => {
     try {
@@ -44,14 +45,22 @@ export function useNativeTransitionPreviews(
     ]);
   const work = recipes.items.map(recipe => ({ recipe, key: keyFor(recipe) }));
   const signature = JSON.stringify(work.map(item => item.key));
-  const latest = useRef({ source, sourceAssets, work });
-  latest.current = { source, sourceAssets, work };
+  // Avoid queuing distant cuts when a project opens. Keep completed previews
+  // valid when seeking or when the export dialog claims the renderer.
+  const scheduled = prepare
+    ? work.filter(({ recipe }) =>
+        time >= recipe.start - 2 && time < recipe.start + recipe.duration
+      )
+    : [];
+  const scheduledSignature = JSON.stringify(scheduled.map(item => item.key));
+  const latest = useRef({ source, sourceAssets, work, scheduled });
+  latest.current = { source, sourceAssets, work, scheduled };
   const ready = useRef(new Map<string, Ready>()),
     errors = useRef(new Map<string, string>());
   const [revision, setRevision] = useState(0),
     [readyRevision, refresh] = useState(0);
   useEffect(() => {
-    const { source, sourceAssets, work } = latest.current,
+    const { source, sourceAssets, work, scheduled } = latest.current,
       wanted = new Set(work.map(item => item.key));
     for (const [key, value] of ready.current)
       if (!wanted.has(key)) {
@@ -61,7 +70,7 @@ export function useNativeTransitionPreviews(
     errors.current.clear();
     const controller = new AbortController();
     void (async () => {
-      for (const { recipe, key } of work) {
+      for (const { recipe, key } of scheduled) {
         if (controller.signal.aborted) return;
         if (ready.current.has(key)) continue;
         try {
@@ -103,7 +112,7 @@ export function useNativeTransitionPreviews(
       }
     })();
     return () => controller.abort();
-  }, [signature, revision]);
+  }, [signature, scheduledSignature, revision]);
   useEffect(
     () => () => {
       for (const value of ready.current.values())

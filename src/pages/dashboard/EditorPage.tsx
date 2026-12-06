@@ -3417,6 +3417,7 @@ export default function EditorPage() {
                 assets={workspace.assets}
                 time={playhead}
                 playing={playing}
+                prepareNativeTransitions={!exportOpen}
                 onBufferingChange={playbackClock.setBlocked}
                 seekVersion={previewSeekVersion}
                 zoom={previewZoom / 100}
