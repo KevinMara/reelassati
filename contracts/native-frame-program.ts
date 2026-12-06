@@ -32,11 +32,21 @@ interface NativeLumaMixSample {
   mix: number;
   softness: number;
 }
+interface NativeGradientSample {
+  start: [number, number];
+  end: [number, number];
+  offset: number;
+}
+interface NativeDisplaceSample {
+  amount: number;
+}
 export type NativeFrameNode =
   | { id: string; kind: "pixelCut"; a: string; b: string; samples: { incoming: boolean; block: number }[] }
   | { id: string; kind: "directionalBlur"; input: string; samples: { length: number; angle: number }[] }
   | { id: string; kind: "radialBlur"; input: string; samples: { strength: number }[] }
   | { id: string; kind: "gain"; input: string; samples: { gain: number }[] }
+  | { id: string; kind: "linearGradient"; samples: NativeGradientSample[] }
+  | { id: string; kind: "radialDisplace"; input: string; map: string; samples: NativeDisplaceSample[] }
   | { id: string; kind: "matte"; a: string; b: string; matteId: NativeMatteId; samples: { mix: number }[] }
   | { id: string; kind: "lumaMix"; a: string; b: string; map: string; samples: NativeLumaMixSample[] }
   | { id: string; kind: "crop"; input: string; samples: NativeCropSample[] }
@@ -156,6 +166,17 @@ export function readNativeFrameProgram(value: unknown): NativeFrameProgram {
       node = { id: n.id, kind: "gain", input: input(n.input),
         samples: n.samples.map(s => ({ gain: numeric(record(s).gain, 0, 1024) })),
       };
+    } else if (n.kind === "linearGradient") {
+      node = { id: n.id, kind: "linearGradient", samples: n.samples.map(raw => {
+        const s = record(raw), start = point(s.start), end = point(s.end);
+        if (start[0] === end[0] && start[1] === end[1])
+          throw new Error("Native gradient must cover a nonzero distance");
+        return { start, end, offset: numeric(s.offset, -1000, 1000) };
+      }) };
+    } else if (n.kind === "radialDisplace") {
+      node = { id: n.id, kind: "radialDisplace", input: input(n.input), map: input(n.map),
+        samples: n.samples.map(s => ({ amount: numeric(record(s).amount, 0, 1) })),
+      };
     } else if (n.kind === "matte") {
       if (!isNativeMatteId(n.matteId) || rawNodes.length !== 1)
         throw new Error("Unknown native image mask");
@@ -272,7 +293,7 @@ export function readNativeFrameProgram(value: unknown): NativeFrameProgram {
 /** Integer frames are exact samples; fractional preview positions interpolate
  * between them. Neither wall-clock time nor playback order changes the result. */
 export function nativeSampleAt<
-  T extends { mix: number } | NativeLumaMixSample | { gain: number } | { strength: number } | { length: number; angle: number } | NativeTransformSample | NativeCropSample | NativeShapeFillSample,
+  T extends { mix: number } | NativeLumaMixSample | NativeGradientSample | NativeDisplaceSample | { gain: number } | { strength: number } | { length: number; angle: number } | NativeTransformSample | NativeCropSample | NativeShapeFillSample,
 >(samples: T[], frame: number): T {
   if (!Number.isFinite(frame) || !samples.length)
     throw new Error("Invalid native frame time");
@@ -301,6 +322,14 @@ export function nativeSampleAt<
     } as T;
   }
   const lerp = (a: number, b: number) => a + (b - a) * f;
+  if ("amount" in a && "amount" in b) return { amount: lerp(a.amount, b.amount) } as T;
+  if ("offset" in a && "offset" in b) {
+    return {
+      start: [lerp(a.start[0], b.start[0]), lerp(a.start[1], b.start[1])],
+      end: [lerp(a.end[0], b.end[0]), lerp(a.end[1], b.end[1])],
+      offset: lerp(a.offset, b.offset),
+    } as T;
+  }
   if ("rgba" in a && "rgba" in b) {
     return {
       rgba: a.rgba.map((channel, index) => lerp(channel, b.rgba[index])),

@@ -74,11 +74,11 @@ export function compileFusionFrameProgram(
       throw new Error(`Invalid numeric input ${name}.${key}`);
     return v;
   };
-  const point = (name, key, frame) => {
+  const point = (name, key, frame, fallback = [.5, .5]) => {
     const v = fields(
       input(name, key, frame, {
         tag: null,
-        entries: { 1: 0.5, 2: 0.5 },
+        entries: { 1: fallback[0], 2: fallback[1] },
       })
     );
     if (![v[1], v[2]].every(Number.isFinite))
@@ -171,6 +171,22 @@ export function compileFusionFrameProgram(
     };
   }
   function shapeFill(name) {
+    if (input(name, "Type", 0, "Solid") === "Gradient") {
+      return {
+        kind: "linearGradient",
+        samples: Array.from({ length: frames }, (_, t) => {
+          if (input(name, "Type", t, "Solid") !== "Gradient" ||
+              number(name, "UseFrameFormatSettings", t, 1) !== 1 ||
+              input(name, "Repeat", t, "Once") !== "Repeat")
+            throw new Error("Unsupported native gradient parameters");
+          return {
+            start: point(name, "Start", t, [0, .5]),
+            end: point(name, "End", t),
+            offset: number(name, "Offset", t, 0),
+          };
+        }),
+      };
+    }
     const colors = Array.from({ length: frames }, (_, t) => {
       if (number(name, "UseFrameFormatSettings", t, 1) !== 1 ||
         input(name, "Type", t, "Solid") !== "Solid")
@@ -204,13 +220,17 @@ export function compileFusionFrameProgram(
     if (!node) throw new Error(`Unresolved native image node ${name}`);
     const dissolve = node.tag === "Dissolve" || node.tag === "ReelUnitDissolve";
     const luma = node.tag === "Dissolve" && input(name, "Operation", 0, "DFTDissolve") === "DFTLumaRamp";
-    if (!dissolve && !["Transform", "Merge", "Background", "BrightnessContrast", "ReelRadialBlur", "DirectionalBlur"].includes(node.tag))
+    if (!dissolve && !["Transform", "Merge", "Background", "BrightnessContrast", "ReelRadialBlur", "DirectionalBlur", "Displace"].includes(node.tag))
       throw new Error(`Native renderer operation not implemented: ${node.tag}`);
     visiting.add(name);
     const allowed =
       node.tag === "Background"
         ? ["Type", "EffectMask", "GlobalOut", "Width", "Height", "UseFrameFormatSettings",
-            "Gamut.SLogVersion", "TopLeftRed", "TopLeftGreen", "TopLeftBlue", "TopLeftAlpha"]
+            "Gamut.SLogVersion", ...(input(name, "Type", 0, "Solid") === "Gradient"
+              ? ["Start", "End", "Offset", "Repeat"]
+              : ["TopLeftRed", "TopLeftGreen", "TopLeftBlue", "TopLeftAlpha"])]
+        : node.tag === "Displace"
+        ? ["Input", "Foreground", "RefractionStrength"]
         : node.tag === "DirectionalBlur"
         ? ["Input", "Length", "Angle"]
         : node.tag === "ReelRadialBlur"
@@ -261,7 +281,20 @@ export function compileFusionFrameProgram(
         );
     let record;
     if (node.tag === "Background") {
+      if (input(name, "Type", 0, "Solid") === "Gradient" && fields(fields(node).Inputs).EffectMask)
+        throw new Error("A native gradient with a mask requires a separate renderer operation");
       record = shapeFill(name);
+    } else if (node.tag === "Displace") {
+      record = { kind: "radialDisplace", input: imageInput(name, "Input"),
+        map: imageInput(name, "Foreground"),
+        samples: Array.from({ length: frames }, (_, t) => {
+          const strength = number(name, "RefractionStrength", t, .1);
+          if (strength < 0 || strength > 1)
+            throw new Error("Unsupported native radial refraction strength");
+          // Calibrated against the authored Resolve radial operator on a coordinate plate.
+          return { amount: .51 * strength };
+        }),
+      };
     } else if (node.tag === "DirectionalBlur") {
       record = { kind: "directionalBlur", input: imageInput(name, "Input"),
         samples: Array.from({ length: frames }, (_, t) => ({

@@ -1,0 +1,454 @@
+{
+  "glass-dissolve": {
+    "tag": null,
+    "entries": {
+      "Tools": {
+        "tag": "ordered",
+        "entries": {
+          "FW_GlassDisslove": {
+            "tag": "GroupOperator",
+            "entries": {
+              "Inputs": {
+                "tag": "ordered",
+                "entries": {
+                  "Input1": {
+                    "tag": "InstanceInput",
+                    "entries": {
+                      "SourceOp": "Dissolve1",
+                      "Source": "Background"
+                    }
+                  },
+                  "Input2": {
+                    "tag": "InstanceInput",
+                    "entries": {
+                      "SourceOp": "Dissolve1",
+                      "Source": "Foreground"
+                    }
+                  }
+                }
+              },
+              "Outputs": {
+                "tag": null,
+                "entries": {
+                  "Output1": {
+                    "tag": "InstanceOutput",
+                    "entries": {
+                      "SourceOp": "Displace1",
+                      "Source": "Output"
+                    }
+                  }
+                }
+              },
+              "Tools": {
+                "tag": "ordered",
+                "entries": {
+                  "Dissolve1": {
+                    "tag": "Dissolve",
+                    "entries": {
+                      "Transitions": {
+                        "tag": null,
+                        "entries": {
+                          "0": "DFTDissolve"
+                        }
+                      },
+                      "Inputs": {
+                        "tag": null,
+                        "entries": {
+                          "Mix": {
+                            "tag": "Input",
+                            "entries": {
+                              "SourceOp": "AnimCurves3",
+                              "Source": "Value"
+                            }
+                          },
+                          "Background": {
+                            "tag": "Input",
+                            "entries": {
+                              "SourceOp": "MediaIn1",
+                              "Source": "Output"
+                            }
+                          },
+                          "Foreground": {
+                            "tag": "Input",
+                            "entries": {
+                              "SourceOp": "MediaIn2",
+                              "Source": "Output"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  },
+                  "Displace1": {
+                    "tag": "Displace",
+                    "entries": {
+                      "Inputs": {
+                        "tag": null,
+                        "entries": {
+                          "RefractionStrength": {
+                            "tag": "Input",
+                            "entries": {
+                              "SourceOp": "AnimCurves5",
+                              "Source": "Value"
+                            }
+                          },
+                          "Input": {
+                            "tag": "Input",
+                            "entries": {
+                              "SourceOp": "Dissolve1",
+                              "Source": "Output"
+                            }
+                          },
+                          "Foreground": {
+                            "tag": "Input",
+                            "entries": {
+                              "SourceOp": "Background1",
+                              "Source": "Output"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  },
+                  "Background1": {
+                    "tag": "Background",
+                    "entries": {
+                      "Inputs": {
+                        "tag": null,
+                        "entries": {
+                          "GlobalOut": {
+                            "tag": "Input",
+                            "entries": {
+                              "Value": 43
+                            }
+                          },
+                          "Width": {
+                            "tag": "Input",
+                            "entries": {
+                              "Value": 1920
+                            }
+                          },
+                          "Height": {
+                            "tag": "Input",
+                            "entries": {
+                              "Value": 1080
+                            }
+                          },
+                          "UseFrameFormatSettings": {
+                            "tag": "Input",
+                            "entries": {
+                              "Value": 1
+                            }
+                          },
+                          "Gamut.SLogVersion": {
+                            "tag": "Input",
+                            "entries": {
+                              "Value": {
+                                "tag": "FuID",
+                                "entries": {
+                                  "1": "SLog2"
+                                }
+                              }
+                            }
+                          },
+                          "Type": {
+                            "tag": "Input",
+                            "entries": {
+                              "Value": {
+                                "tag": "FuID",
+                                "entries": {
+                                  "1": "Gradient"
+                                }
+                              }
+                            }
+                          },
+                          "End": {
+                            "tag": "Input",
+                            "entries": {
+                              "Value": {
+                                "tag": null,
+                                "entries": {
+                                  "1": 0.238568291799015,
+                                  "2": 0.426824883135562
+                                }
+                              }
+                            }
+                          },
+                          "Offset": {
+                            "tag": "Input",
+                            "entries": {
+                              "SourceOp": "AnimCurves4",
+                              "Source": "Value"
+                            }
+                          },
+                          "Repeat": {
+                            "tag": "Input",
+                            "entries": {
+                              "Value": {
+                                "tag": "FuID",
+                                "entries": {
+                                  "1": "Repeat"
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "AnimCurves3": {
+            "tag": "LUTLookup",
+            "entries": {
+              "Inputs": {
+                "tag": null,
+                "entries": {
+                  "Lookup": {
+                    "tag": "Input",
+                    "entries": {
+                      "SourceOp": "AnimCurves3Lookup",
+                      "Source": "Value"
+                    }
+                  },
+                  "TimeScale": {
+                    "tag": "Input",
+                    "entries": {
+                      "Value": 1.878
+                    }
+                  },
+                  "TimeOffset": {
+                    "tag": "Input",
+                    "entries": {
+                      "Value": 0.156
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "AnimCurves3Lookup": {
+            "tag": "LUTBezier",
+            "entries": {
+              "KeyColorSplines": {
+                "tag": null,
+                "entries": {
+                  "0": {
+                    "tag": null,
+                    "entries": {
+                      "0": {
+                        "tag": null,
+                        "entries": {
+                          "1": 0,
+                          "RH": {
+                            "tag": null,
+                            "entries": {
+                              "1": 0.333333333333333,
+                              "2": 0.333333333333333
+                            }
+                          },
+                          "Flags": {
+                            "tag": null,
+                            "entries": {
+                              "Linear": true
+                            }
+                          }
+                        }
+                      },
+                      "1": {
+                        "tag": null,
+                        "entries": {
+                          "1": 1,
+                          "LH": {
+                            "tag": null,
+                            "entries": {
+                              "1": 0.666666666666667,
+                              "2": 0.666666666666667
+                            }
+                          },
+                          "Flags": {
+                            "tag": null,
+                            "entries": {
+                              "Linear": true
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "AnimCurves5": {
+            "tag": "LUTLookup",
+            "entries": {
+              "Inputs": {
+                "tag": null,
+                "entries": {
+                  "Lookup": {
+                    "tag": "Input",
+                    "entries": {
+                      "SourceOp": "AnimCurves5Lookup",
+                      "Source": "Value"
+                    }
+                  },
+                  "Mirror": {
+                    "tag": "Input",
+                    "entries": {
+                      "Value": 1
+                    }
+                  },
+                  "Scale": {
+                    "tag": "Input",
+                    "entries": {
+                      "Value": 0.916
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "AnimCurves5Lookup": {
+            "tag": "LUTBezier",
+            "entries": {
+              "KeyColorSplines": {
+                "tag": null,
+                "entries": {
+                  "0": {
+                    "tag": null,
+                    "entries": {
+                      "0": {
+                        "tag": null,
+                        "entries": {
+                          "1": 0,
+                          "RH": {
+                            "tag": null,
+                            "entries": {
+                              "1": 0.333333333333333,
+                              "2": 0.333333333333333
+                            }
+                          },
+                          "Flags": {
+                            "tag": null,
+                            "entries": {
+                              "Linear": true
+                            }
+                          }
+                        }
+                      },
+                      "1": {
+                        "tag": null,
+                        "entries": {
+                          "1": 1,
+                          "LH": {
+                            "tag": null,
+                            "entries": {
+                              "1": 0.666666666666667,
+                              "2": 0.666666666666667
+                            }
+                          },
+                          "Flags": {
+                            "tag": null,
+                            "entries": {
+                              "Linear": true
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "AnimCurves4": {
+            "tag": "LUTLookup",
+            "entries": {
+              "Inputs": {
+                "tag": null,
+                "entries": {
+                  "Lookup": {
+                    "tag": "Input",
+                    "entries": {
+                      "SourceOp": "AnimCurves4Lookup",
+                      "Source": "Value"
+                    }
+                  },
+                  "Invert": {
+                    "tag": "Input",
+                    "entries": {
+                      "Value": 1
+                    }
+                  },
+                  "Scale": {
+                    "tag": "Input",
+                    "entries": {
+                      "Value": 1.6
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "AnimCurves4Lookup": {
+            "tag": "LUTBezier",
+            "entries": {
+              "KeyColorSplines": {
+                "tag": null,
+                "entries": {
+                  "0": {
+                    "tag": null,
+                    "entries": {
+                      "0": {
+                        "tag": null,
+                        "entries": {
+                          "1": 0,
+                          "RH": {
+                            "tag": null,
+                            "entries": {
+                              "1": 0.333333333333333,
+                              "2": 0.333333333333333
+                            }
+                          },
+                          "Flags": {
+                            "tag": null,
+                            "entries": {
+                              "Linear": true
+                            }
+                          }
+                        }
+                      },
+                      "1": {
+                        "tag": null,
+                        "entries": {
+                          "1": 1,
+                          "LH": {
+                            "tag": null,
+                            "entries": {
+                              "1": 0.666666666666667,
+                              "2": 0.666666666666667
+                            }
+                          },
+                          "Flags": {
+                            "tag": null,
+                            "entries": {
+                              "Linear": true
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "sourceSha256": "3501295abe2c169e620ba3379c095bc711d9a1d82dd603bc9c40d72599af09fb"
+  }
+}

@@ -63,6 +63,11 @@ vec4 sampleImage(vec2 p){
 vec4 sampleTransform(vec2 p){
   return nearestTransform?pixel(ivec2(floor(p+.5))):sampleImage(p);
 }
+vec4 sampleLinear(vec2 p){
+  ivec2 base=ivec2(floor(p));vec2 f=fract(p);
+  return mix(mix(pixel(base),pixel(base+ivec2(1,0)),f.x),
+             mix(pixel(base+ivec2(0,1)),pixel(base+ivec2(1,1)),f.x),f.y);
+}
 void main(){
   ivec2 p=ivec2(gl_FragCoord.xy);
   if(operation==6){
@@ -93,9 +98,7 @@ void main(){
     for(int i=0;i<16;i++){
       float t=float(i)/15.;
       vec2 at=vec2(p)-ray*weight*(operation==9?t-.5:t);
-      ivec2 base=ivec2(floor(at));vec2 f=fract(at);
-      sum+=mix(mix(pixel(base),pixel(base+ivec2(1,0)),f.x),
-               mix(pixel(base+ivec2(0,1)),pixel(base+ivec2(1,1)),f.x),f.y);
+      sum+=sampleLinear(at);
     }
     result=sum/16.;return;
   }
@@ -108,6 +111,21 @@ void main(){
     if(weight<=0.)amount=0.;
     if(weight>=1.)amount=1.;
     result=mix(texelFetch(imageA,p,0),texelFetch(imageB,p,0),amount);return;
+  }
+  if(operation==15){
+    vec2 aspect=vec2(1.,size.y/size.x);
+    vec2 start=vec2(center.x,1.-center.y);
+    vec2 end=vec2(pivot.x,1.-pivot.y);
+    vec2 vector=(end-start)*aspect;
+    vec2 at=(gl_FragCoord.xy/size-start)*aspect;
+    float gray=fract(dot(at,vector)/max(dot(vector,vector),1e-12)-weight);
+    result=vec4(vec3(gray),1.);return;
+  }
+  if(operation==16){
+    vec3 field=texelFetch(maskSheet,p,0).rgb;
+    float luminance=dot(field,vec3(.2126,.7152,.0722));
+    vec2 origin=(size-1.)*.5;
+    result=sampleLinear(mix(vec2(p),origin,weight*luminance));return;
   }
   if(operation==5){
     vec2 uv=(gl_FragCoord.xy/size-.5)*maskScale+.5;
@@ -430,6 +448,22 @@ export function createNativeFrameRenderer(
           bind(node.input, 1);
           gl.uniform1i(uniforms.operation, 7);
           gl.uniform1f(uniforms.weight, nativeSampleAt(node.samples, frame).gain);
+        } else if (node.kind === "linearGradient") {
+          const sample = nativeSampleAt(node.samples, frame);
+          bind("input-0", 0);
+          bind("input-0", 1);
+          gl.uniform1i(uniforms.operation, 15);
+          gl.uniform2fv(uniforms.center, sample.start);
+          gl.uniform2fv(uniforms.pivot, sample.end);
+          gl.uniform1f(uniforms.weight, sample.offset);
+        } else if (node.kind === "radialDisplace") {
+          bind(node.input, 0);
+          bind(node.input, 1);
+          bind(node.map, 2);
+          gl.uniform1i(uniforms.maskSheet, 2);
+          gl.uniform1i(uniforms.edges, 2);
+          gl.uniform1i(uniforms.operation, 16);
+          gl.uniform1f(uniforms.weight, nativeSampleAt(node.samples, frame).amount);
         } else if (node.kind === "matte") {
           if (!matte) throw new Error("The authored transition mask is missing");
           bind(node.a, 0);

@@ -2554,6 +2554,9 @@ export const italianUi: Record<string, string> = {
   "Video uploaded for analysis": "Video caricato per l'analisi",
   "Video analysis completed": "Analisi video completata",
   "Luma wipe from left": "Tendina luma da sinistra",
+  "Glass dissolve": "Dissolvenza vetro",
+  "Moving bands of refraction bend both pictures as the first shot dissolves into the next.":
+    "Fasce di rifrazione in movimento deformano entrambe le immagini mentre la prima scena sfuma nella successiva.",
   "Luma wipe from right": "Tendina luma da destra",
   "Luma wipe from top": "Tendina luma dall'alto",
   "Luma wipe from bottom": "Tendina luma dal basso",
