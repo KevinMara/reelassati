@@ -1,4 +1,5 @@
 import { getUiLocale, translateUi, useUiText } from "@/lib/i18n/ui";
+import { RouteLoadBoundary } from "@/components/RouteLoadBoundary";
 import { WorkspaceMomentum } from "@/components/studio/WorkspaceMomentum";
 import { isWorkspaceInterfaceActivity } from "@contracts/workspace-activity-ui";
 import { OwnerOperations } from "@/components/studio/OwnerOperations";
@@ -844,49 +845,54 @@ export default function Dashboard() {
 
         <main className="studio-main flex-1 min-w-0 w-full">
           <Suspense fallback={<StudioPageFallback />}>
-            {workspaceLoading ? (
-              <StudioPageFallback />
-            ) : (
-              <div key={path} className="studio-route-enter">
-                <Routes>
-                  <Route path="/" element={<DashboardHome />} />
-                  <Route path="/analyze" element={<VideoAnalyzer />} />
-                  <Route path="/script" element={<ScriptGenerator />} />
-                  <Route path="/video" element={<VideoGenerator />} />
-                  <Route path="/image" element={<ImageGenerator />} />
-                  <Route path="/edit" element={<EditorPage />} />
-                  <Route path="/publish" element={<PublisherPage />} />
-                  <Route path="/analytics" element={<AnalyticsPage />} />
-                  <Route path="/library" element={<ContentLibrary />} />
-                  <Route path="/clients" element={<ClientsPage />} />
-                  <Route path="/calendar" element={<CalendarPage />} />
-                  <Route path="/social" element={<SocialHub />} />
-                  <Route path="/settings" element={<SettingsPage />} />
-                  <Route path="/styles" element={<StylesPage />} />
-                  <Route
-                    path="/trends"
-                    element={<Navigate to="/dashboard/styles" replace />}
-                  />
-                  <Route path="/voice" element={<VoiceNotes />} />
-                  <Route
-                    path="/interview"
-                    element={
-                      <Navigate to="/dashboard/script?mode=interview" replace />
-                    }
-                  />
-                  <Route path="/goals" element={<GoalTracker />} />
-                  <Route path="/coaching" element={<CoachingPage />} />
-                  <Route path="/referral" element={<ReferralPage />} />
-                  <Route path="/billing" element={<BillingPage />} />
-                  <Route path="/feedback" element={<FeedbackPage />} />
-                  <Route path="/status" element={<StudioStatus />} />
-                  <Route
-                    path="*"
-                    element={<Navigate to="/dashboard" replace />}
-                  />
-                </Routes>
-              </div>
-            )}
+            <RouteLoadBoundary route={path + location.search}>
+              {workspaceLoading ? (
+                <StudioPageFallback />
+              ) : (
+                <div key={path} className="studio-route-enter">
+                  <Routes>
+                    <Route path="/" element={<DashboardHome />} />
+                    <Route path="/analyze" element={<VideoAnalyzer />} />
+                    <Route path="/script" element={<ScriptGenerator />} />
+                    <Route path="/video" element={<VideoGenerator />} />
+                    <Route path="/image" element={<ImageGenerator />} />
+                    <Route path="/edit" element={<EditorPage />} />
+                    <Route path="/publish" element={<PublisherPage />} />
+                    <Route path="/analytics" element={<AnalyticsPage />} />
+                    <Route path="/library" element={<ContentLibrary />} />
+                    <Route path="/clients" element={<ClientsPage />} />
+                    <Route path="/calendar" element={<CalendarPage />} />
+                    <Route path="/social" element={<SocialHub />} />
+                    <Route path="/settings" element={<SettingsPage />} />
+                    <Route path="/styles" element={<StylesPage />} />
+                    <Route
+                      path="/trends"
+                      element={<Navigate to="/dashboard/styles" replace />}
+                    />
+                    <Route path="/voice" element={<VoiceNotes />} />
+                    <Route
+                      path="/interview"
+                      element={
+                        <Navigate
+                          to="/dashboard/script?mode=interview"
+                          replace
+                        />
+                      }
+                    />
+                    <Route path="/goals" element={<GoalTracker />} />
+                    <Route path="/coaching" element={<CoachingPage />} />
+                    <Route path="/referral" element={<ReferralPage />} />
+                    <Route path="/billing" element={<BillingPage />} />
+                    <Route path="/feedback" element={<FeedbackPage />} />
+                    <Route path="/status" element={<StudioStatus />} />
+                    <Route
+                      path="*"
+                      element={<Navigate to="/dashboard" replace />}
+                    />
+                  </Routes>
+                </div>
+              )}
+            </RouteLoadBoundary>
           </Suspense>
         </main>
       </div>

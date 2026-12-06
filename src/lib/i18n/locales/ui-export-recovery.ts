@@ -235,10 +235,43 @@ const verifyExportRows: Record<string, string> = {
   th: "กำลังตรวจสอบไฟล์ที่ส่งออก…",
 };
 
+const pageLoadFailureKey = "This page could not load.";
+const pageLoadFailure: Record<string, string> = {
+  en: pageLoadFailureKey,
+  it: "Non è stato possibile caricare questa pagina.",
+  es: "No se pudo cargar esta página.",
+  fr: "Impossible de charger cette page.",
+  de: "Diese Seite konnte nicht geladen werden.",
+  pt: "Não foi possível carregar esta página.",
+  nl: "Deze pagina kon niet worden geladen.",
+  pl: "Nie udało się wczytać tej strony.",
+  ro: "Această pagină nu a putut fi încărcată.",
+  tr: "Bu sayfa yüklenemedi.",
+  uk: "Не вдалося завантажити цю сторінку.",
+  ru: "Не удалось загрузить эту страницу.",
+  ar: "تعذّر تحميل هذه الصفحة.",
+  hi: "यह पेज लोड नहीं हो सका।",
+  ja: "このページを読み込めませんでした。",
+  ko: "이 페이지를 불러올 수 없습니다.",
+  zh: "无法加载此页面。",
+  vi: "Không thể tải trang này.",
+  da: "Denne side kunne ikke indlæses.",
+  sv: "Det gick inte att läsa in den här sidan.",
+  no: "Denne siden kunne ikke lastes inn.",
+  fi: "Tätä sivua ei voitu ladata.",
+  cs: "Tuto stránku se nepodařilo načíst.",
+  hu: "Az oldal nem tölthető be.",
+  el: "Δεν ήταν δυνατή η φόρτωση αυτής της σελίδας.",
+  he: "לא ניתן היה לטעון את הדף הזה.",
+  id: "Halaman ini tidak dapat dimuat.",
+  th: "ไม่สามารถโหลดหน้านี้ได้",
+};
+
 export const exportRecoveryUi = Object.fromEntries(
   Object.entries(rows).map(([language, values]) => [
     language,
     Object.fromEntries([
+      [pageLoadFailureKey, pageLoadFailure[language]],
       [verifyExportKey, verifyExportRows[language] ?? verifyExportKey],
       ...keys.map((key, index) => [key, values[index]]),
       ...audioKeys.map((key, index) => [

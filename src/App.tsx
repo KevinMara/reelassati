@@ -5,6 +5,7 @@ import { useAuth } from "@/hooks/useAuth";
 import { ReferralCapture } from "@/components/ReferralCapture";
 import { PrivacyChoices } from "@/components/compliance/PrivacyChoices";
 import { PublicPageGuide } from "@/components/help/PageGuide";
+import { RouteLoadBoundary } from "@/components/RouteLoadBoundary";
 
 const WorkspaceProvider = lazy(() =>
   import("@/providers/workspace").then(module => ({
@@ -120,6 +121,8 @@ function ScrollManager() {
 }
 
 export default function App() {
+  const { pathname, search } = useLocation();
+
   return (
     <AuthProvider>
       <ReferralCapture />
@@ -127,32 +130,37 @@ export default function App() {
       <ScrollManager />
       <PublicPageGuide />
       <Suspense fallback={<RouteFallback />}>
-        <Routes>
-          <Route path="/" element={<Home />} />
-          <Route path="/pricing" element={<Pricing />} />
-          <Route path="/contact" element={<Support />} />
-          <Route path="/support" element={<Navigate to="/contact" replace />} />
-          <Route path="/feedback" element={<Feedback />} />
-          <Route path="/showcase" element={<Showcase />} />
-          <Route path="/templates" element={<TemplatesPage />} />
-          <Route path="/ai-transparency" element={<AITransparency />} />
-          <Route path="/responsible-use" element={<ResponsibleUse />} />
-          <Route path="/provenance" element={<ProvenanceDetector />} />
-          <Route path="/privacy" element={<PrivacyPolicy />} />
-          <Route path="/terms" element={<TermsOfService />} />
-          <Route path="/cookies" element={<CookiePolicy />} />
-          <Route path="/refunds" element={<RefundPolicy />} />
-          <Route path="/accessibility" element={<AccessibilityStatement />} />
-          <Route path="/legal" element={<LegalNotice />} />
-          <Route path="/auth/login" element={<Login />} />
-          <Route path="/auth/signup" element={<Signup />} />
-          <Route path="/auth/forgot-password" element={<ForgotPassword />} />
-          <Route path="/auth/update-password" element={<UpdatePassword />} />
-          <Route path="/auth/oauth-success" element={<OAuthSuccess />} />
-          <Route path="/dashboard/*" element={<StudioRoute />} />
-          <Route path="/entry" element={<EntryDemo />} />
-          <Route path="*" element={<Navigate to="/" replace />} />
-        </Routes>
+        <RouteLoadBoundary route={pathname + search}>
+          <Routes>
+            <Route path="/" element={<Home />} />
+            <Route path="/pricing" element={<Pricing />} />
+            <Route path="/contact" element={<Support />} />
+            <Route
+              path="/support"
+              element={<Navigate to="/contact" replace />}
+            />
+            <Route path="/feedback" element={<Feedback />} />
+            <Route path="/showcase" element={<Showcase />} />
+            <Route path="/templates" element={<TemplatesPage />} />
+            <Route path="/ai-transparency" element={<AITransparency />} />
+            <Route path="/responsible-use" element={<ResponsibleUse />} />
+            <Route path="/provenance" element={<ProvenanceDetector />} />
+            <Route path="/privacy" element={<PrivacyPolicy />} />
+            <Route path="/terms" element={<TermsOfService />} />
+            <Route path="/cookies" element={<CookiePolicy />} />
+            <Route path="/refunds" element={<RefundPolicy />} />
+            <Route path="/accessibility" element={<AccessibilityStatement />} />
+            <Route path="/legal" element={<LegalNotice />} />
+            <Route path="/auth/login" element={<Login />} />
+            <Route path="/auth/signup" element={<Signup />} />
+            <Route path="/auth/forgot-password" element={<ForgotPassword />} />
+            <Route path="/auth/update-password" element={<UpdatePassword />} />
+            <Route path="/auth/oauth-success" element={<OAuthSuccess />} />
+            <Route path="/dashboard/*" element={<StudioRoute />} />
+            <Route path="/entry" element={<EntryDemo />} />
+            <Route path="*" element={<Navigate to="/" replace />} />
+          </Routes>
+        </RouteLoadBoundary>
       </Suspense>
     </AuthProvider>
   );
