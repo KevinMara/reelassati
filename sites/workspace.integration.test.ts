@@ -53,7 +53,6 @@ const env = {
   AI_PROVENANCE_SIGNING_KEY: "test-only-key",
   ASSETS: { fetch: () => new Response("static") },
 };
-let dispatchedStyle: { id: string; ticket: string } | undefined;
 async function request(
   path: string,
   brand = "default",
@@ -78,11 +77,7 @@ beforeAll(() => {
   vi.stubGlobal(
     "fetch",
     vi.fn(
-      async (url, init) => {
-        if (url === "https://www.reelassati.app/api/style-preview") {
-          dispatchedStyle = JSON.parse(init.body);
-          return new Response(null, { status: 202 });
-        }
+      async (_url, init) => {
         return new Response(
           JSON.stringify({
             email: init.headers.Authorization.replace("Bearer ", ""),
@@ -124,14 +119,17 @@ describe("real SQLite workspace separation", () => {
     expect(stored.status).toBe(200);
     const version = (await stored.json()).workspace.revision;
     const path = "/api/styles/render-test/preview";
-    expect((await request(path, "default", "POST", undefined, owner)).status).toBe(202);
-    const dispatch = dispatchedStyle!;
+    const queued = await request(path, "default", "POST", undefined, owner);
+    expect(queued.status).toBe(202);
+    const { dispatch } = await queued.json();
+    const executionTicket = "5".repeat(64);
     expect((await request(path, "default", "POST", undefined, "different@example.com")).status).toBe(404);
     const call = (action: string, method: string, body?: Uint8Array<ArrayBuffer>) => worker.fetch(
       new Request(`https://studio.example/api/internal/style-preview/${dispatch.id}/${action}`, {
-        method, body,
+        method, body: action === "claim" ? JSON.stringify({ executionTicket }) : body,
         headers: {
-          Authorization: `Bearer ${dispatch.ticket}`,
+          Authorization: `Bearer ${action === "claim" ? dispatch.ticket : executionTicket}`,
+          ...(action === "claim" ? { "Content-Type": "application/json" } : {}),
           ...(body ? { "Content-Type": "video/mp4", "Content-Length": String(body.length) } : {}),
         },
       }), env as never
@@ -139,7 +137,7 @@ describe("real SQLite workspace separation", () => {
     const claimed = await call("claim", "POST");
     expect(claimed.status).toBe(200);
     expect((await claimed.json()).project.duration).toBe(2);
-    expect((await call("claim", "POST")).status).toBe(409);
+    expect((await call("claim", "POST")).status).toBe(404);
     expect((await call("assets/unrelated", "GET")).status).toBe(404);
     const container = new Uint8Array([0, 0, 0, 16, 102, 116, 121, 112, 105, 115, 111, 109, 0, 0, 0, 0]);
     expect((await call("result", "PUT", container)).status).toBe(204);

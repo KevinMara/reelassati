@@ -14527,6 +14527,15 @@ async function startStylePreview(
   styleId: string
 ) {
   const brand = user.brandId || "default";
+  if (request.method === "DELETE") {
+    const body = await parseJsonBody<{ id?: unknown; ticket?: unknown }>(request, 1024);
+    if (typeof body.id !== "string" || typeof body.ticket !== "string")
+      return errorResponse("Invalid launch receipt");
+    await env.DB.prepare(
+      "UPDATE style_preview_renders SET status = 'failed' WHERE id = ? AND owner_email = ? AND brand_id = ? AND style_id = ? AND ticket_hash = ? AND status = 'queued'"
+    ).bind(body.id, user.email, brand, styleId, await sha256Hex(body.ticket)).run();
+    return json({ status: "released" });
+  }
   const style = await savedStyleBlueprint(env, user, styleId);
   if (!style?.blueprint) return errorResponse("Saved style not found", 404);
   const hash = await sha256Hex(JSON.stringify(style.blueprint));
@@ -14562,7 +14571,7 @@ async function startStylePreview(
       "SELECT ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ? WHERE NOT EXISTS (" +
       "SELECT 1 FROM style_preview_renders WHERE owner_email = ? AND status IN ('queued','rendering','saving') AND expires_at > ?)"
   ).bind(id, user.email, brand, styleId, style.name, hash, JSON.stringify([...sourceIds]),
-    await sha256Hex(ticket), now + 330_000, user.email, now).run();
+    await sha256Hex(ticket), now + 35_000, user.email, now).run();
   if (reserve.meta?.changes !== 1) {
     const existing = await env.DB.prepare(
       "SELECT id FROM style_preview_renders WHERE owner_email = ? AND brand_id = ? AND style_id = ? AND blueprint_hash = ? AND status IN ('queued','rendering','saving') AND expires_at > ?"
@@ -14570,20 +14579,7 @@ async function startStylePreview(
     return existing ? json({ status: "rendering" }, 202) : errorResponse("Another style preview is already rendering.", 409);
   }
 
-  const accepted = await fetch("https://www.reelassati.app/api/style-preview", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ id, ticket }),
-    redirect: "error",
-    signal: AbortSignal.timeout(27_000),
-  }).catch(() => null);
-  if (accepted?.status === 202) return json({ status: "rendering" }, 202);
-  console.warn("REELassati style preview launch failed", { status: accepted?.status ?? null });
-  const failed = await env.DB.prepare(
-    "UPDATE style_preview_renders SET status = 'failed' WHERE id = ? AND status = 'queued'"
-  ).bind(id).run();
-  if (!failed.meta?.changes) return json({ status: "rendering" }, 202);
-  return errorResponse("The style preview could not start. The saved design is preserved.", 503);
+  return json({ status: "queued", dispatch: { id, ticket } }, 202);
 }
 
 async function stylePreviewWorker(
@@ -14613,12 +14609,16 @@ async function stylePreviewWorker(
   }
   if (action === "claim" && request.method === "POST") {
     if (job.status !== "queued") return errorResponse("This render was already claimed", 409);
+    const body = await parseJsonBody<{ executionTicket?: unknown }>(request, 1024);
+    const executionTicket = body.executionTicket;
+    if (typeof executionTicket !== "string" || !/^[0-9a-f]{64}$/.test(executionTicket) || executionTicket === token)
+      return errorResponse("Invalid render ticket", 400);
     const style = await savedStyleBlueprint(env, user, job.style_id);
     if (!style?.blueprint || await sha256Hex(JSON.stringify(style.blueprint)) !== job.blueprint_hash)
       return errorResponse("The saved style changed", 409);
     const claimed = await env.DB.prepare(
-      "UPDATE style_preview_renders SET status = 'rendering' WHERE id = ? AND status = 'queued' AND expires_at > ?"
-    ).bind(id, Date.now()).run();
+      "UPDATE style_preview_renders SET status = 'rendering', ticket_hash = ?, expires_at = ? WHERE id = ? AND status = 'queued' AND ticket_hash = ? AND expires_at > ?"
+    ).bind(await sha256Hex(executionTicket), Date.now() + 320_000, id, job.ticket_hash, Date.now()).run();
     if (claimed.meta?.changes !== 1) return errorResponse("This render was already claimed", 409);
     const sources = await Promise.all(allowedIds.map(id => getAssetRow(env, user, id)));
     if (sources.some(asset => !asset)) {

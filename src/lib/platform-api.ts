@@ -502,19 +502,34 @@ function supportRequestJson<T>(
 }
 
 export const platformApi = {
-  stylePreview: (
+  stylePreview: async (
     id: string,
     options: UploadRequestOptions,
     start = false
-  ) => requestJson<{
-    status: "missing" | "queued" | "rendering" | "saving" | "ready" | "failed";
-    asset?: Asset;
-  }>(
-    `/api/styles/${encodeURIComponent(id)}/preview`,
-    { method: start ? "POST" : "GET", signal: options.signal },
-    false,
-    options.scope
-  ),
+  ) => {
+    const path = `/api/styles/${encodeURIComponent(id)}/preview`;
+    const { dispatch, ...result } = await requestJson<{
+      status: "missing" | "queued" | "rendering" | "saving" | "ready" | "failed";
+      asset?: Asset;
+      dispatch?: { id: string; ticket: string };
+    }>(path, { method: start ? "POST" : "GET", signal: options.signal }, false, options.scope);
+    if (!dispatch) return result;
+    try {
+      const accepted = await fetch("https://www.reelassati.app/api/style-preview", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(dispatch),
+        credentials: "omit",
+        redirect: "error",
+        signal: options.signal,
+      });
+      if (accepted.status !== 202) throw new Error("The style preview could not start.");
+      return { ...result, status: "rendering" as const };
+    } catch (error) {
+      await requestJson(path, { method: "DELETE", body: JSON.stringify(dispatch) }, false, options.scope).catch(() => undefined);
+      throw error;
+    }
+  },
   catalogEvidenceStatus: (ids: string[], options: UploadRequestOptions) =>
     requestJson<{
       items: {

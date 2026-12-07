@@ -1,10 +1,12 @@
 import chromium from "@sparticuz/chromium-min";
 import { waitUntil } from "@vercel/functions";
+import { randomBytes } from "node:crypto";
 import puppeteer from "puppeteer-core";
 
 const sites = "https://reelassati.kevinbiz.chatgpt.site";
 const app = "https://www.reelassati.app";
 const chromiumPack = "https://github.com/Sparticuz/chromium/releases/download/v158.0.0/chromium-v158.0.0-pack.x64.tar";
+const allowedOrigins = new Set([app, sites, "https://reelassati.app", "https://reelassati.vercel.app"]);
 
 async function render(callback: string, ticket: string, job: object) {
   try {
@@ -53,11 +55,23 @@ async function render(callback: string, ticket: string, job: object) {
 }
 
 async function fetchStylePreview(request: Request) {
-  if (request.method !== "POST") return new Response(null, { status: 405 });
+  const origin = request.headers.get("Origin");
+  const reply = (status: number) => new Response(null, {
+    status,
+    headers: origin && allowedOrigins.has(origin) ? {
+      "Access-Control-Allow-Origin": origin,
+      "Access-Control-Allow-Methods": "POST, OPTIONS",
+      "Access-Control-Allow-Headers": "Content-Type",
+      Vary: "Origin",
+    } : { Vary: "Origin" },
+  });
+  if (origin && !allowedOrigins.has(origin)) return reply(403);
+  if (request.method === "OPTIONS") return reply(204);
+  if (request.method !== "POST") return reply(405);
   const length = Number(request.headers.get("Content-Length"));
-  if (length > 1024) return new Response(null, { status: 400 });
+  if (length > 1024) return reply(400);
   const contents = await request.text().catch(() => "");
-  if (!contents || contents.length > 1024) return new Response(null, { status: 400 });
+  if (!contents || contents.length > 1024) return reply(400);
   let body: {
     id?: string;
     ticket?: string;
@@ -65,26 +79,28 @@ async function fetchStylePreview(request: Request) {
   try {
     body = JSON.parse(contents);
   } catch {
-    return new Response(null, { status: 400 });
+    return reply(400);
   }
   if (
     typeof body?.id !== "string" || !/^[0-9a-f-]{36}$/.test(body.id) ||
     typeof body.ticket !== "string" || !/^[0-9a-f]{64}$/.test(body.ticket)
-  ) return new Response(null, { status: 400 });
+  ) return reply(400);
   const callback = `${sites}/api/internal/style-preview/${body.id}`;
+  const executionTicket = randomBytes(32).toString("hex");
   const claim = await fetch(`${callback}/claim`, {
     method: "POST",
-    headers: { Authorization: `Bearer ${body.ticket}` },
+    headers: { Authorization: `Bearer ${body.ticket}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ executionTicket }),
     redirect: "error",
     signal: AbortSignal.timeout(20_000),
   }).catch(() => null);
   if (!claim?.ok) {
     console.warn("Style preview claim failed", { status: claim?.status ?? null });
-    return new Response(null, { status: claim?.status ?? 503 });
+    return reply(claim?.status ?? 503);
   }
   const job = await claim.json() as object;
-  waitUntil(render(callback, body.ticket, job));
-  return new Response(null, { status: 202 });
+  waitUntil(render(callback, executionTicket, job));
+  return reply(202);
 }
 
 export default { fetch: fetchStylePreview };
