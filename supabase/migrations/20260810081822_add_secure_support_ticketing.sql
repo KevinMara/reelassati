@@ -1,3 +1,4 @@
+
 create table if not exists public.support_tickets (
   id text primary key,
   requester_user_id uuid references auth.users(id) on delete set null,
@@ -43,15 +44,6 @@ create table if not exists public.support_rate_limits (
 
 alter table public.support_rate_limits enable row level security;
 revoke all on table public.support_rate_limits from anon, authenticated;
-
-drop policy if exists "No direct support rate-limit access" on public.support_rate_limits;
-create policy "No direct support rate-limit access"
-on public.support_rate_limits
-as restrictive
-for all
-to anon, authenticated
-using (false)
-with check (false);
 
 create or replace function public.claim_support_rate_limit(
   p_key text,
