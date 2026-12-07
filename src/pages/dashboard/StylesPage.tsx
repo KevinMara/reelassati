@@ -24,6 +24,7 @@ import type { WorkspaceDocument } from "@contracts/workspace";
 import { CaptionStyleFields } from "@/components/styles/CaptionStyleFields";
 import { EditingLanguageFields } from "@/components/styles/EditingLanguageFields";
 import { SavedStylePreview } from "@/components/studio/SavedStylePreview";
+import { SavedStyleMp4 } from "@/components/styles/SavedStyleMp4";
 import { GraphicStyleFields } from "@/components/styles/GraphicStyleFields";
 import { LookStyleFields } from "@/components/styles/LookStyleFields";
 import { StyleSelect } from "@/components/styles/StyleFields";
@@ -564,6 +565,15 @@ function StylesWorkspace({ owner, brand }: { owner: string; brand: string }) {
                       key={draft.value.id}
                       blueprint={draft.value.blueprint}
                       assets={workspace.assets}
+                    />
+                  )}
+                  {mode === "update" && draft.kind === "editing" && draft.value.blueprint && (
+                    <SavedStyleMp4
+                      key={draft.value.id}
+                      id={draft.value.id}
+                      asset={workspace.assets.find(asset =>
+                        asset.id === workspace.editStyleTemplates?.find(style => style.id === draft.value.id)?.referenceAssetId
+                      )}
                     />
                   )}
                   {draft.kind === "editing" && (

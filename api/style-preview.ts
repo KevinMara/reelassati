@@ -1,0 +1,79 @@
+import chromium from "@sparticuz/chromium";
+import { waitUntil } from "@vercel/functions";
+import puppeteer from "puppeteer-core";
+
+const sites = "https://reelassati.kevinbiz.chatgpt.site";
+const app = "https://www.reelassati.app";
+
+async function render(callback: string, ticket: string, job: object) {
+  try {
+    const browser = await puppeteer.launch({
+      executablePath: await chromium.executablePath(),
+      args: chromium.args,
+      headless: "shell",
+      protocolTimeout: 280_000,
+      timeout: 15_000,
+    });
+    try {
+      const page = await browser.newPage();
+      await page.setRequestInterception(true);
+      page.on("request", request => {
+        const url = new URL(request.url());
+        if (
+          url.origin === app ||
+          url.origin === sites ||
+          ["blob:", "data:"].includes(url.protocol)
+        ) void request.continue();
+        else void request.abort();
+      });
+      const response = await page.goto(`${app}/style-preview-renderer.html`, {
+        timeout: 15_000,
+        waitUntil: "load",
+      });
+      if (!response?.ok()) throw new Error("Style renderer could not load");
+      await page.evaluate(async input => {
+        const renderer = globalThis as unknown as {
+          renderSavedStyle(input: object): Promise<void>;
+        };
+        await renderer.renderSavedStyle(input);
+      }, { ...job, callback, ticket });
+    } finally {
+      await browser.close();
+    }
+  } catch {
+    // Keep exception messages and any browser output out of deployment logs.
+    await fetch(`${callback}/failure`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${ticket}` },
+      redirect: "error",
+      signal: AbortSignal.timeout(4000),
+    }).catch(() => undefined);
+  }
+}
+
+async function fetchStylePreview(request: Request) {
+  if (request.method !== "POST") return new Response(null, { status: 405 });
+  const length = Number(request.headers.get("Content-Length"));
+  if (!length || length > 1024) return new Response(null, { status: 400 });
+  const body = await request.json().catch(() => null) as {
+    id?: string;
+    ticket?: string;
+  } | null;
+  if (
+    typeof body?.id !== "string" || !/^[0-9a-f-]{36}$/.test(body.id) ||
+    typeof body.ticket !== "string" || !/^[0-9a-f]{64}$/.test(body.ticket)
+  ) return new Response(null, { status: 400 });
+  const callback = `${sites}/api/internal/style-preview/${body.id}`;
+  const claim = await fetch(`${callback}/claim`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${body.ticket}` },
+    redirect: "error",
+    signal: AbortSignal.timeout(9000),
+  }).catch(() => null);
+  if (!claim?.ok) return new Response(null, { status: claim?.status ?? 503 });
+  const job = await claim.json() as object;
+  waitUntil(render(callback, body.ticket, job));
+  return new Response(null, { status: 202 });
+}
+
+export default { fetch: fetchStylePreview };

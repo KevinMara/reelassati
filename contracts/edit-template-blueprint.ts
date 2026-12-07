@@ -14,6 +14,27 @@ export type EditTemplateBlueprint = Pick<
   | "trackSettings"
   | "storyBeats"
 > & { version: 1 };
+
+export function projectFromEditBlueprint(
+  blueprint: EditTemplateBlueprint,
+  id: string,
+  title: string
+): EditProject {
+  return {
+    ...blueprint,
+    id,
+    title,
+    template: "blank",
+    status: "editing",
+    platform: "instagram",
+    playhead: 0,
+    createdAt: "",
+    updatedAt: "",
+    proposedChanges: [],
+    qualitySignals: [],
+    revisions: [],
+  };
+}
 const fields = [
   "aspectRatio",
   "frameRate",

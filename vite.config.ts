@@ -66,6 +66,12 @@ export default defineConfig(async ({ command }) => {
     build: {
       outDir: path.resolve(__dirname, "dist/client"),
       emptyOutDir: true,
+      rollupOptions: {
+        input: {
+          app: path.resolve(__dirname, "index.html"),
+          stylePreview: path.resolve(__dirname, "style-preview-renderer.html"),
+        },
+      },
     },
   };
 });

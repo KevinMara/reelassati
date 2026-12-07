@@ -1,8 +1,11 @@
 import { useEffect, useMemo, useState } from "react";
 import { Play, Pause } from "lucide-react";
 import { useUiText } from "@/lib/i18n/ui";
-import type { EditTemplateBlueprint } from "@contracts/edit-template-blueprint";
-import type { Asset, EditProject } from "@contracts/workspace";
+import {
+  projectFromEditBlueprint,
+  type EditTemplateBlueprint,
+} from "@contracts/edit-template-blueprint";
+import type { Asset } from "@contracts/workspace";
 import { TimelinePreview } from "./TimelinePreview";
 
 /** A saved style's complete composition plays directly from its durable archive.
@@ -19,21 +22,8 @@ export function SavedStylePreview({
     time: 0,
     playing: false,
   });
-  const project = useMemo<EditProject>(
-    () => ({
-      ...blueprint,
-      id: "saved-style-preview",
-      title: "Preview",
-      template: "blank",
-      status: "editing",
-      platform: "instagram",
-      playhead: 0,
-      createdAt: "",
-      updatedAt: "",
-      proposedChanges: [],
-      qualitySignals: [],
-      revisions: [],
-    }),
+  const project = useMemo(
+    () => projectFromEditBlueprint(blueprint, "saved-style-preview", "Preview"),
     [blueprint]
   );
   useEffect(() => {

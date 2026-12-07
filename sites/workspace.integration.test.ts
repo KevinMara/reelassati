@@ -47,12 +47,13 @@ const DB = {
 };
 const env = {
   DB,
-  BUCKET: {},
+  BUCKET: { put: vi.fn(async () => null), delete: vi.fn(async () => undefined) },
   SUPABASE_URL: "https://auth.example",
   SUPABASE_PUBLISHABLE_KEY: "test",
   AI_PROVENANCE_SIGNING_KEY: "test-only-key",
   ASSETS: { fetch: () => new Response("static") },
 };
+let dispatchedStyle: { id: string; ticket: string } | undefined;
 async function request(
   path: string,
   brand = "default",
@@ -77,13 +78,18 @@ beforeAll(() => {
   vi.stubGlobal(
     "fetch",
     vi.fn(
-      async (_url, init) =>
-        new Response(
+      async (url, init) => {
+        if (url === "https://www.reelassati.app/api/style-preview") {
+          dispatchedStyle = JSON.parse(init.body);
+          return new Response(null, { status: 202 });
+        }
+        return new Response(
           JSON.stringify({
             email: init.headers.Authorization.replace("Bearer ", ""),
           }),
           { headers: { "Content-Type": "application/json" } }
-        )
+        );
+      }
     )
   );
 });
@@ -93,6 +99,59 @@ afterAll(() => {
 });
 
 describe("real SQLite workspace separation", () => {
+  it("publishes a style MP4 after the save request ends without replacing the open workspace revision", async () => {
+    const owner = "detached-style@example.com";
+    const response = await request("/api/workspace", "default", "GET", undefined, owner);
+    const { workspace } = await response.json() as { workspace: ReturnType<typeof createEmptyWorkspace> };
+    const project: EditProject = {
+      id: "timeline", title: "Timeline", template: "blank", status: "editing",
+      platform: "instagram", aspectRatio: "9:16", duration: 2, playhead: 0,
+      createdAt: "", updatedAt: "", transcript: [], proposedChanges: [],
+      qualitySignals: [], revisions: [], clips: [
+        { id: "source", assetId: "style-owned-video", track: "video", label: "Owned footage",
+          start: 0, duration: 2, inPoint: 0, outPoint: 2, color: "#123456", locked: false },
+      ],
+    };
+    sqlite.prepare(`INSERT INTO assets
+      (id, owner_email, name, kind, content_type, bytes, r2_key, created_at, brand_id)
+      VALUES ('style-owned-video', ?, 'Source.mp4', 'video', 'video/mp4', 16, 'style-test/input', '', 'default')`
+    ).run(owner);
+    workspace.editStyleTemplates = [normalizeEditStyleTemplate({
+      id: "render-test", name: "Render test", source: "edit",
+      profile: captureEditStyle(project), blueprint: captureEditBlueprint(project),
+    })!];
+    const stored = await request("/api/workspace", "default", "PUT", { workspace }, owner);
+    expect(stored.status).toBe(200);
+    const version = (await stored.json()).workspace.revision;
+    const path = "/api/styles/render-test/preview";
+    expect((await request(path, "default", "POST", undefined, owner)).status).toBe(202);
+    const dispatch = dispatchedStyle!;
+    expect((await request(path, "default", "POST", undefined, "different@example.com")).status).toBe(404);
+    const call = (action: string, method: string, body?: Uint8Array<ArrayBuffer>) => worker.fetch(
+      new Request(`https://studio.example/api/internal/style-preview/${dispatch.id}/${action}`, {
+        method, body,
+        headers: {
+          Authorization: `Bearer ${dispatch.ticket}`,
+          ...(body ? { "Content-Type": "video/mp4", "Content-Length": String(body.length) } : {}),
+        },
+      }), env as never
+    );
+    const claimed = await call("claim", "POST");
+    expect(claimed.status).toBe(200);
+    expect((await claimed.json()).project.duration).toBe(2);
+    expect((await call("claim", "POST")).status).toBe(409);
+    expect((await call("assets/unrelated", "GET")).status).toBe(404);
+    const container = new Uint8Array([0, 0, 0, 16, 102, 116, 121, 112, 105, 115, 111, 109, 0, 0, 0, 0]);
+    expect((await call("result", "PUT", container)).status).toBe(204);
+    expect((await call("result", "PUT", container)).status).toBe(204);
+    expect(env.BUCKET.put).toHaveBeenCalledTimes(1);
+    const after = await request("/api/workspace", "default", "GET", undefined, owner);
+    const reopened = (await after.json()).workspace;
+    expect(reopened.revision).toBe(version);
+    expect(reopened.editStyleTemplates[0].referenceAssetId).toBe(dispatch.id);
+    expect(reopened.assets.find((asset: { id: string }) => asset.id === dispatch.id)?.name).toBe("Render test.mp4");
+  });
+
   it("acknowledges a lost save response once and rejects changed or superseded replays", async () => {
     const owner = "save-recovery@example.com";
     const initial = await request(

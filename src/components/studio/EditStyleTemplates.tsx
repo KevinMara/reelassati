@@ -95,7 +95,6 @@ export function SaveEditStyleTemplate({
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [failed, setFailed] = useState(false);
-  const [progress, setProgress] = useState(0);
   const abort = useRef<AbortController | null>(null);
   const owner = workspace.profile.email.toLowerCase();
   const brand = selectedBrand(owner);
@@ -115,7 +114,6 @@ export function SaveEditStyleTemplate({
     abort.current?.abort();
     const controller = new AbortController();
     abort.current = controller;
-    setProgress(0);
     setStyleSaveProgress(jobKey, { phase: "saving", percent: 0 });
     const projectSnapshot = project ? structuredClone(project) : undefined;
     const snapshot = structuredClone(profile),
@@ -177,77 +175,18 @@ export function SaveEditStyleTemplate({
       if (!saved.editStyleTemplates?.some(t => t.id === candidate.id))
         throw new Error(ui("Save failed"));
       setName("");
+      if (projectSnapshot && capabilities.uploads) {
+        try {
+          await platformApi.stylePreview(candidate.id, { scope, signal: controller.signal }, true);
+        } catch {
+          setStyleSaveProgress(jobKey, { phase: "saved", percent: 100 });
+          setMessage(`${ui("Style saved")} · MP4 · ${ui("Save failed")}`);
+          return;
+        }
+      }
       setMessage(ui("Style saved"));
-      // This archive is already durable. The rendered MP4 is a convenience preview;
-      // the saved native composition can play without it if the browser closes.
       setStyleSaveProgress(jobKey, { phase: "saved", percent: 100 });
       onSaved?.();
-      try {
-        if (projectSnapshot && capabilities.uploads) {
-          setStyleSaveProgress(jobKey, { phase: "preview", percent: 0 });
-          const { renderVideo } = await import("@/lib/render-video");
-          const rendered = await renderVideo(
-            projectSnapshot,
-            structuredClone(getWorkspaceSnapshot().assets),
-            {
-              resolution: 1080,
-              frameRate: projectSnapshot.frameRate ?? 30,
-              format: "mp4",
-              signal: controller.signal,
-              onProgress: value => {
-                if (!controller.signal.aborted) {
-                  setProgress(value);
-                  setStyleSaveProgress(jobKey, {
-                    phase: "preview",
-                    percent: value,
-                  });
-                }
-              },
-              loadAsset: async (id, signal) =>
-                new Uint8Array(
-                  await (
-                    await platformApi.downloadAssetBlob(id, signal, { scope })
-                  ).arrayBuffer()
-                ),
-            }
-          );
-          assertScope();
-          await verifyUploadRequestScope(scope);
-          const reference = await platformApi.uploadAsset(
-            new File([rendered.file], `${templateName}.mp4`, {
-              type: rendered.file.type,
-            }),
-            "video",
-            undefined,
-            projectSnapshot.id,
-            { scope, signal: controller.signal }
-          );
-          await verifyUploadRequestScope(scope);
-          assertScope();
-          await updateWorkspace(w => {
-            assertScope();
-            // Merge into current state: editing after Save must never invalidate the snapshot.
-            if (!w.editStyleTemplates?.some(t => t.id === candidate.id))
-              return w;
-            return {
-              ...w,
-              editStyleTemplates: w.editStyleTemplates.map(t =>
-                t.id === candidate.id
-                  ? { ...t, referenceAssetId: reference.id }
-                  : t
-              ),
-              assets: [
-                reference,
-                ...w.assets.filter(a => a.id !== reference.id),
-              ],
-            };
-          });
-        }
-
-        setStyleSaveProgress(jobKey, { phase: "saved", percent: 100 });
-      } catch {
-        setStyleSaveProgress(jobKey, { phase: "saved", percent: 100 });
-      }
     } catch (error) {
       setStyleSaveProgress(jobKey, {
         phase: "failed",
@@ -294,11 +233,7 @@ export function SaveEditStyleTemplate({
         className="flex w-full items-center justify-center gap-2 rounded-lg border border-primary/40 px-3 py-2 text-xs text-primary disabled:opacity-40"
       >
         <BookmarkPlus size={14} />
-        {busy
-          ? project && progress > 0
-            ? `${ui("Saving…")} ${progress}%`
-            : ui("Saving…")
-          : ui("Save style")}
+        {busy ? ui("Saving…") : ui("Save style")}
       </button>
       {message && (
         <p role={failed ? "alert" : "status"} className="text-xs">

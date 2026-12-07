@@ -228,6 +228,8 @@ import {
   editTemplateDirection,
   resolveEditStyleOperations,
 } from "../contracts/edit-style-template";
+import { projectFromEditBlueprint } from "../contracts/edit-template-blueprint";
+import { verifyExportContainer } from "../src/lib/export-verification";
 import { pcmWaveDuration } from "../contracts/audio-chunks";
 import {
   hashMediaStream,
@@ -462,6 +464,20 @@ interface AuthenticatedUser {
   email: string;
   name: string;
 }
+
+type StylePreviewRender = {
+  id: string;
+  owner_email: string;
+  brand_id: string;
+  style_id: string;
+  title: string;
+  blueprint_hash: string;
+  source_ids: string;
+  ticket_hash: string;
+  status: "queued" | "rendering" | "saving" | "ready" | "failed";
+  expires_at: number;
+  asset_id: string | null;
+};
 
 interface AssetRow {
   id: string;
@@ -916,6 +932,24 @@ async function initializeSchema(env: SitesEnvironment): Promise<void> {
         `),
       env.DB.prepare(
         "CREATE INDEX IF NOT EXISTS asset_uploads_owner_expiry_idx ON asset_uploads (owner_email, expires_at)"
+      ),
+      env.DB.prepare(`
+        CREATE TABLE IF NOT EXISTS style_preview_renders (
+          id TEXT PRIMARY KEY NOT NULL,
+          owner_email TEXT NOT NULL,
+          brand_id TEXT NOT NULL,
+          style_id TEXT NOT NULL,
+          title TEXT NOT NULL,
+          blueprint_hash TEXT NOT NULL,
+          source_ids TEXT NOT NULL,
+          ticket_hash TEXT NOT NULL,
+          status TEXT NOT NULL,
+          expires_at INTEGER NOT NULL,
+          asset_id TEXT
+        )
+      `),
+      env.DB.prepare(
+        "CREATE INDEX IF NOT EXISTS style_preview_owner_idx ON style_preview_renders (owner_email, brand_id, style_id, status)"
       ),
       env.DB.prepare(`
           CREATE TABLE IF NOT EXISTS generation_jobs (
@@ -2336,6 +2370,22 @@ async function getWorkspace(
       url: await signedMediaUrl(env, asset.id),
     }))
   );
+  if (workspace.editStyleTemplates?.some(style => style.blueprint && !style.referenceAssetId)) {
+    const renders = await env.DB.prepare(`SELECT style_id, asset_id, blueprint_hash
+      FROM style_preview_renders WHERE owner_email = ? AND brand_id = ? AND status = 'ready'`)
+      .bind(user.email, user.brandId || "default")
+      .all<Pick<StylePreviewRender, "style_id" | "asset_id" | "blueprint_hash">>();
+    for (const style of workspace.editStyleTemplates) {
+      if (!style.blueprint || style.referenceAssetId) continue;
+      const candidates = renders.results.filter(render =>
+        render.style_id === style.id && render.asset_id && availableAssetIds.has(render.asset_id)
+      );
+      if (!candidates.length) continue;
+      const hash = await sha256Hex(JSON.stringify(style.blueprint));
+      const rendered = candidates.find(render => render.blueprint_hash === hash);
+      if (rendered?.asset_id) style.referenceAssetId = rendered.asset_id;
+    }
+  }
   return workspace;
 }
 
@@ -14455,6 +14505,166 @@ async function handleTrends(
   );
 }
 
+
+const styleRenderPath = /^\/api\/internal\/style-preview\/([0-9a-f-]{36})\/(claim|failure|result|assets\/([a-z0-9_-]+))$/i;
+const stylePreviewMaxBytes = 32 * 1024 * 1024;
+
+async function startStylePreview(
+  request: Request,
+  env: SitesEnvironment,
+  user: AuthenticatedUser,
+  styleId: string
+) {
+  const brand = user.brandId || "default";
+  const workspace = await getWorkspace(env, user);
+  const style = workspace.editStyleTemplates?.find(item => item.id === styleId);
+  if (!style?.blueprint) return errorResponse("Saved style not found", 404);
+  const asset = workspace.assets.find(item => item.id === style.referenceAssetId);
+  if (asset) return json({ status: "ready", asset });
+
+  const hash = await sha256Hex(JSON.stringify(style.blueprint));
+  if (request.method === "GET") {
+    const job = await env.DB.prepare(
+      "SELECT status, expires_at FROM style_preview_renders WHERE owner_email = ? AND brand_id = ? AND style_id = ? AND blueprint_hash = ? ORDER BY expires_at DESC LIMIT 1"
+    ).bind(user.email, brand, styleId, hash).first<StylePreviewRender>();
+    const pending = job?.status === "queued" || job?.status === "rendering" || job?.status === "saving";
+    return json({ status: pending && job.expires_at <= Date.now() ? "failed" : job?.status ?? "missing" });
+  }
+  if (request.method !== "POST") return errorResponse("Method not allowed", 405);
+
+  const sourceIds = new Set<string>();
+  for (const clip of style.blueprint.clips) {
+    if (clip.assetId) sourceIds.add(clip.assetId);
+    if (clip.graphic?.native?.photoAssetId) sourceIds.add(clip.graphic.native.photoAssetId);
+  }
+  const sources = workspace.assets.filter(asset => sourceIds.has(asset.id));
+  if (sources.length !== sourceIds.size)
+    return errorResponse("Some source media is unavailable. The saved design is preserved.", 422);
+
+  const id = crypto.randomUUID();
+  const ticket = bytesToHex(crypto.getRandomValues(new Uint8Array(32)));
+  const now = Date.now();
+  const reserve = await env.DB.prepare(
+    "INSERT INTO style_preview_renders (id, owner_email, brand_id, style_id, title, blueprint_hash, source_ids, ticket_hash, status, expires_at) " +
+      "SELECT ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ? WHERE NOT EXISTS (" +
+      "SELECT 1 FROM style_preview_renders WHERE owner_email = ? AND status IN ('queued','rendering','saving') AND expires_at > ?)"
+  ).bind(id, user.email, brand, styleId, style.name, hash, JSON.stringify([...sourceIds]),
+    await sha256Hex(ticket), now + 330_000, user.email, now).run();
+  if (reserve.meta?.changes !== 1) {
+    const existing = await env.DB.prepare(
+      "SELECT id FROM style_preview_renders WHERE owner_email = ? AND brand_id = ? AND style_id = ? AND blueprint_hash = ? AND status IN ('queued','rendering','saving') AND expires_at > ?"
+    ).bind(user.email, brand, styleId, hash, now).first();
+    return existing ? json({ status: "rendering" }, 202) : errorResponse("Another style preview is already rendering.", 409);
+  }
+
+  const accepted = await fetch("https://www.reelassati.app/api/style-preview", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ id, ticket }),
+    redirect: "error",
+    signal: AbortSignal.timeout(15_000),
+  }).catch(() => null);
+  if (accepted?.status === 202) return json({ status: "rendering" }, 202);
+  const failed = await env.DB.prepare(
+    "UPDATE style_preview_renders SET status = 'failed' WHERE id = ? AND status = 'queued'"
+  ).bind(id).run();
+  if (!failed.meta?.changes) return json({ status: "rendering" }, 202);
+  return errorResponse("The style preview could not start. The saved design is preserved.", 503);
+}
+
+async function stylePreviewWorker(
+  request: Request,
+  env: SitesEnvironment,
+  id: string,
+  action: string,
+  assetId?: string
+) {
+  const token = request.headers.get("authorization")?.match(/^Bearer ([0-9a-f]{64})$/)?.[1];
+  if (!token) return errorResponse("Not found", 404);
+  await initializeSchema(env);
+  const job = await env.DB.prepare(
+    "SELECT * FROM style_preview_renders WHERE id = ? AND ticket_hash = ? AND expires_at > ?"
+  ).bind(id, await sha256Hex(token), Date.now()).first<StylePreviewRender>();
+  if (!job) return errorResponse("Not found", 404);
+  const user = { email: job.owner_email, brandId: job.brand_id, name: "" };
+  const allowedIds: string[] = JSON.parse(job.source_ids);
+  if (assetId && action === "assets/" + assetId && request.method === "GET" && job.status === "rendering") {
+    if (!allowedIds.includes(assetId)) return errorResponse("Not found", 404);
+    const asset = await getAssetRow(env, user, assetId);
+    if (!asset) return errorResponse("Not found", 404);
+    const file = await env.BUCKET.get(asset.r2_key);
+    return file ? new Response(file.body, {
+      headers: { "Content-Type": asset.content_type, "Content-Length": String(file.size), "Cache-Control": "no-store" },
+    }) : errorResponse("Not found", 404);
+  }
+  if (action === "claim" && request.method === "POST") {
+    if (job.status !== "queued") return errorResponse("This render was already claimed", 409);
+    const workspace = await getWorkspace(env, user);
+    const style = workspace.editStyleTemplates?.find(item => item.id === job.style_id);
+    if (!style?.blueprint || await sha256Hex(JSON.stringify(style.blueprint)) !== job.blueprint_hash)
+      return errorResponse("The saved style changed", 409);
+    const claimed = await env.DB.prepare(
+      "UPDATE style_preview_renders SET status = 'rendering' WHERE id = ? AND status = 'queued' AND expires_at > ?"
+    ).bind(id, Date.now()).run();
+    if (claimed.meta?.changes !== 1) return errorResponse("This render was already claimed", 409);
+    return json({
+      project: projectFromEditBlueprint(style.blueprint, style.id, job.title),
+      assets: workspace.assets.filter(item => allowedIds.includes(item.id)).map(item => ({ ...item, url: "" })),
+    });
+  }
+  if (action === "failure" && request.method === "POST") {
+    await env.DB.prepare(
+      "UPDATE style_preview_renders SET status = 'failed' WHERE id = ? AND status = 'rendering'"
+    ).bind(id).run();
+    return new Response(null, { status: 204 });
+  }
+  if (action !== "result" || request.method !== "PUT") return errorResponse("Method not allowed", 405);
+  if (job.status === "ready") return new Response(null, { status: 204 });
+  const length = Number(request.headers.get("content-length"));
+  if (!Number.isSafeInteger(length) || length < 16 || length > stylePreviewMaxBytes ||
+    request.headers.get("content-type") !== "video/mp4")
+    return errorResponse("The style preview is not a supported MP4", 422);
+  const finishing = await env.DB.prepare(
+    "UPDATE style_preview_renders SET status = 'saving' WHERE id = ? AND status = 'rendering' AND expires_at > ?"
+  ).bind(id, Date.now()).run();
+  if (finishing.meta?.changes !== 1) return errorResponse("This preview is no longer rendering", 409);
+
+  const r2Key = "style-previews/" + id + ".mp4";
+  let stored = false;
+  try {
+    const bytes = await request.arrayBuffer();
+    if (bytes.byteLength !== length)
+      throw new Error("Invalid MP4");
+    verifyExportContainer(new Uint8Array(bytes), "mp4");
+    const workspace = await getWorkspace(env, user);
+    const style = workspace.editStyleTemplates?.find(item => item.id === job.style_id);
+    if (!style?.blueprint || await sha256Hex(JSON.stringify(style.blueprint)) !== job.blueprint_hash)
+      throw new Error("The saved style changed");
+    await env.BUCKET.put(r2Key, bytes, { httpMetadata: { contentType: "video/mp4" } });
+    stored = true;
+    const createdAt = new Date().toISOString();
+    await env.DB.batch([
+      env.DB.prepare(
+        "INSERT INTO assets (id, owner_email, name, kind, content_type, bytes, r2_key, created_at, brand_id) VALUES (?, ?, ?, 'video', 'video/mp4', ?, ?, ?, ?)"
+      ).bind(id, user.email, style.name + ".mp4", length, r2Key, createdAt, user.brandId),
+      env.DB.prepare(
+        "UPDATE style_preview_renders SET status = 'ready', asset_id = ? WHERE id = ? AND status = 'saving'"
+      ).bind(id, id),
+    ]);
+    return new Response(null, { status: 204 });
+  } catch {
+    // A lost response from D1 can follow a committed batch. Reconcile before cleanup.
+    const committed = await env.DB.prepare("SELECT asset_id FROM style_preview_renders WHERE id = ? AND status = 'ready'")
+      .bind(id).first<StylePreviewRender>().catch(() => undefined);
+    if (committed?.asset_id === id) return new Response(null, { status: 204 });
+    if (committed === undefined) return errorResponse("The saved preview could not be verified", 503);
+    if (stored) await env.BUCKET.delete(r2Key).catch(() => undefined);
+    await env.DB.prepare("UPDATE style_preview_renders SET status = 'failed' WHERE id = ? AND status = 'saving'")
+      .bind(id).run();
+    return errorResponse("The style preview could not be saved", 422);
+  }
+}
+
 async function handleApi(
   request: Request,
   env: SitesEnvironment,
@@ -14498,6 +14708,9 @@ async function handleApi(
   }
   if (url.pathname === "/api/internal/maintenance")
     return handleMaintenance(request, env);
+  const internalStylePreview = url.pathname.match(styleRenderPath);
+  if (internalStylePreview)
+    return stylePreviewWorker(request, env, internalStylePreview[1], internalStylePreview[2], internalStylePreview[3]);
   if (url.pathname === "/api/internal/trends/weekly") {
     return json(
       {
@@ -15033,6 +15246,9 @@ async function handleApi(
       );
     }
   }
+
+  const stylePreview = url.pathname.match(/^\/api\/styles\/([a-z0-9_-]{1,160})\/preview$/i);
+  if (stylePreview) return startStylePreview(request, env, user, stylePreview[1]);
 
   if (url.pathname === "/api/workspace") {
     if (request.method === "GET") {

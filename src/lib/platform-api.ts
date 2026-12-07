@@ -502,6 +502,19 @@ function supportRequestJson<T>(
 }
 
 export const platformApi = {
+  stylePreview: (
+    id: string,
+    options: UploadRequestOptions,
+    start = false
+  ) => requestJson<{
+    status: "missing" | "queued" | "rendering" | "saving" | "ready" | "failed";
+    asset?: Asset;
+  }>(
+    `/api/styles/${encodeURIComponent(id)}/preview`,
+    { method: start ? "POST" : "GET", signal: options.signal },
+    false,
+    options.scope
+  ),
   catalogEvidenceStatus: (ids: string[], options: UploadRequestOptions) =>
     requestJson<{
       items: {
