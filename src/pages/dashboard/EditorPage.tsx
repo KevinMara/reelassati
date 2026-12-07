@@ -4010,7 +4010,7 @@ export default function EditorPage() {
       <Dialog open={saveTemplateOpen} onOpenChange={setSaveTemplateOpen}>
         <DialogContent className="sm:max-w-md">
           <DialogTitle>{ui("Save style")}</DialogTitle>
-          <DialogDescription className="sr-only">
+          <DialogDescription>
             {ui("Save the reference video and every edit setting.")}
           </DialogDescription>
           {saveTemplateOpen && canCaptureEditStyle(project) && (
@@ -4018,7 +4018,8 @@ export default function EditorPage() {
               project={project}
               profile={captureEditStyle(project)}
               source="edit"
-              onStarted={() => setSaveTemplateOpen(false)}
+              onSaved={() => setSaveTemplateOpen(false)}
+              showDescription={false}
             />
           )}
         </DialogContent>

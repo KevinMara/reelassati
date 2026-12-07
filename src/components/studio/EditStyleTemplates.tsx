@@ -78,10 +78,12 @@ export function SaveEditStyleTemplate({
   source,
   disabled = false,
   project,
-  onStarted,
+  onSaved,
+  showDescription = true,
 }: {
   project?: EditProject;
-  onStarted?: () => void;
+  onSaved?: () => void;
+  showDescription?: boolean;
   profile: EditStyleProfile;
   source: EditStyleTemplate["source"];
   disabled?: boolean;
@@ -115,7 +117,6 @@ export function SaveEditStyleTemplate({
     abort.current = controller;
     setProgress(0);
     setStyleSaveProgress(jobKey, { phase: "saving", percent: 0 });
-    onStarted?.();
     const projectSnapshot = project ? structuredClone(project) : undefined;
     const snapshot = structuredClone(profile),
       templateName = name.trim();
@@ -180,6 +181,7 @@ export function SaveEditStyleTemplate({
       // This archive is already durable. The rendered MP4 is a convenience preview;
       // the saved native composition can play without it if the browser closes.
       setStyleSaveProgress(jobKey, { phase: "saved", percent: 100 });
+      onSaved?.();
       try {
         if (projectSnapshot && capabilities.uploads) {
           setStyleSaveProgress(jobKey, { phase: "preview", percent: 0 });
@@ -260,13 +262,15 @@ export function SaveEditStyleTemplate({
   }
   return (
     <div className="space-y-2 rounded-xl border border-primary/25 bg-primary/5 p-3">
-      <p className="text-xs leading-relaxed text-muted-foreground">
-        {ui(
-          project
-            ? "Save the reference video and every edit setting."
-            : "Save the editing language. Each new edit adapts it to its own footage, words and story."
-        )}
-      </p>
+      {showDescription && (
+        <p className="text-xs leading-relaxed text-muted-foreground">
+          {ui(
+            project
+              ? "Save the reference video and every edit setting."
+              : "Save the editing language. Each new edit adapts it to its own footage, words and story."
+          )}
+        </p>
+      )}
       <details>
         <summary className="cursor-pointer text-xs">
           {ui("Style profile")}
@@ -291,7 +295,9 @@ export function SaveEditStyleTemplate({
       >
         <BookmarkPlus size={14} />
         {busy
-          ? `${ui("Saving…")} ${project ? `${progress}%` : ""}`
+          ? project && progress > 0
+            ? `${ui("Saving…")} ${progress}%`
+            : ui("Saving…")
           : ui("Save style")}
       </button>
       {message && (
