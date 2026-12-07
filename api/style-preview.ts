@@ -55,11 +55,18 @@ async function render(callback: string, ticket: string, job: object) {
 async function fetchStylePreview(request: Request) {
   if (request.method !== "POST") return new Response(null, { status: 405 });
   const length = Number(request.headers.get("Content-Length"));
-  if (!length || length > 1024) return new Response(null, { status: 400 });
-  const body = await request.json().catch(() => null) as {
+  if (length > 1024) return new Response(null, { status: 400 });
+  const contents = await request.text().catch(() => "");
+  if (!contents || contents.length > 1024) return new Response(null, { status: 400 });
+  let body: {
     id?: string;
     ticket?: string;
-  } | null;
+  } | null = null;
+  try {
+    body = JSON.parse(contents);
+  } catch {
+    return new Response(null, { status: 400 });
+  }
   if (
     typeof body?.id !== "string" || !/^[0-9a-f-]{36}$/.test(body.id) ||
     typeof body.ticket !== "string" || !/^[0-9a-f]{64}$/.test(body.ticket)
@@ -69,9 +76,12 @@ async function fetchStylePreview(request: Request) {
     method: "POST",
     headers: { Authorization: `Bearer ${body.ticket}` },
     redirect: "error",
-    signal: AbortSignal.timeout(9000),
+    signal: AbortSignal.timeout(20_000),
   }).catch(() => null);
-  if (!claim?.ok) return new Response(null, { status: claim?.status ?? 503 });
+  if (!claim?.ok) {
+    console.warn("Style preview claim failed", { status: claim?.status ?? null });
+    return new Response(null, { status: claim?.status ?? 503 });
+  }
   const job = await claim.json() as object;
   waitUntil(render(callback, body.ticket, job));
   return new Response(null, { status: 202 });
