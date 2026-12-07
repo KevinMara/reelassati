@@ -675,7 +675,7 @@ export function AutonomousEditor({
               asset,
               undefined,
               project.id,
-              progress,
+              undefined,
               signal,
               scope
             );

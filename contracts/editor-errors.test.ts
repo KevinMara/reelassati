@@ -7,6 +7,15 @@ describe("editor failure copy", () => {
     expect(text).toContain("video review is incomplete");
     expect(editorFailureMessage(text)).toBe(text);
   });
+  it("keeps rejected timestamps distinct from an outage in saved Reel activity", () => {
+    const text = editorFailureMessage({
+      status: 422,
+      reason: "invalid-intervals",
+      message: "private response body",
+    });
+    expect(text).toBe("The review returned invalid video timestamps.");
+    expect(editorFailureMessage(text)).toBe(text);
+  });
   it("starts a new attempt only after a confirmed provider rejection", () => {
     expect(editorRateLimitRetryAt({ status: 429 }, 1000)).toBeUndefined();
     expect(

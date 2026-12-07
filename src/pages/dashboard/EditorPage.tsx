@@ -327,7 +327,6 @@ export default function EditorPage() {
   );
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [snapping, setSnapping] = useState(true);
-  const [localSpeechStatus, setLocalSpeechStatus] = useState("");
   const localSpeechController = useRef<AbortController | null>(null);
   useEffect(() => () => localSpeechController.current?.abort(), []);
   const [colorPreview, setColorPreview] = useState<{
@@ -1323,7 +1322,7 @@ export default function EditorPage() {
               asset,
               undefined,
               projectId,
-              setLocalSpeechStatus,
+              undefined,
               controller.signal,
               scope
             );
@@ -1370,7 +1369,6 @@ export default function EditorPage() {
               );
           } finally {
             localSpeechController.current = null;
-            setLocalSpeechStatus("");
             setBusyAction("upload");
           }
         }
@@ -1987,7 +1985,7 @@ export default function EditorPage() {
   };
 
   const transcribeActiveAsset = async () => {
-    if (!previewAsset || !project) return;
+    if (!previewAsset || !project || localSpeechController.current) return;
     const controller = new AbortController();
     localSpeechController.current = controller;
     setBusyAction("transcribe");
@@ -2008,7 +2006,7 @@ export default function EditorPage() {
           previewAsset,
           undefined,
           project.id,
-          setLocalSpeechStatus,
+          undefined,
           controller.signal,
           scope
         ));
@@ -2046,14 +2044,14 @@ export default function EditorPage() {
         setTranscriptionProvenance(canonical.transcriptProvenance ?? null);
       }
     } catch (cause) {
-      setLocalError(
-        cause instanceof Error
-          ? cause.message
-          : "The media could not be transcribed."
-      );
+      if (!controller.signal.aborted)
+        setLocalError(
+          cause instanceof Error
+            ? cause.message
+            : "The media could not be transcribed."
+        );
     } finally {
       localSpeechController.current = null;
-      setLocalSpeechStatus("");
       setBusyAction(null);
     }
   };
@@ -2739,19 +2737,32 @@ export default function EditorPage() {
           </div>
 
           {previewAsset && (
-            <button
-              type="button"
-              disabled={busyAction === "transcribe"}
-              onClick={() => void transcribeActiveAsset()}
-              className="mb-4 flex w-full items-center justify-center gap-2 rounded-lg border border-primary/20 bg-primary/5 px-3 py-2.5 text-xs font-medium text-primary hover:bg-primary/10 disabled:opacity-50"
-            >
-              {busyAction === "transcribe" ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <AudioLines className="h-3.5 w-3.5" />
+            <div className="mb-4 flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={
+                  busyAction === "transcribe" || busyAction === "local-speech"
+                }
+                onClick={() => void transcribeActiveAsset()}
+                className="flex flex-1 items-center justify-center gap-2 rounded-lg border border-primary/20 bg-primary/5 px-3 py-2.5 text-xs font-medium text-primary hover:bg-primary/10 disabled:opacity-50"
+              >
+                {busyAction === "transcribe" ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <AudioLines className="h-3.5 w-3.5" />
+                )}
+                {ui("Transcribe locally · free")}
+              </button>
+              {busyAction === "transcribe" && (
+                <button
+                  type="button"
+                  className="rounded-lg px-3 py-2 text-xs font-medium text-primary hover:bg-primary/10"
+                  onClick={() => localSpeechController.current?.abort()}
+                >
+                  {ui("Stop")}
+                </button>
               )}
-              {ui("Transcribe locally · free")}
-            </button>
+            </div>
           )}
 
           {transcriptionProvenance ? (
@@ -3091,25 +3102,6 @@ export default function EditorPage() {
           </button>
         </div>
       )}
-      {localSpeechStatus && (
-        <div
-          role="status"
-          className="mb-4 flex items-center justify-between gap-3 rounded-xl border border-primary/25 bg-primary/5 p-3 text-xs"
-        >
-          <span className="flex items-center gap-2">
-            <Loader2 size={14} className="animate-spin" />
-            {localSpeechStatus}
-          </span>
-          <button
-            type="button"
-            onClick={() => localSpeechController.current?.abort()}
-            className="text-primary"
-          >
-            {ui("Stop")}
-          </button>
-        </div>
-      )}
-
       <ResizableWorkspace mediaHidden={mediaHidden}>
         <section
           id="editor-media-panel"

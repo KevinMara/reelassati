@@ -8195,8 +8195,17 @@ async function handleAi(
           ),
           analysisControl
         );
+        const rawInsights = Array.isArray(output.insights)
+          ? output.insights
+          : null;
+        const roleVerifiedInsights = rawInsights?.filter(item => {
+          const row = recordValue(item);
+          return (
+            row && VIDEO_ROLES.includes(row.role as (typeof VIDEO_ROLES)[number])
+          );
+        });
         const insights = normalizeVideoInsights(
-          output.insights,
+          roleVerifiedInsights,
           analysisDuration || 0
         );
         const overall = scoreVideoInsights(insights, analysisDuration || 0);
@@ -8328,16 +8337,12 @@ async function handleAi(
         if (omittedChanges && !acceptedChanges.length && !noChangesReason)
           noChangesReason =
             "No executable changes were accepted. Build a new edit plan from the reviewed footage and editorial recommendations.";
+        // A discarded row can never supply coverage. Recover only when the
+        // independently validated intervals still cover the entire source.
         const rawInsightsValid =
-          Array.isArray(output.insights) &&
-          output.insights.length === insights.length &&
-          output.insights.every(item => {
-            const row = recordValue(item);
-            return (
-              row &&
-              VIDEO_ROLES.includes(row.role as (typeof VIDEO_ROLES)[number])
-            );
-          });
+          rawInsights &&
+          (rawInsights.length === insights.length ||
+            (overall.status === "complete" && overall.coveragePercent >= 100 - 1e-8));
         const invalidReason =
           input.extractStyle === true &&
           !normalizeReferenceEditStyle(output.editingStyle)

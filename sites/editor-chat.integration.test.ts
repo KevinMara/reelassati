@@ -3753,6 +3753,51 @@ describe("authenticated paid editing chat route", () => {
       expect(balance()).toBe(before - 10);
     }
   );
+  it.each([
+    { sourceEnd: 30, expectedStatus: 200 },
+    { sourceEnd: 29.95, expectedStatus: 422 },
+  ])(
+    "discards an extra overlapping interval only with full retained coverage ($sourceEnd seconds)",
+    async ({ sourceEnd, expectedStatus }) => {
+      const complete = videoAnalysisOutput();
+      const [hook, core, cta] = complete.insights;
+      nextOutput = {
+        ...complete,
+        insights: [
+          hook,
+          { ...core, end: 12 },
+          { ...core, start: 12 },
+          { ...core, start: 13, end: 14, label: "Overlapping observation" },
+          { ...cta, end: sourceEnd },
+        ],
+      };
+      const before = balance();
+      const calls = providerCalls.length;
+      const response = await request("/api/ai/analyze", {
+        assetId: "source",
+        schemaVersion: VIDEO_ANALYSIS_SCHEMA_VERSION,
+      });
+      expect(response.status).toBe(expectedStatus);
+      const body = await response.json();
+      if (expectedStatus === 200) {
+        expect(body).toMatchObject({
+          overall: { status: "complete", coveragePercent: 100 },
+        });
+        expect(body.insights.map((row: { start: number }) => row.start)).toEqual([
+          0, 2, 12, 27,
+        ]);
+        expect(balance()).toBe(before - 10);
+      } else {
+        expect(body).toMatchObject({
+          analysisIncomplete: true,
+          creditsRefunded: true,
+          reason: "invalid-intervals",
+        });
+        expect(balance()).toBe(before);
+      }
+      expect(providerCalls.length).toBe(calls + 1);
+    }
+  );
   it("refunds incomplete, legacy, unsupported or empty analyzer reports instead of settling misleading scores", async () => {
     const complete = videoAnalysisOutput();
     const failures = [
