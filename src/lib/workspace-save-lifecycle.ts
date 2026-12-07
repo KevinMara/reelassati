@@ -14,6 +14,10 @@ export class WorkspaceSaveLifecycle {
     return this.epoch === epoch;
   }
 
+  isIdle() {
+    return this.pending === 0;
+  }
+
   begin() {
     this.pending++;
     return this.epoch;

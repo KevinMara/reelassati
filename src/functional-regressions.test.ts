@@ -143,6 +143,10 @@ describe("platform-wide functional invariants", () => {
       ])
     );
     for (const family of endpointFamilies) {
+      if (family === "styles") {
+        expect(server).toContain("if (stylePreview) return startStylePreview(");
+        continue;
+      }
       expect(server).toContain(
         family === "projects" ? "const editBriefMatch" : `/api/${family}`
       );
@@ -220,7 +224,8 @@ describe("platform-wide functional invariants", () => {
         expect.objectContaining({ destination: "/api/$1" }),
       ])
     );
-    expect(readdirSync(new URL("../api", import.meta.url))).toEqual([
+    expect(readdirSync(new URL("../api", import.meta.url)).sort()).toEqual([
+      "style-preview.ts",
       "support.ts",
       "trends-weekly.ts",
     ]);
@@ -433,7 +438,7 @@ describe("platform-wide functional invariants", () => {
       )
     );
     expect(refreshBlock).toContain("mutationRef.current += 1");
-    expect(refreshBlock).toContain("setUnsaved(false)");
+    expect(refreshBlock).toContain("setWorkspaceUnsaved(false)");
     expect(server).toContain("const availableAssetIds = new Set");
     expect(server).toContain("availableAssetIds.has(clip.assetId)");
     expect(server).toContain("availableAssetIds.has(post.mediaAssetId)");

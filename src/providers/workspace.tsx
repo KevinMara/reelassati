@@ -42,6 +42,8 @@ const EMPTY_CAPABILITIES: CapabilityState = {
   modelRoutes: [],
 };
 
+export const WORKSPACE_SAVES_CHANNEL = "reelassati-workspace-saves";
+
 interface WorkspaceContextValue {
   workspace: WorkspaceDocument;
   /** Read synchronously inside async tasks; rendered state may be one update behind. */
@@ -56,6 +58,7 @@ interface WorkspaceContextValue {
   ) => Promise<WorkspaceDocument>;
   adoptWorkspace: (workspace: WorkspaceDocument) => void;
   refresh: () => Promise<boolean>;
+  refreshProjectList: (signal: AbortSignal) => Promise<void>;
   retrySave: () => Promise<void>;
   canRetrySave: boolean;
 }
@@ -79,6 +82,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const [openingSignIn, setOpeningSignIn] = useState(false);
   const [saveConflict, setSaveConflict] = useState(false);
   const [unsaved, setUnsaved] = useState(false);
+  const unsavedRef = useRef(false);
+  const saveChannel = useRef<BroadcastChannel | null>(null);
   const currentRef = useRef(workspace);
   const saveChainRef = useRef(Promise.resolve());
   const mutationRef = useRef(0);
@@ -99,6 +104,53 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   // Every mutation below writes this ref before publishing React state. Never
   // mirror an older render back into it: in-flight editing reads the latest ref.
   const getWorkspaceSnapshot = useCallback(() => currentRef.current, []);
+
+  useEffect(() => {
+    if (typeof BroadcastChannel === "undefined") return;
+    const channel = new BroadcastChannel(WORKSPACE_SAVES_CHANNEL);
+    saveChannel.current = channel;
+    return () => {
+      saveChannel.current = null;
+      channel.close();
+    };
+  }, []);
+
+  const setWorkspaceUnsaved = useCallback((next: boolean) => {
+    unsavedRef.current = next;
+    setUnsaved(next);
+  }, []);
+
+  const refreshProjectList = useCallback(async (signal: AbortSignal) => {
+    const mutation = mutationRef.current;
+    const context = mediaRefreshContext.current;
+    const clean = () =>
+      !signal.aborted &&
+      readyRef.current &&
+      !unsavedRef.current &&
+      saveLifecycle.current.isIdle() &&
+      mutationRef.current === mutation &&
+      mediaRefreshContext.current === context;
+
+    if (!clean()) return;
+    try {
+      const scope = await captureUploadRequestScope();
+      if (!clean()) return;
+      const result = await platformApi.workspace(scope);
+      if (
+        !clean() ||
+        currentRef.current.profile.email.toLowerCase() !== scope.ownerEmail ||
+        selectedBrand(scope.ownerEmail) !== scope.brandId ||
+        result.workspace.revision <= serverRevisionRef.current
+      ) return;
+
+      currentRef.current = result.workspace;
+      serverRevisionRef.current = result.workspace.revision;
+      setWorkspace(result.workspace);
+      setCapabilities(result.capabilities);
+    } catch {
+      // Keep the current list usable if a passive refresh fails.
+    }
+  }, []);
 
   const refresh = useCallback(async () => {
     mediaRefreshContext.current += 1;
@@ -124,7 +176,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       saveConflictRef.current = false;
       setReady(true);
       setSaveConflict(false);
-      setUnsaved(false);
+      setWorkspaceUnsaved(false);
       return true;
     } catch (cause) {
       if (!saveLifecycle.current.current(epoch)) return false;
@@ -138,7 +190,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     } finally {
       if (saveLifecycle.current.current(epoch)) setLoading(false);
     }
-  }, []);
+  }, [setWorkspaceUnsaved]);
 
   useEffect(() => {
     if (authLoading) return;
@@ -287,8 +339,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
           );
           currentRef.current = reconciled;
           setWorkspace(reconciled);
-          setUnsaved(false);
+          setWorkspaceUnsaved(false);
           setError(null);
+          saveChannel.current?.postMessage(null);
           return result.workspace;
         } catch (cause) {
           if (!ownsContext()) throw cause;
@@ -302,7 +355,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
               (cause instanceof PlatformApiError && cause.status >= 500))
           )
             uncertainSave.current = pending;
-          setUnsaved(true);
+          setWorkspaceUnsaved(true);
           setError(translateUi(workspaceSaveError(cause)));
           throw cause;
         } finally {
@@ -317,10 +370,11 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       );
       return queuedSave;
     },
-    []
+    [setWorkspaceUnsaved]
   );
 
   const adoptWorkspace = useCallback((next: WorkspaceDocument) => {
+    const isNewRevision = next.revision > serverRevisionRef.current;
     mediaRefreshContext.current += 1;
     saveLifecycle.current.reset();
     uncertainSave.current = null;
@@ -333,9 +387,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     setWorkspace(next);
     setReady(true);
     setSaveConflict(false);
-    setUnsaved(false);
+    setWorkspaceUnsaved(false);
     setError(null);
-  }, []);
+    if (isNewRevision) saveChannel.current?.postMessage(null);
+  }, [setWorkspaceUnsaved]);
 
   const retrySave = useCallback(async () => {
     if (saveConflictRef.current || !readyRef.current) return;
@@ -353,6 +408,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       updateWorkspace,
       adoptWorkspace,
       refresh,
+      refreshProjectList,
       retrySave,
       canRetrySave: unsaved && !saveConflict && !saving,
     }),
@@ -366,6 +422,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       updateWorkspace,
       adoptWorkspace,
       refresh,
+      refreshProjectList,
       retrySave,
       unsaved,
       saveConflict,

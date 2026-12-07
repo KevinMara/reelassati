@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Folder, FolderPlus, Film, Plus, Search } from "lucide-react";
 import type { Asset, EditProject } from "@contracts/workspace";
-import { useWorkspace } from "@/providers/workspace";
+import { useWorkspace, WORKSPACE_SAVES_CHANNEL } from "@/providers/workspace";
 import { getUiLocale, useUiText } from "@/lib/i18n/ui";
 import { TimelinePreview } from "./TimelinePreview";
 import { CompactSelect } from "@/components/ui/compact-select";
@@ -62,7 +62,7 @@ export function ProjectBrowser({
   onCreateSequence(id: string): void;
   busy: boolean;
 }) {
-  const { workspace, updateWorkspace } = useWorkspace();
+  const { workspace, updateWorkspace, refreshProjectList } = useWorkspace();
   const ui = useUiText();
   const [query, setQuery] = useState("");
   const [folder, setFolder] = useState("");
@@ -70,6 +70,26 @@ export function ProjectBrowser({
   const [status, setStatus] = useState("");
   const [newFolder, setNewFolder] = useState<string | null>(null);
   const [error, setError] = useState("");
+
+  useEffect(() => {
+    const lifetime = new AbortController();
+    const refresh = () => void refreshProjectList(lifetime.signal);
+    const onVisible = () => {
+      if (document.visibilityState === "visible") refresh();
+    };
+    const channel = typeof BroadcastChannel === "undefined"
+      ? null
+      : new BroadcastChannel(WORKSPACE_SAVES_CHANNEL);
+
+    channel?.addEventListener("message", refresh);
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      lifetime.abort();
+      channel?.close();
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [refreshProjectList]);
+
   const folders = workspace.projectFolders ?? [];
   const projects = useMemo(
     () =>
