@@ -202,3 +202,48 @@ for (const [language, label] of Object.entries(generationPlanLabels))
   studioPolishUi[language as InterfaceLanguage]![
     "Scripts, Video Generator, calendar, and analytics"
   ] = label;
+
+
+const captionPresetDetailKeys = [
+  "Fast emphasis for high-energy cuts",
+  "Structured, premium hierarchy",
+  "Quiet typography with fewer distractions",
+] as const;
+
+const captionPresetDetails: Record<Exclude<InterfaceLanguage, "en">, string> = {
+  it: "Enfasi rapida per tagli dinamici|Gerarchia visiva chiara e curata|Tipografia discreta con meno distrazioni",
+  es: "Énfasis rápido para cortes dinámicos|Jerarquía visual clara y cuidada|Tipografía discreta con menos distracciones",
+  fr: "Mise en valeur rapide pour les coupes dynamiques|Hiérarchie visuelle claire et soignée|Typographie sobre et moins de distractions",
+  de: "Schnelle Akzente für dynamische Schnitte|Klare, sorgfältig gestaltete visuelle Hierarchie|Zurückhaltende Typografie mit weniger Ablenkung",
+  pt: "Destaques rápidos para cortes dinâmicos|Hierarquia visual clara e cuidada|Tipografia discreta com menos distrações",
+  nl: "Snelle accenten bij dynamische cuts|Heldere, verzorgde visuele hiërarchie|Rustige typografie met minder afleiding",
+  pl: "Szybkie akcenty do dynamicznych cięć|Przejrzysta, dopracowana hierarchia wizualna|Stonowana typografia bez zbędnych rozpraszaczy",
+  ro: "Accente rapide pentru tăieturi dinamice|Ierarhie vizuală clară și îngrijită|Tipografie discretă, cu mai puține distrageri",
+  tr: "Dinamik kesmeler için hızlı vurgular|Net ve özenli görsel hiyerarşi|Daha az dikkat dağıtan sade tipografi",
+  uk: "Швидкі акценти для динамічного монтажу|Чітка й продумана візуальна ієрархія|Стримана типографіка з мінімумом відволікань",
+  ru: "Быстрые акценты для динамичного монтажа|Чёткая и продуманная визуальная иерархия|Сдержанная типографика с минимумом отвлекающих деталей",
+  ar: "إبراز سريع للقطعات الديناميكية|تسلسل بصري واضح ومتقن|تنسيق نص هادئ بتشتيت أقل",
+  hi: "तेज़ कट के लिए झटपट उभार|साफ़ और सुघड़ दृश्य क्रम|कम भटकाव वाली सादी अक्षरशैली",
+  ja: "テンポの速いカットに合わせた素早い強調|見やすく洗練された情報の優先順位|目をそらさない控えめな文字組み",
+  ko: "역동적인 컷에 어울리는 빠른 강조|명확하고 세련된 시각적 위계|시선을 덜 분산시키는 차분한 타이포그래피",
+  zh: "快速突出节奏明快的剪辑|清晰精致的视觉层级|干扰更少的简洁排版",
+  vi: "Nhấn nhanh cho các đoạn cắt sôi động|Phân cấp thị giác rõ ràng, chỉn chu|Kiểu chữ nhẹ nhàng, ít gây xao nhãng",
+  da: "Hurtige fremhævelser til energiske klip|Klar og gennemarbejdet visuel rangorden|Rolig typografi med færre forstyrrelser",
+  sv: "Snabba betoningar för energiska klipp|Tydlig och genomarbetad visuell hierarki|Lugn typografi med färre distraktioner",
+  no: "Raske fremhevinger for energiske klipp|Tydelig og gjennomført visuelt hierarki|Rolig typografi med færre distraksjoner",
+  fi: "Nopeat korostukset energisiin leikkauksiin|Selkeä ja viimeistelty visuaalinen hierarkia|Hillitty typografia, joka häiritsee vähemmän",
+  cs: "Rychlé zvýraznění pro dynamické střihy|Jasná a propracovaná vizuální hierarchie|Nerušivá typografie s méně rozptylujícími prvky",
+  hu: "Gyors kiemelések lendületes vágásokhoz|Átlátható, igényes vizuális hierarchia|Visszafogott tipográfia, kevesebb zavaró elemmel",
+  el: "Γρήγορες τονίσεις για δυναμικές κοπές|Καθαρή και προσεγμένη οπτική ιεραρχία|Διακριτική τυπογραφία με λιγότερους περισπασμούς",
+  he: "הדגשות מהירות לעריכה קצבית|היררכיה חזותית ברורה ומוקפדת|טיפוגרפיה שקטה עם פחות הסחות דעת",
+  id: "Penekanan cepat untuk potongan dinamis|Hierarki visual yang jelas dan rapi|Tipografi sederhana dengan lebih sedikit gangguan",
+  th: "เน้นข้อความอย่างรวดเร็วสำหรับจังหวะตัดที่กระฉับกระเฉง|ลำดับความสำคัญทางสายตาที่ชัดเจนและประณีต|ตัวอักษรเรียบง่ายและรบกวนสายตาน้อยลง",
+};
+
+for (const [language, row] of Object.entries(captionPresetDetails)) {
+  const values = row.split("|");
+  const strings = studioPolishUi[language as InterfaceLanguage]!;
+  captionPresetDetailKeys.forEach((key, index) => {
+    strings[key] = values[index];
+  });
+}
