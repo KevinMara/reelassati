@@ -104,7 +104,7 @@ importers:
       '@radix-ui/react-tooltip':
         specifier: ^1.2.8
         version: 1.2.12(@types/react-dom@19.2.3(@types/react@19.2.17))(@types/react@19.2.17)(react-dom@19.2.7(react@19.2.7))(react@19.2.7)
-      '@sparticuz/chromium':
+      '@sparticuz/chromium-min':
         specifier: 158.0.0
         version: 158.0.0
       '@supabase/ssr':
@@ -2436,8 +2436,8 @@ packages:
     resolution: {integrity: sha512-P1Cz1dWaFfR4IR+U13mqqiGsLFf1KbayybWwdd2vfctdV6hDpUkgCY0nKOLLTMSoRd/jJNjtbqzf13K8DCCXQw==}
     engines: {node: '>=18'}
 
-  '@sparticuz/chromium@158.0.0':
-    resolution: {integrity: sha512-Rm/Jg2u7SVYAz/GTqAg4IqGoa1VDZEuqW8OPIe92T/vUa32r+Y5nIM7MnkFIXmjkBBEj/4OezoUnU+rsLxYz/g==}
+  '@sparticuz/chromium-min@158.0.0':
+    resolution: {integrity: sha512-UPmP/UEjYmgLBtBMcuUKxAWTnmPekSDnOXCdj+NTU9DO1QZg3/nwOzVEJ2TaFMHmS2wsl9v6vS5u/63rR2jR4g==}
     engines: {node: ^22.17.0 || ^24.0.0 || >=26.0.0}
 
   '@speed-highlight/core@1.2.23':
@@ -6608,7 +6608,7 @@ snapshots:
 
   '@sindresorhus/is@7.2.0': {}
 
-  '@sparticuz/chromium@158.0.0':
+  '@sparticuz/chromium-min@158.0.0':
     dependencies:
       modern-tar: 0.8.7
 

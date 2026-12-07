@@ -1,14 +1,15 @@
-import chromium from "@sparticuz/chromium";
+import chromium from "@sparticuz/chromium-min";
 import { waitUntil } from "@vercel/functions";
 import puppeteer from "puppeteer-core";
 
 const sites = "https://reelassati.kevinbiz.chatgpt.site";
 const app = "https://www.reelassati.app";
+const chromiumPack = "https://github.com/Sparticuz/chromium/releases/download/v158.0.0/chromium-v158.0.0-pack.x64.tar";
 
 async function render(callback: string, ticket: string, job: object) {
   try {
     const browser = await puppeteer.launch({
-      executablePath: await chromium.executablePath(),
+      executablePath: await chromium.executablePath(chromiumPack),
       args: chromium.args,
       headless: "shell",
       protocolTimeout: 280_000,
