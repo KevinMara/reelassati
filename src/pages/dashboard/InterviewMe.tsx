@@ -58,7 +58,7 @@ export default function InterviewMe({
   const { workspace, capabilities, updateWorkspace } = useWorkspace();
   const [topic, setTopic] = useState("");
   const [niche, setNiche] = useState("");
-  const [platform, setPlatform] = useState<Platform>("tiktok");
+  const [platform, setPlatform] = useState<Platform>("instagram");
   const [step, setStep] = useState<
     "setup" | "interview" | "generating" | "done"
   >("setup");
@@ -225,7 +225,7 @@ export default function InterviewMe({
   const reset = () => {
     setTopic("");
     setNiche("");
-    setPlatform("tiktok");
+    setPlatform("instagram");
     setQuestionIndex(0);
     setAnswers({});
     setScript(null);

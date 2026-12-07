@@ -171,6 +171,7 @@ export function AutonomousEditor({
         : null
   );
   const [matching, setMatching] = useState(false);
+  const [matchError, setMatchError] = useState("");
   const [useStyleCanvas, setUseStyleCanvas] = useState(false);
   const styleCanvas = project.editStyleTemplate?.blueprint;
   const projectFrameRate = project.frameRate ?? 30;
@@ -181,8 +182,14 @@ export function AutonomousEditor({
   async function chooseMatch(mode: "style" | "reference" | null) {
     if (busy || matching) return;
     setMatchMode(mode);
-    if (mode === "style") setReferenceBrief("");
-    if (mode === "reference") setUseStyleCanvas(false);
+    setMatchError("");
+
+    const clearsStyle =
+      mode === "reference" && Boolean(project.editStyleTemplate);
+    const clearsReference =
+      mode === "style" && Boolean(referenceBrief || project.referenceStyleBrief);
+    if (!clearsStyle && !clearsReference) return;
+
     setMatching(true);
     try {
       await updateWorkspace(w => ({
@@ -191,14 +198,17 @@ export function AutonomousEditor({
           p.id === project.id
             ? {
                 ...p,
-                ...(mode === "reference"
-                  ? { editStyleTemplate: undefined }
-                  : {}),
-                ...(mode === "style" ? { referenceStyleBrief: undefined } : {}),
+                ...(clearsStyle ? { editStyleTemplate: undefined } : {}),
+                ...(clearsReference ? { referenceStyleBrief: undefined } : {}),
               }
             : p
         ),
       }));
+      if (clearsReference) setReferenceBrief("");
+      if (clearsStyle) setUseStyleCanvas(false);
+    } catch (error) {
+      setMatchMode(matchMode);
+      setMatchError(ui(workspaceSaveError(error)));
     } finally {
       setMatching(false);
     }
@@ -1288,7 +1298,7 @@ export function AutonomousEditor({
                       event.preventDefault();
                       void chooseMatch(
                         matchMode === "style" ? null : "style"
-                      ).catch(() => undefined);
+                      );
                     }}
                     className="cursor-pointer text-xs font-semibold"
                   >
@@ -1337,9 +1347,7 @@ export function AutonomousEditor({
                       projectId={project.id}
                       open={matchMode === "reference"}
                       onOpenChange={next =>
-                        void chooseMatch(next ? "reference" : null).catch(
-                          () => undefined
-                        )
+                        void chooseMatch(next ? "reference" : null)
                       }
                       onChange={brief => {
                         const current = getWorkspaceSnapshot();
@@ -1410,6 +1418,11 @@ export function AutonomousEditor({
                     />
                   </div>
                 </div>
+                {matchError && (
+                  <p role="alert" className="mb-3 text-xs text-destructive">
+                    {matchError}
+                  </p>
+                )}
                 {referenceBrief && (
                   <details className="mb-2 text-xs">
                     <summary>{ui("Saved reference direction")}</summary>
