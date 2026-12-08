@@ -148,6 +148,35 @@ const posters: Record<string, string> = {
   id: "Judul poster yang dapat diedit.|Poster tulisan kuas|Poster bayangan bergeser",
   th: "ชื่อโปสเตอร์ที่แก้ไขได้|โปสเตอร์ตัวอักษรพู่กัน|โปสเตอร์เงาเหลื่อม",
 };
+const badgeLabels: Record<string, string> = {
+  it: "Badge",
+  es: "Insignia",
+  fr: "Badge",
+  de: "Abzeichen",
+  pt: "Selo",
+  nl: "Badge",
+  pl: "Plakietka",
+  ro: "Ecuson",
+  tr: "Rozet",
+  uk: "Позначка",
+  ru: "Значок",
+  ar: "الشارة",
+  hi: "बैज",
+  ja: "バッジ",
+  ko: "배지",
+  zh: "徽章",
+  vi: "Huy hiệu",
+  da: "Mærke",
+  sv: "Märke",
+  no: "Merke",
+  fi: "Merkki",
+  cs: "Štítek",
+  hu: "Jelvény",
+  el: "Σήμα",
+  he: "תג",
+  id: "Lencana",
+  th: "ป้าย",
+};
 const portraitPhotoLabels: Record<string, string> = {
   it: "Foto dalla Libreria|Scegli una foto",
   es: "Foto de la Biblioteca|Elige una foto",
@@ -189,6 +218,7 @@ export function nativeGraphicsTranslations(
   const result: Record<string, string> = Object.fromEntries(
     keys.map((key, i) => [key, row[i]])
   );
+  result.Badge = badgeLabels[code];
   const [cascade, message, reminder, phone, description, missing] =
     expandedRows[code].split("|");
   const fields = phoneFields[code].split("|");

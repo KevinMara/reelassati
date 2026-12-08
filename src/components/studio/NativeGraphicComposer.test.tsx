@@ -68,9 +68,13 @@ describe("native role badge controls", () => {
     );
   });
   it.each(INTERFACE_LANGUAGE_CODES.filter(code => code !== "en"))(
-    "provides the warning and correction in %s",
+    "provides the badge label, warning and correction in %s",
     async code => {
       const catalog = await loadUiLocale(code);
+      expect(Object.hasOwn(catalog, "Badge")).toBe(true);
+      expect(catalog.Badge.trim()).not.toBe("");
+      if (["it", "fr", "nl"].includes(code)) expect(catalog.Badge).toBe("Badge");
+      else expect(catalog.Badge).not.toBe("Badge");
       for (const label of [
         roleBadgeContrastWarning,
         "Improve badge contrast",
