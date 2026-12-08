@@ -464,6 +464,81 @@ describe("bounded graphic quality correction", () => {
     ).toEqual([]);
   });
 
+  it("jointly fits two verified native cues, avoids visible duplicate words and preserves their distinct editable slots", () => {
+    const request = "Use a neutral cue for the first take and a distinct confirmation cue.";
+    const frames: EditProject = { ...project, sourceReviews: project.sourceReviews!.map(review => ({
+      ...review, visualProtection: { ...review.visualProtection!, observedText: [
+        { id: "opening", start: 0, end: 4, text: "Friday", confidence: .9 },
+        { id: "closing", start: 4, end: 8, text: "Tuesday", confidence: .9 },
+      ] },
+    })) };
+    const sources = [
+      { exampleId: "A", layerId: "layer-1", nativeId: "motion-04fa5a546c86", palette: [] },
+      { exampleId: "B", layerId: "layer-2", nativeId: "motion-0155c7d14f4e", palette: [] },
+    ];
+    const cues = sources.map(({ exampleId, layerId, nativeId }, i) => ({
+      ...safe, id: "cue-" + i, start: i ? 4 : 1, end: i ? 7 : 4,
+      parameters: { graphicMode: "create" as const, styleSource: { exampleId, layerId },
+        graphic: normalizeGraphic({ kind: "text", native: { id: nativeId, values: { "text-1": i ? "Tuesday" : "Friday" } },
+          x: 50, y: 40, size: 2, secondaryText: "", animation: "none" })! },
+    }));
+    const input = [grade, ...cues];
+    const initial = reviewEditPlanGraphics(frames, input, [asset], request, checkpoint, sources);
+    const feedback = editPlanGraphicFeedback(frames, input, [asset], initial, checkpoint, request, sources);
+    expect(feedback.rejected.map(item => item.requestedBeatLabel)).toEqual(["first take", "confirmation"]);
+    expect(feedback.rejected.map(item => item.scene[0].visibleSourceText.map(line => line.text))).toEqual([["Friday"], ["Tuesday"]]);
+    expect(feedback.rejected[0].scene[0].spokenSourcePhrases.map(phrase => phrase.text)).toContain("30 domande");
+    const adjusted = finalizeEditPlanGraphics(frames, input, [asset], request, checkpoint, sources);
+    expect(adjusted.qualityReview.withdrawn).toEqual([]);
+    expect(adjusted.qualityReview.repairedOperationIds).toEqual(cues.map(c => c.id));
+    expect(adjusted.changes[0]).toBe(grade);
+    for (const [i, cue] of adjusted.changes.slice(1).entries()) {
+      const saved = JSON.parse(JSON.stringify(cue.parameters!.graphic!));
+      const controls = nativeGraphicTemplate(saved.native.id)!.controls.filter(control => control.type === "text");
+      const primary = controls.find(field => (field.textSlot ?? 0) === 0)!;
+      expect(primary.key).toBe("text-1");
+      expect(nativeTextValue(primary, saved)).toBe(i ? "confirmation" : "first take");
+      const badge = controls.find(field => field.textSlot === 1);
+      if (badge) expect(nativeTextValue(badge, saved)).toBe("");
+      expect(nativeGraphicTextProblems(saved, frames.aspectRatio)).toEqual([]);
+      expect(cue).toMatchObject({ start: cues[i].start, end: cues[i].end, parameters: { styleSource: cues[i].parameters.styleSource } });
+    }
+    expect(reviewEditPlanGraphics(frames, adjusted.changes, [asset], request, checkpoint, sources).omitted).toEqual([]);
+    const overlapping = [cues[0], { ...cues[1], start: 3.99 }];
+    const overlappingReview = reviewEditPlanGraphics(frames, overlapping, [asset], request, checkpoint, sources);
+    const conflicting = editPlanGraphicFeedback(frames, overlapping, [asset], overlappingReview, checkpoint, request, sources);
+    expect(conflicting.rejected.every(item => item.requestedBeatLabel === undefined)).toBe(true);
+    for (const direction of ['Do not add a cue for the first take or a confirmation cue.', 'Use a confirmation cue and a recap cue.', 'Use “The workshop” for the first take and a confirmation cue.']) {
+      expect(editPlanGraphicFeedback(frames, input, [asset], initial, checkpoint, direction, sources).rejected.every(r => !r.requestedBeatLabel)).toBe(true);
+    }
+    for (const direction of [request + " Never move the title.", request + " Keep its existing size."]) {
+      const fixed = finalizeEditPlanGraphics(frames, input, [asset], direction, checkpoint, sources);
+      for (const cue of fixed.changes.filter(op => op.type === "graphic")) {
+        expect(direction.includes("size") ? cue.parameters!.graphic!.size : cue.parameters!.graphic!.y).toBe(direction.includes("size") ? 2 : 40);
+      }
+    }
+  });
+
+  it("applies a compact joint copy, scale and anchor correction without changing quoted wording or a locked anchor", () => {
+    const binding = { exampleId: "B", layerId: "layer-2" };
+    const nativeId = "motion-fbec20bd16cb";
+    const source = { ...binding, nativeId, palette: [] };
+    const cue = { ...safe, parameters: { graphicMode: "create" as const, styleSource: binding, graphic: normalizeGraphic({
+      kind: "text", native: { id: nativeId, values: { "text-2": "Old wording" } }, secondaryText: "", x: 40, y: 80, size: 2,
+    })! } };
+    const issue = [{ operationId: cue.id, label: cue.label, issues: [{ reason: "repeated-source-text" as const, detail: "Existing OCR" }] }];
+    const correct = (request: string) => mergeGraphicRefinement([cue], issue, { summary: "Revise the same title", corrections: [
+      { operationId: cue.id, nativeTitle: { text: "Fresh wording", size: 4, placement: { x: 50, y: 30 } } },
+    ] }, compile, request, [source]);
+    const fixed = correct("Add a new short cue.").changes[0];
+    expect(fixed.parameters!.graphic).toMatchObject({ text: "Fresh wording", secondaryText: "", x: 50, y: 30, size: 4, native: { id: nativeId } });
+    for (const locked of ['Keep the size.', 'Leave the title in place.', 'Use the exact text “Old wording”.'])
+      expect(() => correct(locked)).toThrow();
+    expect(() => mergeGraphicRefinement([cue], issue, { summary: "Change title", corrections: [
+      { operationId: cue.id, nativeTitle: { text: "Fresh wording", secondaryText: "Badge" } },
+    ] }, compile, "Leave the badge text empty.", [source])).toThrow();
+  });
+
   it("preserves cancellation and source failures during finalization", () => {
     const canceled = new DOMException("Canceled", "AbortError");
     expect(() =>

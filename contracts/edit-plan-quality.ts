@@ -14,6 +14,10 @@ import { normalizeGraphic } from "./motion-graphics";
 import { graphicLayoutSpace } from "./graphic-layout-space";
 import { allowsNativeTitleFit, fitNativeGraphicText, nativeGraphicTemplate, nativeGraphicTextProblems } from "./native-graphics";
 import { automaticGraphicIntent } from "./automatic-graphic-protection";
+import { requestedEditorialCueLabels } from "./editorial-cue-labels";
+import { normalizeSourceVisualEvidence } from "./source-visual-evidence";
+import { normalizeTranscriptWords } from "./transcript-timing";
+import { effectiveTimelineClips } from "./timeline-mixer";
 import { addressesNativeBadge, improveNativeRoleBadgeContrast, nativeBadgeColorDirection } from "./graphic-readability";
 
 export interface EditPlanQualityReview {
@@ -71,7 +75,19 @@ export function reviewEditPlanGraphics(
       checkpoint,
       { request }
     );
-    const decisions = unboundGraphicDecisions(changes, savedSources);
+    const decisions: AutonomousGraphicDecision[] = unboundGraphicDecisions(changes, savedSources);
+    const roles = assignedCueLabels(changes, savedSources, request);
+    const roleNames = new Set([...roles.values()].map(text => text.toLowerCase()));
+    for (const change of changes) {
+      const expected = roles.get(change.id);
+      const actual = change.parameters?.graphic?.text?.trim().toLowerCase();
+      if (expected && actual && roleNames.has(actual) && actual !== expected.toLowerCase()) {
+        decisions.push({ operationId: change.id, label: change.label, issues: [{
+          reason: "unsupported-source-copy",
+          detail: "The requested editorial label belongs to a different cue interval.",
+        }] });
+      }
+    }
     if (!decisions.length) return review;
     const omitted = new Map(
       review.omitted.map(item => [item.operationId, item])
@@ -127,9 +143,8 @@ function repositionGraphic(operation: EditOperation, x: number, y: number): Edit
 }
 
 /** A palette resemblance alone does not identify an authored native layer. */
-export function canFitSavedNativeTitle(
+function isSavedNativeCreate(
   operation: EditOperation | undefined,
-  decision: AutonomousGraphicDecision,
   savedSources: readonly SavedGraphicSource[]
 ) {
   const parameters = operation?.parameters;
@@ -138,16 +153,67 @@ export function canFitSavedNativeTitle(
   return Boolean(
     operation?.type === "graphic" && parameters?.graphicMode !== "update" &&
     nativeId && binding && !binding.palette &&
-    decision.issues.every(issue => issue.reason === "text-readability") &&
     savedSources.some(layer => layer.exampleId === binding.exampleId &&
       layer.layerId === binding.layerId && layer.nativeId === nativeId)
   );
 }
 
-/** Only unanchored text cards with delegated placement may move.
- * Every candidate uses the full renderer-aware source and motion checks. Text,
- * duration, source timing and every unrelated operation stay untouched. A
- * requested native card may grow to its minimum legible size when permitted. */
+const layoutIssues = new Set(["source-overlap", "competing-text"]);
+const copyIssues = new Set(["repeated-source-text", "unsupported-source-copy"]);
+function hasPlacementDirection(request: string) {
+  const directions = request.replace(/"[^"]*"|“[^”]*”|«[^»]*»|‘[^’]*’/gu, " ");
+  return /\b(?:positions?|placement|anchors?|coordinates?|align\w*|upper|lower[- ](?:left|right)|top|bottom|left|right|cent(?:er|re)|above|below|between|under|underneath|beside|corner|in place|where (?:it|they) (?:is|are)|(?:do not|don['’]t|never) (?:move|reposition|relocate)|posizion\w*|sinistra|destra|centro|angolo|sopra|sotto|tra|non spostare)\b|\d\s*%/iu.test(directions);
+}
+
+function changesLiteralCopy(request: string, previous: string | undefined, next: unknown) {
+  if (!previous?.trim() || next === undefined || next === previous) return false;
+  return [...request.matchAll(/"([^"]+)"|“([^”]+)”|«([^»]+)»|‘([^’]+)’|(?:^|\s)'([^'\n]+)'/gu)]
+    .some(match => match.slice(1).some(literal => literal?.trim() === previous.trim()));
+}
+
+function changesBlankBadge(request: string, previous: string | undefined, next: unknown) {
+  if (previous?.trim() || typeof next !== "string" || !next.trim()) return false;
+  return requestedEditorialCueLabels(request).length > 0 ||
+    /\b(?:badge|secondary (?:label|text|field)|second line)\s+(?:(?:text|should|must|be|stay|remain)\s+)*(?:empty|blank)\b|\b(?:no|without) (?:badge|secondary) text\b/iu.test(request);
+}
+
+export function canRepairSavedNativeTitle(
+  operation: EditOperation | undefined, decision: AutonomousGraphicDecision,
+  savedSources: readonly SavedGraphicSource[], request: string
+) {
+  if (!isSavedNativeCreate(operation, savedSources)) return false;
+  if (decision.issues.every(issue => issue.reason === "text-readability")) return true;
+  const graphic = normalizeGraphic(operation?.parameters?.graphic);
+  const directed = requestedEditorialCueLabels(request).length > 0 ||
+    (graphic && automaticGraphicIntent(request, graphic) === "requested");
+  return Boolean(directed) && decision.issues.every(issue =>
+    issue.reason === "text-readability" || layoutIssues.has(issue.reason) || copyIssues.has(issue.reason)
+  );
+}
+
+/** Match only an explicit first/last order or a unique requested cue. Two
+ * unspecified narrative roles have no automatic chronological assignment. */
+function assignedCueLabels(changes: EditOperation[], savedSources: readonly SavedGraphicSource[], request: string) {
+  const roles = requestedEditorialCueLabels(request);
+  const cues = changes.filter(op => isSavedNativeCreate(op, savedSources)).sort((a, b) => a.start - b.start);
+  const result = new Map<string, string>();
+  if (roles.length !== cues.length || !cues.length || cues.some((op, i) => i > 0 && op.start < cues[i - 1].end)) return result;
+  if (cues.length === 1) result.set(cues[0].id, roles[0]);
+  if (cues.length === 2) {
+    const first = roles.filter(role => /^(?:first|initial|original|before|prim[ao])\b/iu.test(role));
+    const last = roles.filter(role => /^(?:second|last|final|after|second[ao]|ultim[ao]|dopo)\b/iu.test(role));
+    const opening = first.length === 1 ? first[0] : last.length === 1 ? roles.find(role => role !== last[0]) : undefined;
+    if (opening && (!last.length || last.length === 1 && last[0] !== opening)) {
+      result.set(cues[0].id, opening);
+      result.set(cues[1].id, roles.find(role => role !== opening)!);
+    }
+  }
+  return result;
+}
+
+/** Check the entire composed result after each change to a proposed graphic.
+ * A new verified native cue may use a requested role and available space while
+ * preserving its design and duration. Existing overlays keep their anchors. */
 export function finalizeEditPlanGraphics(
   project: EditProject,
   changes: EditOperation[],
@@ -188,7 +254,13 @@ export function finalizeEditPlanGraphics(
     changes.filter(item => !rejected.has(item.id)).map(item => [item.id, item])
   );
   const repairedOperationIds: string[] = [];
-  const canMove = allowsAutomaticGraphicPlacement(request);
+  const delegated = allowsAutomaticGraphicPlacement(request);
+  const roles = assignedCueLabels(changes, savedSources, request);
+  let feedback: ReturnType<typeof editPlanGraphicFeedback> | undefined;
+  const sceneFor = (id: string) => {
+    feedback ??= editPlanGraphicFeedback(project, changes, assets, review, checkpoint, request, savedSources);
+    return feedback.rejected.find(item => item.operationId === id);
+  };
   for (const operation of changes) {
     const decision = rejected.get(operation.id);
     const graphic = normalizeGraphic(operation.parameters?.graphic);
@@ -199,22 +271,35 @@ export function finalizeEditPlanGraphics(
       !["text", "callout"].includes(graphic.kind)
     )
       continue;
-    const fitAtAnchor = canFitSavedNativeTitle(operation, decision, savedSources);
-    if (!canMove && !fitAtAnchor) continue;
-    if (decision.issues.some(issue => !["source-overlap", "competing-text"].includes(issue.reason) &&
+    const verified = canRepairSavedNativeTitle(operation, decision, savedSources, request);
+    const role = verified ? roles.get(operation.id) : undefined;
+    const directed = requestedEditorialCueLabels(request).length > 0 || automaticGraphicIntent(request, graphic) === "requested";
+    const canMove = delegated || (verified && directed && !hasPlacementDirection(request));
+    if (!canMove && !verified) continue;
+    if (decision.issues.some(issue => !layoutIssues.has(issue.reason) &&
+        !(role && copyIssues.has(issue.reason)) &&
         !(issue.reason === "text-readability" && graphic.native &&
-          (fitAtAnchor || automaticGraphicIntent(request, graphic) === "requested")))) continue;
+          (verified || automaticGraphicIntent(request, graphic) === "requested")))) continue;
     let source = operation;
-    if (graphic.native && decision.issues.some(issue => issue.reason === "text-readability") &&
-        nativeGraphicTextProblems(graphic, project.aspectRatio).length) {
+    let revised = graphic;
+    const tokens = (text: string) => text.normalize("NFKC").toLowerCase().match(/[\p{L}\p{M}\p{N}]+/gu)?.join(" ");
+    const wording = tokens(graphic.text);
+    const repeatsOcr = role && wording && sceneFor(operation.id)?.scene.some(scene =>
+      scene.visibleSourceText.some(line => ` ${tokens(line.text)} `.includes(` ${wording} `))
+    );
+    if (role && (repeatsOcr || decision.issues.some(issue => copyIssues.has(issue.reason)))) {
+      revised = normalizeGraphic({ ...graphic, text: role })!;
+      source = { ...operation, parameters: { ...operation.parameters, graphic: revised } };
+    }
+    if (revised.native && nativeGraphicTextProblems(revised, project.aspectRatio).length) {
       if (!allowsNativeTitleFit(request, true)) continue;
-      const fitted = fitNativeGraphicText(graphic, project.aspectRatio, checkpoint);
+      const fitted = fitNativeGraphicText(revised, project.aspectRatio, checkpoint);
       if (!fitted) continue;
       source = { ...operation, parameters: { ...operation.parameters, graphic: fitted } };
     }
-    const positions = fitAtAnchor && source !== operation ? [{ x: graphic.x, y: graphic.y }] : [];
+    const positions = source !== operation ? [{ x: graphic.x, y: graphic.y }] : [];
     if (canMove) {
-      const spaces = editPlanGraphicFeedback(project, changes, assets, { ...review, omitted: [decision] }, checkpoint).rejected[0].layoutCandidates;
+      const spaces = sceneFor(operation.id)?.layoutCandidates ?? [];
       positions.push(...spaces.map(r => ({ x: r.x + r.width / 2, y: r.y + r.height / 2 })));
       const grid = [...new Set([graphic.x, 25, 50, 75])].flatMap(x =>
         [...new Set([graphic.y, 15, 30, 50, 70, 85])].map(y => ({ x, y }))
@@ -306,6 +391,39 @@ function graphicCorrectionInput(operation: EditOperation | undefined) {
   };
 }
 
+function cueSceneEvidence(project: EditProject, assets: Asset[], operation?: EditOperation) {
+  if (!operation) return [];
+  return effectiveTimelineClips(project).flatMap(clip => {
+    if (!clip.assetId || clip.hidden || clip.graphic || clip.transitionHandle ||
+        clip.track === "captions" || clip.track === "audio") return [];
+    const start = Math.max(clip.start, operation.start);
+    const end = Math.min(clip.start + clip.duration, operation.end);
+    const speed = clip.speed ?? 1;
+    if (end <= start || !(speed > 0)) return [];
+    const sourceStart = clip.inPoint + (start - clip.start) * speed;
+    const sourceEnd = Math.min(clip.outPoint, clip.inPoint + (end - clip.start) * speed);
+    const { observedText } = normalizeSourceVisualEvidence(
+      project.sourceReviews?.find(item => item.assetId === clip.assetId)?.visualProtection,
+      assets.find(asset => asset.id === clip.assetId)?.duration
+    );
+    const timedSpeech = clip.muted || (clip.volume ?? 1) <= 0 ? [] :
+      project.sourceSpeech?.find(item => item.assetId === clip.assetId)?.segments ?? [];
+    const spoken = timedSpeech.flatMap(segment => {
+      if (segment.start >= sourceEnd || segment.end <= sourceStart) return [];
+      const words = normalizeTranscriptWords(segment.text, segment.words);
+      if (!words) return segment.start >= sourceStart && segment.end <= sourceEnd
+        ? [{ start: segment.start, end: segment.end, text: segment.text }] : [];
+      const audible = words.filter(word => word.start < sourceEnd && word.end > sourceStart &&
+        word.start >= clip.inPoint && word.end <= clip.outPoint);
+      return audible.length ? [{ start: audible[0].start, end: audible.at(-1)!.end, text: audible.map(word => word.text).join(" ") }] : [];
+    });
+    return [{ assetId: clip.assetId, timeline: { start, end }, source: { start: sourceStart, end: sourceEnd },
+      visibleSourceText: observedText.filter(item => item.start < sourceEnd && item.end > sourceStart)
+        .map(({ start, end, text }) => ({ start, end, text })),
+      spokenSourcePhrases: spoken }];
+  });
+}
+
 /** Source rectangles are normalized; these measured samples are in canvas %.
  * They help composition but never replace the guard's complete frame sampling. */
 export function editPlanGraphicFeedback(
@@ -313,45 +431,50 @@ export function editPlanGraphicFeedback(
   changes: EditOperation[],
   assets: Asset[],
   review: AutonomousGraphicReview,
-  checkpoint: () => void
+  checkpoint: () => void,
+  request = "",
+  savedSources: readonly SavedGraphicSource[] = []
 ) {
   const { draft } = draftAutonomousPlan(project, changes, assets, checkpoint);
   const protectedRegions = projectedSourceRegions(draft, assets, checkpoint);
+  const roles = assignedCueLabels(changes, savedSources, request);
   return {
-    rejected: review.omitted.map(decision => ({
-      ...decision,
-      operation: graphicCorrectionInput(changes.find(
-        operation => operation.id === decision.operationId
-      )),
-      layoutCandidates: (() => {
-        if (
-          decision.issues.some(
-            issue => issue.reason === "unknown-source-layout"
-          )
-        )
-          return [];
-        const operation = changes.find(
-          item => item.id === decision.operationId
-        );
-        if (!operation) return [];
-        const regions = protectedRegions.filter(
-          region => region.start < operation.end && region.end > operation.start
-        );
-        if (
-          regions.some(region =>
-            region.samples.some(sample => !sample.canvasPercent)
-          )
-        )
-          return [];
-        return graphicLayoutSpace(
-          regions.flatMap(region =>
-            region.samples.flatMap(sample =>
-              sample.canvasPercent ? [sample.canvasPercent] : []
+    rejected: review.omitted.map(decision => {
+      const operation = changes.find(item => item.id === decision.operationId);
+      return {
+        ...decision,
+        scene: cueSceneEvidence(draft, assets, operation),
+        requestedBeatLabel: roles.get(decision.operationId),
+        editableCaptions: operation ? draft.transcript.filter(segment => segment.start < operation.end && segment.end > operation.start)
+          .map(({ start, end, text }) => ({ start, end, text })) : [],
+        operation: graphicCorrectionInput(operation),
+        layoutCandidates: (() => {
+          if (
+            decision.issues.some(
+              issue => issue.reason === "unknown-source-layout"
             )
           )
-        );
-      })(),
-    })),
+            return [];
+          if (!operation) return [];
+          const regions = protectedRegions.filter(
+            region => region.start < operation.end && region.end > operation.start
+          );
+          if (
+            regions.some(region =>
+              region.samples.some(sample => !sample.canvasPercent)
+            )
+          )
+            return [];
+          return graphicLayoutSpace(
+            regions.flatMap(region =>
+              region.samples.flatMap(sample =>
+                sample.canvasPercent ? [sample.canvasPercent] : []
+              )
+            )
+          );
+        })(),
+      };
+    }),
     immutableChanges: changes.filter(
       operation =>
         !review.omitted.some(item => item.operationId === operation.id)
@@ -359,6 +482,8 @@ export function editPlanGraphicFeedback(
     geometry: {
       aspectRatio: draft.aspectRatio,
       frameRate: draft.frameRate ?? 30,
+      captionStyle: draft.captionStyle,
+      captionAppearance: draft.captionAppearance,
       sourceSizes: assets
         .filter(asset => asset.width && asset.height)
         .map(({ id, width, height }) => ({ assetId: id, width, height })),
@@ -429,7 +554,9 @@ export function mergeGraphicRefinement(
   original: EditOperation[],
   rejected: AutonomousGraphicDecision[],
   response: unknown,
-  compile: (raw: unknown) => EditOperation[]
+  compile: (raw: unknown) => EditOperation[],
+  request = "",
+  savedSources: readonly SavedGraphicSource[] = []
 ): {
   changes: EditOperation[];
   summary: string;
@@ -483,10 +610,10 @@ export function mergeGraphicRefinement(
         !decision.issues.some(
           (issue) =>
             issue.reason === "text-readability" ||
-            issue.reason === "unsupported-source-copy"
+            copyIssues.has(issue.reason)
         ) ||
         Object.keys(title).some(
-          (key) => !["text", "secondaryText", "size"].includes(key)
+          (key) => !["text", "secondaryText", "size", "placement"].includes(key)
         ) ||
         typeof title.text !== "string" ||
         !title.text.trim() ||
@@ -501,14 +628,24 @@ export function mergeGraphicRefinement(
             title.size > 16))
       )
         throw invalid();
-      // Copy and scale are the only editable fields here. The full composition
-      // passes the same source-copy, native readability and overlap preflight.
-      const updated = normalizeGraphic({ ...graphic, ...title });
+      if (title.size !== undefined && title.size !== graphic.size && !allowsNativeTitleFit(request, true)) throw scopeError();
+      if (changesLiteralCopy(request, graphic.text, title.text) ||
+          changesLiteralCopy(request, graphic.secondaryText, title.secondaryText) ||
+          changesBlankBadge(request, graphic.secondaryText, title.secondaryText)) throw scopeError();
+      const { placement, ...copy } = title;
+      const updated = normalizeGraphic({ ...graphic, ...copy });
       if (!updated) throw invalid();
-      replacements.set(id, {
-        ...prior,
-        parameters: { ...prior.parameters, graphic: updated }
-      });
+      const correction = { ...prior, parameters: { ...prior.parameters, graphic: updated } };
+      if (placement === undefined) replacements.set(id, correction);
+      else {
+        const point = record(placement);
+        if (!point || Object.keys(point).some(key => key !== "x" && key !== "y") ||
+            typeof point.x !== "number" || typeof point.y !== "number" ||
+            !prior.parameters?.styleSource || hasPlacementDirection(request)) throw scopeError();
+        const moved = repositionGraphic(correction, point.x, point.y);
+        if (!moved) throw scopeError();
+        replacements.set(id, moved);
+      }
       continue;
     }
     if (row.placement !== undefined) {
@@ -517,7 +654,7 @@ export function mergeGraphicRefinement(
           Object.keys(p).some(k => k !== "x" && k !== "y") ||
           typeof p.x !== "number" || typeof p.y !== "number") throw invalid();
       const moved = repositionGraphic(prior, p.x, p.y);
-      if (!moved) throw scopeError();
+      if (!moved || (prior.parameters?.styleSource && hasPlacementDirection(request))) throw scopeError();
       replacements.set(id, moved);
       continue;
     }
@@ -543,8 +680,9 @@ export function mergeGraphicRefinement(
       !["graphic", "style"].includes(String(operation.type))
     )
       throw scopeError();
-    if (operation.type !== "graphic" && decision.issues.some(issue => issue.reason === "unverified-style-source")) {
-      withdrawn.push({...decision, issues: decision.issues.filter(issue => issue.reason === "unverified-style-source")});
+    if (operation.type !== "graphic" && (decision.issues.some(issue => issue.reason === "unverified-style-source") ||
+        isSavedNativeCreate(prior, savedSources) && requestedEditorialCueLabels(request).length)) {
+      withdrawn.push(decision);
       replacements.set(id, null);
       continue;
     }
@@ -568,6 +706,24 @@ export function mergeGraphicRefinement(
     if (priorNative && replacement.type === "graphic" && replacement.parameters?.graphic?.native?.id !== priorNative)
       throw scopeError();
     if (replacement.type !== operation.type) throw scopeError();
+    if (isSavedNativeCreate(prior, savedSources) && replacement.type === "graphic") {
+      const old = normalizeGraphic(prior.parameters?.graphic);
+      const next = normalizeGraphic(replacement.parameters?.graphic);
+      const binding = prior.parameters?.styleSource;
+      if (!old || !next || !binding || binding.exampleId !== replacement.parameters?.styleSource?.exampleId ||
+          binding.layerId !== replacement.parameters.styleSource.layerId ||
+          changesLiteralCopy(request, old.text, next.text) ||
+          changesLiteralCopy(request, old.secondaryText, next.secondaryText) ||
+          changesBlankBadge(request, old.secondaryText, next.secondaryText) ||
+          (next.size !== old.size && !allowsNativeTitleFit(request, true))) throw scopeError();
+      const moved = next.x !== old.x || next.y !== old.y;
+      if (moved && hasPlacementDirection(request)) throw scopeError();
+      const basis = moved ? repositionGraphic(prior, next.x, next.y)?.parameters?.graphic : old;
+      // Recompiling the same native ID must not replace the authored tint, timing,
+      // badge or animation with defaults. Only the correction controls may differ.
+      if (!basis || JSON.stringify(normalizeGraphic({ ...basis, text: next.text,
+          secondaryText: next.secondaryText, size: next.size })) !== JSON.stringify(next)) throw scopeError();
+    }
     // Reject unsafe controls; never rely on normalization silently dropping or
     // clamping them, or allow compilation to add a new control after this check.
     assertRefinementParameters(replacement.type, replacement.parameters, true);

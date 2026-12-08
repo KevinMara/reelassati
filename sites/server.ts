@@ -48,7 +48,7 @@ import {
   allowsAutomaticGraphicPlacement,
   editPlanQualityAssets,
   editPlanGraphicFeedback,
-  canFitSavedNativeTitle,
+  canRepairSavedNativeTitle,
   finalizeEditPlanGraphics,
   mergeGraphicRefinement,
   reviewEditPlanGraphics,
@@ -7823,10 +7823,10 @@ async function handleAi(
               requestedGraphicSources
             );
             const hasSavedNativeFit = graphicReview.omitted.some(item =>
-              canFitSavedNativeTitle(changes.find(op => op.id === item.operationId), item, requestedGraphicSources)
+              canRepairSavedNativeTitle(changes.find(op => op.id === item.operationId), item, requestedGraphicSources, graphicRequest)
             );
             if (graphicReview.omitted.length && (hasSavedNativeFit || allowsAutomaticGraphicPlacement(graphicRequest))) {
-              // Fit verified titles in place, or try delegated placement. Unresolved graphics
+              // Try the requested native cues against the current composition. Unresolved graphics
               // remain in the proposal for the single creative correction;
               // this is not permission to silently drop a content objective.
               const placed = finalizeEditPlanGraphics(
@@ -7878,7 +7878,9 @@ async function handleAi(
               ),
               qualityAssets,
               graphicReview,
-              checkpoint
+              checkpoint,
+              graphicRequest,
+              requestedGraphicSources
             );
           } catch (error) {
             checkpoint();
@@ -7900,7 +7902,7 @@ async function handleAi(
           const canKeepOtherEdits = requestedGraphicSources.length > 0 &&
             graphicReview.omitted.every(item =>
               item.issues.every(issue =>
-                issue.reason === "text-readability" || issue.reason === "unsupported-source-copy"
+                ["text-readability", "unsupported-source-copy", "repeated-source-text", "source-overlap", "competing-text"].includes(issue.reason)
               ) && changes.some(change =>
                 change.id === item.operationId && change.parameters?.styleSource
               )
@@ -7918,7 +7920,7 @@ async function handleAi(
               project: projectContext,
               captionTreatment,
               editorialCoverage,
-              nativeTitleCorrection: 'For a rejected native title with a copy or readability issue, use {"operationId":"exact rejected ID","nativeTitle":{"text":"exact source-supported words"}}. Use the actual overlapping speech or OCR from this project, or exact user-supplied title words; never infer copy from the operation label. Supply secondaryText only when that slot needs changing. Preserve the existing size unless the measured readability issue requires a different scale (optional size, 2–16). This keeps the original editable source design, targets, timing and other controls.',
+              nativeTitleCorrection: 'For a native copy/readability issue use {"operationId":"exact rejected ID","nativeTitle":{"text":"supported copy"}}. Honor exact user wording and specific geometry. For each requested cue, inspect its timeline/source interval, visibleSourceText and spokenSourcePhrases. A shorter distinct excerpt from that beat or its exact requestedBeatLabel can be suitable. Avoid text already visible, other overlays and captions. Do not copy operation labels or example names. Preserve the native design, nonempty copy unless it needs correction, and blank optional badge. If legibility requires it and size is open, set size (2–16). For a new saved design without a placement instruction, placement:{x,y} may accompany text and size; fit the entire painted cue in the measured space. Evaluate this joint correction before withdrawing a requested cue. The final composed frame checks are binding.',
               feedback,
             }),
             requestedModel,
@@ -7956,7 +7958,9 @@ async function handleAi(
                     const compiled = compileChanges(raw);
                     validationStage = "graphic_refinement";
                     return compiled;
-                  }
+                  },
+                  graphicRequest,
+                  requestedGraphicSources
                 );
               } catch (error) {
                 checkpoint();

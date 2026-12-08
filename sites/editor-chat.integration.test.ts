@@ -2091,12 +2091,13 @@ describe("foreground K3 auto-edit planning", () => {
     }
   });
 
-  it.each(["title", "echo", "foreign-target", "unsupported-copy"] as const)(
+  it.each(["requested-role", "title", "echo", "foreign-target", "unsupported-copy"] as const)(
     "repairs or safely holds a saved native cue after a copy/readability rejection (%s)",
     async (mode) => {
       const body = await graphicInput();
-      body.graphicRequest =
-        "Use a neutral cue for the first take. Let the selected examples guide their design.";
+      body.graphicRequest = mode === "requested-role"
+        ? "Use a neutral cue for the first take. Let the selected examples guide their design."
+        : "Let the selected examples guide the design. Use wording from the source.";
       const native = normalizeGraphic({
         kind: "text",
         native: { id: "motion-04fa5a546c86", values: {} },
@@ -2192,6 +2193,17 @@ describe("foreground K3 auto-edit planning", () => {
       try {
         const response = await request("/api/ai/edit-plan", body);
         const result = await response.json();
+        if (mode === "requested-role") {
+          expect(response.status).toBe(200);
+          expect(providerCalls.length).toBe(calls + 1);
+          expect(beforeCorrection).toBeUndefined();
+          expect(result.changes[2]).toMatchObject({ parameters: {
+            styleSource: { exampleId: "five", layerId: "layer-1" },
+            graphic: { text: "first take", native: { id: "motion-04fa5a546c86" } },
+          } });
+          expect(result.qualityReview.withdrawn).toEqual([]);
+          return;
+        }
         expect(beforeCorrection?.issues.map((issue) => issue.reason)).toEqual(
           expect.arrayContaining(["unsupported-source-copy", "text-readability"])
         );
