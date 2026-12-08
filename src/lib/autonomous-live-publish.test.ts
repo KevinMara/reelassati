@@ -30,6 +30,51 @@ const original = () =>
     frameRate: 30,
   }) as unknown as EditProject;
 describe("live publishing of a reviewed auto-edit", () => {
+  it.each(["acknowledged", "optimistic", "manual"] as const)(
+    "uses the write receipt when captions are normalized and the local timeline is %s",
+    async state => {
+      const before = original();
+      const cue = {
+        id: "cue", text: "Confirmed", start: 1, end: 2,
+        words: [{ text: "Confirmed", start: 1, end: 2 }], sourceClipId: "clip",
+      };
+      const first = { ...before, transcript: [cue] };
+      const normalized = {
+        id: cue.id, start: cue.start, end: cue.end, text: cue.text,
+        sourceClipId: cue.sourceClipId, words: cue.words,
+      };
+      const second = { ...first, clips: first.clips.map(c => ({ ...c, exposure: 0.1 })) };
+      expect(normalized).toEqual(cue);
+      expect(JSON.stringify(normalized)).not.toBe(JSON.stringify(cue));
+      let workspace = { projects: [before] } as WorkspaceDocument;
+      const onStep = vi.fn();
+      const publish = publishAutonomousSteps({
+        original: before,
+        steps: [{ label: "Sound", project: first }, { label: "Picture", project: second }],
+        checkpoint: vi.fn(),
+        onStep,
+        update: async fn => {
+          const submitted = fn(workspace);
+          const saved = { ...submitted.projects[0], transcript: [normalized] };
+          const receipt = { ...submitted, projects: [saved] };
+          workspace = state === "optimistic" ? submitted : receipt;
+          if (state === "manual")
+            workspace = { ...receipt, projects: [{ ...saved, transcript: [{ ...normalized, text: "A manual change" }] }] };
+          return receipt;
+        },
+      });
+      if (state === "manual") {
+        await expect(publish).rejects.toThrow("timeline changed");
+        expect(onStep).toHaveBeenCalledTimes(1);
+        expect(workspace.projects[0].transcript[0].text).toBe("A manual change");
+      } else {
+        await publish;
+        expect(onStep).toHaveBeenCalledTimes(2);
+        expect(workspace.projects[0].clips[0].exposure).toBe(0.1);
+      }
+    }
+  );
+
   it("accepts server retention and provenance reconciliation between steps", async () => {
     const before = original();
     const step = {

@@ -40,7 +40,8 @@ export type GraphicProtectionReason =
   | "competing-text"
   | "reading-time"
   | "text-readability"
-  | "unsupported-source-copy";
+  | "unsupported-source-copy"
+  | "unverified-style-source";
 export interface GraphicProtectionIssue {
   reason: GraphicProtectionReason;
   detail: string;

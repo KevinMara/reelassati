@@ -41,6 +41,7 @@ const graphicReasonKeys = {
   "source-overlap": "Overlay would cover source content.",
   "repeated-source-text": "Overlay repeats existing text.",
   "unsupported-source-copy": "Overlay adds unsupported text.",
+  "unverified-style-source": "The graphic has no verified design from the requested saved example.",
   "competing-text": "Overlays overlap.",
   "reading-time": "Not enough reading time.",
   "text-readability": "Overlay text is not readable.",

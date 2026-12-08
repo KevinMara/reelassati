@@ -1139,6 +1139,39 @@ describe("auto-edit source preparation recovery", () => {
       observed.rationale
     );
   });
+  it("uses the source waveform once for new captions, maps both boundaries through speed, and protects authored cues", async () => {
+    const peaks = new Float32Array(400);
+    peaks.fill(0.25, 173, 261);
+    const waveform = vi.fn(async () => ({ duration: 4, peaks }));
+    const original = {
+      id: "speech", text: "Hello world.", start: 1, end: 2.5,
+      words: [{ text: "Hello", start: 1, end: 2 }, { text: "world.", start: 2, end: 2.5 }],
+    };
+    const authored = { id: "custom", sourceClipId: "clip", text: "My timing", start: 0.1, end: 3.8 };
+    const input = {
+      ...fixture(), waveform,
+      project: {
+        ...project, transcript: [authored],
+        sourceSpeech: [{ assetId: source.id, segments: [original] }],
+        clips: [...project.clips, { ...project.clips[0], id: "repeat", start: 5, inPoint: 1, duration: 1.5, speed: 2 }],
+      },
+    };
+    const prepared = (await prepareAutonomousSources(input)).working;
+    expect(prepared.transcript).toContainEqual(authored);
+    expect(prepared.sourceSpeech).toEqual(input.project.sourceSpeech);
+    expect(prepared.transcript[1]).toMatchObject({
+      sourceClipId: "repeat", text: "Hello world.", start: 5.335, end: 5.835,
+      words: [{ text: "Hello", start: 5.335, end: 5.5 }, { text: "world.", start: 5.5, end: 5.835 }],
+    });
+    await prepareAutonomousSources(input);
+    expect(waveform).toHaveBeenCalledTimes(1);
+    expect(input.transcribe).not.toHaveBeenCalled();
+    const fresh = { ...fixture(), waveform: vi.fn(), transcribe: async () => ({
+      segments: [original], transcript: original.text, waveform: { duration: 4, peaks }
+    }) };
+    expect((await prepareAutonomousSources(fresh)).working.transcript[0]).toMatchObject({ start: 1.67, end: 2.67 });
+    expect(fresh.waveform).not.toHaveBeenCalled();
+  });
   it("prepares missing speech from another source without replacing existing captions", async () => {
     const input = fixture();
     const existing = {

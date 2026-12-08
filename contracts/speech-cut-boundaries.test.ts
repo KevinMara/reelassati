@@ -3,6 +3,7 @@ import {
   measureSpeechCutBoundaries,
   parseSpeechCutBoundaries,
   verifiedSpeechCutBoundaries,
+  waveformAlignedSpeechCaptions,
 } from "./speech-cut-boundaries";
 import type { EditProject } from "./workspace";
 
@@ -53,5 +54,18 @@ describe("speech trim boundaries from decoded source audio", () => {
       { ...valid, cutIn: undefined, cutOut: 9 },
     ]);
     expect(verifiedSpeechCutBoundaries(project, supplied)).toEqual([valid]);
+  });
+  it("keeps explicitly wider display times, unmatched dialogue and the next caption's interval", () => {
+    const cue = { id: "voice", text: "Hello world.", start: 1, end: 2.5, words };
+    const explicit = { ...cue, start: 0.6, end: 2.9 };
+    const mismatch = { ...cue, text: "An authored substitution" };
+    expect(waveformAlignedSpeechCaptions("media", [explicit], waveform)).toEqual([explicit]);
+    expect(waveformAlignedSpeechCaptions("media", [mismatch], waveform)).toEqual([mismatch]);
+    const other = { id: "other", start: 2.6, end: 3, text: "Independent caption" };
+    const aligned = waveformAlignedSpeechCaptions("media", [cue, other], waveform);
+    expect(aligned[0]).toMatchObject({ start: 1.67, end: 2.6 });
+    expect(aligned[0].words?.at(-1)?.end).toBe(2.6);
+    expect(aligned[1]).toEqual(other);
+    expect(cue.words).toEqual([{ text: "Hello", start: 1, end: 2 }, { text: "world.", start: 2, end: 2.5 }]);
   });
 });

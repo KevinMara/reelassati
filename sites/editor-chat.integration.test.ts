@@ -12,6 +12,8 @@ import { unwrapAnalyzerResponse } from "../src/lib/analyzer-response";
 import type { WorkspaceDocument, EditOperation } from "../contracts/workspace";
 import type { SharedMediaCatalogItem } from "../contracts/shared-media-catalog";
 import { applyEditOperation } from "../contracts/edit-timeline";
+import { captureEditBlueprint } from "../contracts/edit-template-blueprint";
+import { normalizeGraphic } from "../contracts/motion-graphics";
 import { executeAutonomousPlan } from "../contracts/autonomous-execution";
 import { replaceTimelineClip } from "../src/lib/editor-manual";
 import { initializeSharedCatalog } from "./shared-media-catalog";
@@ -2009,6 +2011,158 @@ describe("foreground K3 auto-edit planning", () => {
       providerOutputFactory = undefined;
     }
   });
+
+  it.each(["bind", "unresolved", "palette", "malformed"] as const)(
+    "repairs or holds an explicitly requested saved graphic source (%s) before one settlement",
+    async mode => {
+      const body = await graphicInput();
+      body.graphicRequest = "Let the selected examples guide their design.";
+      const example = {
+        ...body.project,
+        clips: [
+          body.project.clips[0],
+          {
+            ...body.project.clips[0],
+            id: "saved-overlay",
+            track: "overlay" as const,
+            graphic: normalizeGraphic({
+              kind: "callout",
+              text: "Reference only",
+              color: "#FFE3AA",
+              background: "#114477",
+              x: 50,
+              y: 83,
+              size: 5,
+              animation: "none",
+            })!,
+          },
+        ],
+      };
+      const profile = captureEditStyle(example);
+      body.project.editStyleTemplate = {
+        id: "selected",
+        name: "Selected style",
+        source: "edit",
+        profile,
+        examples: [
+          {
+            id: "chosen",
+            name: "First example",
+            source: "edit",
+            profile,
+            blueprint: captureEditBlueprint(example),
+            feedback: "keep",
+          },
+          {
+            id: "excluded",
+            name: "Excluded example",
+            source: "edit",
+            profile,
+            blueprint: captureEditBlueprint(example),
+            feedback: "exclude",
+          },
+        ],
+      };
+      const before = balance(),
+        calls = providerCalls.length;
+      providerOutputFactory = payload => {
+        const input = qualityInput(payload);
+        expect(input.project.savedGraphicSources).toEqual([
+          {
+            exampleId: "chosen",
+            layerId: "layer-1",
+            sourceStart: 0,
+            sourceDuration: 30,
+            palette: ["#FFE3AA", "#114477"],
+          },
+        ]);
+        if (!input.feedback) {
+          const draft = graphicDraft();
+          Object.assign(draft.changes[2].parameters.graphic!, {
+            text: "30 domande",
+            x: 50,
+            y: 83,
+          });
+          return draft;
+        }
+        const rejected = input.feedback.rejected[0];
+        expect(rejected.issues.map(issue => issue.reason)).toEqual([
+          "unverified-style-source",
+        ]);
+        if (mode === "malformed")
+          return { summary: "No usable correction", corrections: [] };
+        const sourceParams =
+          mode === "bind"
+            ? {
+                templateExampleId: "chosen",
+                templateClipId: "layer-1",
+                graphic: { text: "30 domande" },
+              }
+            : {
+                styleInspiration: {
+                  exampleId: "chosen",
+                  layerId: "layer-1",
+                  palette: ["#FFE3AA", "#114477"],
+                },
+                graphic: {
+                  kind: "callout",
+                  text: "30 domande",
+                  color: "#FFE3AA",
+                  background: mode === "palette" ? "#114477" : "#334455",
+                  x: 50,
+                  y: 83,
+                  size: 5,
+                  animation: "none",
+                },
+              };
+        return {
+          summary: "Prepared the reviewed edit.",
+          corrections: [
+            {
+              operationId: rejected.operationId,
+              operation: {
+                ...rejected.operation,
+                parameters: { graphicMode: "create", ...sourceParams },
+              },
+            },
+          ],
+        };
+      };
+      try {
+        const response = await request("/api/ai/edit-plan", body);
+        const result = await response.json();
+        expect(response.status, JSON.stringify(result)).toBe(200);
+        expect(providerCalls.length).toBe(calls + 2);
+        expect(balance()).toBe(before - 5);
+        expect(
+          result.changes.slice(0, 2).map((change: EditOperation) => change.type)
+        ).toEqual(["style", "sound"]);
+        if (mode === "unresolved" || mode === "malformed") {
+          expect(result.changes).toHaveLength(2);
+          expect(result.qualityReview.withdrawn[0].issues[0].reason).toBe(
+            "unverified-style-source"
+          );
+        } else {
+          expect(result.changes).toHaveLength(3);
+          expect(result.qualityReview.withdrawn).toEqual([]);
+          expect(result.changes[2].parameters.styleSource).toMatchObject({
+            exampleId: "chosen",
+            layerId: "layer-1",
+          });
+          expect(result.changes[2].parameters.graphic).toMatchObject({
+            text: "30 domande",
+            color: "#FFE3AA",
+            background: "#114477",
+          });
+          expect(result.changes[2].provenance.recordId).toBe(
+            result.provenance.recordId
+          );
+        }
+      } finally {
+        providerOutputFactory = undefined;
+      }
+    }
+  );
 
   it("reports deliberate source-grounded withdrawals without representing them as executed changes", async () => {
     const before = balance(),

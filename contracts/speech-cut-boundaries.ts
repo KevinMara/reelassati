@@ -1,4 +1,5 @@
-import type { EditProject, TranscriptWord } from "./workspace";
+import { normalizeTranscriptWords } from "./transcript-timing";
+import type { EditProject, TranscriptSegment, TranscriptWord } from "./workspace";
 
 /** Source-clock observations for the edges of an existing transcribed word. */
 export interface SpeechCutBoundary {
@@ -102,6 +103,48 @@ export function measureSpeechCutBoundaries(
     if (hint.cutIn !== undefined || hint.cutOut !== undefined) hints.push(hint);
   }
   return hints;
+}
+
+/** Only newly generated display captions use these corroborated edges. Keep the
+ * source transcript and any independently timed caption intact. */
+export function waveformAlignedSpeechCaptions(
+  assetId: string,
+  segments: TranscriptSegment[],
+  waveform: { peaks: Float32Array; duration: number }
+): TranscriptSegment[] {
+  const measured = segments.map(segment =>
+    normalizeTranscriptWords(segment.text, segment.words)
+  );
+  const words = measured.flatMap(group => group ?? []);
+  const hints = new Map(
+    measureSpeechCutBoundaries(assetId, words, waveform).map(hint => [
+      `${hint.wordStart}/${hint.wordEnd}`, hint,
+    ])
+  );
+  if (!hints.size) return segments;
+  return segments.map((segment, i) => {
+    const group = measured[i];
+    if (!group?.length) return segment;
+    const first = group[0], last = group[group.length - 1];
+    // Wider authored cue intervals may deliberately precede or outlive speech.
+    const start = segment.start === first.start
+      ? hints.get(`${first.start}/${first.end}`)?.cutIn ?? segment.start
+      : segment.start;
+    const release = segment.end === last.end
+      ? hints.get(`${last.start}/${last.end}`)?.cutOut
+      : undefined;
+    const end = release === undefined ? segment.end :
+      Math.max(segment.end, Math.min(release, segments[i + 1]?.start ?? waveform.duration));
+    if (start === segment.start && end === segment.end) return segment;
+    return {
+      ...segment, start, end,
+      words: segment.words!.map((word, index) => ({
+        ...word,
+        ...(index === 0 && start !== segment.start ? { start } : {}),
+        ...(index === group.length - 1 && end !== segment.end ? { end } : {}),
+      })),
+    };
+  });
 }
 
 /** Bind browser observations to real words on the server's own source. */

@@ -204,7 +204,7 @@ export interface EditOperation {
   reviewedAt?: string;
   parameters?: {
     /** A design layer resolved from this project’s selected saved example. */
-    styleSource?: { exampleId: string; layerId: string };
+    styleSource?: { exampleId: string; layerId: string; palette?: string[] };
     transition?: import("./autonomous-transition").AutonomousTransition;
     visual?: Partial<import("./clip-visual").ClipVisual>;
     /** Declared scale endpoints for a progressive camera move, independent of the UI language. */

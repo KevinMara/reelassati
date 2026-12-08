@@ -133,10 +133,12 @@ describe("source-independent preset design", () => {
       "Old claim",
       "old unit",
       "Previous client",
-      "837",
-      "943",
     ])
       expect(evidence).not.toContain(sourceText);
+    // The catalog contains unrelated IDs, coordinates and font metrics. Vary
+    // only the private measurements and compare the entire model-facing result.
+    const changedMeasurements = { ...saved, graphic: { ...saved.graphic, from: 372, to: 614 } };
+    expect(JSON.stringify(editorPresetCatalog([changedMeasurements]))).toBe(evidence);
   });
 
   it("exposes actual appearance and bounded renderer-derived motion without source copy", () => {

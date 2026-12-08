@@ -3,6 +3,8 @@ import type { Asset, EditOperation, EditProject } from "../contracts/workspace";
 import { editorChatNeedsApproval } from "../contracts/editor-chat";
 import { captureEditStyle } from "../contracts/edit-style-template";
 import { captureEditBlueprint } from "../contracts/edit-template-blueprint";
+import { normalizeGraphic } from "../contracts/motion-graphics";
+import { nativeGraphicTemplate, nativeTextValue } from "../contracts/native-graphics";
 import {
   editorChatModelContext,
   normalizeEditorChatPlan,
@@ -192,6 +194,45 @@ describe("Reel authorization and actual cost planning", () => {
     const input = editorChatModelContext(context({ project: styleProject }));
     expect(input.project.styleAdaptation).toContain("example");
     expect(input.project.styleAdaptation).toContain("ALL observed examples");
+  });
+
+  it("binds exact requested labels or keyed copy to the two selected native lower thirds", () => {
+    const labels = ["First announcement", "Tuesday confirmed"];
+    const ids = ["motion-04fa5a546c86", "motion-fbec20bd16cb"];
+    const clips = ids.map((id, i) => ({
+      ...project.clips[0], id: `source-layer-${i}`, track: "overlay" as const,
+      graphic: normalizeGraphic({kind: "text", native: {id, values: {}}, text: "Old speaker", secondaryText: "Old role"})!,
+    }));
+    const styleProject = {...project, editStyleTemplate: {
+      id: "references", name: "References", source: "edit" as const, profile: captureEditStyle(project),
+      blueprint: captureEditBlueprint({...project, clips}),
+    }};
+    const build = (prompt: string, keyed: boolean) => normalizeEditorChatPlan({
+      summary: "Replace the native cues",
+      actions: labels.map((label, i) => ({...base, id: `cue-${i}`, kind: "edit", label: `${label} · native plate`,
+        operation: {...operation({type: "graphic",label}), parameters: {
+          templateClipId: `layer-${i}`,
+          graphic: keyed ? { native: { values: { [i ? "text-2" : "text-1"]: label } } } : {},
+        }},
+      })),
+    }, context({project: styleProject, request: {...context().request,prompt}, normalizeOperations: raw =>
+      (raw as EditOperation[]).map(o=>({...o,parameters:{...o.parameters,graphic:normalizeGraphic(o.parameters?.graphic)}}))
+    }));
+    for (const keyed of [true, false]) {
+      const plan = build("Use the two native designs with fresh labels “First announcement” and “Tuesday confirmed”.", keyed);
+      expect(plan.blockedReasons).toEqual([]);
+      expect(plan.actions).toHaveLength(2);
+      for (const [i, action] of plan.actions.entries()) {
+        if (action.kind !== "edit") throw new Error("Missing native edit");
+        const graphic = action.operation.parameters!.graphic!;
+        const controls = nativeGraphicTemplate(ids[i])!.controls.filter(c=>c.type === "text");
+        expect(graphic.native?.id).toBe(ids[i]);
+        expect(controls.map(c=>nativeTextValue(c, graphic))).toEqual(i ? ["", labels[i]] : [labels[i], ""]);
+        expect(JSON.stringify(graphic)).not.toContain("Old");
+      }
+    }
+    expect(build("Use the native design. Do not use the labels “First announcement” and “Tuesday confirmed”.", false).actions).toEqual([]);
+    expect(build("Use the native design.", false).actions).toEqual([]);
   });
 
   it("requires the priced style review before sending unobserved video examples to the model", () => {

@@ -103,7 +103,24 @@ an empty array for a timed overlay, or use an exact underlying timeline clip ID
 from clipTargets. The executor creates the graphic's new ID. Asset, scene,
 preset and future overlay IDs are separate namespaces. Updating an existing
 graphic requires its exact unlocked timeline clip ID.
-Graphics use type=graphic with parameters.graphic. Supported kind values are
+For a saved editable design, use the actual entries in project.savedGraphicSources
+and project.styleAdaptation. A graphic may specify parameters like
+{"graphicMode":"create","templateExampleId":"the listed exampleId","templateClipId":"layer-N","graphic":{"text":"target copy"}}.
+This copies its authored design and motion with new source-grounded copy. Native
+text titles may already include animated plates. Compare the listed source layout,
+motion and reference timing with the function of each new cue. Set the target
+times from this footage and speech. Keep a promised example identifiable in the
+resulting design. Preserve the selected template.
+For an independently drawn graphic, you may instead supply styleInspiration in
+parameters with {exampleId,layerId,palette:[...]} plus the complete graphic:
+cite distinct actual source colors that your design renders, including more than
+black and white alone. A label, general rationale, or unused background cannot
+establish attribution. If the human explicitly requests the examples' visual
+treatment, return nativeGraphicDirectionQuote as a verbatim affirmative clause
+from their graphicRequest in its original language. A generic design needs no
+source claim for unrelated instructions. Choose designs for the story, without
+a per-source quota, and disclose any requested treatment you cannot reproduce.
+For newly drawn graphics use type=graphic with parameters.graphic. Supported kind values are
 text,callout,counter,countdown,arrow,highlight,rectangle,ellipse,star,line,
 spatial-title,spatial-cube,spatial-orbit. Shared fields: text,color:#RRGGBB,
 background:#RRGGBB,x/y:0..100 (canvas-percent anchor),size:2..16 (percent of canvas width),
@@ -111,7 +128,7 @@ animation:none|fade|pop|slide,rotation:-720..720. Compositions:
 composition:plain|lower-third|chapter|quote|statistic|progress,
 secondaryText (up to120 characters),accent:#RRGGBB,padding/cornerRadius:0..6,
 width:1..90,height:0.2..60 (both percent of canvas width),strokeWidth:0..4.
-For a filled text card choose kind=callout: only callout draws background behind
+For a filled freehand text card choose kind=callout: only a freehand callout draws background behind
 text. kind=text stays transparent, even when background or a statistic/quote
 composition is supplied. Choose readable foreground and secondary-text contrast
 against the actual footage; when a stable dark or light surface is needed, use a
@@ -120,7 +137,7 @@ The accent is the actual secondary-text color, not just decoration. Use at least
 4.5:1 contrast for both text colors against a filled card. White or pastel type
 over bright shelving, sky, a white end card or mixed moving footage needs a
 contrasting callout surface unless observed pixels establish another readable
-solution. A background on kind=text has no effect and cannot establish contrast.
+solution. A freehand background on kind=text has no effect and cannot establish contrast.
 Text wraps using the bundled font across a maximum 76% canvas-width line; width
 and height control shapes, not text wrapping or a fixed callout box. A callout
 sizes to its real main and secondary lines plus padding. Keep its entire rendered

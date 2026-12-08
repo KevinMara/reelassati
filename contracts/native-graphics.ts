@@ -212,6 +212,8 @@ export function nativeGraphicTextProblems(
       font = EDITOR_FONTS.find(f => f.postscript === c.font),
       metrics = editorFontMetrics(font?.id);
     if (!text) {
+      // Lower thirds can introduce a subject without inventing a role or badge.
+      if (template.presentation === "lower-third" && c.textSlot === 1 && g.text.trim()) continue;
       issues.push("Complete every text field for this animation.");
       continue;
     }

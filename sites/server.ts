@@ -239,6 +239,7 @@ import {
   type EditStyleTemplate,
   styleExampleUse,
 } from "../contracts/edit-style-template";
+import { requestsSavedGraphicDesign, savedGraphicSources, verifiedGraphicSource, type SavedGraphicSource } from "../contracts/saved-graphic-sources";
 import { projectFromEditBlueprint } from "../contracts/edit-template-blueprint";
 import { verifyExportContainer } from "../src/lib/export-verification";
 import { pcmWaveDuration } from "../contracts/audio-chunks";
@@ -4689,7 +4690,8 @@ function mapEditOperations(
   personalStyles: WorkspaceDocument["editorStyles"] = [],
   preserveExplicitTargets = false,
   userDirection = "",
-  styleTemplate?: EditStyleTemplate
+  styleTemplate?: EditStyleTemplate,
+  graphicSources: readonly SavedGraphicSource[] = []
 ): EditOperation[] {
   if (!Array.isArray(value)) return [];
   const validSelectedIds = new Set(
@@ -4869,6 +4871,11 @@ function mapEditOperations(
               }
             : patch
         );
+        if (graphicSources.length) {
+          const source = verifiedGraphicSource(params, parameters.graphic, graphicSources);
+          if (source) parameters.styleSource = source;
+          else delete parameters.styleSource;
+        }
       }
       for (const [key, min, max] of [
         ["sourceIn", 0, 86400],
@@ -7039,6 +7046,7 @@ async function handleAi(
     // Rank candidates against the creator's direction. The compiled command
     // also contains library filenames and general-purpose editing guidance.
     const catalogDirection = stringValue(input.graphicRequest ?? input.command);
+    const graphicSources = savedGraphicSources(normalizeEditStyleTemplate(project.editStyleTemplate));
     await initializeSharedCatalog(env);
     analysisControl.diagnosticStage = "catalog-visuals";
     const catalogEvidence = await catalogVisualEvidence(
@@ -7135,6 +7143,7 @@ async function handleAi(
       sharedCatalog: planningContext.sharedCatalog,
       catalogColorLooks: planningContext.catalogColorLooks,
       localOnly: input.localOnly === true,
+      ...(graphicSources.length ? {savedGraphicSources: graphicSources, graphicRequest: stringValue(input.graphicRequest)} : {}),
       editingStyle: normalizeEditStyleTemplate(project.editStyleTemplate)
         ?.profile,
       styleAdaptation: project.editStyleTemplate
@@ -7415,7 +7424,8 @@ async function handleAi(
             personalStyles,
             true,
             stringValue(input.graphicRequest, input.command),
-            project.editStyleTemplate
+            project.editStyleTemplate,
+            graphicSources
           );
           if (retainOriginalIndexes) originalCompiledChanges = changes;
           const checkedStock = reviewEditorialStockOperations(
@@ -7498,6 +7508,7 @@ async function handleAi(
         // Human intent is separate from the generated editing command. Old
         // clients default to automatic protection, never inferred permission.
         const graphicRequest = stringValue(input.graphicRequest);
+        const requestedGraphicSources = requestsSavedGraphicDesign(graphicRequest, output.nativeGraphicDirectionQuote) ? graphicSources : [];
         // An otherwise useful plan must not be discarded for one malformed cue.
         // One scoped correction within this foreground reservation; never a
         // transport retry or an open-ended model loop. Valid edits stay unchanged.
@@ -7794,7 +7805,8 @@ async function handleAi(
               changes,
               qualityAssets,
               graphicRequest,
-              checkpoint
+              checkpoint,
+              requestedGraphicSources
             );
             if (graphicReview.omitted.length && allowsAutomaticGraphicPlacement(graphicRequest)) {
               // Resolve measured placement locally first. Unresolved graphics
@@ -7805,7 +7817,8 @@ async function handleAi(
                 changes,
                 qualityAssets,
                 graphicRequest,
-                checkpoint
+                checkpoint,
+                requestedGraphicSources
               );
               const replacements = new Map(
                 placed.changes.map(operation => [operation.id, operation])
@@ -7824,7 +7837,8 @@ async function handleAi(
                 changes,
                 qualityAssets,
                 graphicRequest,
-                checkpoint
+                checkpoint,
+                requestedGraphicSources
               );
             }
           }
@@ -7863,6 +7877,9 @@ async function handleAi(
           // Exactly one correction inside this same foreground reservation.
           // Provider/abort failures retain their normal failure path, not a
           // compiler error or an automatic retry. No new media is authorized.
+          const onlyMissingStyle = graphicReview.omitted.every(item =>
+            item.issues.every(issue => issue.reason === "unverified-style-source")
+          );
           const corrected = await chatJson(
             env,
             user,
@@ -7883,20 +7900,42 @@ async function handleAi(
             undefined,
             analysisControl,
             editReasoningEffort(input.effort)
-          );
-          invocation = corrected.invocation;
+          ).catch(error => {
+            checkpoint();
+            if (
+              !onlyMissingStyle ||
+              (error instanceof Error && error.name === "AbortError")
+            ) throw error;
+            return undefined;
+          });
+          if (corrected) invocation = corrected.invocation;
           try {
             validationStage = "graphic_refinement";
-            const repaired = mergeGraphicRefinement(
+            // If creative correction cannot resolve source attribution, finalize the
+            // original draft: it holds these graphics and preserves its other edits.
+            let repaired: ReturnType<typeof mergeGraphicRefinement> = {
               changes,
-              graphicReview.omitted,
-              corrected.output,
-              raw => {
-                const compiled = compileChanges(raw);
-                validationStage = "graphic_refinement";
-                return compiled;
+              summary,
+              qualityReview: { repairedOperationIds: [], withdrawn: [] },
+            };
+            if (corrected) {
+              try {
+                repaired = mergeGraphicRefinement(
+                  changes,
+                  graphicReview.omitted,
+                  corrected.output,
+                  raw => {
+                    const compiled = compileChanges(raw);
+                    validationStage = "graphic_refinement";
+                    return compiled;
+                  }
+                );
+              } catch (error) {
+                checkpoint();
+                if (!onlyMissingStyle || !(error instanceof EditPlanValidationError))
+                  throw error;
               }
-            );
+            }
             changes = repaired.changes;
             if (editorialCoverage)
               editorialCoverage = reconcileEditorialCoverage(
@@ -7916,7 +7955,7 @@ async function handleAi(
             // Earlier notes may describe graphics that were just withdrawn.
             // Only the corrected proposal may provide notes for this result.
             editorialNotes = normalizeEditorialNotes(
-              corrected.output.editorialNotes
+              corrected?.output.editorialNotes
             );
             validationStage = "graphic_refinement";
             assertExecutableEditPlan(changes);
@@ -7927,7 +7966,8 @@ async function handleAi(
               changes,
               qualityAssets,
               graphicRequest,
-              checkpoint
+              checkpoint,
+              requestedGraphicSources
             );
             changes = finalized.changes;
             const withdrawn = [
@@ -15499,6 +15539,8 @@ export function withCors(response: Response, request: Request): Response {
       origin.startsWith("http://127.0.0.1:"));
   if (allowed) {
     headers.set("Access-Control-Allow-Origin", origin);
+    if (headers.has("Content-Range"))
+      headers.append("Access-Control-Expose-Headers", "Content-Range, ETag");
     headers.set(
       "Access-Control-Allow-Headers",
       "Authorization, Content-Type, X-Reelassati-Brand"

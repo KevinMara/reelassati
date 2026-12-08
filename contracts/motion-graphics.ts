@@ -1,5 +1,6 @@
 import {
   normalizeNativeGraphic,
+  nativeGraphicTemplate,
   type NativeGraphicSettings,
 } from "./native-graphics";
 export const GRAPHIC_KINDS = [
@@ -95,6 +96,20 @@ export function normalizeGraphic(value: unknown): MotionGraphic | undefined {
   if (!GRAPHIC_KINDS.includes(v.kind as GraphicKind)) return undefined;
   const native = normalizeNativeGraphic(v.native);
   if (v.native && (!native || v.kind !== "text")) return undefined;
+  // Model-facing native fields are keyed by the authored control. Preview,
+  // text editing and export share the canonical primary and secondary fields.
+  const copy = [v.text, v.secondaryText];
+  if (native) {
+    const raw = (v.native as { values?: Record<string, unknown> }).values;
+    for (const control of nativeGraphicTemplate(native.id)!.controls) {
+      const slot = control.textSlot ?? 0;
+      const binding = raw?.[control.key];
+      if (control.type !== "text" || slot > 1 || typeof binding !== "string" || !binding.trim()) continue;
+      const previous = copy[slot];
+      if (typeof previous === "string" && previous.trim() && previous !== binding) return undefined;
+      copy[slot] = binding;
+    }
+  }
   const color = (c: unknown, fallback: string) =>
     typeof c === "string" && /^#[a-f\d]{6}$/i.test(c) ? c : fallback;
   const text = (t: unknown, max: number, multiline = false) =>
@@ -137,7 +152,7 @@ export function normalizeGraphic(value: unknown): MotionGraphic | undefined {
   return {
     ...(native ? { native } : {}),
     kind: v.kind as GraphicKind,
-    text: text(v.text, native ? 500 : 180, !!native),
+    text: text(copy[0], native ? 500 : 180, !!native),
     color: color(v.color, "#FFFFFF"),
     background: color(v.background, "#6F5AD8"),
     x: bounded(v.x, 50, 0, 100),
@@ -151,8 +166,8 @@ export function normalizeGraphic(value: unknown): MotionGraphic | undefined {
     prefix: text(v.prefix, 12),
     suffix: text(v.suffix, 12),
     rotation: bounded(v.rotation, 0, -720, 720),
-    ...(typeof v.secondaryText === "string"
-      ? { secondaryText: text(v.secondaryText, native ? 500 : 120, !!native) }
+    ...(typeof copy[1] === "string"
+      ? { secondaryText: text(copy[1], native ? 500 : 120, !!native) }
       : {}),
     ...([
       "plain",

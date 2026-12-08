@@ -238,6 +238,11 @@ type FailureStage =
   | "post-request"
   | "post-status"
   | "post-redirect"
+  | "post-redirect-location"
+  | "post-redirect-origin"
+  | "post-redirect-route"
+  | "post-redirect-video"
+  | "post-access-gate"
   | "post-login"
   | "post-body"
   | "post-size"
@@ -330,14 +335,21 @@ async function publicPostHtml(
         location && URL.canParse(location, pageUrl)
           ? new URL(location, pageUrl)
           : undefined;
-      if (next && /\/(?:accounts\/)?login(?:\.php)?(?:\/|$)/i.test(next.pathname))
+      if (!next) throw new SocialVideoError("post-redirect-location", response.status);
+      if (provider === "facebook") {
+        const host = next.hostname;
+        if (next.protocol !== "https:" || next.username || next.password || next.port ||
+            !(host === "facebook.com" || host.endsWith(".facebook.com")))
+          throw new SocialVideoError("post-redirect-origin", response.status);
+        if (/^\/(?:privacy\/consent|consent|checkpoint|two_step_verification|recover)(?:\/|$)/i.test(next.pathname))
+          throw new SocialVideoError("post-access-gate", response.status);
+      }
+      if (/\/(?:accounts\/)?login(?:\.php)?(?:\/|$)/i.test(next.pathname))
         throw new SocialVideoError("post-login", response.status);
-      if (
-        !next ||
-        socialVideoSource(next.href)?.provider !== provider ||
-        (facebookPostId && facebookVideoId(next) !== facebookPostId)
-      )
-        throw new SocialVideoError("post-redirect", response.status);
+      if (socialVideoSource(next.href)?.provider !== provider)
+        throw new SocialVideoError(provider === "facebook" ? "post-redirect-route" : "post-redirect", response.status);
+      if (facebookPostId && facebookVideoId(next) !== facebookPostId)
+        throw new SocialVideoError("post-redirect-video", response.status);
       pageUrl = next.href;
       continue;
     }

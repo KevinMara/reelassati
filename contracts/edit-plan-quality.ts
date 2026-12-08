@@ -1,3 +1,4 @@
+import { unboundGraphicDecisions, type SavedGraphicSource } from "./saved-graphic-sources";
 import { projectedSourceRegions } from "./graphic-planning-space";
 import type { Asset, EditOperation, EditProject } from "./workspace";
 import type { StockMedia } from "./stock-media";
@@ -57,13 +58,35 @@ export function reviewEditPlanGraphics(
   changes: EditOperation[],
   assets: Asset[],
   request: string,
-  checkpoint: () => void
+  checkpoint: () => void,
+  savedSources: readonly SavedGraphicSource[] = []
 ): AutonomousGraphicReview {
   checkpoint();
   try {
-    return preflightAutonomousPlan(project, changes, assets, checkpoint, {
-      request,
-    });
+    const review = preflightAutonomousPlan(
+      project,
+      changes,
+      assets,
+      checkpoint,
+      { request }
+    );
+    const decisions = unboundGraphicDecisions(changes, savedSources);
+    if (!decisions.length) return review;
+    const omitted = new Map(
+      review.omitted.map(item => [item.operationId, item])
+    );
+    for (const decision of decisions) {
+      const prior = omitted.get(decision.operationId);
+      omitted.set(decision.operationId, {
+        ...decision,
+        issues: [...decision.issues, ...(prior?.issues ?? [])],
+      });
+    }
+    return {
+      ...review,
+      changes: review.changes.filter(change => !omitted.has(change.id)),
+      omitted: [...omitted.values()],
+    };
   } catch (error) {
     // Preserve cancellation/deadline identity; never turn it into a repair request.
     checkpoint();
@@ -111,14 +134,16 @@ export function finalizeEditPlanGraphics(
   changes: EditOperation[],
   assets: Asset[],
   request: string,
-  checkpoint: () => void
+  checkpoint: () => void,
+  savedSources: readonly SavedGraphicSource[] = []
 ): { changes: EditOperation[]; qualityReview: EditPlanQualityReview } {
   const review = reviewEditPlanGraphics(
     project,
     changes,
     assets,
     request,
-    checkpoint
+    checkpoint,
+    savedSources
   );
   const rejected = new Map(
     review.omitted.map(item => [item.operationId, item])
@@ -185,7 +210,8 @@ export function finalizeEditPlanGraphics(
           attempt,
           assets,
           request,
-          checkpoint
+          checkpoint,
+          savedSources
         );
       } catch (error) {
         checkpoint();
@@ -214,7 +240,8 @@ export function finalizeEditPlanGraphics(
     result,
     assets,
     request,
-    checkpoint
+    checkpoint,
+    savedSources
   );
   if (finalReview.omitted.length)
     throw new EditPlanValidationError(
@@ -321,12 +348,13 @@ const refinementColorBounds = {
   saturation: [0.85, 1.15],
 } satisfies Record<string, readonly [number, number]>;
 
-function assertRefinementParameters(type: unknown, value: unknown) {
+function assertRefinementParameters(type: unknown, value: unknown, compiled = false) {
   const parameters = record(value);
   if (!parameters || !Object.keys(parameters).length) throw scopeError();
   for (const [key, control] of Object.entries(parameters)) {
     if (type === "graphic") {
-      if (!["graphic", "graphicMode"].includes(key)) throw scopeError();
+      const provenance = compiled ? ["styleSource"] : ["templateExampleId", "templateClipId", "styleInspiration"];
+      if (!["graphic", "graphicMode", ...provenance].includes(key)) throw scopeError();
     } else if (type === "style") {
       const bounds = Object.hasOwn(refinementColorBounds, key)
         ? refinementColorBounds[key as keyof typeof refinementColorBounds]
@@ -417,6 +445,11 @@ export function mergeGraphicRefinement(
       !["graphic", "style"].includes(String(operation.type))
     )
       throw scopeError();
+    if (operation.type !== "graphic" && decision.issues.some(issue => issue.reason === "unverified-style-source")) {
+      withdrawn.push({...decision, issues: decision.issues.filter(issue => issue.reason === "unverified-style-source")});
+      replacements.set(id, null);
+      continue;
+    }
     const params = record(operation.parameters);
     const priorNative = prior.parameters?.graphic?.native?.id;
     if (operation.type === "graphic" && priorNative && params?.presetId === priorNative) {
@@ -439,7 +472,7 @@ export function mergeGraphicRefinement(
     if (replacement.type !== operation.type) throw scopeError();
     // Reject unsafe controls; never rely on normalization silently dropping or
     // clamping them, or allow compilation to add a new control after this check.
-    assertRefinementParameters(replacement.type, replacement.parameters);
+    assertRefinementParameters(replacement.type, replacement.parameters, true);
     if (
       replacement.start < prior.start - 0.001 ||
       replacement.end > prior.end + 0.001 ||
@@ -495,4 +528,4 @@ export function mergeGraphicRefinement(
   };
 }
 
-export const EDIT_PLAN_GRAPHIC_REFINEMENT_DIRECTION = `The draft has failed the editor's deterministic graphic preflight. Make one bounded correction, not a new plan. Return JSON only {"summary":"accurate final proposal summary", "editorialNotes":[], "corrections":[{"operationId":"exact rejected ID","operation":{...complete replacement operation...}} OR {"operationId":"exact rejected ID","withdraw":{"reason":"one of this ID's exact reported reason codes"}}]}. Account for every rejected ID exactly once. Immutable changes and the prepared captions must remain unchanged; do not return them or add new operations. Prefer a useful source-supported graphic repair; a subtle color-only style treatment may replace it on the same targets and within the original interval. If the source already communicates the point, or no useful safe treatment fits, explicitly withdraw that rejected graphic with its actual reported reason. Do not force a graphic quota or claim withdrawn work was applied. Replacements may only be graphic or style, within the original interval and target IDs. Never create media, sounds, captions, speech, structural edits, new targets, or spending. Keep graphicMode=create unless repairing an existing update. For graphic parameters use only graphic and graphicMode; style accepts only finite color controls within these inclusive bounds: ${JSON.stringify(refinementColorBounds)}. Never use visual, fit, position, scale, rotation, crop, masks, keyframes, opacity, fades or transitions as a graphic replacement. Rejecting a graphic never authorizes hiding or removing its source. Do not overwrite any immutable style control on an overlapping target and interval; add a different supported control instead. Use exact human-supplied copy when the graphicRequest explicitly supplies it (including an exact social handle); otherwise use exact contiguous source speech/OCR phrases overlapping the graphic interval. Never replace the requested handle with a template placeholder, paraphrase a medical claim or invent text. Preserve a requested native template and its editable controls when repairing placement; changing its identity or copy is not a placement repair. Place the actual painted shape clear of all protected regions and concurrent text across its full motion, preserve readability time, and respect source aspect/fit/crop/transform. Source evidence, source coordinates and timeline clocks in the request remain authoritative. A generated command's general instruction to use graphics is not permission to cover source content. When editorialCoverage identifies a content objective for a rejected operationId, prefer a useful source-supported graphic repair that still serves that objective within the existing scope. A color fallback or withdrawal leaves that content objective unresolved; do not describe it as fulfilled or add unrelated operations to compensate. Summary must describe the final proposal, including important deliberate withdrawals, and never claim execution.`;
+export const EDIT_PLAN_GRAPHIC_REFINEMENT_DIRECTION = `The draft has failed the editor's deterministic graphic preflight. Make one bounded correction, not a new plan. Return JSON only {"summary":"accurate final proposal summary", "editorialNotes":[], "corrections":[{"operationId":"exact rejected ID","operation":{...complete replacement operation...}} OR {"operationId":"exact rejected ID","withdraw":{"reason":"one of this ID's exact reported reason codes"}}]}. Account for every rejected ID exactly once. Immutable changes and the prepared captions must remain unchanged; do not return them or add new operations. Prefer a useful source-supported graphic repair; a subtle color-only style treatment may replace it on the same targets and within the original interval. If the source already communicates the point, or no useful safe treatment fits, explicitly withdraw that rejected graphic with its actual reported reason. Do not force a graphic quota or claim withdrawn work was applied. Replacements may only be graphic or style, within the original interval and target IDs. Never create media, sounds, captions, speech, structural edits, new targets, or spending. Keep graphicMode=create unless repairing an existing update. For graphic parameters use graphic, graphicMode and, when binding a selected saved layer, templateExampleId with templateClipId, or a verified styleInspiration palette from the supplied savedGraphicSources. Resolve unverified-style-source by selecting an appropriate real layer, visibly adapting verified source colors, or withdrawing that graphic using its reason. A placement-only change or an unrelated grade cannot satisfy a missing design source. For other controls, style accepts only finite color controls within these inclusive bounds: ${JSON.stringify(refinementColorBounds)}. Never use visual, fit, position, scale, rotation, crop, masks, keyframes, opacity, fades or transitions as a graphic replacement. Rejecting a graphic never authorizes hiding or removing its source. Do not overwrite any immutable style control on an overlapping target and interval; add a different supported control instead. Use exact human-supplied copy when the graphicRequest explicitly supplies it (including an exact social handle); otherwise use exact contiguous source speech/OCR phrases overlapping the graphic interval. Never replace the requested handle with a template placeholder, paraphrase a medical claim or invent text. Preserve a requested native template and its editable controls when repairing placement; changing its identity or copy is not a placement repair. Place the actual painted shape clear of all protected regions and concurrent text across its full motion, preserve readability time, and respect source aspect/fit/crop/transform. Source evidence, source coordinates and timeline clocks in the request remain authoritative. A generated command's general instruction to use graphics is not permission to cover source content. When editorialCoverage identifies a content objective for a rejected operationId, prefer a useful source-supported graphic repair that still serves that objective within the existing scope. A color fallback or withdrawal leaves that content objective unresolved; do not describe it as fulfilled or add unrelated operations to compensate. Summary must describe the final proposal, including important deliberate withdrawals, and never claim execution.`;

@@ -39622,7 +39622,7 @@
     "presentation": "lower-third",
     "design": {
       "layout": "Two editable lower-third labels on colored plates.",
-      "motion": "A left-to-right reveal introduces the two grey plates. A vertical crop clears them.",
+      "motion": "A left-to-right reveal introduces a small gray upper-left tab above a wider dark plate. A vertical crop clears them.",
       "bestFor": "A speaker or segment introduction with space below the action.",
       "avoid": "Covering source captions, faces, or essential details."
     },
@@ -39949,7 +39949,7 @@
     "presentation": "lower-third",
     "design": {
       "layout": "Two editable lower-third labels on colored plates.",
-      "motion": "The blue plate and pale badge fade in together, then clear to the left.",
+      "motion": "The wide blue plate and small pale upper-right badge fade in together, then clear to the left.",
       "bestFor": "A speaker or segment introduction with space below the action.",
       "avoid": "Covering source captions, faces, or essential details."
     },

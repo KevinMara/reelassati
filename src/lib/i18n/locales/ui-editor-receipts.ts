@@ -954,6 +954,37 @@ const graphicReceiptCopy: Record<string, [string, string]> = {
   th: ["อ่านข้อความซ้อนทับไม่ได้", "ต้องการลองกราฟิกที่ไม่มีข้อความไหม"],
 };
 
+const unverifiedGraphicSource: Record<string, string> = {
+  en: "The graphic has no verified design from the requested saved example.",
+  it: "Non è stato possibile verificare che la grafica riprenda il design dell’esempio salvato richiesto.",
+  es: "No se ha podido verificar que el gráfico use el diseño del ejemplo guardado que pediste.",
+  fr: "Le graphisme ne reprend aucun élément vérifiable du modèle enregistré demandé.",
+  de: "Die Gestaltung der Grafik lässt sich nicht auf das gewünschte gespeicherte Beispiel zurückführen.",
+  pt: "Não foi possível verificar se o gráfico usa o design do exemplo salvo solicitado.",
+  nl: "Het ontwerp van de afbeelding is niet te herleiden tot het gevraagde opgeslagen voorbeeld.",
+  pl: "Nie udało się potwierdzić, że grafika wykorzystuje projekt wskazanego zapisanego przykładu.",
+  ro: "Nu s-a putut verifica dacă grafica folosește designul exemplului salvat solicitat.",
+  tr: "Grafiğin istenen kayıtlı örneğin tasarımını kullandığı doğrulanamadı.",
+  uk: "Не вдалося підтвердити, що графіка відтворює дизайн указаного збереженого прикладу.",
+  ru: "Не удалось подтвердить, что графика использует оформление указанного сохранённого примера.",
+  ar: "تعذّر التحقق من أن الرسم يستخدم تصميم المثال المحفوظ المطلوب.",
+  hi: "यह सत्यापित नहीं हो सका कि ग्राफ़िक में चुने गए सहेजे हुए उदाहरण का डिज़ाइन इस्तेमाल हुआ है।",
+  ja: "指定した保存済みの例のデザインがグラフィックに使われていることを確認できませんでした。",
+  ko: "그래픽에 요청한 저장 예시의 디자인이 사용되었는지 확인할 수 없습니다.",
+  zh: "无法确认图形使用了所要求的已保存示例的设计。",
+  vi: "Không thể xác minh đồ họa sử dụng thiết kế của ví dụ đã lưu theo yêu cầu.",
+  da: "Grafikkens design kunne ikke knyttes til det ønskede gemte eksempel.",
+  sv: "Det gick inte att verifiera att grafiken använder designen från det sparade exempel du bad om.",
+  no: "Det kunne ikke bekreftes at grafikken bruker designet fra det ønskede lagrede eksemplet.",
+  fi: "Grafiikan ei voitu vahvistaa käyttävän pyydetyn tallennetun esimerkin ulkoasua.",
+  cs: "Nepodařilo se ověřit, že grafika používá vzhled požadovaného uloženého příkladu.",
+  hu: "Nem sikerült igazolni, hogy a grafika a kért mentett példa megjelenését használja.",
+  el: "Δεν επαληθεύτηκε ότι το γραφικό χρησιμοποιεί το σχέδιο του αποθηκευμένου παραδείγματος που ζητήθηκε.",
+  he: "לא ניתן היה לאמת שהגרפיקה משתמשת בעיצוב של הדוגמה השמורה שביקשת.",
+  id: "Tidak dapat dipastikan bahwa grafis menggunakan desain contoh tersimpan yang diminta.",
+  th: "ไม่สามารถยืนยันได้ว่ากราฟิกใช้ดีไซน์จากตัวอย่างที่บันทึกไว้ตามที่ขอ",
+};
+
 export const editorReceiptUi = Object.fromEntries(
   Object.entries(usedCredits).map(([language, translation]) => [
     language,
@@ -961,6 +992,7 @@ export const editorReceiptUi = Object.fromEntries(
       ...editorCoverageUi[language],
       ...editorialStockUi[language],
       "Credits used": translation,
+      [unverifiedGraphicSource.en]: unverifiedGraphicSource[language],
       "Overlay text is not readable.": graphicReceiptCopy[language][0],
       [graphicFollowupKey]: graphicReceiptCopy[language][1],
       "Editorial notes": editorialNotesLabel[language],

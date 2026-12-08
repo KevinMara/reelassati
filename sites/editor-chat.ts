@@ -18,6 +18,8 @@ import {
   assertActionWithinRanges,
 } from "../contracts/editor-selection-ranges";
 import { editorAudioCatalog } from "../contracts/editor-audio-catalog";
+import { nativeGraphicTemplate, nativeTextValue } from "../contracts/native-graphics";
+import { savedGraphicSources } from "../contracts/saved-graphic-sources";
 import {
   editorEffectCatalog,
   findCatalogEffect,
@@ -130,6 +132,26 @@ export class EditorChatInputError extends Error {
 }
 
 /** Fail before purchasing a model invocation. Never send a client-supplied project to the model. */
+/** Recover only copy explicitly quoted as labels by the creator and identified by this action. */
+function requestedNativeLabel(prompt: string, ...actionLabels: string[]) {
+  const found = new Set<string>();
+  for (const clause of prompt.split(/[.!?;\n]+(?=\s|$)/u)) {
+    const introduced = /\b(?:labels?|titles?|text|copy|wording|etichette?|titoli|testo)\s*[:=]?\s*(?=[“"«])/iu.exec(clause);
+    if (!introduced || /\b(?:no|not|never|avoid|without|non|senza|evita)\b|\bdon[’\x27]t\b/iu.test(clause.slice(0, introduced.index))) continue;
+    const sequence = clause.slice(introduced.index + introduced[0].length);
+    const quoted = /(?:“([^”]+)”|"([^"]+)"|«([^»]+)»)(?:\s*(?:,\s*(?:and\s+)?|(?:and|e)\s+)\s*)?/guy;
+    for (let match = quoted.exec(sequence); match; match = quoted.exec(sequence)) {
+      const copy = (match[1] ?? match[2] ?? match[3]).trim();
+      if (!copy || copy.length > 500) continue;
+      const literal = copy.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const namesCopy = new RegExp(`(?<![\\p{L}\\p{N}])${literal}(?![\\p{L}\\p{N}])`, "iu");
+      if (actionLabels.some(label => namesCopy.test(label)))
+        found.add(copy);
+    }
+  }
+  return found.size === 1 ? [...found][0] : undefined;
+}
+
 export function parseEditorChatRequest(raw: unknown): EditorChatRequest {
   const value = object(raw);
   if (!/^[a-zA-Z0-9-]{16,80}$/.test(text(value.requestId, 81)))
@@ -468,6 +490,9 @@ export function editorChatModelContext(context: EditorChatContext) {
       styleAdaptation: project.editStyleTemplate
         ? editTemplateDirection(project.editStyleTemplate, request.prompt)
         : undefined,
+      ...(project.editStyleTemplate ? {
+        savedGraphicSources: savedGraphicSources(normalizeEditStyleTemplate(project.editStyleTemplate)),
+      } : {}),
     },
     assets: candidates.map(
       ({ id, name, kind, duration, width, height, status }) => ({
@@ -877,6 +902,16 @@ export function normalizeEditorChatPlan(
             throw new Error(
               "The graphic needs a supported shape and valid design settings."
             );
+          const graphic = operation.parameters.graphic;
+          const native = nativeGraphicTemplate(graphic.native?.id);
+          const textControls = native?.controls.filter(control => control.type === "text");
+          if (textControls?.length && textControls.every(control => !nativeTextValue(control, graphic))) {
+            const literal = requestedNativeLabel(request.prompt, label, operation.label);
+            if (literal && textControls.some(control => (control.textSlot ?? 0) === 0))
+              graphic.text = literal;
+            else if (!/\b(?:text[- ]free|no (?:text|words|lettering)|without (?:text|words|lettering)|senza (?:testo|scritte))\b/iu.test(base.requestExcerpt || (rows.length === 1 ? request.prompt : "")))
+              throw new Error("Supply the words to display in the native graphic.");
+          }
           if (operation.parameters.graphicMode === "update") {
             const target =
               operation.targetClipIds.length === 1

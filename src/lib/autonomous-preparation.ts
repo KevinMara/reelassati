@@ -8,6 +8,8 @@ import {
   type SourceReview,
 } from "@contracts/source-review";
 import { mapChatTranscript } from "./editor-chat-execution";
+import { waveformAlignedSpeechCaptions } from "@contracts/speech-cut-boundaries";
+import type { TimelineWaveform } from "./timeline-media";
 import { captionOwner } from "@contracts/caption-ownership";
 import {
   normalizeSavedAnalyzerReports,
@@ -76,6 +78,7 @@ type Review = Pick<
 type Transcript = {
   transcript: string;
   segments: EditProject["transcript"];
+  waveform?: TimelineWaveform;
   provenance?: import("@contracts/compliance").ContentProvenance;
 };
 export type AutonomousPreparationCache = {
@@ -284,6 +287,7 @@ export async function prepareAutonomousSources(input: {
   checkpoint: () => void;
   review: (asset: Asset) => Promise<Review>;
   transcribe: (asset: Asset) => Promise<Transcript>;
+  waveform?: (asset: Asset) => Promise<TimelineWaveform>;
 }) {
   const working = structuredClone(input.project);
   const analysis: Array<{
@@ -397,7 +401,7 @@ export async function prepareAutonomousSources(input: {
         : autonomousTranscriptTargets(working, asset).length > 0) &&
       review?.audio !== "absent"
     ) {
-      const result =
+      const result: Transcript =
         input.cache.transcripts.get(key) ??
         (savedSpeech
           ? { ...structuredClone(savedSpeech), transcript: "" }
@@ -428,12 +432,20 @@ export async function prepareAutonomousSources(input: {
             : review
         );
       if (!input.captions || review?.captions === "present") continue;
+      const targets = autonomousTranscriptTargets(working, asset);
+      if (!targets.length) continue;
+      let waveform = result.waveform;
+      if (!waveform && result.segments.some(segment => segment.words?.length)) {
+        waveform = await input.waveform?.(asset).catch(() => undefined);
+        input.checkpoint();
+        if (waveform) input.cache.transcripts.set(key, { ...result, waveform });
+      }
       if (result.provenance) working.transcriptProvenance = result.provenance;
       working.transcript.push(
         ...mapChatTranscript(
-          { ...working, clips: autonomousTranscriptTargets(working, asset) },
+          { ...working, clips: targets },
           asset.id,
-          result.segments
+          waveform ? waveformAlignedSpeechCaptions(asset.id, result.segments, waveform) : result.segments
         )
       );
     }

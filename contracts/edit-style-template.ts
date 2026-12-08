@@ -631,7 +631,7 @@ export function resolveEditStyleOperations(
         index
       );
     const blueprint =
-      typeof params.templateExampleId === "string"
+      typeof params.templateExampleId === "string" && !(params.templateExampleId === safe.id && !safe.examples?.length)
         ? safe.examples?.find(
             example => example.id === params.templateExampleId
           )?.blueprint

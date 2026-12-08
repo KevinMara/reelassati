@@ -677,6 +677,10 @@ export function AutonomousEditor({
             );
           },
           checkpoint,
+          waveform: async asset => {
+            const { timelineWaveform } = await import("@/lib/timeline-media");
+            return timelineWaveform(asset, signal);
+          },
           review: async asset => {
             diagnosticStage = "source-review";
             setStage(ui("Review"));
@@ -740,7 +744,8 @@ export function AutonomousEditor({
               project.id,
               undefined,
               signal,
-              scope
+              scope,
+              captions
             );
           },
         });

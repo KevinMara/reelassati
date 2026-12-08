@@ -211,6 +211,7 @@ export function instantiateGraphicPreset(
     );
   if (
     g.native &&
+    template?.presentation !== "lower-third" &&
     template?.controls.some(
       c => c.type === "text" && c.textSlot === 1
     ) &&

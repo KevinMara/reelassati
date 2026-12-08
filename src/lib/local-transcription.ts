@@ -1,6 +1,8 @@
 import { translateUi } from "./i18n/ui";
+import { localSpeechSource } from "./local-speech-source";
 import type { Asset } from "@contracts/workspace";
 import { LOCAL_SPEECH_MODEL } from "@contracts/local-speech-model";
+import { decodedWaveform, TIMELINE_MEDIA_LIMITS } from "./timeline-media";
 import {
   localSpeechSegments,
   type LocalSpeechOutput,
@@ -40,7 +42,8 @@ export async function transcribeMediaLocally(
   projectId?: string,
   onProgress?: (message: string) => void,
   signal?: AbortSignal,
-  requestScope?: UploadRequestScope
+  requestScope?: UploadRequestScope,
+  measureCaptionWaveform = false
 ) {
   const abort = new AbortController();
   const current = AbortSignal.any([abort.signal, ...(signal ? [signal] : [])]);
@@ -75,9 +78,7 @@ export async function transcribeMediaLocally(
         "Local transcription supports clips up to 10 minutes. Use the quoted provider option for longer media."
       );
     const source = await whileActive(current, () =>
-      platformApi.downloadAssetBlob(asset.id, current, {
-        scope,
-      })
+      localSpeechSource(asset, current, scope)
     );
     const context = new AudioContext();
     let decoded: AudioBuffer;
@@ -117,6 +118,10 @@ export async function transcribeMediaLocally(
       translateUi("Running Whisper locally · first use downloads the speech model…")
     );
     current.throwIfAborted();
+    // Both original channels remain available before the recognition worker takes the mono buffer.
+    const waveform = measureCaptionWaveform && decoded.duration <= TIMELINE_MEDIA_LIMITS.audioSeconds
+      ? await decodedWaveform(decoded, current)
+      : undefined;
     worker = new Worker(
       new URL("./local-transcription.worker.ts", import.meta.url),
       { type: "module" }
@@ -194,7 +199,7 @@ export async function transcribeMediaLocally(
       )
     );
     current.throwIfAborted();
-    return result;
+    return waveform ? { ...result, waveform } : result;
   } finally {
     window.clearTimeout(timeout);
     current.removeEventListener("abort", terminate);

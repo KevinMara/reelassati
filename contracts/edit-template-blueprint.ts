@@ -1,4 +1,5 @@
 import type { EditProject, TimelineClip } from "./workspace";
+import { nativeGraphicTemplate } from "./native-graphics";
 import { exportFrameRates, type ExportFrameRate } from "./export-settings";
 
 /** Immutable native edit archive. Asset IDs refer to the owner's Library, never URLs. */
@@ -145,11 +146,20 @@ const lookKeys = [
 ] as const;
 const contentKeys = ["text", "secondaryText", "from", "to", "prefix", "suffix"];
 function graphicDesign(clip: TimelineClip) {
-  return Object.fromEntries(
+  const design = Object.fromEntries(
     Object.entries(clip.graphic ?? {}).filter(
       ([key]) => !contentKeys.includes(key)
     )
   );
+  const settings = clip.graphic?.native;
+  if (settings) {
+    const controls = nativeGraphicTemplate(settings.id)?.controls ?? [];
+    const values = Object.fromEntries(Object.entries(settings.values).filter(([key]) =>
+      controls.some(c => c.key === key && c.type !== "text" && !c.displayedValue)
+    ));
+    design.native = { id: settings.id, enter: settings.enter, exit: settings.exit, values };
+  }
+  return design;
 }
 /** A saved design reuses transition treatment, never its old media clock. */
 function visualDesign(clip: TimelineClip) {
@@ -181,6 +191,9 @@ export function blueprintDesign(blueprint: EditTemplateBlueprint) {
       visual: visualDesign(clip),
       graphicDuration: clip.graphicDuration,
       ...(clip.graphic ? { graphic: graphicDesign(clip) } : {}),
+      ...(clip.graphic?.native ? { nativeTextFields: nativeGraphicTemplate(clip.graphic.native.id)?.controls
+        .filter(c => c.type === "text" && !c.linkedCopy)
+        .map(c => ({ key: c.key, slot: c.textSlot ?? 0, label: c.displayLabel ?? c.label })) } : {}),
       audioMix: clip.audioMix,
       volume: clip.volume,
       ...Object.fromEntries(
@@ -203,12 +216,26 @@ export function resolveBlueprintOperations(
     if (!clip) return value;
     if (op.type === "graphic" && clip.graphic) {
       const content = object(params.graphic);
+      const design = graphicDesign(clip);
+      if (clip.graphic.native) {
+        const template = nativeGraphicTemplate(clip.graphic.native.id);
+        const supplied = object(content.native);
+        const values = Object.fromEntries(Object.entries(object(supplied.values)).filter(([key]) =>
+          template?.controls.some(c => c.key === key && (c.type === "text" || c.displayedValue))
+        ));
+        const settings = object(design.native);
+        design.native = {
+          ...settings,
+          values: { ...object(settings.values), ...values },
+          ...(template?.portrait && supplied.photoAssetId ? { photoAssetId: supplied.photoAssetId } : {}),
+        };
+      }
       return {
         ...op,
         parameters: {
           ...params,
           graphic: {
-            ...graphicDesign(clip),
+            ...design,
             ...Object.fromEntries(
               contentKeys
                 .filter(k => content[k] !== undefined)

@@ -58,11 +58,11 @@ export async function publishAutonomousSteps(input: {
   steps: Array<{ label: string; project: EditProject }>;
   update: (
     fn: (workspace: WorkspaceDocument) => WorkspaceDocument
-  ) => Promise<unknown>;
+  ) => Promise<WorkspaceDocument | void>;
   checkpoint: (workspace?: WorkspaceDocument) => void;
   onStep: (label: string, index: number) => void;
 }) {
-  let expected = timelineFingerprint(input.original);
+  let expected = new Set([timelineFingerprint(input.original)]);
   let expectedHistory = historyFingerprint(input.original);
   const before = revision(input.original, "Before auto-edit"),
     afterId = crypto.randomUUID();
@@ -72,12 +72,12 @@ export async function publishAutonomousSteps(input: {
     if (step.project.id !== input.original.id)
       throw new Error("The auto-edit step belongs to a different project.");
     let savedHistory = expectedHistory;
-    await input.update(workspace => {
+    const acknowledged = await input.update(workspace => {
       input.checkpoint(workspace);
       const current = workspace.projects.find(p => p.id === input.original.id);
       if (
         !current ||
-        timelineFingerprint(current) !== expected ||
+        !expected.has(timelineFingerprint(current)) ||
         historyFingerprint(current) !== expectedHistory
       )
         throw new Error(
@@ -121,7 +121,13 @@ export async function publishAutonomousSteps(input: {
         projects: workspace.projects.map(p => (p.id === next.id ? next : p)),
       };
     });
-    expected = timelineFingerprint(step.project);
+    // This write owns both its optimistic body and the server-normalized reply.
+    // A concurrent metadata save may leave the optimistic body in the local store.
+    // Never use the latest workspace as a baseline for a prepared editing step.
+    expected = new Set([timelineFingerprint(step.project)]);
+    const saved = acknowledged?.projects.find(p => p.id === input.original.id);
+    if (saved && historyFingerprint(saved) === savedHistory)
+      expected.add(timelineFingerprint(saved));
     expectedHistory = savedHistory;
     started = true;
     input.onStep(step.label, index);

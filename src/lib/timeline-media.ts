@@ -91,7 +91,7 @@ function addPcmSamples(
   }
 }
 
-async function decodedWaveform(audio: AudioBuffer, signal: AbortSignal) {
+export async function decodedWaveform(audio: AudioBuffer, signal: AbortSignal) {
   const channels = Array.from({ length: audio.numberOfChannels }, (_, i) =>
     audio.getChannelData(i)
   );

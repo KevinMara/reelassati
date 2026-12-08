@@ -903,6 +903,7 @@ describe("Sites worker", () => {
       })
     );
     expect(response.headers.get("Vary")).toBe("Accept-Encoding, Origin");
+    expect(response.headers.get("Access-Control-Expose-Headers")).toBe(allowed ? "Content-Range, ETag" : null);
     expect(response.headers.get("Access-Control-Allow-Origin")).toBe(
       allowed ? origin : null
     );

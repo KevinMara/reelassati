@@ -1483,3 +1483,37 @@ for (const [language, labels] of Object.entries(speechEvidenceLabels)) {
     analyzerUi[language][key] = labels[index];
   });
 }
+
+const sourceReadFailure: Record<string, string> = {
+  en: "The full source could not be read. Refresh your Library and try local transcription again.",
+  it: "Non è stato possibile leggere il file completo. Aggiorna la Libreria e riprova la trascrizione locale.",
+  es: "No se pudo leer el archivo completo. Actualiza la biblioteca y vuelve a probar la transcripción local.",
+  fr: "Impossible de lire la source entière. Actualisez la bibliothèque et relancez la transcription locale.",
+  de: "Die Quelldatei konnte nicht vollständig gelesen werden. Aktualisiere die Bibliothek und starte die lokale Transkription erneut.",
+  pt: "Não foi possível ler o arquivo completo. Atualize a biblioteca e tente a transcrição local novamente.",
+  nl: "Het bronbestand kon niet volledig worden gelezen. Vernieuw de bibliotheek en probeer de lokale transcriptie opnieuw.",
+  pl: "Nie udało się odczytać całego pliku. Odśwież bibliotekę i ponów transkrypcję lokalną.",
+  ro: "Fișierul sursă nu a putut fi citit integral. Reîmprospătează biblioteca și reîncearcă transcrierea locală.",
+  tr: "Kaynak dosyanın tamamı okunamadı. Kitaplığı yenileyip yerel transkripsiyonu yeniden deneyin.",
+  uk: "Не вдалося прочитати весь файл. Оновіть бібліотеку й повторіть локальне розпізнавання мовлення.",
+  ru: "Не удалось прочитать весь файл. Обновите библиотеку и повторите локальную расшифровку.",
+  ar: "تعذرت قراءة الملف كاملًا. حدّث المكتبة وحاول نسخ الكلام محليًا مرة أخرى.",
+  hi: "पूरी स्रोत फ़ाइल नहीं पढ़ी जा सकी। लाइब्रेरी रीफ़्रेश करें और स्थानीय ट्रांसक्रिप्शन फिर चलाएँ।",
+  ja: "元のファイルを最後まで読み込めませんでした。ライブラリを更新して、ローカルで文字起こしをやり直してください。",
+  ko: "원본 파일을 끝까지 읽지 못했습니다. 라이브러리를 새로 고친 후 로컬 전사를 다시 시도하세요.",
+  zh: "无法读取完整的源文件。请刷新素材库，然后重试本地转写。",
+  vi: "Không thể đọc toàn bộ tệp nguồn. Hãy làm mới thư viện rồi thử chép lời cục bộ lại.",
+  da: "Hele kildefilen kunne ikke læses. Opdater biblioteket, og prøv lokal transskription igen.",
+  sv: "Hela källfilen kunde inte läsas. Uppdatera biblioteket och försök transkribera lokalt igen.",
+  no: "Hele kildefilen kunne ikke leses. Oppdater biblioteket og prøv lokal transkribering på nytt.",
+  fi: "Koko lähdetiedostoa ei voitu lukea. Päivitä kirjasto ja yritä paikallista litterointia uudelleen.",
+  cs: "Nepodařilo se načíst celý zdrojový soubor. Obnovte knihovnu a zkuste místní přepis znovu.",
+  hu: "Nem sikerült beolvasni a teljes forrásfájlt. Frissítsd a könyvtárat, és próbáld újra a helyi átírást.",
+  el: "Δεν ήταν δυνατή η ανάγνωση ολόκληρου του αρχείου. Ανανέωσε τη βιβλιοθήκη και δοκίμασε ξανά την τοπική απομαγνητοφώνηση.",
+  he: "לא ניתן היה לקרוא את קובץ המקור במלואו. יש לרענן את הספרייה ולנסות שוב תמלול מקומי.",
+  id: "Berkas sumber tidak dapat dibaca sepenuhnya. Muat ulang pustaka dan coba lagi transkripsi lokal.",
+  th: "ไม่สามารถอ่านไฟล์ต้นฉบับได้ครบถ้วน โปรดรีเฟรชคลังแล้วลองถอดเสียงในเครื่องอีกครั้ง",
+};
+for (const [language, message] of Object.entries(sourceReadFailure)) {
+  analyzerUi[language][sourceReadFailure.en] = message;
+}

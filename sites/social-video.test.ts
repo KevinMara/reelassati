@@ -73,9 +73,25 @@ describe("public social video imports", () => {
       fetcher
     ).catch(cause => cause);
     expect(failure).toBeInstanceOf(SocialVideoError);
-    expect(failure).toMatchObject({ stage: "post-redirect", httpStatus: 302 });
+    expect(failure).toMatchObject({ stage: "post-redirect-video", httpStatus: 302 });
     expect(fetcher).toHaveBeenCalledTimes(1);
     expect(JSON.stringify(failure)).not.toMatch(/facebook|111|222|owner/);
+  });
+  it.each([
+    [undefined, "post-redirect-location"],
+    ["/privacy/consent/?next=private", "post-access-gate"],
+    ["https://www.facebook.com/checkpoint/", "post-access-gate"],
+    ["/login.php?next=private", "post-login"],
+    ["/unrecognized-public-route/?value=private", "post-redirect-route"],
+    ["https://example.org/login?next=private", "post-redirect-origin"],
+  ] as const)("classifies a blocked Facebook redirect without logging its location or following it (%s)", async (location, stage) => {
+    const fetcher = vi.fn().mockResolvedValue(new Response(null, {
+      status: 302, headers: location ? { location } : {},
+    }));
+    const failure = await fetchSocialVideo("https://www.facebook.com/watch/?v=111", new AbortController().signal, fetcher).catch(cause => cause);
+    expect(failure).toMatchObject({ stage, httpStatus: 302 });
+    expect(JSON.stringify(failure)).not.toMatch(/private|facebook|111|example/);
+    expect(fetcher).toHaveBeenCalledTimes(1);
   });
   it("distinguishes a missing published file, a rejected media response and a broken stream", async () => {
     const url = "https://www.facebook.com/watch/?v=111";
