@@ -195,7 +195,7 @@ let nextOutput: Record<string, unknown> = {
 let providerGate: Promise<void> | undefined;
 let providerFailure:
   { status: number; payload: unknown; headers?: HeadersInit } | undefined;
-let providerStreamFailure: "truncated" | "error" | "invalid-sse" | "rate-limit" | undefined;
+let providerStreamFailure: "truncated" | "error" | "invalid-sse" | "rate-limit" | "length" | undefined;
 let providerContentOverride: string | undefined;
 let searchAnnotations: unknown[] | undefined;
 let trendVerificationStatus = 403;
@@ -487,6 +487,10 @@ beforeAll(async () => {
           headers: providerFailure.headers,
         });
       if (JSON.parse(String(init?.body || "{}")).stream) {
+        if (providerStreamFailure === "length")
+          return new Response('data: {"choices":[{"index":0,"delta":{},"finish_reason":"length"}]}\n\ndata: [DONE]\n\n', {
+            headers: { "Content-Type": "text/event-stream" },
+          });
         if (providerStreamFailure === "rate-limit")
           return new Response('data: {"error":{"code":429,"message":"private upstream detail"}}\n\n', {
             headers: {"Content-Type":"text/event-stream","Retry-After":"41"},
@@ -3346,6 +3350,24 @@ describe("authenticated paid editing chat route", () => {
     } finally {
       release();
       providerGate = undefined;
+    }
+  });
+  it("returns a zero-credit receipt for an exhausted edit completion without applying a partial plan", async () => {
+    const body = { ...(await planningInput()), requestId: "workshop-output-limit" };
+    const before = balance();
+    const calls = providerCalls.length;
+    providerStreamFailure = "length";
+    try {
+      const response = await request("/api/ai/edit-plan", body);
+      expect(response.status).toBe(422);
+      expect(await response.json()).toMatchObject({
+        reason: "edit_plan_output_limit",
+        creditReceipt: { status: "released", credits: 0 },
+      });
+      expect(balance()).toBe(before);
+      expect(providerCalls).toHaveLength(calls + 1);
+    } finally {
+      providerStreamFailure = undefined;
     }
   });
   it.each(["request-cost", "in-flight", "stream-rate"] as const)(

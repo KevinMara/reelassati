@@ -15,7 +15,18 @@ export const editReasoningEffort = (value: unknown) =>
 
 /** Output includes the reasoning, the edit decisions and the per-scene review.
  * Asking for the largest possible completion also reserves it on short edits. */
-export function editPlanOutputTokens(scenes: number, clips: number, seconds: number, effort: unknown) {
+export function editPlanOutputTokens(
+  scenes: number,
+  clips: number,
+  seconds: number,
+  effort: unknown,
+  graphicSources: readonly { exampleId: string }[] = []
+) {
   const beats = Math.max(scenes, clips, Math.ceil(seconds / 3));
-  return Math.min(24_000, (effort === "max" ? 8_192 : 6_144) + 384 * beats);
+  const timelineBudget = (effort === "max" ? 8_192 : 6_144) + 384 * beats;
+  // A short timeline can still need several source designs, native controls,
+  // protected copy, and per-example attribution in the same complete JSON.
+  const examples = new Set(graphicSources.map(source => source.exampleId)).size;
+  const graphicBudget = examples * 2_048 + graphicSources.length * 512;
+  return Math.min(24_000, timelineBudget + graphicBudget);
 }

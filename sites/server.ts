@@ -4457,15 +4457,28 @@ async function chatJson(
     if (!deferCompletion) await completeAiInvocation(env, invocation, output);
     return { output, invocation };
   } catch (cause) {
+    const editOutputLimit =
+      editing && runtimeFailureDiagnostic(cause).providerCheck === "output-limit";
     await failAiInvocation(
       env,
       invocation,
       analysisControl?.signal.aborted
         ? "analysis_request_canceled"
+        : editOutputLimit
+          ? "edit_plan_output_limit"
         : cause instanceof SyntaxError
           ? "provider_invalid_json"
           : "provider_or_parse_failure"
     );
+    if (editOutputLimit && !analysisControl?.signal.aborted) {
+      // Returning a typed failure through the reservation releases the credits
+      // and gives the editor a final receipt even when the stream was cut short.
+      throw json({
+        error: "The edit plan is incomplete. No edit was applied.",
+        reason: "edit_plan_output_limit",
+        reference: invocation.id,
+      }, 422);
+    }
     if (cause instanceof ProviderStreamFailure) {
       const reference = logProviderFailure(providerName, "provider-stream", {
         status: cause.status,
@@ -7097,7 +7110,7 @@ async function handleAi(
       catalogDirection
     );
     const outputTokens = editPlanOutputTokens(
-      planningContext.scenes.length, project.clips.length, duration, input.effort
+      planningContext.scenes.length, project.clips.length, duration, input.effort, graphicSources
     );
     // transitionPresets below already contains the full built-in and personal
     // catalog. Do not repeat every design description in each model request.
