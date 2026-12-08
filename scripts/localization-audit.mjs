@@ -131,6 +131,8 @@ const neutral = new Set([
   "UGC",
   "MP4",
   "WebM",
+  "LUT",
+  "Wikimedia Commons · Openverse",
 ]);
 function shouldTranslate(text) {
   return (

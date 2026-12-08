@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { CatalogEvidence } from "@contracts/catalog-evidence";
+import { getUiLocale, useUiText } from "@/lib/i18n/ui";
 import { captureUploadRequestScope, platformApi, PlatformApiError } from "@/lib/platform-api";
 import {
   evidencePacket,
@@ -9,6 +10,8 @@ import {
 
 /** Owner maintenance, visible foreground only. No automatic resume or retries. */
 export function CatalogEvidenceImport() {
+  const ui = useUiText();
+  const number = (value: number) => value.toLocaleString(getUiLocale());
   const [files, setFiles] = useState<File[]>([]),
     [busy, setBusy] = useState(false),
     [progress, setProgress] = useState("");
@@ -110,7 +113,7 @@ export function CatalogEvidenceImport() {
         completed += packets.length;
         if (mounted.current)
           setProgress(
-            `${completed.toLocaleString()} / ${count.toLocaleString()} evidence records ready`
+            `${ui("Evidence")} · ${number(completed)} / ${number(count)} · ${ui("Ready")}`
           );
       }
       if (review === "sound")
@@ -118,7 +121,7 @@ export function CatalogEvidenceImport() {
           active.signal.throwIfAborted();
           if (mounted.current)
             setProgress(
-              `Listening to sounds · ${offset.toLocaleString()} / ${soundIds.length.toLocaleString()} reviewed`
+              `${ui("Sound reviews")} · ${number(offset)} / ${number(soundIds.length)}`
             );
           await platformApi.catalogReviewSounds(
             soundIds.slice(offset, offset + 8),
@@ -133,7 +136,7 @@ export function CatalogEvidenceImport() {
           active.signal.throwIfAborted();
           if (mounted.current)
             setProgress(
-              `Inspecting visuals · ${offset.toLocaleString()} / ${visualIds.length.toLocaleString()} reviewed`
+              `${ui("Visual reviews")} · ${number(offset)} / ${number(visualIds.length)}`
             );
           await platformApi.catalogReviewVisuals(
             visualIds.slice(offset, offset + 8),
@@ -143,19 +146,19 @@ export function CatalogEvidenceImport() {
       if (mounted.current)
         setProgress(
           review
-            ? `Complete · ${count.toLocaleString()} evidence records, ${(review === "sound" ? soundIds : visualIds).length.toLocaleString()} ${review} reviews`
-            : `Complete · ${count.toLocaleString()} evidence records ready`
+            ? `${ui("Import complete")} · ${ui("Evidence")} ${number(count)} · ${review === "sound" ? ui("Sound reviews") : ui("Visual reviews")} ${number((review === "sound" ? soundIds : visualIds).length)}`
+            : `${ui("Import complete")} · ${ui("Evidence")} ${number(count)}`
         );
     } catch (cause) {
       if (mounted.current)
         setError(
           active.signal.aborted
-            ? "Stopped. Completed records are saved."
+            ? `${ui("Import stopped")} · ${ui("Completed records are saved. Start again to continue.")}`
             : review
-              ? `${review === "sound" ? "Sound" : "Visual"} review paused. Completed records are saved.${cause instanceof PlatformApiError ? ` ${cause.message} (HTTP ${cause.status}${cause.reference ? ` · Reference ${cause.reference}` : ""})` : cause instanceof Error ? ` ${cause.message.slice(0, 400)}` : ""} Start again to continue with the remaining items.`
+              ? `${review === "sound" ? ui("Sound reviews") : ui("Visual reviews")} · ${ui("Paused")}. ${ui("Completed records are saved. Start again to continue.")}${cause instanceof PlatformApiError ? ` ${cause.message} (HTTP ${cause.status}${cause.reference ? ` · ${ui("Reference")} ${cause.reference}` : ""})` : cause instanceof Error ? ` ${cause.message.slice(0, 400)}` : ""}`
               : cause instanceof Error
                 ? cause.message
-                : "Evidence import failed."
+                : ui("The import could not be completed.")
         );
     } finally {
       if (controller.current === active) controller.current = null;
@@ -165,19 +168,17 @@ export function CatalogEvidenceImport() {
   return (
     <details className="mb-5 rounded-xl border border-border bg-surface p-4">
       <summary className="cursor-pointer text-sm font-medium">
-        Catalog content evidence
+        {ui("Catalog content evidence")}
       </summary>
       <p className="mt-2 text-xs text-muted-foreground">
-        Upload measured visual, motion, audio and color evidence. Content review
-        inspects the actual samples through the connected model and uses
-        provider credits. It runs only while this page remains open.
+        {ui("Upload measured visual, motion, audio and color evidence. Content review inspects the actual samples through the connected model and uses provider credits. It runs only while this page remains open.")}
       </p>
       <input
         className="mt-3 block w-full text-xs"
         type="file"
         multiple
         {...{ webkitdirectory: "", directory: "" }}
-        aria-label="Choose catalog evidence folder"
+        aria-label={ui("Choose catalog evidence folder")}
         disabled={busy}
         onChange={e => {
           setBundle(null);
@@ -192,11 +193,11 @@ export function CatalogEvidenceImport() {
         }}
       />
       <label className="mt-3 block text-xs text-muted-foreground">
-        Or use a single evidence bundle
+        {ui("Or use a single evidence bundle")}
         <input
           type="file"
           accept=".jsonl,.gz"
-          aria-label="Choose catalog evidence bundle"
+          aria-label={ui("Choose catalog evidence bundle")}
           className="mt-1 block w-full text-xs"
           disabled={busy}
           onChange={async e => {
@@ -220,7 +221,7 @@ export function CatalogEvidenceImport() {
                 setError(
                   cause instanceof Error
                     ? cause.message
-                    : "Invalid evidence bundle."
+                    : ui("The catalog manifest is invalid.")
                 );
             }
           }}
@@ -232,14 +233,14 @@ export function CatalogEvidenceImport() {
           disabled={busy || !count}
           onClick={() => void run(false)}
         >
-          Upload evidence
+          {ui("Upload evidence")}
         </button>
         <button type="button"
           className="rounded-lg bg-primary px-3 py-2 text-xs text-primary-foreground"
           disabled={busy || !count}
           onClick={() => void run("sound")}
         >
-          Upload and review sounds
+          {ui("Upload and review sounds")}
         </button>
         <button
           type="button"
@@ -247,18 +248,18 @@ export function CatalogEvidenceImport() {
           onClick={() => void run("visual")}
           className="rounded-lg border border-primary/30 bg-primary/10 px-3 py-2 text-xs text-primary disabled:opacity-50"
         >
-          Upload and review visuals
+          {ui("Upload and review visuals")}
         </button>
         {busy && (
           <button type="button"
             className="rounded-lg border px-3 py-2 text-xs"
             onClick={() => controller.current?.abort()}
           >
-            Stop evidence work
+            {ui("Stop evidence work")}
           </button>
         )}
         <span className="text-xs text-muted-foreground">
-          {count.toLocaleString()} records selected
+          {ui("Selected records: {{total}}", { total: number(count) })}
         </span>
       </div>
       <p role="status" className="mt-2 text-xs">

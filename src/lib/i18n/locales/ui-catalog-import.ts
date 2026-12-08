@@ -1,3 +1,5 @@
+import { catalogEvidenceUi } from "./ui-catalog-evidence";
+
 const keys = [
   "Shared catalog import",
   "Choose catalog folder",
@@ -536,6 +538,6 @@ const rows: Record<string, string[]> = {
 export const catalogImportUi = Object.fromEntries(
   Object.entries(rows).map(([language, values]) => [
     language,
-    Object.fromEntries(keys.map((key, index) => [key, values[index]])),
+    { ...Object.fromEntries(keys.map((key, index) => [key, values[index]])), ...catalogEvidenceUi[language] },
   ])
 );

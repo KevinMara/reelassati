@@ -1515,5 +1515,5 @@ const sourceReadFailure: Record<string, string> = {
   th: "ไม่สามารถอ่านไฟล์ต้นฉบับได้ครบถ้วน โปรดรีเฟรชคลังแล้วลองถอดเสียงในเครื่องอีกครั้ง",
 };
 for (const [language, message] of Object.entries(sourceReadFailure)) {
-  analyzerUi[language][sourceReadFailure.en] = message;
+  if (analyzerUi[language]) analyzerUi[language][sourceReadFailure.en] = message;
 }
