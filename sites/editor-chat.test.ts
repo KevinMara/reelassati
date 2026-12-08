@@ -235,6 +235,43 @@ describe("Reel authorization and actual cost planning", () => {
     expect(build("Use the native design.", false).actions).toEqual([]);
   });
 
+  it.each([
+    ["Keep the title size at 5.5 and replace the words.", "Old title", 32, false, "too small"],
+    ["Change only the text to the visible label.", "Old title", 32, false, "too small"],
+    ["Change the visible title and keep everything else unchanged.", "Old title", 32, false, "too small"],
+    ["Change the visible title. Do not enlarge it.", "Old title", 32, false, "too small"],
+    ["Rendi visibile il titolo, mantenendo la dimensione.", "Old title", 32, false, "too small"],
+    ["Correct the visible title.", "Old title", 12, false, "fit fully inside the frame"],
+    ["Correct the visible title.", "Old title", 32, true, "locked"],
+    ["Increase its size as needed to fit the visible title.", "Old title", 32, false, "fitted"],
+    ["Change the entrance animation.", "First announcement", 32, false, ""],
+  ] as const)("respects the update constraint: %s (%s, x=%s, locked=%s)", (prompt, priorText, x, locked, warning) => {
+    const previous = normalizeGraphic({
+      kind: "text", native: { id: "motion-04fa5a546c86", values: {}, enter: 0.3, exit: 0.2 },
+      text: priorText, size: 5.5, x, y: 74,
+    })!;
+    const target = { ...project.clips[0], id: "workshop-title", track: "overlay" as const,
+      graphic: previous, locked, duration: 4.3, outPoint: 4.3 };
+    const graphic = { ...previous, text: "First announcement", animation: "fade" as const };
+    const result = normalizeEditorChatPlan({ message: "Update", actions: [{
+      ...base, kind: "edit", requestExcerpt: prompt, operation: operation({
+        type: "graphic", start: 0, end: 4.3, targetClipIds: [target.id],
+        parameters: { graphicMode: "update", graphic },
+      }),
+    }] }, context({ request: { ...context().request, prompt }, project: { ...project, clips: [target] } }));
+    if (warning === "fitted") {
+      expect(result.blockedReasons).toEqual([]);
+      expect(result.actions[0]).toMatchObject({ operation: { parameters: { graphic: { ...graphic, size: 6.15 } } } });
+    } else if (warning) {
+      expect(result.actions).toEqual([]);
+      expect(result.blockedReasons.join(" ")).toContain(warning);
+    } else {
+      expect(result.blockedReasons).toEqual([]);
+      expect(result.actions[0]).toMatchObject({ operation: { parameters: { graphic } } });
+    }
+    expect(target.graphic).toEqual(previous);
+  });
+
   it("requires the priced style review before sending unobserved video examples to the model", () => {
     const styleProject = {
       ...project,

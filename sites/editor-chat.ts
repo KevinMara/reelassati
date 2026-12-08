@@ -18,7 +18,13 @@ import {
   assertActionWithinRanges,
 } from "../contracts/editor-selection-ranges";
 import { editorAudioCatalog } from "../contracts/editor-audio-catalog";
-import { nativeGraphicTemplate, nativeTextValue } from "../contracts/native-graphics";
+import {
+  fitNativeGraphicText,
+  nativeGraphicTemplate,
+  nativeGraphicTextProblems,
+  nativeTextValue,
+} from "../contracts/native-graphics";
+import { graphicReadabilityProblems } from "../contracts/graphic-readability";
 import { savedGraphicSources } from "../contracts/saved-graphic-sources";
 import {
   editorEffectCatalog,
@@ -129,6 +135,24 @@ export class EditorChatInputError extends Error {
     super(message);
     this.status = status;
   }
+}
+
+/** Fit a revised label only when the creator has left its scale open.
+ * The words inside a quoted label give no directions about its design. */
+function allowsNativeTitleFit(prompt: string) {
+  const direction = prompt.replace(/"[^"]*"|“[^”]*”|«[^»]*»|‘[^’]*’/gu, " ");
+  const sizeDirection = /\b(?:sizes?|sizing|sized|(?:re)?scale|resiz\w*|dimensions?|width|height|pixels?|px|pt|dimension[ei]|larghezza|altezza|scala|ridimension\w*)\b|\d\s*(?:px|pt|%)/iu;
+  const copyOnly = /\b(?:only|just|solo|soltanto)\s+(?:(?:change|edit|replace|update|cambia|modifica|sostituisci)\s+)?(?:(?:the|its|their|visible|primary|secondary|il|le|la)\s+)*(?:text|copy|words?|wording|labels?|testo|parole|scritte)\b|\b(?:text|copy|words?|wording|labels?)\s+only\b/iu;
+  const preserve = /\b(?:everything else|anything else|nothing else|all (?:other )?(?:properties|styling|formatting)|tutto il resto|nient'altro)\b|\b(?:same|original|unchanged|exact)\s+(?:formatting|styling|dimensions)\b|\b(?:keep|preserve|leave)\s+(?:the |its )?(?:formatting|styling|appearance)\b/iu;
+  const noGrowth = /\b(?:no (?:bigger|larger)|(?:do not|don['’]t|never|non)\s+(?:enlarge|grow|ingrandire|ingrandirlo)|without enlarging|senza ingrandire|(?:not|never)\s+(?:get|become|make it)\s+(?:any )?(?:bigger|larger))\b/iu;
+  if (copyOnly.test(direction) || preserve.test(direction) || noGrowth.test(direction)) return false;
+  if (sizeDirection.test(direction)) {
+    // A numeric or protected size takes precedence over delegated fitting.
+    const fixed = /\d\s*(?:px|pt|%)|\b(?:size|scale|dimensione)\s*(?:at|of|to|[:=])?\s*\d|\b(?:keep|preserve|lock|mantieni)\s+(?:(?:the|its|current|original|same|la)\s+)*(?:size|scale|width|dimensione|scala)\b|\b(?:size|scale|width|dimensione)\s+(?:fixed|locked|unchanged|fissa)\b/iu;
+    const delegated = /\b(?:auto[- ]?fit|resize to fit|increase (?:the |its )?size (?:as needed|to fit)|aumenta la dimensione (?:se necessario|per adattar\w*))\b/iu;
+    return delegated.test(direction) && !fixed.test(direction);
+  }
+  return /\b(?:titles?|text|words?|wording|labels?|copy|readable|legible|titolo|titoli|testo|parole|etichett[ae]|leggibil[ei])\b/iu.test(direction);
 }
 
 /** Fail before purchasing a model invocation. Never send a client-supplied project to the model. */
@@ -922,7 +946,7 @@ export function normalizeEditorChatPlan(
                       !clip.locked
                   )
                 : undefined;
-            if (!target)
+            if (!target?.graphic)
               throw new Error("Select one unlocked motion graphic to update.");
             if (
               operation.start > target.start + 0.001 ||
@@ -931,6 +955,22 @@ export function normalizeEditorChatPlan(
               throw new Error(
                 "Select the whole graphic to update its text or animation."
               );
+            const previous = target.graphic;
+            const changedCopy = textControls?.some(
+              control => nativeTextValue(control, graphic) !== nativeTextValue(control, previous)
+            );
+            if (changedCopy && !target.hidden) {
+              const issues = nativeGraphicTextProblems(graphic, project.aspectRatio);
+              if (issues.length) {
+                const fitted = allowsNativeTitleFit(request.prompt)
+                  ? fitNativeGraphicText(graphic, project.aspectRatio)
+                  : undefined;
+                if (!fitted) throw new Error(issues[0]);
+                const fitIssues = graphicReadabilityProblems({ ...target, graphic: fitted }, project.aspectRatio);
+                if (fitIssues.length) throw new Error(fitIssues[0]);
+                operation.parameters.graphic = fitted;
+              }
+            }
           }
         }
         if (operation.type === "caption") {

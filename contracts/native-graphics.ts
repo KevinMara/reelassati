@@ -194,6 +194,9 @@ export function nativeGraphicExtraCopy(
   });
 }
 
+const nativeTextTooSmall =
+  "The text is too small for mobile delivery. Shorten the copy or increase the graphic size.";
+
 /** Conservative checks from the exact bundled font metrics. The renderer still
  * measures and fits the actual glyph layout before producing any pixels. */
 export function nativeGraphicTextProblems(
@@ -270,9 +273,25 @@ export function nativeGraphicTextProblems(
       sharedFit *
       authoredScale;
     if (pixels < shortEdge / 30)
-      issues.push(
-        "The text is too small for mobile delivery. Shorten the copy or increase the graphic size."
-      );
+      issues.push(nativeTextTooSmall);
   }
   return [...new Set(issues)];
+}
+
+/** A native size of 10 fills the canvas width. Keep the existing design and
+ * copy, and choose the first passing 0.05 step within that width. */
+export function fitNativeGraphicText(
+  graphic: MotionGraphic,
+  aspectRatio: string,
+  checkpoint?: () => void
+): MotionGraphic | undefined {
+  const issues = nativeGraphicTextProblems(graphic, aspectRatio);
+  if (!issues.length) return graphic;
+  if (issues.some(issue => issue !== nativeTextTooSmall)) return;
+  for (let step = Math.floor(graphic.size * 20) + 1; step <= 200; step++) {
+    checkpoint?.();
+    const candidate = { ...graphic, size: step / 20 };
+    if (!nativeGraphicTextProblems(candidate, aspectRatio).length)
+      return candidate;
+  }
 }

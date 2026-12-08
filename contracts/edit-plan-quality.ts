@@ -12,7 +12,7 @@ import {
 } from "./autonomous-execution";
 import { normalizeGraphic } from "./motion-graphics";
 import { graphicLayoutSpace } from "./graphic-layout-space";
-import { nativeGraphicTemplate, nativeGraphicTextProblems } from "./native-graphics";
+import { fitNativeGraphicText, nativeGraphicTemplate, nativeGraphicTextProblems } from "./native-graphics";
 import { automaticGraphicIntent } from "./automatic-graphic-protection";
 
 export interface EditPlanQualityReview {
@@ -168,17 +168,10 @@ export function finalizeEditPlanGraphics(
     let source = operation;
     if (graphic.native && decision.issues.some(issue => issue.reason === "text-readability") &&
         nativeGraphicTextProblems(graphic, project.aspectRatio).length) {
-      // The painted native width is size × 10 percent. Find the smallest
-      // legible fit without editing the authored text fields or exceeding the canvas.
-      const maxSize = 10;
       if (/\b(?:size|dimensione|larghezza|width)\s*[:=]?\s*\d|\d\s*(?:px|pt)\b/iu.test(request)) continue;
-      let size = Math.ceil(graphic.size * 20) / 20;
-      while (size <= maxSize && nativeGraphicTextProblems({ ...graphic, size }, project.aspectRatio).length) {
-        checkpoint();
-        size = Math.round((size + 0.05) * 20) / 20;
-      }
-      if (size > maxSize) continue;
-      source = { ...operation, parameters: { ...operation.parameters, graphic: { ...graphic, size } } };
+      const fitted = fitNativeGraphicText(graphic, project.aspectRatio, checkpoint);
+      if (!fitted) continue;
+      source = { ...operation, parameters: { ...operation.parameters, graphic: fitted } };
     }
     const measuredSpaces = editPlanGraphicFeedback(project, changes, assets, { ...review, omitted: [decision] }, checkpoint).rejected[0].layoutCandidates;
     const measured = measuredSpaces.map(r => ({ x: r.x + r.width / 2, y: r.y + r.height / 2 }));

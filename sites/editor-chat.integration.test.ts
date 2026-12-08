@@ -14,6 +14,7 @@ import type { SharedMediaCatalogItem } from "../contracts/shared-media-catalog";
 import { applyEditOperation } from "../contracts/edit-timeline";
 import { captureEditBlueprint } from "../contracts/edit-template-blueprint";
 import { normalizeGraphic } from "../contracts/motion-graphics";
+import { nativeGraphicTextProblems } from "../contracts/native-graphics";
 import { executeAutonomousPlan } from "../contracts/autonomous-execution";
 import { replaceTimelineClip } from "../src/lib/editor-manual";
 import { initializeSharedCatalog } from "./shared-media-catalog";
@@ -5173,6 +5174,60 @@ it("sends the reference source-clock rule as a system instruction while forged r
     ).toEqual([{ name: "Reference observations", text: forged }]);
   } finally {
     nextOutput = previousOutput;
+  }
+});
+
+it("fits the updated workshop title at its original placement and preserves the independently legible Six title", async () => {
+  const original = nextOutput;
+  const { workspace }: { workspace: WorkspaceDocument } = await (await request("/api/workspace")).json();
+  const project = structuredClone(workspace.projects.find(item => item.id === "project")!);
+  project.id = "native-title-fit";
+  project.duration = 15.9;
+  const five = normalizeGraphic({
+    kind: "text", text: "", size: 5.5, x: 31.614583333333336, y: 73.70370370370371,
+    animation: "none", color: "#111111", background: "#6F5AD8", accent: "#030303",
+    native: { id: "motion-04fa5a546c86", values: {}, enter: 1.4681333333333333, exit: 0.5338666666666665 },
+  })!;
+  const six = normalizeGraphic({
+    kind: "text", text: "Tuesday confirmed", size: 3.6, x: 29.479166666666668, y: 74.35185185185186,
+    animation: "none", color: "#FFFFFF", background: "#6F5AD8", accent: "#848484",
+    native: { id: "motion-0155c7d14f4e", values: {}, enter: 0.2916666666666667, exit: 0.6666666666666665 },
+  })!;
+  project.clips = [{ id: "friday", label: "Friday", graphic: five, track: "overlay",
+    start: 0, duration: 4.3, inPoint: 0, outPoint: 4.3, color: five.background, locked: false }];
+  workspace.projects.push(project);
+  expect((await request("/api/workspace", { workspace }, "owner@example.com", "PUT")).status).toBe(200);
+  const prompt = "Correct the two editable native titles that are already on this workshop timeline. Use the actual Five Motion reference design visible at 1.1 seconds for the Friday cue: the compact rounded white plate with dark condensed text. Its visible primary text must read “First announcement”. Use the actual Six Motion reference at 5.4 seconds for Tuesday: the small gray upper-left tab above a wider dark plate. Its visible primary text must read “Tuesday confirmed”. Keep the existing cue intervals (0–4.30 s and 11.92–15.72 s), and keep both titles between the calendar and the speech captions. Leave the badge text empty and keep names from the examples out. Preserve footage, spoken correction, original voice, final sentence and all other layers. Apply these two changes.";
+  nextOutput = {
+    message: "Correct the workshop titles.",
+    actions: [
+      { type: "graphic", start: 0, end: 4.3, targetClipIds: ["friday"],
+        parameters: { graphicMode: "update", graphic: { text: "First announcement" } } },
+      { type: "graphic", start: 11.92, end: 15.72, targetClipIds: [],
+        parameters: { graphicMode: "create", graphic: six } },
+    ].map((operation, i) => ({ id: `title-${i}`, kind: "edit", scope: "requested",
+      label: i ? "Create Tuesday graphic" : "Set Friday title text", reason: "Requested workshop label",
+      requestExcerpt: "Correct the two editable native titles", dependsOn: [], operation })),
+  };
+  try {
+    const response = await request("/api/ai/editor-chat", chat("native-fit-workshop-012345", {
+      projectId: project.id, prompt,
+    }));
+    expect(response.status).toBe(200);
+    const plan = await response.json();
+    expect(plan.blockedReasons).toEqual([]);
+    expect(plan.actions).toHaveLength(2);
+    const result = (plan.actions as { operation: EditOperation }[]).reduce(
+      (current, action) => applyEditOperation(current, action.operation), project
+    );
+    expect(result.clips[0]).toMatchObject({ id: "friday", start: 0, duration: 4.3 });
+    expect(result.clips[0].graphic).toEqual({ ...five, text: "First announcement", size: 6.15 });
+    expect(nativeGraphicTextProblems(result.clips[0].graphic!, "9:16")).toEqual([]);
+    expect(nativeGraphicTextProblems({ ...result.clips[0].graphic!, size: 6.1 }, "9:16")).not.toEqual([]);
+    expect(result.clips[1]).toMatchObject({ start: 11.92, graphic: six });
+    expect(result.clips[1].duration).toBeCloseTo(3.8, 6);
+  } finally {
+    nextOutput = original;
   }
 });
 
