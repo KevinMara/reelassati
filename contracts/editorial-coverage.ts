@@ -66,7 +66,14 @@ const review = (scenes: EditorialSceneDecision[]): EditorialCoverageReview => ({
     !scenes.length || scenes.some(scene => scene.issues.length)
       ? "partial"
       : "accounted",
-  scenes,
+  // The model's rationale can describe a title or a sound as already present.
+  // Once its linked operation is missing, that rationale cannot explain the
+  // delivered cut. Keep the scene evidence, surviving IDs and precise issues.
+  scenes: scenes.map(scene =>
+    scene.decision === "improve" && scene.issues.includes("missing-operation")
+      ? { ...scene, reason: "The planned operations do not resolve this content need." }
+      : scene
+  ),
 });
 
 function actuallyChangesContent(

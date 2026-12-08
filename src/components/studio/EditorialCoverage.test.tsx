@@ -50,6 +50,16 @@ describe("chat content decisions", () => {
     expect(html).not.toContain("<video");
     expect(html).not.toContain("<canvas");
   });
+  it("keeps a legacy omitted title out of the Italian delivery details even if a trim survived", () => {
+    const saved: EditorialCoverageReview = { ...review, scenes: [
+      { ...review.scenes[0], reason: "A distinct confirmation cue marks the corrected details.", operationIds: ["trim"], issues: ["missing-operation"] },
+      review.scenes[1],
+    ] };
+    const html = renderToStaticMarkup(<EditorialCoverage review={saved} ui={key => editorCoverageUi.it[key] ?? key} />);
+    expect(html).not.toContain("A distinct confirmation cue");
+    expect(html).toContain("Le operazioni previste non risolvono");
+    expect(html).toContain(review.scenes[1].reason);
+  });
   it("has complete nonempty UI copy in all 28 supported locales", () => {
     expect(Object.keys(editorCoverageUi)).toHaveLength(28);
     for (const entries of Object.values(editorCoverageUi)) {

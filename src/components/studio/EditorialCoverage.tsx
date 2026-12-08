@@ -48,7 +48,7 @@ export function EditorialCoverage({
                 {scene.start.toFixed(1)}–{scene.end.toFixed(1)}s
                 {scene.purpose ? ` · ${scene.purpose}` : ""}
               </p>
-              {scene.reason && (
+              {scene.reason && !(scene.decision === "improve" && scene.issues.includes("missing-operation")) && (
                 <p className="whitespace-pre-wrap break-words text-foreground/65">
                   {scene.reason}
                 </p>

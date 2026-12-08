@@ -445,6 +445,18 @@ describe("source-linked editorial coverage", () => {
     ).toBe("partial");
   });
 
+  it("reconciles an older rationale that claims a withheld cue was delivered", () => {
+    const original = reviewEditorialCoverage(preserve(), project, context, []);
+    const reason = "The distinct confirmation cue now labels the corrected details.";
+    const saved = { ...original, scenes: original.scenes.map((scene, index) =>
+      index === 0 ? { ...scene, decision: "improve" as const, reason, operationIds: ["trim", "withheld-title"] } : scene
+    ) };
+    const retained = operation("trim", "trim", { start: 0, end: 3 });
+    const reconciled = reconcileEditorialCoverage(saved, [retained]);
+    expect(reconciled.scenes[0].reason).toBe("The planned operations do not resolve this content need.");
+    expect(normalizeEditorialCoverage(reconciled)?.scenes[0].reason).toBe(reconciled.scenes[0].reason);
+    expect(reconciled.scenes[1].reason).toBe(original.scenes[1].reason);
+  });
   it("does not turn missing or malformed persisted review data into complete coverage", () => {
     expect(
       reviewAppliedEditorialCoverage(undefined, project, context, cosmetic)
