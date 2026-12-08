@@ -1,8 +1,37 @@
 import { readFileSync } from "node:fs";
+import ts from "typescript";
 import { describe, expect, it } from "vitest";
 
 function source(relativePath: string): string {
   return readFileSync(new URL(relativePath, import.meta.url), "utf8");
+}
+
+function interviewRedirect(dashboard: string) {
+  const file = ts.createSourceFile("Dashboard.tsx", dashboard, ts.ScriptTarget.Latest, false, ts.ScriptKind.TSX);
+  type Tag = ts.JsxSelfClosingElement | ts.JsxOpeningElement;
+  const attr = (tag: Tag, name: string) => tag.attributes.properties.find(
+    (item): item is ts.JsxAttribute => ts.isJsxAttribute(item) && item.name.getText(file) === name
+  );
+  const value = (tag: Tag, name: string) => {
+    const prop = attr(tag, name);
+    if (!prop) return undefined;
+    if (!prop.initializer) return true;
+    const expression = ts.isJsxExpression(prop.initializer) ? prop.initializer.expression : prop.initializer;
+    if (expression && ts.isStringLiteral(expression)) return expression.text;
+    return expression?.kind === ts.SyntaxKind.TrueKeyword;
+  };
+  function find(node: ts.Node): Tag | undefined {
+    if ((ts.isJsxSelfClosingElement(node) || ts.isJsxOpeningElement(node)) &&
+        node.tagName.getText(file) === "Route" && value(node, "path") === "/interview") {
+      const element = attr(node, "element")?.initializer;
+      const child = element && ts.isJsxExpression(element) && element.expression;
+      if (child && ts.isJsxSelfClosingElement(child)) return child;
+      if (child && ts.isJsxElement(child)) return child.openingElement;
+    }
+    return ts.forEachChild(node, find);
+  }
+  const redirect = find(file);
+  return redirect && { component: redirect.tagName.getText(file), to: value(redirect, "to"), replace: value(redirect, "replace") };
 }
 
 describe("protected product and compliance invariants", () => {
@@ -58,9 +87,9 @@ describe("protected product and compliance invariants", () => {
     expect(dashboard).toContain('to="/dashboard/image"');
     expect(dashboard).toMatch(/label=(?:"Audio"|\{ui\("Audio"\)\})/);
     expect(dashboard).toContain('to="/dashboard/voice"');
-    expect(dashboard).toContain(
-      '<Navigate to="/dashboard/script?mode=interview" replace />'
-    );
+    expect(interviewRedirect(dashboard)).toEqual({
+      component: "Navigate", to: "/dashboard/script?mode=interview", replace: true,
+    });
   });
 
   it("keeps drag-and-drop coverage beside every Studio file picker", () => {
