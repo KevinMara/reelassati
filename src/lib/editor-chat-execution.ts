@@ -11,6 +11,7 @@ import { speechAutoZoom, cutSelectedOnBeats } from "./rhythm-editing";
 import { clipLaneKind } from "@contracts/timeline-layers";
 import { expandLinkedSelection } from "@contracts/clip-groups";
 import { mapTranscriptTime } from "@contracts/transcript-timing";
+import { waveformAlignedSpeechCaptions } from "@contracts/speech-cut-boundaries";
 import { projectSplitCaptions } from "./editor-manual";
 import { projectChatRippleEdit } from "./editor-chat-ripple";
 import { assertNoShotTransition } from "@contracts/adjacent-transition";
@@ -152,13 +153,15 @@ export function insertChatAsset(
 export function mapChatTranscript(
   project: EditProject,
   assetId: string,
-  segments: TranscriptSegment[]
+  segments: TranscriptSegment[],
+  waveform?: { peaks: Float32Array; duration: number }
 ): TranscriptSegment[] {
+  const captions = waveformAlignedSpeechCaptions(assetId, segments, waveform);
   return project.clips
     .filter(c => c.assetId === assetId && !c.muted && !c.graphic)
     .flatMap(clip => {
       const speed = clip.speed ?? 1;
-      return segments
+      return captions
         .filter(
           s =>
             s.end > clip.inPoint &&

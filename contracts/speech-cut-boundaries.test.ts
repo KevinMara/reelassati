@@ -68,4 +68,60 @@ describe("speech trim boundaries from decoded source audio", () => {
     expect(aligned[1]).toEqual(other);
     expect(cue.words).toEqual([{ text: "Hello", start: 1, end: 2 }, { text: "world.", start: 2, end: 2.5 }]);
   });
+
+  it("introduces a spoken correction on its measured onset and retains the preceding word release", () => {
+    const words = [
+      { text: "Friday", start: 3.18, end: 3.54 },
+      { text: "at", start: 3.54, end: 3.88 },
+      { text: "4,", start: 3.88, end: 4.14 },
+      { text: "wait,", start: 4.64, end: 4.98 },
+      { text: "wrong", start: 5.38, end: 5.7 },
+      { text: "day.", start: 5.7, end: 6.08 },
+    ];
+    const cue = { id: "speech", text: "Friday at 4, wait, wrong day.", start: 3.18, end: 6.08, speaker: "speaker-1", words };
+    const peaks = new Float32Array(700);
+    peaks.fill(0.25, 318, 436);
+    peaks.fill(0.25, 464, 498);
+    peaks.fill(0.25, 538, 617);
+    const original = structuredClone(cue);
+    const parts = waveformAlignedSpeechCaptions("media", [cue], { duration: 7, peaks });
+    expect(parts.map(part => [part.text, part.start, Number(part.end.toFixed(3))])).toEqual([
+      ["Friday at 4,", 3.18, 4.42],
+      ["wait, wrong day.", 4.64, 6.23],
+    ]);
+    expect(parts.map(p => p.speaker)).toEqual(["speaker-1", "speaker-1"]);
+    expect(parts[0].id).not.toBe(parts[1].id);
+    expect(parts.flatMap(p => p.words!.map(w => w.text))).toEqual(words.map(w => w.text));
+    expect(cue).toEqual(original);
+    expect(waveformAlignedSpeechCaptions("media", [cue])[0].end).toBe(4.14);
+    const neighbor = { id: "speech-repair-3", text: "Later.", start: 8, end: 9 };
+    const withNeighbor = waveformAlignedSpeechCaptions("media", [cue, neighbor]);
+    expect(new Set(withNeighbor.map(s => s.id)).size).toBe(3);
+    expect(withNeighbor.at(-1)).toBe(neighbor);
+  });
+
+  it("keeps punctuation and spacing in the source language, and ignores ordinary lists, close speech and authored display times", () => {
+    const segments = (display: string, a: string, b: string, c: string) => ({
+      id: "voice", text: display, start: 1, end: 4,
+      words: [{ text: a, start: 1, end: 2 }, { text: b, start: 2.5, end: 3 }, { text: c, start: 3, end: 4 }],
+    });
+    const italian = segments("Venerdì,  anzi, martedì.", "Venerdì,", "anzi,", "martedì.");
+    const japanese = segments("金曜、いや、火曜。", "金曜、", "いや、", "火曜。");
+    const chinese = segments("周五，不对，周二。", "周五，", "不对，", "周二。");
+    for (const [cue, expected] of [
+      [italian, ["Venerdì,", "anzi, martedì."]],
+      [japanese, ["金曜、", "いや、火曜。"]],
+      [chinese, ["周五，", "不对，周二。"]],
+    ] as const) {
+      expect(waveformAlignedSpeechCaptions("media", [cue]).map(p => p.text)).toEqual(expected);
+    }
+    for (const cue of [
+      segments("Tea, coffee, water.", "Tea,", "coffee,", "water."),
+      segments("Please, wait for me.", "Please,", "wait", "for me."),
+      { ...italian, start: 0.5 },
+      { ...italian, text: "An authored substitution" },
+      { ...italian, words: undefined },
+      { ...italian, words: italian.words.map((word, i) => i === 1 ? { ...word, start: 2.05 } : word) },
+    ]) expect(waveformAlignedSpeechCaptions("media", [cue])).toEqual([cue]);
+  });
 });

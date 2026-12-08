@@ -100,6 +100,26 @@ describe("chat action scheduling", () => {
 });
 
 describe("chat timeline execution", () => {
+  it("maps a newly generated correction caption to its own retained, retimed spoken onset", () => {
+    const source = project();
+    source.clips = [{
+      id: "clip", assetId: "video", track: "video",
+      start: 10, duration: 2, inPoint: 2, outPoint: 6, speed: 2,
+    } as TimelineClip];
+    const mapped = mapChatTranscript(source, "video", [{
+      id: "speech", start: 2, end: 5, text: "Thursday, wait, Friday.",
+      words: [
+        { text: "Thursday,", start: 2, end: 3 },
+        { text: "wait,", start: 3.5, end: 4 },
+        { text: "Friday.", start: 4, end: 5 },
+      ],
+    }]);
+    expect(mapped.map(({ text, start, end, sourceClipId }) => [text, start, end, sourceClipId])).toEqual([
+      ["Thursday,", 10, 10.5, "clip"],
+      ["wait, Friday.", 10.75, 11.5, "clip"],
+    ]);
+    expect(mapped[1].words?.[0].start).toBe(10.75);
+  });
   it("retains only visible measured words when the clip trims both ends of a cue", () => {
     const source = project();
     source.clips = [

@@ -105,13 +105,82 @@ export function measureSpeechCutBoundaries(
   return hints;
 }
 
+// A punctuated repair following a distinct pause begins a new caption. A word
+// such as "wait" inside an ordinary clause is not evidence of a correction.
+const correctionLead = /^(?:wait|sorry|no|actually|correction|i mean|aspetta|scusa|anzi|rettifico|voglio dire|espera|perdón|mejor dicho|attends|pardon|non|je veux dire|warte|nein|korrektur|いや|不对|不對|아니)[,;:!?、。…—–]/u;
+
+function splitSpokenCorrection(
+  segment: TranscriptSegment,
+  usedIds: Set<string>
+): TranscriptSegment[] {
+  const words = normalizeTranscriptWords(segment.text, segment.words);
+  if (
+    !words?.length ||
+    segment.start !== words[0].start ||
+    segment.end !== words.at(-1)!.end
+  )
+    return [segment];
+
+  const breaks: number[] = [];
+  for (let i = 1; i < words.length - 1; i++) {
+    const previous = words[i - 1];
+    if (
+      words[i].start - previous.end < 0.35 ||
+      !/[,;:!?，；：！？、。…—–]$/u.test(previous.text)
+    )
+      continue;
+    const lead = words
+      .slice(i, i + 3)
+      .map(w => w.text)
+      .join(" ")
+      .normalize("NFKC")
+      .toLowerCase();
+    if (correctionLead.test(lead)) breaks.push(i);
+  }
+  if (!breaks.length) return [segment];
+
+  // Slice the authored display string to preserve spacing, punctuation and
+  // scripts written without spaces. Ambiguous text-to-word mapping stays intact.
+  const offsets: number[] = [];
+  let end = 0;
+  for (const word of words) {
+    const start = segment.text.indexOf(word.text, end);
+    if (start < 0 || segment.text.slice(end, start).trim()) return [segment];
+    offsets.push(start);
+    end = start + word.text.length;
+  }
+  if (segment.text.slice(end).trim()) return [segment];
+  return [0, ...breaks].map((first, i) => {
+    const next = breaks[i] ?? words.length;
+    let id = segment.id;
+    if (first) {
+      id = `${segment.id}-repair-${first}`;
+      while (usedIds.has(id)) id += "-";
+      usedIds.add(id);
+    }
+    return {
+      ...segment,
+      id,
+      start: words[first].start,
+      end: words[next - 1].end,
+      text: segment.text.slice(offsets[first], offsets[next]).trim(),
+      words: words.slice(first, next),
+    };
+  });
+}
+
 /** Only newly generated display captions use these corroborated edges. Keep the
  * source transcript and any independently timed caption intact. */
 export function waveformAlignedSpeechCaptions(
   assetId: string,
-  segments: TranscriptSegment[],
-  waveform: { peaks: Float32Array; duration: number }
+  sourceSegments: TranscriptSegment[],
+  waveform?: { peaks: Float32Array; duration: number }
 ): TranscriptSegment[] {
+  const usedIds = new Set(sourceSegments.map(segment => segment.id));
+  const segments = sourceSegments.flatMap(segment =>
+    splitSpokenCorrection(segment, usedIds)
+  );
+  if (!waveform) return segments;
   const measured = segments.map(segment =>
     normalizeTranscriptWords(segment.text, segment.words)
   );

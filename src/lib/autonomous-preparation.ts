@@ -8,7 +8,6 @@ import {
   type SourceReview,
 } from "@contracts/source-review";
 import { mapChatTranscript } from "./editor-chat-execution";
-import { waveformAlignedSpeechCaptions } from "@contracts/speech-cut-boundaries";
 import type { TimelineWaveform } from "./timeline-media";
 import { captionOwner } from "@contracts/caption-ownership";
 import {
@@ -445,7 +444,8 @@ export async function prepareAutonomousSources(input: {
         ...mapChatTranscript(
           { ...working, clips: targets },
           asset.id,
-          waveform ? waveformAlignedSpeechCaptions(asset.id, result.segments, waveform) : result.segments
+          result.segments,
+          waveform
         )
       );
     }
