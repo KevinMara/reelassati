@@ -21,6 +21,9 @@ import {
   roleBadgeContrastWarning,
 } from "@contracts/graphic-readability";
 
+// Pending explicit edits are shared only by inspectors for the same placed title.
+const pendingTitleSaves = new Map<string, NativeGraphicRenderer>();
+
 export function nativeControlLabel(c: NativeGraphicControl) {
   if (c.displayLabel) return c.displayLabel;
   if (c.label.startsWith("Text"))
@@ -37,6 +40,7 @@ export function NativeGraphicComposer({
   onChange,
   onSave,
   initial,
+  saveTarget,
   seconds,
   onDuration,
   busy,
@@ -51,6 +55,7 @@ export function NativeGraphicComposer({
   onChange: (g: MotionGraphic) => void;
   onSave: (g: MotionGraphic, s: number) => Promise<void>;
   initial: boolean;
+  saveTarget?: string;
   seconds: number;
   onDuration: (n: number) => void;
   busy: boolean;
@@ -69,10 +74,13 @@ export function NativeGraphicComposer({
   const { workspace } = useWorkspace();
   useEffect(
     () => () => {
+      // An existing title's explicit Save owns its render until the original
+      // clip callback commits it, even if the inspector opens another title.
+      if (saveTarget) return;
       validation.current?.close();
       validation.current = undefined;
     },
-    []
+    [saveTarget]
   );
   const patch = (v: Partial<MotionGraphic>) =>
     onChange(normalizeGraphic({ ...graphic, ...v })!);
@@ -101,9 +109,16 @@ export function NativeGraphicComposer({
     setSaving(true);
     setError("");
     let renderer: NativeGraphicRenderer | undefined;
+    const stillCurrent = () => validation.current === renderer &&
+      (!saveTarget || pendingTitleSaves.get(saveTarget) === renderer);
     try {
       renderer = new NativeGraphicRenderer();
       validation.current = renderer;
+      if (saveTarget) {
+        const previous = pendingTitleSaves.get(saveTarget);
+        pendingTitleSaves.set(saveTarget, renderer);
+        previous?.close();
+      }
       const [w, h] = aspectRatio.split(":").map(Number);
       await renderer.render(
         graphic,
@@ -112,12 +127,14 @@ export function NativeGraphicComposer({
         320,
         Math.round((320 * h) / w)
       );
-      if (validation.current === renderer) await onSave(graphic, seconds);
+      if (stillCurrent()) await onSave(graphic, seconds);
     } catch (e) {
-      if (!renderer || validation.current === renderer)
+      if (!renderer || stillCurrent())
         setError(ui(e instanceof Error ? e.message : String(e)));
     } finally {
       renderer?.close();
+      if (saveTarget && pendingTitleSaves.get(saveTarget) === renderer)
+        pendingTitleSaves.delete(saveTarget);
       if (!renderer || validation.current === renderer) {
         validation.current = undefined;
         setSaving(false);

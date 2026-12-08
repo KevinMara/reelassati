@@ -43,6 +43,7 @@ import {
 } from "@/lib/caption-editing";
 import { CaptionFileTools } from "@/components/studio/CaptionFileTools";
 import { ClipInspector } from "@/components/studio/ClipInspector";
+import { saveInspectorGraphic } from "@/lib/save-inspector-graphic";
 import { ObjectTrackingPanel } from "@/components/studio/ObjectTrackingPanel";
 import { ShotTransitionPanel } from "@/components/studio/ShotTransitionPanel";
 import { applyShotTransition } from "@contracts/shot-transition";
@@ -785,7 +786,7 @@ export default function EditorPage() {
   ) => {
     if (!project) return;
     const owner = workspace.profile.email.toLowerCase();
-    const brand = selectedBrand(owner);
+    const brand = sectionsBrand;
     return updateWorkspace(current => {
       if (
         current.profile.email.toLowerCase() !== owner ||
@@ -2478,15 +2479,19 @@ export default function EditorPage() {
         onApply={applyClipDraft}
         onToggle={toggleClipProperty}
         onDetach={detachSelectedAudio}
+        graphicSaveScope={sectionsRunKey}
         onGraphic={async graphic => {
-          await commitProject("Updated motion graphic", p => ({
-            ...p,
-            clips: p.clips.map(c =>
-              c.id === selectedClip?.id && !c.locked
-                ? { ...c, graphic, label: graphic.text.trim() || c.label }
-                : c
-            ),
-          }));
+          if (!clipDraft) return;
+          try {
+            await commitProject("Updated motion graphic", p => ({
+              ...p,
+              clips: saveInspectorGraphic(p.clips, clipDraft, graphic),
+            }));
+          } catch (error) {
+            const message = ui(error instanceof Error ? error.message : "Save failed");
+            setLocalError(message);
+            throw new Error(message);
+          }
         }}
         tracking={
           selectedClip?.graphic && (

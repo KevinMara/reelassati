@@ -297,6 +297,7 @@ export function ClipInspector({
   onApply,
   onToggle,
   onGraphic,
+  graphicSaveScope,
   onDetach,
   time,
   onSeek,
@@ -311,6 +312,7 @@ export function ClipInspector({
   onApply: () => Promise<void>;
   onToggle: (key: "locked" | "muted") => Promise<void>;
   onGraphic: (graphic: MotionGraphic) => Promise<void>;
+  graphicSaveScope: string;
   onDetach: () => Promise<void>;
   time: number;
   onSeek: (time: number) => void;
@@ -634,7 +636,8 @@ export function ClipInspector({
           {tab === "graphic" && draft.graphic ? (
             <>
               <GraphicComposer
-                key={JSON.stringify(draft.graphic)}
+                key={JSON.stringify([graphicSaveScope, draft.id, draft.graphic])}
+                saveTarget={JSON.stringify([graphicSaveScope, draft.id])}
                 initial={draft.graphic}
                 duration={draft.duration}
                 aspectRatio={aspectRatio}

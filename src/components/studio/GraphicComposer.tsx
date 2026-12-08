@@ -21,6 +21,7 @@ export function GraphicComposer({
   initial,
   draft,
   onSave,
+  saveTarget,
   busy = false,
   duration = 3,
   aspectRatio = "9:16",
@@ -29,6 +30,7 @@ export function GraphicComposer({
   /** Preset seed for a new graphic, preserving the editable duration and insert action. */
   draft?: MotionGraphic;
   onSave: (graphic: MotionGraphic, seconds: number) => Promise<void>;
+  saveTarget?: string;
   busy?: boolean;
   duration?: number;
   aspectRatio?: "9:16" | "16:9" | "1:1";
@@ -103,6 +105,7 @@ export function GraphicComposer({
         graphic={g}
         onChange={setG}
         onSave={onSave}
+        saveTarget={saveTarget}
         initial={Boolean(initial)}
         seconds={seconds}
         onDuration={setSeconds}
