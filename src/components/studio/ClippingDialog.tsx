@@ -109,6 +109,7 @@ function SourcePicker({ onOpenShort }: { onOpenShort: OpenShort }) {
   const [sourceId, setSourceId] = useState("");
   const [preset, setPreset] = useState<ShortClipPreset>("interview");
   const [measured, setMeasured] = useState<Asset>();
+  const [unplayableUrl, setUnplayableUrl] = useState("");
   const [error, setError] = useState("");
   const [uploading, setUploading] = useState(false);
   const uploadRef = useRef<HTMLInputElement>(null);
@@ -124,34 +125,60 @@ function SourcePicker({ onOpenShort }: { onOpenShort: OpenShort }) {
 
   useEffect(() => {
     const job = new AbortController();
+    let localUrl: string | undefined;
     setError("");
     setMeasured(undefined);
-    if (source) {
-      // The metadata reader measures either a source video or a previously exported video.
-      void resolveVideoMetadata({ ...source, kind: "video" }, job.signal)
-        .then(m => {
-          if (!job.signal.aborted)
-            setMeasured({
-              ...source,
-              duration: m.duration,
-              width: m.width,
-              height: m.height,
-            });
-        })
-        .catch(e => {
-          if (!job.signal.aborted)
-            setError(
-              e instanceof Error ? e.message : "Could not load the video."
-            );
+    async function prepare(item: Asset) {
+      try {
+        const video = { ...item, kind: "video" as const };
+        let metadata: Asset | undefined;
+        if (item.url && item.url !== unplayableUrl) {
+          try {
+            metadata = await resolveVideoMetadata(video, job.signal);
+          } catch {
+            job.signal.throwIfAborted();
+          }
+        }
+        if (!metadata) {
+          const scope = await captureUploadRequestScope();
+          const { localSpeechSource } =
+            await import("@/lib/local-speech-source");
+          const bytes = await localSpeechSource(item, job.signal, scope);
+          await verifyUploadRequestScope(scope);
+          job.signal.throwIfAborted();
+          localUrl = URL.createObjectURL(bytes);
+          metadata = await resolveVideoMetadata(
+            { ...video, url: localUrl },
+            job.signal
+          );
+        }
+        job.signal.throwIfAborted();
+        setMeasured({
+          ...item,
+          url: localUrl ?? item.url,
+          duration: metadata.duration,
+          width: metadata.width,
+          height: metadata.height,
         });
+      } catch (e) {
+        if (!job.signal.aborted)
+          setError(
+            e instanceof Error ? e.message : "Could not load the video."
+          );
+      }
     }
-    return () => job.abort();
+    if (source) void prepare(source);
+    return () => {
+      job.abort();
+      if (localUrl) URL.revokeObjectURL(localUrl);
+    };
   }, [
     source?.id,
     source?.url,
     source?.duration,
     source?.width,
     source?.height,
+    unplayableUrl,
   ]);
 
   async function upload(file?: File) {
@@ -264,6 +291,11 @@ function SourcePicker({ onOpenShort }: { onOpenShort: OpenShort }) {
           asset={measured}
           preset={preset}
           onOpenShort={onOpenShort}
+          onPreviewError={() => {
+            if (source && measured.url === source.url)
+              setUnplayableUrl(source.url);
+            else setError("Could not load the video.");
+          }}
         />
       )}
     </>
@@ -274,10 +306,12 @@ function ClipReview({
   asset,
   preset,
   onOpenShort,
+  onPreviewError,
 }: {
   asset: Asset;
   preset: ShortClipPreset;
   onOpenShort: OpenShort;
+  onPreviewError: () => void;
 }) {
   const ui = useUiText();
   const { workspace, updateWorkspace, capabilities } = useWorkspace();
@@ -534,6 +568,7 @@ function ClipReview({
         preload="metadata"
         className="max-h-44 w-full rounded-lg bg-black"
         aria-label={asset.name}
+        onError={onPreviewError}
         onTimeUpdate={e => {
           const el = e.currentTarget;
           if (
