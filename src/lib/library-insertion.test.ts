@@ -1,6 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { LOCAL_SILENCE_CHECK } from "@contracts/local-speech-model";
+import type { SourceSpeech } from "@contracts/source-speech";
 import type { Asset, EditProject, TimelineClip } from "@contracts/workspace";
-import { placeLibraryAsset } from "./library-insertion";
+import { placeLibraryAsset, speechForAddedMedia } from "./library-insertion";
 import { appendEditorRevisions, restoreEditorRevision } from "./editor-history";
 
 const original = {
@@ -26,6 +28,46 @@ const asset = {
   duration: 4.12345,
 } as Asset;
 describe("Library → timeline insertion", () => {
+  const words = [{ id: "line", start: 0.3, end: 1.4, text: "Workshop starts" }];
+  const withSpeech = (id: string, record?: SourceSpeech): EditProject => ({
+    ...project, id, sourceSpeech: record ? [record] : [], transcript: [
+      { id: "original-caption", start: 3, end: 4, text: "Keep my caption" },
+    ],
+  });
+  it("recognizes an explicitly added source in its own clock without replacing timeline captions", async () => {
+    const target = withSpeech("editing");
+    const recognize = vi.fn(async () => ({ segments: words }));
+    for (const kind of ["audio", "video"] as const) {
+      expect(await speechForAddedMedia({ ...asset, kind, duration: 600 }, target, [], recognize))
+        .toEqual({ assetId: asset.id, segments: words });
+    }
+    expect(recognize).toHaveBeenCalledTimes(2);
+    expect(target.transcript[0].text).toBe("Keep my caption");
+    expect(target.sourceSpeech).toEqual([]);
+  });
+  it("reuses the exact Library source and completed silence, and leaves an existing record alone", async () => {
+    const record = { assetId: asset.id, segments: words };
+    const silence = { assetId: asset.id, segments: [],
+      provenance: { model: LOCAL_SILENCE_CHECK } as NonNullable<SourceSpeech["provenance"]> };
+    const current = withSpeech("editing");
+    const recognize = vi.fn(async () => ({ segments: words }));
+    for (const cached of [record, silence]) {
+      expect(await speechForAddedMedia(asset, current, [withSpeech("other", cached)], recognize)).toBe(cached);
+      expect(await speechForAddedMedia(asset, withSpeech("editing", cached), [], recognize)).toBeUndefined();
+    }
+    expect(recognize).not.toHaveBeenCalled();
+    await speechForAddedMedia({ ...asset, id: "different" }, current, [withSpeech("other", record)], recognize);
+    expect(recognize).toHaveBeenCalledTimes(1);
+  });
+  it("keeps image, empty, unmeasured and over-limit additions outside automatic speech", async () => {
+    const target = withSpeech("editing");
+    const recognize = vi.fn(async () => ({ segments: words }));
+    for (const candidate of [
+      { ...asset, kind: "image" as const }, { ...asset, duration: 0 },
+      { ...asset, duration: undefined }, { ...asset, duration: 600.01 },
+    ]) expect(await speechForAddedMedia(candidate, target, [], recognize)).toBeUndefined();
+    expect(recognize).not.toHaveBeenCalled();
+  });
   it("places verified full-frame stock on the first picture lane and preserves its sound", () => {
     const footage = { ...asset, catalog: { id: "stock-2fe135e30e8bd6b2b93d768e", kind: "video" } } as Asset;
     const added = placeLibraryAsset({ ...project, clips: [] }, footage, "stock-picture", 0);

@@ -102,7 +102,7 @@ import {
   PopoverTrigger,
 } from "@/components/ui/popover";
 import { resolveMediaDuration } from "@/lib/media-metadata";
-import { placeLibraryAsset } from "@/lib/library-insertion";
+import { placeLibraryAsset, speechForAddedMedia } from "@/lib/library-insertion";
 import { selectedBrand } from "@/lib/workspace-scope";
 import { activeEditorProjects, editorRunKey } from "@/lib/editor-run-lock";
 import { assertAutonomousRunCurrent } from "@/lib/autonomous-run";
@@ -331,7 +331,13 @@ export default function EditorPage() {
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [snapping, setSnapping] = useState(true);
   const localSpeechController = useRef<AbortController | null>(null);
-  useEffect(() => () => localSpeechController.current?.abort(), []);
+  const mediaAdditionView = useRef<AbortController | null>(null);
+  const stopLocalSpeech = useCallback(() => {
+    mediaAdditionView.current?.abort();
+    mediaAdditionView.current = null;
+    localSpeechController.current?.abort();
+  }, []);
+  useEffect(() => stopLocalSpeech, [stopLocalSpeech]);
   const [colorPreview, setColorPreview] = useState<{
     id: string;
     patch: Partial<TimelineClip>;
@@ -588,7 +594,7 @@ export default function EditorPage() {
     playbackClock.setDuration(item.duration);
     playbackClock.seek(item.playhead);
     setPlaying(false);
-    localSpeechController.current?.abort();
+    stopLocalSpeech();
     transcriptBase.current = {
       projectId: item.id,
       value: JSON.stringify(item.transcript),
@@ -1056,12 +1062,13 @@ export default function EditorPage() {
     targetProjectId: string,
     activityLabel: string,
     insertAt?: number,
-    destination?: TimelineLane
+    destination?: TimelineLane,
+    view = mediaAdditionView.current ??= new AbortController()
   ) => {
     const owner = workspace.profile.email.toLowerCase();
     const brand = selectedBrand(owner);
     asset = { ...asset, duration: await resolveMediaDuration(asset) };
-    await updateWorkspace(current => {
+    const added = await updateWorkspace(current => {
       if (
         current.profile.email.toLowerCase() !== owner ||
         selectedBrand(owner) !== brand
@@ -1122,6 +1129,44 @@ export default function EditorPage() {
         ],
       };
     });
+    const target = added.projects.find(item => item.id === targetProjectId);
+    if (!target || view.signal.aborted) return;
+    const controller = new AbortController();
+    const signal = AbortSignal.any([controller.signal, view.signal]);
+    try {
+      const speech = await speechForAddedMedia(asset, target, added.projects, async () => {
+        signal.throwIfAborted();
+        const scope = await captureUploadRequestScope();
+        if (scope.ownerEmail !== owner || scope.brandId !== brand)
+          throw new Error(ui("The destination workspace changed. Start the import again."));
+        signal.throwIfAborted();
+        localSpeechController.current = controller;
+        setBusyAction("local-speech");
+        const { transcribeMediaLocally } = await import("@/lib/local-transcription");
+        const result = await transcribeMediaLocally(asset, undefined, targetProjectId, undefined, signal, scope);
+        await verifyUploadRequestScope(scope);
+        return result;
+      });
+      if (!speech) return;
+      signal.throwIfAborted();
+      await updateWorkspace(current => {
+        signal.throwIfAborted();
+        if (current.profile.email.toLowerCase() !== owner || selectedBrand(owner) !== brand)
+          throw new Error(ui("The destination workspace changed. Start the import again."));
+        const project = current.projects.find(item => item.id === targetProjectId);
+        if (!project?.clips.some(clip => clip.assetId === asset.id) ||
+            project.sourceSpeech?.some(record => record.assetId === asset.id))
+          return current;
+        return { ...current, projects: current.projects.map(item => item.id === project.id ? {
+          ...item, sourceSpeech: [...(item.sourceSpeech ?? []), speech],
+        } : item) };
+      });
+    } catch (error) {
+      if (!signal.aborted)
+        setLocalError(error instanceof Error ? error.message : "Local transcription failed. Your media is saved.");
+    } finally {
+      if (localSpeechController.current === controller) localSpeechController.current = null;
+    }
   };
 
   const dropLibraryAsset = async (
@@ -1290,10 +1335,11 @@ export default function EditorPage() {
     }
     if (!projectId) return;
 
-    setBusyAction("upload");
+    const view = mediaAdditionView.current ??= new AbortController();
     setLocalError(null);
     try {
       for (const file of files) {
+        setBusyAction("upload");
         const detectedDuration = await readMediaDuration(file);
         const kind = getAssetKind(file);
         const uploaded = await platformApi.uploadAsset(
@@ -1311,77 +1357,9 @@ export default function EditorPage() {
           projectId,
           "Media uploaded and added",
           insertAt,
-          destination
+          destination,
+          view
         );
-        if (
-          ["video", "audio"].includes(asset.kind) &&
-          detectedDuration !== undefined &&
-          detectedDuration > 0 &&
-          detectedDuration <= 600
-        ) {
-          const controller = new AbortController();
-          localSpeechController.current = controller;
-          setBusyAction("local-speech");
-          try {
-            const { transcribeMediaLocally } =
-              await import("@/lib/local-transcription");
-            const { captureUploadRequestScope, verifyUploadRequestScope } =
-              await import("@/lib/platform-api");
-            const scope = await captureUploadRequestScope();
-            const result = await transcribeMediaLocally(
-              asset,
-              undefined,
-              projectId,
-              undefined,
-              controller.signal,
-              scope
-            );
-            await verifyUploadRequestScope(scope);
-            controller.signal.throwIfAborted();
-            await updateWorkspace(w => {
-              controller.signal.throwIfAborted();
-              if (
-                w.profile.email.toLowerCase() !== scope.ownerEmail ||
-                selectedBrand(scope.ownerEmail) !== scope.brandId
-              )
-                throw new Error(
-                  ui(
-                    "The destination workspace changed. Start the import again."
-                  )
-                );
-              return {
-                ...w,
-                projects: w.projects.map(p =>
-                  p.id === projectId
-                    ? {
-                        ...p,
-                        sourceSpeech: [
-                          ...(p.sourceSpeech ?? []).filter(
-                            s => s.assetId !== asset.id
-                          ),
-                          {
-                            assetId: asset.id,
-                            segments: result.segments,
-                            provenance: result.provenance,
-                          },
-                        ],
-                      }
-                    : p
-                ),
-              };
-            });
-          } catch (error) {
-            if (!controller.signal.aborted)
-              setLocalError(
-                error instanceof Error
-                  ? error.message
-                  : "Local transcription failed. Your media is saved."
-              );
-          } finally {
-            localSpeechController.current = null;
-            setBusyAction("upload");
-          }
-        }
       }
     } catch (cause) {
       setLocalError(
@@ -2993,6 +2971,7 @@ export default function EditorPage() {
           type="button"
           onClick={() => {
             setPlaying(false);
+            stopLocalSpeech();
             setSelectedProjectId(null);
             setAutoEditOpen(false);
             setSearchParams(

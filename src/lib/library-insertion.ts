@@ -1,4 +1,6 @@
 import type { Asset, EditProject, TimelineClip } from "@contracts/workspace";
+import { LOCAL_SILENCE_CHECK, LOCAL_SPEECH_MODEL } from "@contracts/local-speech-model";
+import { savedSourceSpeech, type SourceSpeech } from "@contracts/source-speech";
 import { sharedCatalogClipDefaults } from "@contracts/shared-media-catalog";
 import { allocateTimelineLane, type TimelineLane } from "./timeline-lanes";
 import { contentDuration } from "./edit-timeline";
@@ -6,6 +8,30 @@ import {
   catalogEffectForAsset,
   catalogEffectClipDefaults,
 } from "@contracts/editor-effect-catalog";
+
+/** Source-clock words belong to the added media. Applying timeline captions
+ * remains a separate edit, so adding another item never replaces existing text. */
+export async function speechForAddedMedia(
+  asset: Asset,
+  project: EditProject,
+  projects: readonly EditProject[],
+  recognize: () => Promise<Pick<SourceSpeech, "segments" | "provenance">>
+): Promise<SourceSpeech | undefined> {
+  if (
+    (asset.kind !== "video" && asset.kind !== "audio") ||
+    !Number.isFinite(asset.duration) || asset.duration! <= 0 ||
+    asset.duration! > LOCAL_SPEECH_MODEL.maxSeconds ||
+    project.sourceSpeech?.some(record => record.assetId === asset.id)
+  ) return;
+  const cached = savedSourceSpeech(project, asset.id, projects) ??
+    projects.flatMap(item => item.sourceSpeech ?? []).find(record =>
+      record.assetId === asset.id && !record.segments.length &&
+      record.provenance?.model === LOCAL_SILENCE_CHECK
+    );
+  if (cached) return cached;
+  const { segments, provenance } = await recognize();
+  return { assetId: asset.id, segments, provenance };
+}
 
 /** Both direct insertion and drag/drop use the same measured source bounds. */
 export function placeLibraryAsset(
