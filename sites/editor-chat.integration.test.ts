@@ -1,4 +1,6 @@
 import { editorChatRetryAt, editorRateLimitRetryAt, manualEditorRetryRequest } from "../contracts/editor-errors";
+import { catalogSoundPeakSeconds } from "../contracts/edit-planning-context";
+import { editorAudioCatalog } from "../contracts/editor-audio-catalog";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync } from "node:fs";
@@ -2056,7 +2058,8 @@ describe("foreground K3 auto-edit planning", () => {
             graphic: { text: design.copy, x: design.x, y: design.y, size: 2 },
           } },
         { type: "sound", label: design.source + " tick", reason: "Accent the visible cue",
-          start: design.start + 1, end: design.start + 1.1, targetClipIds: [], parameters: {
+          ...(design.source === "six" ? { cue: { speechId: "speech:1", align: "peak" } } :
+            { start: design.start + 1, end: design.start + 1.1 }), targetClipIds: [], parameters: {
             assetId: "catalog:swish-01", syncGraphicLabel: design.source,
           } },
       ]),
@@ -2088,8 +2091,11 @@ describe("foreground K3 auto-edit planning", () => {
         const fitted = graphic.parameters!.graphic!;
         expect(fitted.size).toBeGreaterThan(2);
         expect(nativeGraphicTextProblems(fitted, project.aspectRatio)).toEqual([]);
-        expect(changes.find(op => op.type === "sound" && op.parameters?.syncGraphicLabel === design.source))
-          .toMatchObject({ start: design.start + 1, parameters: { assetId: "catalog:swish-01" } });
+        const sound = changes.find(op => op.type === "sound" && op.parameters?.syncGraphicLabel === design.source)!;
+        const peak = catalogSoundPeakSeconds(editorAudioCatalog.find(entry => entry.id === "swish-01")!);
+        expect(sound.parameters!.assetId).toBe("catalog:swish-01");
+        expect(sound.parameters!.syncGraphicSourceTime).toBe(design.source === "six" ? peak : undefined);
+        expect(sound.start + (sound.parameters!.syncGraphicSourceTime ?? 0)).toBeCloseTo(design.start + 1, 5);
       }
       const { workspace }: { workspace: WorkspaceDocument } = await (await request("/api/workspace")).json();
       const output = executeAutonomousPlan(project, changes, editPlanQualityAssets(workspace.assets, []));

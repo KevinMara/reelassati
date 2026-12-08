@@ -59,6 +59,12 @@ describe("chat content decisions", () => {
     expect(html).not.toContain("A distinct confirmation cue");
     expect(html).toContain("Le operazioni previste non risolvono");
     expect(html).toContain(review.scenes[1].reason);
+    const historical = renderToStaticMarkup(<EditorialCoverage review={saved} appliedChanges={[
+      { id: "trim", label: "Trim static tail", status: "applied" },
+      { id: "unknown", label: "Confirmation tick", status: "applied" },
+    ]} ui={key => editorCoverageUi.it[key] ?? key} />);
+    expect(historical).toContain("Modifiche mantenute: Trim static tail");
+    expect(historical).not.toContain("Confirmation tick");
   });
   it("has complete nonempty UI copy in all 28 supported locales", () => {
     expect(Object.keys(editorCoverageUi)).toHaveLength(28);

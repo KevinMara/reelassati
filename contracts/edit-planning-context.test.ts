@@ -702,6 +702,13 @@ describe("evidence-backed auto-edit planning", () => {
       12
     )[0] as EditOperation;
     const peak = catalogSoundPeakSeconds(sound);
+    const linkedCue = (align: "start" | "peak") => resolveEditPlanningReferences([{
+      type: "sound", cue: { speechId: "speech:1", wordIndex: 1, align },
+      parameters: { assetId: `catalog:${sound.id}`, syncGraphicLabel: "Confirmation cue", syncGraphicSourceTime: 9999 },
+    }], context, 12)[0] as EditOperation;
+    expect(linkedCue("peak").parameters?.syncGraphicSourceTime).toBe(peak);
+    expect(linkedCue("start").parameters?.syncGraphicSourceTime).toBeUndefined();
+    expect(cue.parameters?.syncGraphicSourceTime).toBeUndefined();
     expect(cue.start + peak).toBeCloseTo(6.5, 5);
     expect(cue.end - cue.start).toBeCloseTo(sound.duration, 5);
     const changes = [

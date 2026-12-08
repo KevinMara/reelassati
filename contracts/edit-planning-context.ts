@@ -366,6 +366,8 @@ export function resolveEditPlanningReferences(
         ([key, value]) => value !== null || key === "colorLut"
       )
     );
+    // Only the compiler may supply the measured graphic-sync point.
+    delete parameters.syncGraphicSourceTime;
     if (operation.type !== "transition" && operation.targetClipIds !== undefined) {
       const supplied = typeof operation.targetClipIds === "string"
         ? [operation.targetClipIds] : operation.targetClipIds;
@@ -638,6 +640,8 @@ export function resolveEditPlanningReferences(
             `Edit ${index + 1} cannot combine a sound cue with a source offset.`
           );
         start = time - (cue.align === "peak" ? sound.peakSeconds : 0);
+        if (cue.align === "peak" && typeof parameters.syncGraphicLabel === "string" && parameters.syncGraphicLabel.trim())
+          parameters.syncGraphicSourceTime = sound.peakSeconds;
         // Crop the unavailable lead-in at the opening, retaining peak alignment.
         parameters.sourceIn = round(Math.max(0, -start));
         end = Math.min(duration, start + sound.duration);

@@ -13,6 +13,7 @@ import {
 import {
   editPlanGraphicFeedback,
   changedNativeCuePresentation,
+  reconcileNativeCueReasons,
   allowsAutomaticGraphicPlacement,
   editPlanQualityAssets,
   finalizeEditPlanGraphics,
@@ -538,6 +539,31 @@ describe("bounded graphic quality correction", () => {
     expect(() => mergeGraphicRefinement([cue], issue, { summary: "Change title", corrections: [
       { operationId: cue.id, nativeTitle: { text: "Fresh wording", secondaryText: "Badge" } },
     ] }, compile, "Leave the badge text empty.", [source])).toThrow();
+  });
+
+  it("reconciles the saved workshop cue reasons with their final lettering and keeps each design rationale", () => {
+    const rows = [
+      ["38fced2e-19dc-4d51-890b-b84bde058ece", "motion-0155c7d14f4e", "first take", "Grey lower thirds · two blocks",
+        "A short neutral signpost for the original announcement, using the grey two-block lower-third layer from the second selected example with the brief's role label and the exact spoken detail 'Friday at 4'."],
+      ["a47f1c4d-d3d5-4815-b15a-6f5ca86d45ea", "motion-6933cb4e83a6", "confirmation", "Blue lower thirds · opposing slide",
+        "A visually distinct blue signpost that lands the moment the corrected day is spoken, using the blue opposing-slide lower-third layer from the first selected example with the role label and the exact spoken phrase 'Tuesday at 10'."],
+    ];
+    const cues = rows.map(([id, nativeId, text, , reason]) => ({
+      ...operation(id, "graphic", { graphic: { ...GRAPHIC_PRESETS.find(p => p.graphic.native?.id === nativeId)!.graphic, text, secondaryText: "" } }), reason,
+    }));
+    const past = cues.map((op, i) => ({...op, parameters:{graphic:{...op.parameters!.graphic!, secondaryText: i ? "Tuesday at 10" : "Friday at 4"}}}));
+    const fixed = reconcileNativeCueReasons([...cues, grade], changedNativeCuePresentation(past, cues));
+    rows.forEach(([, , text, design], i) => {
+      expect(fixed[i].reason).toContain(`The proposed cue reads “${text}”`);
+      expect(fixed[i].reason).toContain(design);
+      expect(fixed[i].reason).not.toMatch(/Friday at 4|Tuesday at 10/);
+      expect(fixed[i].parameters).toBe(cues[i].parameters);
+    });
+    expect(fixed[2]).toBe(grade);
+    const italian = cues.map(op => ({ ...op, reason: "In alto la seconda riga ripete l’orario del primo ciak." }));
+    expect(reconcileNativeCueReasons(italian, changedNativeCuePresentation(past, italian)).map(op => op.reason))
+      .toEqual(fixed.slice(0, 2).map(op => op.reason));
+    expect(reconcileNativeCueReasons(cues, new Map())[0]).toBe(cues[0]);
   });
 
   it("prefers named signposts over a two-line duplicate of the concurrent captions while keeping the true native sources", () => {

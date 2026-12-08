@@ -165,6 +165,7 @@ export interface AutonomousGraphicReview {
     reason: string;
     duplicate?: true;
     missingGraphic?: true;
+    graphicDependency?: { label: string; at: number; alignment: "start" | "peak" };
   }>;
 }
 

@@ -337,7 +337,9 @@ export function ungroundedGraphicSounds(
     const cue = draft.clips.find(c => c.id === op.id && c.track === "audio");
     if (!cue) return [];
     const named = op.parameters?.syncGraphicLabel;
-    const at = cue.start,
+    const sourceTime = named ? op.parameters?.syncGraphicSourceTime : undefined;
+    const at = sourceTime === undefined ? cue.start :
+      Math.round((cue.start + (sourceTime - cue.inPoint) / (cue.speed ?? 1)) * 1e6) / 1e6,
       station = legacyStation(op);
     const active = visible.filter(
       c => c.start <= at && c.start + c.duration > at
@@ -347,7 +349,7 @@ export function ungroundedGraphicSounds(
       c =>
         c.assetId && c.track !== "audio" && !c.graphic && c.track !== "captions"
     );
-    const hasEvent = named
+    const hasEvent = at >= cue.start && at < cue.start + cue.duration && (named
       ? graphics.some(
           c =>
             (key(c.label) === key(named) ||
@@ -364,7 +366,7 @@ export function ungroundedGraphicSounds(
             draft,
             assets,
             canvas
-          ));
+          )));
     return hasEvent
       ? []
       : [
@@ -374,6 +376,8 @@ export function ungroundedGraphicSounds(
             reason:
               "The graphic this sound follows is missing at the cue time.",
             missingGraphic: true as const,
+            ...(named && Number.isFinite(at) ? { graphicDependency: { label: named, at,
+              alignment: sourceTime === undefined ? "start" as const : "peak" as const } } : {}),
           },
         ];
   });

@@ -220,8 +220,10 @@ export interface EditOperation {
     volume?: number;
     text?: string;
     assetId?: string;
-    /** A sound synchronized to this exact authored graphic needs it at cue onset. */
+    /** A sound synchronized to this authored graphic needs it visible at the aligned event. */
     syncGraphicLabel?: string;
+    /** Measured SFX source time when a graphic-linked cue explicitly aligns its peak. */
+    syncGraphicSourceTime?: number;
     prompt?: string;
     mediaKind?: "image" | "video";
     /** An alternative enhancement, rather than coverage required by the story. Used for cost forecasts. */

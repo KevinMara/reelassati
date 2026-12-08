@@ -158,10 +158,14 @@ export function autonomousResultReceipt(
         String(review.omittedSounds.length)
       )
     );
-  const missingGraphicSounds = review.omittedSounds?.filter(item => item.missingGraphic) ?? [];
+  const missingGraphicSounds = review.omittedSounds?.filter(item => item.missingGraphic && !item.graphicDependency) ?? [];
   if (missingGraphicSounds.length)
     details.push(ui("Sound cues left out because their graphic is missing: {labels}.")
       .replace("{labels}", missingGraphicSounds.map(item => item.label).join(", ")));
+  const namedSounds = (review.omittedSounds ?? []).flatMap(item => item.missingGraphic && item.graphicDependency
+    ? [`${item.label} → ${item.graphicDependency.label} (${item.graphicDependency.at.toFixed(2)} s)`] : []);
+  if (namedSounds.length)
+    details.push(ui("No visible graphic at the sound cue: {labels}.").replace("{labels}", namedSounds.join(", ")));
   if (review.omitted.length)
     details.push(
       `${skipped} ${reasons.map(reasonText).join(" ")}`

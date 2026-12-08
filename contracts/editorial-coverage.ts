@@ -23,6 +23,7 @@ export interface EditorialSceneDecision {
   speechIds: string[];
   observationIndexes: number[];
   operationIds: string[];
+  retainedOperations?: Array<{ id: string; label: string }>;
   issues: EditorialCoverageIssue[];
 }
 
@@ -71,7 +72,8 @@ const review = (scenes: EditorialSceneDecision[]): EditorialCoverageReview => ({
   // delivered cut. Keep the scene evidence, surviving IDs and precise issues.
   scenes: scenes.map(scene =>
     scene.decision === "improve" && scene.issues.includes("missing-operation")
-      ? { ...scene, reason: "The planned operations do not resolve this content need." }
+      ? { ...scene, reason: scene.retainedOperations?.map(op => op.label).join(" · ") ||
+          "The planned operations do not resolve this content need." }
       : scene
   ),
 });
@@ -301,6 +303,7 @@ export function reconcileEditorialCoverage(
         issues.push("cosmetic-only");
       const actualTitles = remaining.flatMap(op => revisedCues.has(op.id) ? [revisedCues.get(op.id)!] : []);
       return { ...scene,
+        ...(issues.includes("missing-operation") ? { retainedOperations: remaining.map(({ id, label }) => ({ id, label })) } : {}),
         ...(actualTitles.length ? { reason: `The proposed cue reads ${actualTitles.join(" / ")}.` } : {}),
         issues: [...new Set(issues)] };
     })
@@ -334,16 +337,13 @@ export function reviewAppliedEditorialCoverage(
     assets
   );
   const checked = review(
-    current.scenes.map(scene => ({
-      ...scene,
-      issues: [
-        ...new Set([
-          ...scene.issues,
-          ...(prior?.scenes.find(item => item.sceneId === scene.sceneId)
-            ?.issues ?? []),
-        ]),
-      ],
-    }))
+    current.scenes.map(scene => {
+      const previous = prior?.scenes.find(item => item.sceneId === scene.sceneId);
+      const issues = [...new Set([...scene.issues, ...(previous?.issues ?? [])])];
+      return { ...scene, issues, ...(issues.includes("missing-operation") ? {
+        retainedOperations: changes.filter(op => scene.operationIds.includes(op.id)).map(({ id, label }) => ({ id, label })),
+      } : {}) };
+    })
   );
   if (prior?.status === "partial") checked.status = "partial";
   return checked;
@@ -415,6 +415,11 @@ export function normalizeEditorialCoverage(
       issues.push("missing-evidence");
     if (decision === "improve" && !operationIds.length)
       issues.push("missing-operation");
+    const retainedOperations = Array.isArray(row.retainedOperations) ? row.retainedOperations.flatMap(value => {
+      const op = record(value);
+      const id = text(op?.id, 100), label = text(op?.label, 320);
+      return id && label && operationIds.includes(id) ? [{ id, label }] : [];
+    }).slice(0, 500) : undefined;
     return [
       {
         sceneId: text(row.sceneId, 100),
@@ -426,6 +431,7 @@ export function normalizeEditorialCoverage(
         speechIds,
         observationIndexes,
         operationIds,
+        ...(retainedOperations?.length ? { retainedOperations } : {}),
         issues: [...new Set(issues)],
       },
     ];

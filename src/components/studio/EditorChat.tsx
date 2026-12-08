@@ -1052,6 +1052,7 @@ export function EditorChat({
                       />
                       <EditorialCoverage
                         review={message.activity?.editorialCoverage}
+                        appliedChanges={project.proposedChanges}
                         ui={ui}
                       />
                       {!!message.plan?.actions.length && (

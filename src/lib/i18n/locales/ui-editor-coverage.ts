@@ -253,9 +253,40 @@ const copy: Record<string, string[]> = {
     "การดำเนินการที่วางแผนไว้ไม่ตอบโจทย์ด้านเนื้อหานี้",
   ],
 };
+const partialChanges: Record<string, string> = {
+  en: "Some planned changes were left out. Retained: {changes}.",
+  it: "Alcune modifiche previste sono state omesse. Modifiche mantenute: {changes}.",
+  es: "Se omitieron algunos cambios previstos. Se conservaron: {changes}.",
+  fr: "Certaines modifications prévues ont été omises. Modifications conservées : {changes}.",
+  de: "Einige geplante Änderungen wurden ausgelassen. Beibehalten: {changes}.",
+  pt: "Algumas alterações previstas foram omitidas. Alterações mantidas: {changes}.",
+  nl: "Sommige geplande wijzigingen zijn weggelaten. Behouden: {changes}.",
+  pl: "Pominięto część zaplanowanych zmian. Zachowano: {changes}.",
+  ro: "Unele modificări planificate au fost omise. S-au păstrat: {changes}.",
+  tr: "Planlanan bazı değişiklikler uygulanmadı. Korunanlar: {changes}.",
+  uk: "Деякі заплановані зміни пропущено. Збережено: {changes}.",
+  ru: "Некоторые запланированные изменения пропущены. Сохранено: {changes}.",
+  ar: "تم تخطي بعض التغييرات المخطط لها. التغييرات المحتفظ بها: {changes}.",
+  hi: "कुछ तय बदलाव छोड़ दिए गए। रखे गए बदलाव: {changes}।",
+  ja: "予定していた変更の一部は省略されました。残った変更：{changes}。",
+  ko: "계획한 변경 중 일부를 제외했습니다. 유지된 변경 사항: {changes}.",
+  zh: "部分计划的更改已省略。已保留：{changes}。",
+  vi: "Một số thay đổi dự kiến đã bị bỏ qua. Các thay đổi được giữ lại: {changes}.",
+  da: "Nogle planlagte ændringer blev udeladt. Bevarede ændringer: {changes}.",
+  sv: "Vissa planerade ändringar utelämnades. Behållna ändringar: {changes}.",
+  no: "Noen planlagte endringer ble utelatt. Beholdte endringer: {changes}.",
+  fi: "Osa suunnitelluista muutoksista jätettiin pois. Säilytetyt muutokset: {changes}.",
+  cs: "Některé plánované změny byly vynechány. Zachované změny: {changes}.",
+  hu: "Néhány tervezett módosítás kimaradt. Megtartott módosítások: {changes}.",
+  el: "Ορισμένες προγραμματισμένες αλλαγές παραλείφθηκαν. Διατηρήθηκαν: {changes}.",
+  he: "חלק מהשינויים המתוכננים הושמטו. השינויים שנשמרו: {changes}.",
+  id: "Beberapa perubahan yang direncanakan dilewati. Perubahan yang dipertahankan: {changes}.",
+  th: "มีการเว้นการเปลี่ยนแปลงบางรายการที่วางแผนไว้ รายการที่คงไว้: {changes}",
+};
 export const editorCoverageUi = Object.fromEntries(
   Object.entries(copy).map(([language, values]) => [
     language,
-    Object.fromEntries(keys.map((key, index) => [key, values[index]])),
+    { ...Object.fromEntries(keys.map((key, index) => [key, values[index]])),
+      [partialChanges.en]: partialChanges[language] },
   ])
 );

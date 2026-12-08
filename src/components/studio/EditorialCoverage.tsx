@@ -4,8 +4,10 @@ import type { EditorialCoverageReview } from "@contracts/editorial-coverage";
 export function EditorialCoverage({
   review,
   ui,
+  appliedChanges = [],
 }: {
   review?: EditorialCoverageReview;
+  appliedChanges?: ReadonlyArray<{ id: string; label: string; status: string }>;
   ui: (text: string) => string;
 }) {
   if (!review?.scenes.length) return null;
@@ -16,6 +18,8 @@ export function EditorialCoverage({
       </summary>
       <ol className="mt-2 space-y-3">
         {review.scenes.map(scene => {
+          const retained = scene.retainedOperations ??
+            appliedChanges.filter(op => op.status === "applied" && scene.operationIds.includes(op.id));
           const limitations = [
             ...new Set(
               scene.issues.map(issue => {
@@ -32,6 +36,9 @@ export function EditorialCoverage({
                   return ui("The decision needs a source-based explanation.");
                 if (issue === "unresolved-source")
                   return ui("The source limitation remains unresolved.");
+                if (issue === "missing-operation" && retained.length)
+                  return ui("Some planned changes were left out. Retained: {changes}.")
+                    .replace("{changes}", retained.map(op => op.label).join(" · "));
                 return ui(
                   "The planned operations do not resolve this content need."
                 );

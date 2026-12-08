@@ -46,6 +46,16 @@ export function changedNativeCuePresentation(before: EditOperation[], after: Edi
   return updated;
 }
 
+/** A model's design rationale predates the final copy/placement preflight. */
+export function reconcileNativeCueReasons(changes: EditOperation[], presentations: ReadonlyMap<string, string>) {
+  return changes.map(op => {
+    const presentation = presentations.get(op.id), graphic = op.parameters?.graphic;
+    if (!presentation || !graphic?.native) return op;
+    const design = nativeGraphicTemplate(graphic.native.id)?.name;
+    return { ...op, reason: `The proposed cue reads ${presentation}.${design ? ` Editable design: ${design}.` : ""}` };
+  });
+}
+
 /** Match the client's measured media inventory; URLs are not needed to draft. */
 export function editPlanQualityAssets(
   assets: Asset[],

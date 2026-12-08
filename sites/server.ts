@@ -51,6 +51,7 @@ import {
   canRepairSavedNativeTitle,
   changedNativeCuePresentation,
   nativeCuePresentation,
+  reconcileNativeCueReasons,
   finalizeEditPlanGraphics,
   mergeGraphicRefinement,
   reviewEditPlanGraphics,
@@ -4707,7 +4708,8 @@ function mapEditOperations(
   preserveExplicitTargets = false,
   userDirection = "",
   styleTemplate?: EditStyleTemplate,
-  graphicSources: readonly SavedGraphicSource[] = []
+  graphicSources: readonly SavedGraphicSource[] = [],
+  resolvedSoundCues = false
 ): EditOperation[] {
   if (!Array.isArray(value)) return [];
   const validSelectedIds = new Set(
@@ -4920,8 +4922,11 @@ function mapEditOperations(
         parameters.prompt = params.prompt.slice(0, 3000);
       if (typeof params.assetId === "string")
         parameters.assetId = params.assetId.slice(0, 160);
-      if (type === "sound" && typeof params.syncGraphicLabel === "string" && params.syncGraphicLabel.trim())
+      if (type === "sound" && typeof params.syncGraphicLabel === "string" && params.syncGraphicLabel.trim()) {
         parameters.syncGraphicLabel = params.syncGraphicLabel.trim().slice(0, 320);
+        if (resolvedSoundCues && typeof params.syncGraphicSourceTime === "number" && Number.isFinite(params.syncGraphicSourceTime) && params.syncGraphicSourceTime >= 0)
+          parameters.syncGraphicSourceTime = params.syncGraphicSourceTime;
+      }
       if (params.mediaKind === "image" || params.mediaKind === "video")
         parameters.mediaKind = params.mediaKind;
       if (typeof params.optional === "boolean")
@@ -7445,7 +7450,8 @@ async function handleAi(
             true,
             stringValue(input.graphicRequest, input.command),
             project.editStyleTemplate,
-            graphicSources
+            graphicSources,
+            true
           );
           if (retainOriginalIndexes) originalCompiledChanges = changes;
           const checkedStock = reviewEditorialStockOperations(
@@ -8088,6 +8094,7 @@ async function handleAi(
           }).filter(Boolean);
         if (editorialCoverage && actualTitles.size)
           editorialCoverage = reconcileEditorialCoverage(editorialCoverage, changes, actualTitles);
+        if (actualTitles.size) changes = reconcileNativeCueReasons(changes, actualTitles);
         if (repairedTitles.length) {
           // The model's notes preceded the final deterministic copy decision.
           // Retain independently recorded omissions; never repeat stale wording.

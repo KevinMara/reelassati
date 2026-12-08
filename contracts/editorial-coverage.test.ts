@@ -453,7 +453,9 @@ describe("source-linked editorial coverage", () => {
     ) };
     const retained = operation("trim", "trim", { start: 0, end: 3 });
     const reconciled = reconcileEditorialCoverage(saved, [retained]);
-    expect(reconciled.scenes[0].reason).toBe("The planned operations do not resolve this content need.");
+    expect(reconciled.scenes[0].reason).toBe(retained.label);
+    expect(reconciled.scenes[0].retainedOperations).toEqual([{ id: "trim", label: retained.label }]);
+    expect(reconciled.scenes[0].issues).toContain("missing-operation");
     expect(normalizeEditorialCoverage(reconciled)?.scenes[0].reason).toBe(reconciled.scenes[0].reason);
     expect(reconciled.scenes[1].reason).toBe(original.scenes[1].reason);
   });

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { Asset, EditOperation, EditProject } from "./workspace";
 import { assertExecutableEditPlan } from "./edit-planning-context";
 import { compileDeclaredScaleMotion } from "./edit-effect-evidence";
+import { GRAPHIC_PRESETS } from "./editor-presets";
 import {
   executeAutonomousPlan,
   preflightAutonomousPlan,
@@ -282,6 +283,23 @@ describe("saved-style effect evidence", () => {
     expect(empty.planSummary).toBe("");
     expect(empty.details.join(" ")).not.toContain("Updated the sound");
   });
+  it("checks a named workshop cue at the compiled sound peak after ripple; unrelated names and absent events stay held", () => {
+    const sample = GRAPHIC_PRESETS.find(p => p.graphic.native?.id === "motion-6933cb4e83a6")!.graphic;
+    const graphic = { ...project.clips[0], id: "a47f1c4d-d3d5-4815-b15a-6f5ca86d45ea",
+      track: "overlay" as const, label: "Confirmation cue", assetId: undefined, start: 11.92, duration: 3.2,
+      inPoint: 0, outPoint: 3.2, graphic: { ...sample, text: "confirmation", secondaryText: "", x: 31.8229, y: 86.2963, size: 5 } };
+    const held = { ...cues[0], label: "Confirmation tick", start: 11.82, end: 12.06,
+      parameters: { ...cues[0].parameters, syncGraphicLabel: graphic.label } };
+    const peak = { ...held, parameters: { ...held.parameters, syncGraphicSourceTime: .1 } };
+    const p = { ...project, clips: [...project.clips, graphic] };
+    const cut = { ...car, id: "cut", type: "silence" as const, start: 8.5, end: 9.36, parameters: {} };
+    expect(preflight(p, [cut, held]).omittedSounds).toMatchObject([{ operationId: held.id,
+      graphicDependency: { label: "Confirmation cue", alignment: "start", at: 10.96 } }]);
+    expect(preflight(p, [cut, peak]).changes.map(op => op.id)).toContain(peak.id);
+    expect(preflight(p, [cut, { ...peak, parameters: { ...peak.parameters, syncGraphicLabel: "A different cue" } }]).omittedSounds).toHaveLength(1);
+    expect(preflight(p, [{ ...peak, parameters: { ...peak.parameters, syncGraphicSourceTime: 1 } }]).omittedSounds).toHaveLength(1);
+  });
+
   it("recognizes source-clock marker events, and grounds an explicit dependency only in its named, active graphic", () => {
     const source = {
       ...project,
