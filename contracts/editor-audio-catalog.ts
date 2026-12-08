@@ -22,6 +22,15 @@ export interface EditorAudioCatalogEntry {
   waveform: readonly number[];
 }
 
+/** Waveform bins are measured amplitude samples, not detected musical beats. */
+export function catalogSoundPeakSeconds(entry: EditorAudioCatalogEntry) {
+  const peak = Math.max(...entry.waveform);
+  const index = entry.waveform.indexOf(peak);
+  return entry.waveform.length > 1 && peak > 0
+    ? Math.round((index / (entry.waveform.length - 1)) * entry.duration * 1e6) / 1e6
+    : 0;
+}
+
 export const editorAudioCatalog: readonly EditorAudioCatalogEntry[] = [
   ...zenAudioCatalog,
   ...licensedAudioCatalog,

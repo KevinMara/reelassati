@@ -34,7 +34,7 @@ import {
 } from "./edit-plan-validation";
 import {
   editorAudioCatalog,
-  type EditorAudioCatalogEntry,
+  catalogSoundPeakSeconds,
 } from "./editor-audio-catalog";
 
 const finite = (value: unknown): value is number =>
@@ -45,14 +45,7 @@ const record = (value: unknown): Record<string, unknown> | null =>
     : null;
 const round = (value: number) => Math.round(value * 1e6) / 1e6;
 
-/** Waveform bins are measured amplitude samples, not detected musical beats. */
-export function catalogSoundPeakSeconds(entry: EditorAudioCatalogEntry) {
-  const peak = Math.max(...entry.waveform);
-  const index = entry.waveform.indexOf(peak);
-  return entry.waveform.length > 1 && peak > 0
-    ? round((index / (entry.waveform.length - 1)) * entry.duration)
-    : 0;
-}
+export { catalogSoundPeakSeconds } from "./editor-audio-catalog";
 
 /** All clocks here are explicit. Scenes partition actual footage/observation
  * boundaries; they are not generated story claims or a fixed shot-duration grid.

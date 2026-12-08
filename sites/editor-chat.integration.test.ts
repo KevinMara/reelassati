@@ -5541,3 +5541,186 @@ it("finds evidence-bound markers directly and never permits cuts or unrelated ac
     nextOutput = previous;
   }
 });
+it("compiles the signed-in workshop typed cue from the measured catalog peak and saved graphic through the client placement", async () => {
+  const { applyChatCatalogAudio } =
+    await import("../src/lib/editor-chat-catalog-audio");
+  const { workspace }: { workspace: WorkspaceDocument } = await (
+    await request("/api/workspace")
+  ).json();
+  const base = workspace.projects.find(p => p.id === "project")!;
+  const project = {
+    ...base,
+    id: "project-b61e3683-b01e-4863-b749-a69dde2e45f5",
+    duration: 15.040000000000001,
+    clips: [
+      {
+        ...base.clips[0],
+        id: "clip-3a775ec6-5947-4c2d-a4a4-8e1f26d56ec3",
+        duration: 8.5,
+        outPoint: 8.5,
+      },
+      {
+        ...base.clips[0],
+        id: "clip-3a775ec6-5947-4c2d-a4a4-8e1f26d56ec3-after-9.36",
+        start: 8.5,
+        inPoint: 9.36,
+        outPoint: 15.9,
+        duration: 6.540000000000001,
+      },
+      ...[
+        {
+          id: "a47f1c4d-d3d5-4815-b15a-6f5ca86d45ea",
+          label: "Confirmation cue",
+          start: 11.06,
+          duration: 3.1999999999999993,
+          native: "motion-6933cb4e83a6",
+          text: "confirmation",
+        },
+        {
+          id: "38fced2e-19dc-4d51-890b-b84bde058ece",
+          label: "First take cue",
+          start: 0,
+          duration: 4,
+          native: "motion-0155c7d14f4e",
+          text: "first take",
+        },
+      ].map(({ native, text, ...clip }) => ({
+        ...clip,
+        track: "overlay" as const,
+        inPoint: 0,
+        outPoint: clip.duration,
+        locked: false,
+        color: "#999999",
+        graphic: normalizeGraphic({
+          kind: "text",
+          text,
+          native: { id: native, values: {} },
+        })!,
+      })),
+    ],
+    transcript: [
+      {
+        id: "0",
+        text: "The workshop starts",
+        start: 1.9899999999999998,
+        end: 3.18,
+      },
+      { id: "1", text: "Friday at 4,", start: 3.18, end: 4.409999999999999 },
+      { id: "2", text: "wait, wrong day.", start: 4.64, end: 6.177 },
+      { id: "3", text: "Let me start again.", start: 6.99, end: 8.327 },
+      { id: "4", text: "The workshop starts Tuesday", start: 9.88, end: 11.5 },
+      {
+        id: "5",
+        text: "at 10 in the morning, bring a",
+        start: 11.5,
+        end: 13.440000000000001,
+      },
+      {
+        id: "6",
+        text: "notebook and a pencil.",
+        start: 13.440000000000001,
+        end: 14.750000000000002,
+      },
+    ],
+  };
+  workspace.projects.push(project);
+  const old = nextOutput;
+  try {
+    expect(
+      (
+        await request(
+          "/api/workspace",
+          { workspace },
+          "owner@example.com",
+          "PUT"
+        )
+      ).status
+    ).toBe(200);
+    const prompt =
+      "Add one quiet sound to this saved edit. Use the existing Zen achievement effect from the catalog. Align its measured peak to the start of the existing graphic named Confirmation cue, at 11.06 seconds as the speaker says Tuesday. Keep the original dialogue clearly audible and preserve both native graphics, all captions, both video sections, and the total duration.";
+    const stale =
+      "No measured peak position is supplied for this cue, so I'm starting it at 11.06s; if its peak sits later in the file, nudge the start earlier by that offset.";
+    nextOutput = {
+      message: stale,
+      editorialNotes: [{ kind: "limitation", text: stale }],
+      actions: [
+        {
+          id: "add",
+          label: "Zen achievement",
+          kind: "catalog-audio",
+          catalogId: "zen-achievement",
+          reason: stale,
+          scope: "requested",
+          requestExcerpt: "Add one quiet sound",
+          dependsOn: [],
+          insert: { start: 11.06, duration: 0.911179, volume: 0.25 },
+        },
+      ],
+    };
+    const before = balance(),
+      calls = providerCalls.length;
+    const body = chat("workshop-typed-sound-peak-293", {
+      projectId: project.id,
+      prompt,
+      maxCredits: 5,
+    });
+    const response = await request("/api/ai/editor-chat", body);
+    const plan =
+      (await response.json()) as import("../contracts/editor-chat").EditorChatResponse;
+    expect(response.status, JSON.stringify(plan)).toBe(200);
+    expect(plan.blockedReasons).toEqual([]);
+    expect(plan.actions).toHaveLength(1);
+    const action = plan.actions[0];
+    if (action.kind !== "catalog-audio")
+      throw new Error("Missing catalog placement");
+    expect(action.insert).toEqual({
+      start: 10.495937,
+      duration: 0.911179,
+      volume: 0.25,
+    });
+    expect(plan.message).toContain("10.495937 s + 0.564063 s = 11.06 s");
+    expect(plan.editorialNotes).toEqual([
+      { kind: "decision", text: action.reason },
+    ]);
+    expect(JSON.stringify(plan)).not.toContain("No measured peak position");
+    expect(JSON.stringify(providerCalls.at(-1))).toContain("peakSeconds");
+    const sound = {
+      ...workspace.assets[0],
+      id: "9858c206-5b20-4cae-b351-f5689073b1e9",
+      name: "Zen achievement",
+      kind: "audio" as const,
+      duration: 0.911179,
+      variantGroupId: "builtin-audio:zen-achievement",
+    };
+    const edited = applyChatCatalogAudio(project, sound, action);
+    expect(edited.clips.slice(0, -1)).toEqual(project.clips);
+    expect(edited.clips.at(-1)).toMatchObject({
+      start: 10.495937,
+      duration: 0.911179,
+      inPoint: 0,
+      volume: 0.25,
+    });
+    expect(edited.transcript).toEqual(project.transcript);
+    expect(edited.duration).toBe(project.duration);
+    const replay = await (await request("/api/ai/editor-chat", body)).json();
+    expect(replay.actions).toEqual(plan.actions);
+    expect(providerCalls.length).toBe(calls + 1);
+    expect(before - balance()).toBe(5);
+  } finally {
+    nextOutput = old;
+    const latest: WorkspaceDocument = (
+      await (await request("/api/workspace")).json()
+    ).workspace;
+    latest.projects = latest.projects.filter(p => p.id !== project.id);
+    expect(
+      (
+        await request(
+          "/api/workspace",
+          { workspace: latest },
+          "owner@example.com",
+          "PUT"
+        )
+      ).status
+    ).toBe(200);
+  }
+});
