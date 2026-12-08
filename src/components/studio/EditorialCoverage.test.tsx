@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { EditorialCoverage } from "./EditorialCoverage";
 import type { EditorialCoverageReview } from "@contracts/editorial-coverage";
+import type { EditOperation } from "@contracts/workspace";
 import { editorCoverageUi } from "@/lib/i18n/locales/ui-editor-coverage";
 
 const review: EditorialCoverageReview = {
@@ -59,12 +60,24 @@ describe("chat content decisions", () => {
     expect(html).not.toContain("A distinct confirmation cue");
     expect(html).toContain("Le operazioni previste non risolvono");
     expect(html).toContain(review.scenes[1].reason);
-    const historical = renderToStaticMarkup(<EditorialCoverage review={saved} appliedChanges={[
-      { id: "trim", label: "Trim static tail", status: "applied" },
-      { id: "unknown", label: "Confirmation tick", status: "applied" },
-    ]} ui={key => editorCoverageUi.it[key] ?? key} />);
-    expect(historical).toContain("Modifiche mantenute: Trim static tail");
-    expect(historical).not.toContain("Confirmation tick");
+  });
+  it("shows only the accepted operations on reopening the v292 confirmation scene", () => {
+    const operations: Array<Pick<EditOperation, "id" | "label" | "status">> = [
+      { id: "2ef455bb-f7fb-4b7a-a0c1-7351e2172fe3", label: "Trim static tail", status: "accepted" },
+      { id: "a47f1c4d-d3d5-4815-b15a-6f5ca86d45ea", label: "Confirmation cue", status: "accepted" },
+    ];
+    const historical: EditorialCoverageReview = { ...review, scenes: [{
+      ...review.scenes[0], sceneId: "scene:2", start: 10.5, end: 16.5, issues: ["missing-operation"],
+      reason: "The planned operations do not resolve this content need.", operationIds: operations.map(op => op.id),
+    }] };
+    const render = (changes: typeof operations) => renderToStaticMarkup(<EditorialCoverage
+      review={historical} appliedChanges={changes} ui={key => editorCoverageUi.it[key] ?? key} />);
+    const html = render([...operations, { id: "38fced2e-19dc-4d51-890b-b84bde058ece", label: "First take cue", status: "accepted" }]);
+    expect(html).toContain("Modifiche mantenute: Trim static tail · Confirmation cue");
+    expect(html).not.toContain("First take cue");
+    const rejected = render([operations[0], { ...operations[1], status: "rejected" }]);
+    expect(rejected).toContain("Modifiche mantenute: Trim static tail");
+    expect(rejected).not.toContain("Confirmation cue");
   });
   it("has complete nonempty UI copy in all 28 supported locales", () => {
     expect(Object.keys(editorCoverageUi)).toHaveLength(28);

@@ -1,4 +1,5 @@
 import type { EditorialCoverageReview } from "@contracts/editorial-coverage";
+import type { EditOperation } from "@contracts/workspace";
 
 /** Planning decisions remain in chat, separate from video copy and receipts. */
 export function EditorialCoverage({
@@ -7,7 +8,7 @@ export function EditorialCoverage({
   appliedChanges = [],
 }: {
   review?: EditorialCoverageReview;
-  appliedChanges?: ReadonlyArray<{ id: string; label: string; status: string }>;
+  appliedChanges?: ReadonlyArray<Pick<EditOperation, "id" | "label" | "status">>;
   ui: (text: string) => string;
 }) {
   if (!review?.scenes.length) return null;
@@ -19,7 +20,7 @@ export function EditorialCoverage({
       <ol className="mt-2 space-y-3">
         {review.scenes.map(scene => {
           const retained = scene.retainedOperations ??
-            appliedChanges.filter(op => op.status === "applied" && scene.operationIds.includes(op.id));
+            appliedChanges.filter(op => op.status === "accepted" && scene.operationIds.includes(op.id));
           const limitations = [
             ...new Set(
               scene.issues.map(issue => {
