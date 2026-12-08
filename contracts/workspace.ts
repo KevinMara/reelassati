@@ -205,6 +205,8 @@ export interface EditOperation {
   parameters?: {
     transition?: import("./autonomous-transition").AutonomousTransition;
     visual?: Partial<import("./clip-visual").ClipVisual>;
+    /** Declared scale endpoints for a progressive camera move, independent of the UI language. */
+    scaleMove?: { from: number; to: number };
     graphicMode?: "create" | "update";
     graphic?: import("./motion-graphics").MotionGraphic;
     /** Source-media seconds for a trim or existing supporting-video excerpt. */
@@ -216,6 +218,8 @@ export interface EditOperation {
     volume?: number;
     text?: string;
     assetId?: string;
+    /** A sound synchronized to this exact authored graphic needs it at cue onset. */
+    syncGraphicLabel?: string;
     prompt?: string;
     mediaKind?: "image" | "video";
     /** An alternative enhancement, rather than coverage required by the story. Used for cost forecasts. */

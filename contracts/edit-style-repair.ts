@@ -41,7 +41,14 @@ export function mergeStyleControlRepair(raw: unknown[], indices: number[], corre
         Object.keys(fix).some(key => !["operationIndex", "parameters"].includes(key)) ||
         !parameters || !Object.keys(parameters).length || Object.keys(parameters).some(key => !controls.has(key)) ||
         record(raw[index])?.type !== "style") return invalid();
-    result[index] = { ...record(raw[index]), parameters };
+    const original = record(raw[index]);
+    const previous = record(original?.parameters) ?? {};
+    const retained = Object.fromEntries(Object.entries(previous).filter(([key]) => controls.has(key)));
+    const repaired = { ...retained, ...parameters };
+    if (record(previous.visual) && record(parameters.visual))
+      repaired.visual = { ...record(previous.visual), ...record(parameters.visual) };
+    if (previous.scaleMove !== undefined) repaired.scaleMove = previous.scaleMove;
+    result[index] = { ...original, parameters: repaired };
   }
   return result;
 }
@@ -49,6 +56,7 @@ export function mergeStyleControlRepair(raw: unknown[], indices: number[], corre
 export const EDIT_STYLE_REPAIR_DIRECTION = `Correct only the listed style operations with missing executable controls.
 Return JSON {styles:[{operationIndex:0,parameters:{...}}]} with exactly one entry for each supplied index.
 Keep the stated creative purpose. Supply actual supported visual, color or fade controls, using the capability schema.
+For a progressive camera move include executable scale keyframes matching the stated direction and endpoints; keep any valid grade and unrelated visual controls in that operation.
 Do not change timing, cue, targets, type, labels, other operations, or source content. Do not add media generation,
 text or an unsupported effect. A preset name or prose description is not an executable control.
 This proposal has not been applied. Every corrected operation will be normalized and the complete timeline revalidated.`;

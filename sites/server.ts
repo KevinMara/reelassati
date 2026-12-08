@@ -1,4 +1,5 @@
 import { ModelJsonError, parseModelObject } from "./model-json";
+import { compileDeclaredScaleMotion, isGraphicLinkedSound } from "../contracts/edit-effect-evidence";
 import {
   cutRepairScope,
   mergeCutRepair,
@@ -4208,18 +4209,20 @@ async function providerError(
   const status =
     response.status >= 400 && response.status < 600 ? response.status : 502;
   const payload = await readProviderErrorPayload(response);
+  const diagnostics = provider === "OpenRouter"
+    ? openRouterErrorDiagnostics(payload, response.headers, status)
+    : undefined;
   const reference = logProviderFailure(provider, "provider-request", {
     status,
-    ...(provider === "OpenRouter"
-      ? { diagnostics: openRouterErrorDiagnostics(payload, response.headers, status) }
-      : {}),
+    ...(diagnostics ? { diagnostics } : {}),
     ...(invocation ? { invocation } : {}),
   });
   const publicFailure = publicProviderFailure(
     provider,
     status,
     reference,
-    response.headers.get("Retry-After")
+    response.headers.get("Retry-After"),
+    diagnostics?.billingLimitSource === "openrouter_in_flight_budget"
   );
   const failure = json(publicFailure.body, publicFailure.status);
   providerFailureMetadata.set(failure, {
@@ -4462,7 +4465,8 @@ async function chatJson(
         providerName,
         cause.status,
         reference,
-        null
+        cause.retryAfterSeconds?.toString(),
+        cause.diagnostics.billingLimitSource === "openrouter_in_flight_budget"
       );
       const failure = json(publicFailure.body, publicFailure.status);
       providerFailureMetadata.set(failure, {
@@ -4673,7 +4677,8 @@ function mapEditOperations(
   clips: WorkspaceDocument["projects"][number]["clips"] = [],
   selectedClipIds: string[] = [],
   personalStyles: WorkspaceDocument["editorStyles"] = [],
-  preserveExplicitTargets = false
+  preserveExplicitTargets = false,
+  userDirection = ""
 ): EditOperation[] {
   if (!Array.isArray(value)) return [];
   const validSelectedIds = new Set(
@@ -4768,6 +4773,15 @@ function mapEditOperations(
                   .map(clip => clip.id);
       const params = recordValue(typed.parameters) || {};
       const parameters: NonNullable<EditOperation["parameters"]> = {};
+      if (params.scaleMove !== undefined) {
+        const move = recordValue(params.scaleMove);
+        const from = move?.from, to = move?.to;
+        if (type !== "style" || typeof from !== "number" || typeof to !== "number" ||
+            !Number.isFinite(from) || !Number.isFinite(to) || Math.min(from, to) < 0.1 ||
+            Math.max(from, to) > 4 || from === to)
+          throw new EditPlanValidationError("missing_control", "A camera move needs two distinct scale factors between 0.1 and 4.", index, type);
+        parameters.scaleMove = { from, to };
+      }
       if (type === "transition") {
         const transition = normalizeAutonomousTransition(params.transition);
         if (!transition)
@@ -4870,6 +4884,8 @@ function mapEditOperations(
         parameters.prompt = params.prompt.slice(0, 3000);
       if (typeof params.assetId === "string")
         parameters.assetId = params.assetId.slice(0, 160);
+      if (type === "sound" && typeof params.syncGraphicLabel === "string" && params.syncGraphicLabel.trim())
+        parameters.syncGraphicLabel = params.syncGraphicLabel.trim().slice(0, 320);
       if (params.mediaKind === "image" || params.mediaKind === "video")
         parameters.mediaKind = params.mediaKind;
       if (typeof params.optional === "boolean")
@@ -4907,7 +4923,7 @@ function mapEditOperations(
             })
         );
       }
-      return {
+      const operation: EditOperation = {
         id: crypto.randomUUID(),
         type: allowedTypes.includes(type) ? type : "pacing",
         label: stringValue(typed.label, `Edit ${index + 1}`),
@@ -4926,6 +4942,7 @@ function mapEditOperations(
         ...(Object.keys(parameters).length ? { parameters } : {}),
         status: "proposed",
       };
+      return preserveExplicitTargets ? compileDeclaredScaleMotion(operation, clips, userDirection) : operation;
     });
 }
 
@@ -7364,7 +7381,8 @@ async function handleAi(
             project.clips,
             Array.isArray(input.selectedClipIds) ? input.selectedClipIds : [],
             personalStyles,
-            true
+            true,
+            stringValue(input.graphicRequest, input.command)
           );
           if (retainOriginalIndexes) originalCompiledChanges = changes;
           const checkedStock = reviewEditorialStockOperations(
@@ -7527,7 +7545,8 @@ async function handleAi(
             project.clips,
             input.selectedClipIds ?? [],
             personalStyles,
-            true
+            true,
+            stringValue(input.graphicRequest, input.command)
           );
           const styleIndices = missingStyleControls(
             output.changes,
@@ -7913,16 +7932,25 @@ async function handleAi(
           }
         }
         checkpoint();
-        if (changes.some(operation => operation.type === "transition")) {
+        if (changes.some(operation => operation.type === "transition" || isGraphicLinkedSound(operation))) {
           try {
             validationStage = "composition";
-            preflightAutonomousPlan(
+            const review = preflightAutonomousPlan(
               qualityProject,
               changes,
               qualityAssets,
               checkpoint,
               { request: graphicRequest }
             );
+            const missing = review.omittedSounds?.filter(item => item.missingGraphic) ?? [];
+            if (missing.length) {
+              const ids = new Set(missing.map(item => item.operationId));
+              changes = changes.filter(op => !ids.has(op.id));
+              qualityReview = { repairedOperationIds: [], withdrawn: [], ...qualityReview, omittedSounds: missing };
+              if (editorialCoverage) editorialCoverage = reconcileEditorialCoverage(editorialCoverage, changes);
+              summary = "Prepared " + changes.length + " changes. Sound cues without their planned graphics were left out.";
+              editorialNotes = [];
+            }
           } catch (error) {
             checkpoint();
             return rejectPlan(error, changes);

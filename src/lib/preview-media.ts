@@ -91,45 +91,120 @@ type PreviewMedia = Pick<
   | "readyState"
   | "playbackRate"
   | "paused"
+  | "ended"
   | "seeking"
   | "play"
   | "pause"
+  | "addEventListener"
+  | "removeEventListener"
 >;
 
 /** Transport lifetime matches the media element, including unresolved play requests. */
 export function createPreviewMediaTransport(media: PreviewMedia) {
   let pendingPlay: Promise<void> | undefined;
-  return {
-    sync(
-      sourceTime: number,
-      speed: number,
-      playing: boolean,
-      forceSeek = false
-    ) {
-      // A new/paused player must be cued precisely before starting. Avoid throwing
-      // on a not-yet-loaded source, or repeatedly restarting a decoder's seek.
-      const tolerance = forceSeek || !playing || media.paused ? 0.015 : 0.25;
+  let cued = false;
+  let buffering = false;
+  let speed = 1;
+  let sourceTime = 0;
+  let playing = false;
+  let lastSyncAt = 0;
+  let driftBeganAt: number | undefined;
+  let nextAlignmentAt = 0;
+  const apply = (explicitSeek: boolean, cue = false) => {
+    const advance =
+      playing && (!buffering || media.readyState < 3 || media.seeking);
+    // A held companion already has a frame. Seeking it while pausing creates
+    // another waiting event and can keep the shared clock blocked indefinitely.
+    const drift = sourceTime - media.currentTime;
+    // A continuously playing decoder owns its sample clock. Repeatedly seeking
+    // it to UI ticks (including a frozen tick) can replay the same frames or
+    // restart a short sound. New runs, user moves and timeline jumps still cue.
+    if (media.readyState >= 1 && (!cued || explicitSeek || cue || !playing)) {
+      const tolerance = explicitSeek || !playing || media.paused ? 0.015 : 0.25;
       if (
-        media.readyState >= 1 &&
-        (!media.seeking || !playing || forceSeek) &&
-        Math.abs(media.currentTime - sourceTime) > tolerance
+        (!media.seeking || !playing || explicitSeek) &&
+        Math.abs(drift) > tolerance
       )
         media.currentTime = sourceTime;
-      media.playbackRate = speed;
-      if (!playing) {
-        if (!media.paused || pendingPlay) media.pause();
-        pendingPlay = undefined;
-      } else if (media.readyState >= 1 && media.paused && !pendingPlay) {
-        const request = media.play();
-        pendingPlay = request;
-        void request
-          .catch(() => undefined)
-          .finally(() => {
-            if (pendingPlay === request) pendingPlay = undefined;
-          });
+      cued = true;
+    }
+    if (media.playbackRate !== speed) media.playbackRate = speed;
+    if (!advance) {
+      if (!media.paused || pendingPlay) media.pause();
+      pendingPlay = undefined;
+    } else if (
+      media.readyState >= 1 &&
+      media.paused &&
+      !media.ended &&
+      !pendingPlay
+    ) {
+      const request = media.play();
+      pendingPlay = request;
+      void request
+        .catch(() => undefined)
+        .finally(() => {
+          if (pendingPlay === request) pendingPlay = undefined;
+        });
+    }
+  };
+  // When one track is stalled, another track can become ready without
+  // changing aggregate readiness or advancing the timeline.
+  const refreshHeldDecoder = () => {
+    if (buffering) apply(false);
+  };
+  const events = ["waiting", "loadeddata", "canplay", "seeked"];
+  for (const event of events) media.addEventListener(event, refreshHeldDecoder);
+  return {
+    sync(
+      nextTime: number,
+      nextSpeed: number,
+      nextPlaying: boolean,
+      explicitSeek = false,
+      sharedClockHeld = false
+    ) {
+      const now = performance.now();
+      const elapsedSource = ((now - lastSyncAt) * speed) / 1000;
+      const step = nextTime - sourceTime;
+      const jump =
+        playing &&
+        nextPlaying &&
+        (step < -0.015 ||
+          (step > elapsedSource + 0.25 && nextTime > media.currentTime + 0.25));
+      const starting = !playing && nextPlaying;
+      const recuing = explicitSeek || jump || starting;
+      // Single late renders give a false drift signal. Only realign a running
+      // decoder after its offset persists across advancing, ready timeline samples.
+      if (recuing) nextAlignmentAt = nextTime;
+      if (
+        recuing ||
+        !nextPlaying ||
+        sharedClockHeld ||
+        media.seeking ||
+        media.paused ||
+        media.ended ||
+        media.readyState < 3 ||
+        Math.abs(nextTime - media.currentTime) < 0.35
+      )
+        driftBeganAt = undefined;
+      else if (step > 0) driftBeganAt ??= nextTime;
+      const align =
+        driftBeganAt !== undefined &&
+        nextTime - driftBeganAt >= 0.4 * nextSpeed &&
+        nextTime >= nextAlignmentAt;
+      if (align) {
+        driftBeganAt = undefined;
+        nextAlignmentAt = nextTime + 1.5 * nextSpeed;
       }
+      sourceTime = nextTime;
+      speed = nextSpeed;
+      playing = nextPlaying;
+      buffering = playing && sharedClockHeld;
+      lastSyncAt = now;
+      apply(explicitSeek, jump || starting || align);
     },
     dispose() {
+      for (const event of events)
+        media.removeEventListener(event, refreshHeldDecoder);
       media.pause();
       pendingPlay = undefined;
     },

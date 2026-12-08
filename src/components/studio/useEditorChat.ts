@@ -1656,6 +1656,7 @@ export function useEditorChat(
       activeProjects.add(runKey);
       mediaController.current = new AbortController();
       setBusy(true);
+      setError("");
       try {
         // Only an explicit false marker proves this ID has never reached the
         // provider. Legacy or attempted requests must keep their exact body.
@@ -1676,6 +1677,7 @@ export function useEditorChat(
         await changeMessage(messageId, item => ({
           ...item,
           request,
+          text: EDITOR_PLANNING_PLACEHOLDER,
           status: "planning",
           rateLimitRetryAt: undefined,
           planningAttempted: true,

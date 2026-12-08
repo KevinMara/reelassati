@@ -414,6 +414,22 @@ function graphicPaintBounds(
   });
 }
 
+/** Test the authored graphic at its actual media clock in the output canvas. */
+export function visibleGraphicAt(
+  clip: TimelineClip,
+  at: number,
+  canvas: { width: number; height: number }
+) {
+  const graphic = normalizeGraphic(clip.graphic);
+  if (!graphic || clip.hidden || at < clip.start || at >= clip.start + clip.duration) return;
+  const elapsed = clip.inPoint + (at - clip.start) * (clip.speed ?? 1);
+  const pose = graphicFrame(graphic, elapsed, clip.graphicDuration ?? clip.outPoint);
+  if (pose.opacity <= 0.001) return;
+  return graphicPaintBounds(clip, at, canvas).some(area =>
+    paintIntersects(area, { x: 0, y: 0, ...canvas })
+  ) ? pose : undefined;
+}
+
 /** Match CaptionLayer's stacked blocks and the same per-unit motion frame used
  * by ASS. Blur/glow expand the envelope, rather than inventing clear space. */
 function motionCaptionBounds(

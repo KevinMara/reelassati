@@ -115,12 +115,6 @@ function MediaLayer({
     const forceSeek = previousSeek.current !== seekVersion;
     previousSeek.current = seekVersion;
     const sync = () => {
-      // Let the waiting decoder fill its queue. Pausing it at HAVE_CURRENT_DATA
-      // can prevent canplay from arriving. Other ready tracks wait silently.
-      const advance =
-        playing &&
-        !media.error &&
-        (!waitingForMedia || media.readyState < 3 || media.seeking);
       const sourceTime = previewSourceTime(clip, time);
       const mix = audioMixAt(clip, time, trackGain);
       if (playing && !gainRef.current && typeof AudioContext !== "undefined") {
@@ -155,8 +149,9 @@ function MediaLayer({
       transportRef.current?.sync(
         sourceTime,
         clip.speed ?? 1,
-        advance,
-        forceSeek
+        playing && !media.error,
+        forceSeek,
+        waitingForMedia
       );
     };
     sync();
@@ -353,6 +348,7 @@ export function TimelinePreview({
   onInspectClip,
   onClipAction,
   onBufferingChange,
+  onCanvasFit,
 }: {
   project: EditProject;
   assets: Asset[];
@@ -360,6 +356,11 @@ export function TimelinePreview({
   playing: boolean;
   prepareNativeTransitions?: boolean;
   onBufferingChange?(blocked: boolean): void;
+  onCanvasFit?(size: {
+    width: number;
+    height: number;
+    stageHeight: number;
+  }): void;
   seekVersion?: number;
   zoom?: number;
   pan?: { x: number; y: number };
@@ -468,11 +469,15 @@ export function TimelinePreview({
     const observer = new ResizeObserver(entries => {
       const box = entries[0].contentRect;
       const width = Math.min(box.width, box.height * aspect);
-      if (width > 0) setFit({ width, height: width / aspect });
+      if (width > 0) {
+        const height = width / aspect;
+        setFit({ width, height });
+        onCanvasFit?.({ width, height, stageHeight: parent.clientHeight });
+      }
     });
     observer.observe(parent);
     return () => observer.disconnect();
-  }, [aspect]);
+  }, [aspect, onCanvasFit]);
   useEffect(() => () => stopGesture.current?.(), []);
   const effectiveClips = useMemo(
     () => effectiveTimelineClips(project),

@@ -146,11 +146,16 @@ describe("preview decoder continuity", () => {
 });
 
 function mediaMock() {
+  const events = new EventTarget();
   return {
+    events,
+    addEventListener: events.addEventListener.bind(events),
+    removeEventListener: events.removeEventListener.bind(events),
     currentTime: 0,
     readyState: 4,
     playbackRate: 1,
     paused: true,
+    ended: false,
     seeking: false,
     play: vi.fn(async (): Promise<void> => undefined),
     pause: vi.fn(),
@@ -158,6 +163,82 @@ function mediaMock() {
 }
 
 describe("preview media transport", () => {
+  it("realigns persistent decoder lag but ignores a single late frame and a held timeline", () => {
+    let wall = 0;
+    const monotonic = vi
+      .spyOn(performance, "now")
+      .mockImplementation(() => wall);
+    try {
+      const media = mediaMock();
+      media.paused = false;
+      media.currentTime = 12.5;
+      const transport = createPreviewMediaTransport(media);
+      transport.sync(12.5, 1, true);
+      wall = 200;
+      media.currentTime = 12.1;
+      transport.sync(12.7, 1, true);
+      expect(media.currentTime).toBe(12.1);
+      wall = 800;
+      media.currentTime = 12.7;
+      transport.sync(13.3, 1, true);
+      expect(media.currentTime).toBe(13.3);
+      wall = 1400;
+      media.currentTime = 13.95;
+      transport.sync(13.3, 1, true, false, true);
+      expect(media.currentTime).toBe(13.95);
+      transport.dispose();
+    } finally {
+      monotonic.mockRestore();
+    }
+  });
+
+  it("does not restart a short cue that ended while the project clock was held", async () => {
+    const media = mediaMock();
+    const transport = createPreviewMediaTransport(media);
+    transport.sync(0.2, 1, true);
+    await Promise.resolve();
+    media.ended = true;
+    media.currentTime = 0.911;
+    transport.sync(0.21, 1, true, false, true);
+    transport.sync(0.22, 1, true);
+    expect(media.currentTime).toBe(0.911);
+    expect(media.play).toHaveBeenCalledTimes(1);
+    transport.dispose();
+  });
+  it("holds a ready sibling without seeking and wakes its decoder during a shared buffering hold", async () => {
+    const media = mediaMock();
+    const transport = createPreviewMediaTransport(media);
+    transport.sync(13, 1, true);
+    await Promise.resolve();
+    media.paused = false;
+    media.currentTime = 13.04;
+    transport.sync(13, 1, true, false, true);
+    expect(media.currentTime).toBe(13.04);
+    expect(media.pause).toHaveBeenCalledTimes(1);
+    media.paused = true;
+    media.readyState = 1;
+    media.events.dispatchEvent(new Event("waiting"));
+    expect(media.play).toHaveBeenCalledTimes(2);
+    media.paused = false;
+    media.readyState = 4;
+    media.events.dispatchEvent(new Event("canplay"));
+    expect(media.pause).toHaveBeenCalledTimes(2);
+    transport.dispose();
+  });
+
+  it("does not rewind continuous playback for a stale UI tick and still honors an explicit seek", () => {
+    const media = mediaMock();
+    const transport = createPreviewMediaTransport(media);
+    media.paused = false;
+    transport.sync(12.5, 1, true);
+    media.currentTime = 13.85;
+    transport.sync(13.4, 1, true);
+    expect(media.currentTime).toBe(13.85);
+    transport.sync(13.4, 1, true, true);
+    expect(media.currentTime).toBe(13.4);
+    transport.dispose();
+  });
+
   it("waits for metadata, cues preroll exactly, and starts only on activation", () => {
     const media = mediaMock();
     media.readyState = 0;

@@ -39,6 +39,17 @@ describe("public provider failures", () => {
     ])
       expect(providerRetryAfterSeconds(value, now)).toBeUndefined();
   });
+  it("only exposes a wait for a confirmed temporary credit hold with a valid header", () => {
+    for (const header of [undefined, "PRIVATE_VALUE", "86401"]) {
+      expect(publicProviderFailure("OpenRouter", 402, reference, header, true)).toMatchObject({
+        status: 503, body: { reason: "provider_billing_unavailable" },
+      });
+    }
+    expect(publicProviderFailure("OpenRouter", 402, reference, "30", false).body).not.toHaveProperty("retryAfterSeconds");
+    expect(publicProviderFailure("OpenRouter", 402, reference, "30", true)).toMatchObject({
+      status: 429, body: {code: "provider_rate_limited", retryAfterSeconds:30},
+    });
+  });
   it.each(["OpenRouter", "Kimi Code"])(
     "reports %s upstream billing rejection as service unavailability with a safe support reference",
     provider => {

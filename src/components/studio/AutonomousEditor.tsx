@@ -859,7 +859,8 @@ export function AutonomousEditor({
       );
       let receiptReview = autonomousReceiptReview(
         graphicReview,
-        result.qualityReview?.withdrawn
+        result.qualityReview?.withdrawn,
+        result.qualityReview?.omittedSounds
       );
       // A fresh user-initiated run must not reuse a proposal that still failed
       // actual execution checks (including an older server response).
@@ -894,7 +895,7 @@ export function AutonomousEditor({
           previewStatus,
           "ready",
           undefined,
-          result.summary,
+          receiptReview.omittedSounds?.some(c => c.missingGraphic) ? undefined : result.summary,
           previewReceipt.details,
           result.editorialNotes,
           editorialCoverage
@@ -905,9 +906,18 @@ export function AutonomousEditor({
       // Recovery covers local validation only, not already-started media jobs
       // or partially published timelines that need their own execution ledger.
       planCache.clear();
+      const withheldCues = new Set(receiptReview.omittedSounds?.filter(c => c.missingGraphic).map(c => c.operationId));
+      if (withheldCues.size && !changesToApply.length && !preparationCategories.length) {
+        const receipt = autonomousResultReceipt("", [], receiptReview, ui, editorialCoverage, result.stockReview);
+        await saveActivity(receipt.summary, receipt.status, [], undefined, receipt.details, undefined, editorialCoverage);
+        setFinished(true);
+        setStatus(receipt.summary);
+        onFinished(receipt.summary);
+        return;
+      }
       working.proposedChanges = [
         ...working.proposedChanges.filter(c => c.status !== "proposed"),
-        ...result.changes,
+        ...result.changes.filter(c => !withheldCues.has(c.id)),
       ];
       for (const item of result.stockMedia ?? []) {
         checkpoint();
@@ -1202,7 +1212,7 @@ export function AutonomousEditor({
           "[Reel edit diagnostic]",
           JSON.stringify(editorRunDiagnostic(diagnosticStage, e))
         );
-      if (signal.aborted) planCache.clear();
+      if (signal.aborted || (e instanceof Error && "reason" in e && e.reason === "missing_control")) planCache.clear();
       if (!mounted.current || runController.current !== controller) return;
       const failureText = signal.aborted
         ? `Stopped. Provider work already submitted may still finish in your Library; no further steps will start. ${timelineSaveStarted ? "The timeline save had already started; review your project and use Undo if needed." : "Your original timeline is intact."}`
@@ -1283,7 +1293,7 @@ export function AutonomousEditor({
           <DialogTitle>{ui("Auto-edit")}</DialogTitle>
           <DialogDescription className="-mt-3 text-xs">
             {ui(
-              "AI edits your footage using your reference, style or direction."
+              "Edit with a style, reference or brief."
             )}
           </DialogDescription>
           <section className="space-y-4">

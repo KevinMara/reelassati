@@ -187,7 +187,7 @@ let nextOutput: Record<string, unknown> = {
 let providerGate: Promise<void> | undefined;
 let providerFailure:
   { status: number; payload: unknown; headers?: HeadersInit } | undefined;
-let providerStreamFailure: "truncated" | "error" | "invalid-sse" | undefined;
+let providerStreamFailure: "truncated" | "error" | "invalid-sse" | "rate-limit" | undefined;
 let providerContentOverride: string | undefined;
 let searchAnnotations: unknown[] | undefined;
 let trendVerificationStatus = 403;
@@ -479,6 +479,10 @@ beforeAll(async () => {
           headers: providerFailure.headers,
         });
       if (JSON.parse(String(init?.body || "{}")).stream) {
+        if (providerStreamFailure === "rate-limit")
+          return new Response('data: {"error":{"code":429,"message":"private upstream detail"}}\n\n', {
+            headers: {"Content-Type":"text/event-stream","Retry-After":"41"},
+          });
         if (providerStreamFailure)
           return new Response(
             providerStreamFailure === "error"
@@ -590,16 +594,17 @@ afterAll(() => {
   vi.unstubAllGlobals();
 });
 
+const planningInput = async () => ({
+  project: (
+    (await (await request("/api/workspace")).json()) as {
+      workspace: WorkspaceDocument;
+    }
+  ).workspace.projects[0],
+  command: "Adapt the edit to this footage without generated media",
+  selectedClipIds: [] as string[],
+});
 describe("foreground K3 auto-edit planning", () => {
-  const input = async () => ({
-    project: (
-      (await (await request("/api/workspace")).json()) as {
-        workspace: WorkspaceDocument;
-      }
-    ).workspace.projects[0],
-    command: "Adapt the edit to this footage without generated media",
-    selectedClipIds: [] as string[],
-  });
+  const input = planningInput;
   it.each([
     "valid",
     "missing-handles",
@@ -726,6 +731,45 @@ describe("foreground K3 auto-edit planning", () => {
       const sent = JSON.stringify(providerCalls.at(-1));
       expect(sent).toContain("transitionSources");
       expect(sent).toContain("cutTime");
+    } finally {
+      nextOutput = original;
+    }
+  });
+  it("signs a real saved-style camera move and omits sounds for missing graphics before returning the plan", async () => {
+    const original = nextOutput;
+    const before = providerCalls.length;
+    const body = await input();
+    const picture = body.project.clips.find(clip => clip.track === "video")!;
+    const orphan = { type: "sound", label: "Zen check: rail entrance", reason: "Matches the saved sound envelope: a quiet zen-check marks the rail's first station.",
+      start: .44, end: .70, targetClipIds: [], parameters: { assetId: "catalog:zen-check", volume: .12 } };
+    nextOutput = {
+      summary: "Move toward the subject and mark each station",
+      changes: [
+        { type: "style", label: "Warm contrast lift and slow push-in", reason: "A slow 1.0→1.06 push-in over the locked-off shot.",
+          start: 0, end: 10, targetClipIds: [picture.id], parameters: { contrast: 1.06, visual: { scale: 1, keyframes: [] } } },
+        orphan,
+        { type: "sound", label: "Independent ending accent", reason: "Close the piece.",
+          start: 9, end: 9.5, targetClipIds: [], parameters: { assetId: "catalog:zen-achievement", volume: .15 } },
+      ],
+    };
+    try {
+      const response = await request("/api/ai/edit-plan", body);
+      const plan = await response.json();
+      expect(response.status, JSON.stringify(plan)).toBe(200);
+      expect(providerCalls.length).toBe(before + 1);
+      expect(plan.changes.map((op: EditOperation) => op.type)).toEqual(["style", "sound"]);
+      expect(plan.changes[0].parameters.visual.keyframes.map((k: { scale: number }) => k.scale)).toEqual([1, 1.06]);
+      expect(plan.changes.every((op: EditOperation) => op.provenance)).toBe(true);
+      expect(plan.qualityReview.omittedSounds).toMatchObject([{ label: "Zen check: rail entrance", missingGraphic: true }]);
+      expect(plan.summary).not.toContain("mark each station");
+      nextOutput = {summary: "Added the station marker", changes: [orphan]};
+      const emptyResponse = await request("/api/ai/edit-plan", await input());
+      const empty = await emptyResponse.json();
+      expect(emptyResponse.status, JSON.stringify(empty)).toBe(200);
+      expect(empty.changes).toEqual([]);
+      expect(empty.qualityReview.omittedSounds).toMatchObject([{missingGraphic:true}]);
+      expect(empty.summary).not.toContain("Added the station marker");
+      expect(providerCalls.length).toBe(before + 2);
     } finally {
       nextOutput = original;
     }
@@ -2774,6 +2818,103 @@ describe("authenticated paid editing chat route", () => {
       providerGate = undefined;
     }
   });
+  it.each(["request-cost", "in-flight", "stream-rate"] as const)(
+    "sends bounded K3 requests and handles a confirmed %s refusal without consuming app credits or retrying",
+    async kind => {
+      const before = balance(),
+        calls = providerCalls.length;
+      const isChat = kind !== "stream-rate";
+      const pathname = isChat ? "/api/ai/editor-chat" : "/api/ai/edit-plan";
+      const body = isChat
+        ? chat("route-bounded-" + kind, {
+            executionMode: "execute",
+            effort: "max",
+            prompt:
+              "Add one editable white title, Available space, in the upper right between 9 and 11 seconds. Preserve everything else.",
+          })
+        : {
+            ...(await planningInput()),
+            effort: "max",
+            requestId: "tutorial-bounded-stream-rate",
+          };
+      const log = vi.spyOn(console, "error").mockImplementation(() => {});
+      if (isChat)
+        providerFailure = {
+          status: 402,
+          headers: { "Retry-After": "41" },
+          payload: {
+            error: {
+              code: 402,
+              message: "private account detail",
+              metadata:
+                kind === "in-flight"
+                  ? {
+                      limit_source: "openrouter_in_flight_budget",
+                      reason: "in_flight_budget_exhausted",
+                    }
+                  : {
+                      limit_source: "openrouter_credits",
+                      reason: "weight_exceeds_budget",
+                    },
+            },
+          },
+        };
+      else providerStreamFailure = "rate-limit";
+      try {
+        const response = await request(pathname, body),
+          failure = await response.json();
+        expect(response.status, JSON.stringify(failure)).toBe(
+          kind === "request-cost" ? 503 : 429
+        );
+        if (kind === "request-cost") {
+          expect(failure).toHaveProperty(
+            "reason",
+            "provider_billing_unavailable"
+          );
+          expect(failure).not.toHaveProperty("retryAfterSeconds");
+          expect(log).toHaveBeenCalledWith(
+            "REELassati provider operation failed",
+            expect.objectContaining({
+              diagnostics: expect.objectContaining({
+                reportedIssue: "request-cost-reservation",
+              }),
+            })
+          );
+        } else
+          expect(failure).toMatchObject({
+            code: "provider_rate_limited",
+            retryAfterSeconds: 41,
+          });
+        expect(JSON.stringify(failure)).not.toContain("private");
+        expect(failure.creditReceipt).toMatchObject({
+          status: "released",
+          credits: 0,
+        });
+        expect(providerCalls.at(-1)).toMatchObject({
+          model: "moonshotai/kimi-k3",
+          stream: true,
+          reasoning: { effort: "high" },
+          provider: {
+            require_parameters: true,
+            allow_fallbacks: false,
+            max_price: { prompt: 3, completion: 15 },
+          },
+        });
+        const maximum = providerCalls.at(-1)!.max_tokens as number;
+        if (isChat) expect(maximum).toBe(16000);
+        else {
+          expect(maximum).toBeGreaterThanOrEqual(8192);
+          expect(maximum).toBeLessThanOrEqual(24000);
+        }
+        expect(providerCalls).toHaveLength(calls + 1);
+        expect(balance()).toBe(before);
+      } finally {
+        providerFailure = undefined;
+        providerStreamFailure = undefined;
+        log.mockRestore();
+      }
+    }
+  );
   it("releases all planning credits on upstream billing failure and replays the sanitized failure without another provider call", async () => {
     const originalAccount = sqlite
       .prepare(

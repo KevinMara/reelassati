@@ -141,7 +141,9 @@ export function TimelineSections({
           const selection = selectedIds.includes(beat.id)
             ? beats.filter(b => selectedIds.includes(b.id))
             : [original];
-          const title = selection.map(storySectionShortName).join(" + ");
+          const title = selection.length === 1
+            ? original.label
+            : selection.map(storySectionShortName).join(" + ");
           return (
             <HoverCard key={beat.id} openDelay={1000} closeDelay={250}>
               <HoverCardTrigger asChild>

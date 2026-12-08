@@ -1,4 +1,5 @@
 import type { Asset, EditOperation, EditProject } from "./workspace";
+import { assertDeclaredScaleMotion } from "./edit-effect-evidence";
 import type { CatalogSoundPlanningObservation } from "./catalog-evidence";
 import type { TransitionPreset } from "./transition-presets";
 import {
@@ -871,6 +872,7 @@ export function assertExecutableEditPlan(operations: EditOperation[]) {
     "saturation",
   ] as const;
   for (const [index, operation] of operations.entries()) {
+    assertDeclaredScaleMotion(operation, index);
     const parameters = operation.parameters ?? {};
     const fail = (
       detail: string,
@@ -977,6 +979,11 @@ ${AUTONOMOUS_TRANSITION_GUIDANCE}
 The scene map partitions actual timeline footage and observed events. Its sourceStart/
 sourceEnd values are source-media seconds; scene start/end and all operation intervals
 are current timeline seconds. Scenes describe evidence, not a required number of edits.
+For a sound specifically synchronized to an authored graphic, set parameters.syncGraphicLabel
+to the exact label of that graphic. Omit this field for independent cues, source events
+and accents aligned to fades. For any progressive camera push or pull in any language, declare
+parameters.scaleMove:{from,to} (scale factors 0.1..4) and matching visual scale keyframes.
+Omit scaleMove for a static crop or movement observed in the source.
 Choose a purpose per relevant beat, keep the demonstrated action visible, and use the
 available source speech, picture, compositions and sound together. Unknown picture
 coverage is not a claim that an overlay is safe. Do not add a cue just to fill a scene.

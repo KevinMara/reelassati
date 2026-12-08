@@ -8,6 +8,7 @@ import { applyEditOperation } from "./edit-timeline";
 import { assertSupportingMedia } from "./supporting-media";
 import { auditAutomatedEdit } from "./automated-edit-audit";
 import { assertAutonomousTrimSemantics } from "./edit-cut-semantics";
+import { assertDeclaredScaleMotion, ungroundedGraphicSounds } from "./edit-effect-evidence";
 import { orderAutonomousOperations } from "./autonomous-operation-order";
 import { applyAutonomousTransition } from "./autonomous-transition";
 import {
@@ -156,6 +157,7 @@ export interface AutonomousGraphicReview {
     label: string;
     reason: string;
     duplicate?: true;
+    missingGraphic?: true;
   }>;
 }
 
@@ -286,7 +288,10 @@ export function autonomousGraphicReceipt(review: AutonomousGraphicReview) {
   const duplicateSounds =
     review.omittedSounds?.filter(sound => sound.duplicate).length ?? 0;
   const unavailableSounds =
-    (review.omittedSounds?.length ?? 0) - duplicateSounds;
+    review.omittedSounds?.filter(sound => !sound.duplicate && !sound.missingGraphic).length ?? 0;
+  const missingGraphics = review.omittedSounds?.filter(sound => sound.missingGraphic).length ?? 0;
+  if (missingGraphics)
+    parts.push("Skipped sound cues whose graphic is missing at the cue time: " + missingGraphics + ".");
   if (unavailableSounds)
     parts.push(
       `Skipped ${unavailableSounds} unavailable sound cue${unavailableSounds === 1 ? "" : "s"}.`
@@ -317,7 +322,7 @@ export function preflightAutonomousPlan(
 ): AutonomousGraphicReview {
   const omittedSounds: NonNullable<AutonomousGraphicReview["omittedSounds"]> =
     [];
-  const soundPlacements = new Map<string, string>();
+  const placementByCue = new Map<string, string>();
   // Unusable decorative cues must not discard an otherwise valid automatic edit.
   // Never invent a replacement, change the signed proposal, or relax manual edits.
   const executable =
@@ -334,17 +339,7 @@ export function preflightAutonomousPlan(
               placed.end.toFixed(6),
               (placed.parameters?.sourceIn ?? 0).toFixed(6),
             ]);
-            const first = soundPlacements.get(key);
-            if (first !== undefined && first !== operation.id) {
-              omittedSounds.push({
-                operationId: operation.id,
-                label: operation.label,
-                reason: "The same source interval already plays at this beat.",
-                duplicate: true,
-              });
-              return false;
-            }
-            soundPlacements.set(key, operation.id);
+            placementByCue.set(operation.id, key);
             return true;
           } catch (error) {
             omittedSounds.push({
@@ -366,12 +361,33 @@ export function preflightAutonomousPlan(
           graphicIntent,
           checkpoint
         );
-  const { draft, allAssets } = draftAutonomousPlan(
+  let { draft, allAssets } = draftAutonomousPlan(
     project,
     review.changes,
     assets,
     checkpoint
   );
+  if (graphicIntent !== undefined) {
+    const missing = ungroundedGraphicSounds(draft, review.changes, assets);
+    omittedSounds.push(...missing);
+    const ids = new Set(missing.map(item => item.operationId));
+    const retained = new Set<string>();
+    // A withdrawn graphic cue cannot displace an independently motivated sound
+    // with an identical source and timeline interval.
+    for (const op of review.changes) {
+      const key = placementByCue.get(op.id);
+      if (key === undefined || ids.has(op.id)) continue;
+      if (retained.has(key)) {
+        ids.add(op.id);
+        omittedSounds.push({ operationId: op.id, label: op.label,
+          reason: "The same source interval already plays at this beat.", duplicate: true });
+      } else retained.add(key);
+    }
+    if (ids.size) {
+      review.changes = review.changes.filter(op => !ids.has(op.id));
+      ({ draft, allAssets } = draftAutonomousPlan(project, review.changes, assets, checkpoint));
+    }
+  }
   let auditReason: EditPlanValidationReason = "validation_failed";
   const problems = auditAutomatedEdit(project, draft, allAssets, reason => {
     if (auditReason === "validation_failed") auditReason = reason;
@@ -396,6 +412,7 @@ export function executeAutonomousPlan(
   onStep?: (project: EditProject, operation: EditOperation) => void
 ): EditProject {
   assertAutonomousTrimSemantics(project, operations);
+  operations.forEach(assertDeclaredScaleMotion);
   let working = structuredClone(project);
   const roots = new Map(project.clips.map(clip => [clip.id, clip.id]));
   const seen = new Set<string>();

@@ -65,7 +65,10 @@ describe("reported six-cut preview regression", () => {
   it("corrects the observed startup lag without adding new seeks at stable source-contiguous joins", () => {
     let sourceTime = 0;
     const writes: number[] = [];
+    const events = new EventTarget();
     const media = {
+      addEventListener: events.addEventListener.bind(events),
+      removeEventListener: events.removeEventListener.bind(events),
       get currentTime() {
         return sourceTime;
       },
@@ -76,6 +79,7 @@ describe("reported six-cut preview regression", () => {
       readyState: 4,
       playbackRate: 1,
       paused: false,
+      ended: false,
       seeking: false,
       play: vi.fn(async () => undefined),
       pause: vi.fn(),

@@ -17,6 +17,7 @@ import { automaticGraphicIntent } from "./automatic-graphic-protection";
 export interface EditPlanQualityReview {
   repairedOperationIds: string[];
   withdrawn: AutonomousGraphicDecision[];
+  omittedSounds?: AutonomousGraphicReview["omittedSounds"];
 }
 
 /** Match the client's measured media inventory; URLs are not needed to draft. */

@@ -9,7 +9,8 @@ import type { EditorialStockReview } from "@contracts/editorial-stock";
  * executes successfully. Deduplicate by operation, never by model-written text. */
 export function autonomousReceiptReview(
   local: AutonomousGraphicReview,
-  withdrawn: AutonomousGraphicReview["omitted"] = []
+  withdrawn: AutonomousGraphicReview["omitted"] = [],
+  omittedSounds: AutonomousGraphicReview["omittedSounds"] = []
 ): AutonomousGraphicReview {
   const omitted = new Map(
     withdrawn.map(decision => [decision.operationId, decision])
@@ -28,7 +29,8 @@ export function autonomousReceiptReview(
       ],
     });
   }
-  return { ...local, omitted: [...omitted.values()] };
+  const sounds = new Map([...omittedSounds, ...(local.omittedSounds ?? [])].map(sound => [sound.operationId, sound]));
+  return { ...local, omitted: [...omitted.values()], ...(sounds.size ? { omittedSounds: [...sounds.values()] } : {}) };
 }
 
 /** Planning prose is never an execution receipt. Summarize the applied
@@ -80,6 +82,10 @@ export function autonomousResultReceipt(
         String(review.omittedSounds.length)
       )
     );
+  const missingGraphicSounds = review.omittedSounds?.filter(item => item.missingGraphic) ?? [];
+  if (missingGraphicSounds.length)
+    details.push(ui("Sound cues left out because their graphic is missing: {labels}.")
+      .replace("{labels}", missingGraphicSounds.map(item => item.label).join(", ")));
   if (review.omitted.length)
     details.push(
       `${skipped} ${[...new Set(review.omitted.flatMap(item => item.issues.map(issue => reasonText[issue.reason])))].join(" ")}`
@@ -120,11 +126,13 @@ export function autonomousResultReceipt(
     : ui("Edit saved.");
   return {
     status: partial ? ("partial" as const) : ("completed" as const),
-    summary: partial
+    summary: !appliedCategories.length && missingGraphicSounds.length
+      ? ui("No changes made")
+      : partial
       ? `${ui("Partial edit saved.")}${appliedCategories.length ? ` ${appliedSummary}` : ""}`
       : appliedSummary,
     details,
-    planSummary: proposedSummary.trim(),
+    planSummary: missingGraphicSounds.length ? "" : proposedSummary.trim(),
   };
 }
 
@@ -156,6 +164,8 @@ export function persistedAutonomousReceipt(
     saved.activity?.editorialCoverage?.status === "partial"
       ? `${ui("Partial edit saved.")}${summary === ui("Edit saved.") ? "" : ` ${summary}`}`
       : summary;
+  if (saved.status === "partial" && saved.activity?.appliedTypes?.length === 0)
+    return ui("No changes made");
   if (saved.activity?.appliedTypes)
     return completeSummary(
       autonomousResultReceipt(

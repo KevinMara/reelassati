@@ -1,0 +1,380 @@
+import type {
+  Asset,
+  EditOperation,
+  EditProject,
+  TimelineClip,
+} from "./workspace";
+import { normalizeVisual, visualFrame } from "./clip-visual";
+import {
+  protectedSourceBounds,
+  visibleGraphicAt,
+} from "./automatic-graphic-protection";
+import { sourcePointToCanvas } from "./source-canvas-point";
+import { EditPlanValidationError } from "./edit-plan-validation";
+import { effectiveTimelineClips } from "./timeline-mixer";
+import { isPrimaryFootage } from "./timeline-layers";
+
+// A progressive camera move is different from a single static crop. Only an
+// affirmative operation label is an instruction; source observations are prose.
+function labelledScaleDirection(op: EditOperation) {
+  if (
+    op.type !== "style" ||
+    /\b(?:preserve|retain|existing|original|avoid|without|no|static|fixed)\b[^.;]{0,40}\b(?:push|pull|zoom)/i.test(
+      op.label
+    )
+  )
+    return 0;
+  if (
+    /\b(?:push[- ]in|(?:slow|gradual|animated|progressive) zoom[- ]in)\b/i.test(
+      op.label
+    )
+  )
+    return 1;
+  if (
+    /\b(?:pull[- ](?:out|back)|(?:slow|gradual|animated|progressive) zoom[- ]out)\b/i.test(
+      op.label
+    )
+  )
+    return -1;
+  return 0;
+}
+
+function scaleDirection(op: EditOperation) {
+  const move = op.type === "style" ? op.parameters?.scaleMove : undefined;
+  return move ? Math.sign(move.to - move.from) : labelledScaleDirection(op);
+}
+
+function scaleEndpoints(op: EditOperation): [number, number] | undefined {
+  if (op.parameters?.scaleMove)
+    return [op.parameters.scaleMove.from, op.parameters.scaleMove.to];
+  const match =
+    /\b(\d+(?:\.\d+)?)\s*(?:→|->|to)\s*(\d+(?:\.\d+)?)\s*(?:x\s*)?(?:push[- ]in|pull[- ](?:out|back)|zoom[- ](?:in|out))\b/i.exec(
+      op.reason
+    );
+  if (!match) return;
+  const from = Number(match[1]),
+    to = Number(match[2]);
+  if (
+    from >= 0.1 &&
+    from <= 4 &&
+    to >= 0.1 &&
+    to <= 4 &&
+    Math.sign(to - from) === scaleDirection(op)
+  )
+    return [from, to];
+}
+
+/** Before signing a new plan, compile an unambiguous, explicitly quantified
+ * move. Preserve the target's pose and leave existing authored paths alone. */
+export function compileDeclaredScaleMotion(
+  op: EditOperation,
+  clips: TimelineClip[],
+  direction = ""
+): EditOperation {
+  if (!scaleDirection(op)) return op;
+  if (
+    /\b(?:no (?:zoom|camera motion|camera movement)|(?:do not|don't|never) zoom|keep (?:the |original )?framing (?:fixed|unchanged)|(?:color|grade|fades?) only|senza zoom|non zoomare|inquadratura fissa|solo dissolvenze)\b/i.test(
+      direction
+    )
+  )
+    throw new EditPlanValidationError(
+      "reference_conflict",
+      "The proposed camera move conflicts with the requested fixed framing.",
+      undefined,
+      "style"
+    );
+  if (op.targetClipIds.length !== 1) return op;
+  const endpoints = scaleEndpoints(op),
+    target = clips.find(clip => clip.id === op.targetClipIds[0]);
+  const patch = op.parameters?.visual;
+  if (
+    !endpoints ||
+    !target ||
+    target.hidden ||
+    target.locked ||
+    !isPrimaryFootage(target) ||
+    target.visual?.keyframes?.length ||
+    patch?.keyframes?.length
+  )
+    return op;
+  const pose = normalizeVisual({ ...target.visual, ...patch });
+  if (
+    Math.abs(pose.scale - endpoints[0]) > 0.00001 ||
+    pose.entrance.kind === "zoom" ||
+    pose.exit.kind === "zoom"
+  )
+    return op;
+  const keys = endpoints.map((scale, at) => ({
+    at,
+    scale,
+    x: pose.x,
+    y: pose.y,
+    rotation: pose.rotation,
+    opacity: pose.opacity,
+    easing: "linear" as const,
+  }));
+  return {
+    ...op,
+    parameters: { ...op.parameters, visual: { ...patch, keyframes: keys } },
+  };
+}
+
+export function assertDeclaredScaleMotion(op: EditOperation, index: number) {
+  const requested = op.parameters?.scaleMove;
+  if (
+    op.type === "style" &&
+    requested &&
+    (![requested.from, requested.to].every(
+      n => Number.isFinite(n) && n >= 0.1 && n <= 4
+    ) ||
+      requested.from === requested.to)
+  )
+    throw new EditPlanValidationError(
+      "missing_control",
+      "The camera move needs two distinct supported scale values.",
+      index,
+      op.type
+    );
+  const direction = scaleDirection(op);
+  if (!direction) return;
+  const labelled = labelledScaleDirection(op);
+  if (requested && labelled && labelled !== direction)
+    throw new EditPlanValidationError("missing_control", "The camera move direction and scale values disagree.", index, op.type);
+  const visual = normalizeVisual(op.parameters?.visual);
+  const keys = visual.keyframes;
+  const endpoints = scaleEndpoints(op);
+  const advances = keys.some(
+    (key, i) =>
+      i > 0 &&
+      key.at > keys[i - 1].at &&
+      keys[i - 1].easing !== "hold" &&
+      direction * (key.scale - keys[i - 1].scale) > 0.00001
+  );
+  if (
+    endpoints
+      ? advances &&
+        Math.abs(keys[0].scale - endpoints[0]) < 0.0001 &&
+        Math.abs(keys[keys.length - 1].scale - endpoints[1]) < 0.0001
+      : advances ||
+        (direction > 0 ? visual.entrance : visual.exit).kind === "zoom"
+  )
+    return;
+  throw new EditPlanValidationError(
+    "missing_control",
+    "The proposed camera move needs changing scale keyframes in its stated direction and range.",
+    index,
+    op.type
+  );
+}
+
+function legacyStationCue(op: EditOperation) {
+  // Legacy plans described an authored station sequence in prose. The words
+  // "station", "marker" or "check" alone also describe ordinary source events.
+  return (
+    /\b(?:rail entrance|(?:first|second|third) marker|station \d+)\b/i.test(
+      op.label
+    ) && /\b(?:rail|ellipse|marker)\b[^.;]{0,100}\bstation\b/i.test(op.reason)
+  );
+}
+
+export function isGraphicLinkedSound(op: EditOperation) {
+  return (
+    op.type === "sound" &&
+    Boolean(op.parameters?.syncGraphicLabel || legacyStationCue(op))
+  );
+}
+
+const stations = [
+  /\b(?:first station|station (?:one|1))\b/i,
+  /\b(?:second station|station (?:two|2))\b/i,
+  /\b(?:third station|station (?:three|3))\b/i,
+];
+
+function legacyStation(op: EditOperation) {
+  if (/\b(?:second marker|station 2)\b/i.test(op.label)) return stations[1];
+  if (/\b(?:third marker|station 3)\b/i.test(op.label)) return stations[2];
+  return stations[0];
+}
+
+function visibleStationArrival(
+  clips: TimelineClip[],
+  at: number,
+  station: RegExp,
+  canvas: { width: number; height: number }
+) {
+  const landmarks = clips.flatMap(c => {
+    if (c.graphic?.kind !== "ellipse" || !station.test(c.label)) return [];
+    const pose = visibleGraphicAt(c, at, canvas);
+    return pose ? [pose] : [];
+  });
+  if (!landmarks.length) return false;
+  return clips.some(c => {
+    const g = c.graphic;
+    if (g?.kind !== "ellipse" || station.test(c.label) || !g.motion?.length)
+      return false;
+    const pose = visibleGraphicAt(c, at, canvas);
+    if (
+      !pose ||
+      !landmarks.some(p => Math.hypot(pose.x - p.x, pose.y - p.y) <= 5)
+    )
+      return false;
+    const clock = c.inPoint + (at - c.start) * (c.speed ?? 1);
+    const span = Math.max(1 / 30, (c.graphicDuration ?? c.outPoint) - 1 / 30);
+    // The marker must reach this stop or become visible here at the cue.
+    // A stationary ellipse elsewhere or a rail bearing the right label is insufficient.
+    return g.motion.some(
+      (key, i, keys) =>
+        i > 0 &&
+        Math.abs(clock - key.at * span) <= 0.1 * (c.speed ?? 1) &&
+        Math.hypot(key.x - pose.x, key.y - pose.y) <= 2 &&
+        (keys[i - 1].x !== key.x ||
+          keys[i - 1].y !== key.y ||
+          ((keys[i - 1].opacity ?? 1) <= 0.001 && (key.opacity ?? 1) > 0.001))
+    );
+  });
+}
+
+function recordedStationArrival(
+  clip: TimelineClip,
+  at: number,
+  station: RegExp,
+  draft: EditProject,
+  assets: Asset[],
+  canvas: { width: number; height: number }
+) {
+  const info = draft.sourceReviews?.find(r => r.assetId === clip.assetId);
+  const asset = assets.find(a => a.id === clip.assetId);
+  if (!info || !asset?.width || !asset.height) return false;
+  const size = { width: asset.width, height: asset.height };
+  const frame = visualFrame(clip, at);
+  if (frame.visual.mask !== "none") return false;
+  const whole = { x: 0, y: 0, width: 1, height: 1 };
+  if (!protectedSourceBounds(clip, at, whole, size, canvas)) return false;
+  const clock = clip.inPoint + (at - clip.start) * (clip.speed ?? 1);
+  const active = (r: { start: number; end: number }) =>
+    r.start <= clock && clock < r.end;
+  const observed = (text: string) =>
+    text
+      .split(/[.;!?]/u)
+      .some(
+        sentence =>
+          station.test(sentence) &&
+          /\b(?:marker|rail|ellipse)\b/i.test(sentence) &&
+          /\b(?:reach(?:es|ed)?|arriv(?:es?|ed|al)|settle[sd]?|enter(?:s|ed)?|align(?:s|ed)?)\b/i.test(
+            sentence
+          ) &&
+          !/\b(?:no|not|never|without|unseen|absent)\b/i.test(sentence)
+      );
+  // Untagged source observations can locate an event only when its whole
+  // frame survives the edit. Tagged observations can use their retained region.
+  const ratio = (clip.fit === "cover" ? Math.max : Math.min)(
+    canvas.width / size.width,
+    canvas.height / size.height
+  );
+  const fullyShown = (r: typeof whole) => {
+    const crop = frame.visual.crop;
+    return [r.x, r.x + r.width].every(x =>
+      [r.y, r.y + r.height].every(y => {
+        const preX =
+          50 + (((x - 0.5) * size.width * ratio) / canvas.width) * 100;
+        const preY =
+          50 + (((y - 0.5) * size.height * ratio) / canvas.height) * 100;
+        const p = sourcePointToCanvas(clip, at, { x, y }, size, canvas);
+        return (
+          preX >= crop.left - 1e-6 &&
+          preX <= 100 - crop.right + 1e-6 &&
+          preY >= crop.top - 1e-6 &&
+          preY <= 100 - crop.bottom + 1e-6 &&
+          p.x >= frame.reveal.left - 1e-6 &&
+          p.x <= 100 - frame.reveal.right + 1e-6 &&
+          p.y >= frame.reveal.top - 1e-6 &&
+          p.y <= 100 - frame.reveal.bottom + 1e-6
+        );
+      })
+    );
+  };
+  if (
+    info.observations?.some(
+      row => active(row) && observed(row.visualEvidence)
+    ) &&
+    fullyShown(whole)
+  )
+    return true;
+  return (
+    info.visualProtection?.observedText.some(row => {
+      if (!active(row) || !observed(row.text)) return false;
+      const region = row.regionId
+        ? info.visualProtection?.regions.find(
+            r => r.id === row.regionId && active(r)
+          )
+        : undefined;
+      return row.regionId
+        ? Boolean(region && fullyShown(region.rect))
+        : fullyShown(whole);
+    }) ?? false
+  );
+}
+
+export function ungroundedGraphicSounds(
+  draft: EditProject,
+  operations: EditOperation[],
+  assets: Asset[]
+) {
+  const cues = operations.filter(isGraphicLinkedSound);
+  if (!cues.length) return [];
+  const visible = effectiveTimelineClips(draft).filter(c => !c.hidden);
+  const key = (s: string) => s.trim().normalize("NFKC").toLowerCase();
+  const canvas = {
+    width: 1000,
+    height:
+      draft.aspectRatio === "16:9"
+        ? 562.5
+        : draft.aspectRatio === "1:1"
+          ? 1000
+          : 16000 / 9,
+  };
+  return cues.flatMap(op => {
+    const cue = draft.clips.find(c => c.id === op.id && c.track === "audio");
+    if (!cue) return [];
+    const named = op.parameters?.syncGraphicLabel;
+    const at = cue.start,
+      station = legacyStation(op);
+    const active = visible.filter(
+      c => c.start <= at && c.start + c.duration > at
+    );
+    const graphics = active.filter(c => c.graphic);
+    const pictures = active.filter(
+      c =>
+        c.assetId && c.track !== "audio" && !c.graphic && c.track !== "captions"
+    );
+    const hasEvent = named
+      ? graphics.some(
+          c =>
+            (key(c.label) === key(named) ||
+              key(c.graphic!.text) === key(named)) &&
+            visibleGraphicAt(c, at, canvas)
+        )
+      : visibleStationArrival(graphics, at, station, canvas) ||
+        (pictures.length === 1 &&
+          isPrimaryFootage(pictures[0]) &&
+          recordedStationArrival(
+            pictures[0],
+            at,
+            station,
+            draft,
+            assets,
+            canvas
+          ));
+    return hasEvent
+      ? []
+      : [
+          {
+            operationId: op.id,
+            label: op.label,
+            reason:
+              "The graphic this sound follows is missing at the cue time.",
+            missingGraphic: true as const,
+          },
+        ];
+  });
+}

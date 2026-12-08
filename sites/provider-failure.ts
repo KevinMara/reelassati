@@ -3,26 +3,30 @@ export function publicProviderFailure(
   provider: string,
   upstreamStatus: number,
   reference: string,
-  retryAfter?: string | null
+  retryAfter?: string | null,
+  temporaryInFlightBudget = false
 ) {
   const status =
     upstreamStatus >= 400 && upstreamStatus < 600 ? upstreamStatus : 502;
   const aiBillingFailure =
     status === 402 && (provider === "OpenRouter" || provider === "Kimi Code");
-  const rateLimited = status === 429;
-  const retryAfterSeconds = rateLimited
+  const inFlight = provider === "OpenRouter" && status === 402 && temporaryInFlightBudget;
+  const retryAfterSeconds = status === 429 || inFlight
     ? providerRetryAfterSeconds(retryAfter)
     : undefined;
+  // OpenRouter rejects this specific request before inference, and supplies
+  // the wait while existing holds settle. Ordinary billing errors stay terminal.
+  const rateLimited = status === 429 || (inFlight && retryAfterSeconds !== undefined);
   return {
-    status: aiBillingFailure ? 503 : status,
+    status: rateLimited ? 429 : aiBillingFailure ? 503 : status,
     body: {
-      error: aiBillingFailure
+      error: aiBillingFailure && !rateLimited
         ? `The AI service is temporarily unavailable due to a service billing issue. Contact support with reference ${reference}.`
         : rateLimited
           ? `The service is temporarily rate-limited. ${retryAfterSeconds !== undefined ? `Wait at least ${retryAfterSeconds} seconds before starting another request.` : "Please wait before starting another request."} No automatic retry was made.`
           : "REELassati could not complete this request. Retry once; if it continues, contact support.",
       reference,
-      ...(aiBillingFailure ? { reason: "provider_billing_unavailable" } : {}),
+      ...(aiBillingFailure && !rateLimited ? { reason: "provider_billing_unavailable" } : {}),
       ...(rateLimited ? { code: "provider_rate_limited" } : {}),
       ...(retryAfterSeconds !== undefined ? { retryAfterSeconds } : {}),
     },

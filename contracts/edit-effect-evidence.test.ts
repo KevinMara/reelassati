@@ -1,0 +1,459 @@
+import { describe, expect, it } from "vitest";
+import type { Asset, EditOperation, EditProject } from "./workspace";
+import { assertExecutableEditPlan } from "./edit-planning-context";
+import { compileDeclaredScaleMotion } from "./edit-effect-evidence";
+import {
+  executeAutonomousPlan,
+  preflightAutonomousPlan,
+} from "./autonomous-execution";
+import { editPlanQualityAssets } from "./edit-plan-quality";
+import { normalizeGraphic } from "./motion-graphics";
+import { normalizeVisual, visualFrame } from "./clip-visual";
+import {
+  autonomousReceiptReview,
+  autonomousResultReceipt,
+} from "../src/lib/autonomous-result-receipt";
+
+const project = {
+  id: "p",
+  duration: 15.935,
+  aspectRatio: "16:9",
+  frameRate: 30,
+  playhead: 0,
+  clips: [
+    {
+      id: "picture",
+      assetId: "source",
+      track: "video",
+      label: "Footage",
+      start: 0,
+      inPoint: 0,
+      outPoint: 15.935,
+      duration: 15.935,
+      locked: false,
+      volume: 1,
+    },
+  ],
+  transcript: [],
+  proposedChanges: [],
+  revisions: [],
+  qualitySignals: [],
+} as unknown as EditProject;
+const assets = editPlanQualityAssets(
+  [
+    {
+      id: "source",
+      name: "Footage",
+      kind: "video",
+      width: 1920,
+      height: 1080,
+      duration: project.duration,
+      status: "ready",
+    } as Asset,
+  ],
+  []
+);
+const car: EditOperation = {
+  id: "look",
+  type: "style",
+  label: "Warm contrast lift and slow push-in",
+  reason:
+    "A subtle contrast/saturation lift supports the golden street light, and a slow 1.0→1.06 push-in over the locked-off shot adds gentle forward motion that matches the cars' approach.",
+  start: 0,
+  end: 15.935,
+  targetClipIds: ["picture"],
+  status: "proposed",
+  intensity: "light",
+  confidence: 0.72,
+  parameters: {
+    brightness: 0.01,
+    contrast: 1.06,
+    saturation: 1.05,
+    visual: normalizeVisual(),
+  },
+};
+const mountainRows = [
+  [
+    "Zen check: rail entrance",
+    "Matches the saved sound envelope: a quiet zen-check marks the rail's first station.",
+    0.44,
+    0.70229,
+  ],
+  [
+    "Zen check: second marker",
+    "Quiet cue aligned with the ellipse's arrival at the second station (~4.1s), matching the saved style's per-station check.",
+    4.08,
+    4.34229,
+  ],
+  [
+    "Zen check: third marker",
+    "Quiet cue aligned with the ellipse's arrival at the third station (~7.6s), matching the saved style's per-station check.",
+    7.51,
+    7.77229,
+  ],
+  [
+    "Closing chime",
+    "The source has no verified spoken or visual ending, so the saved style's closing accent (zen-achievement at low volume) lands just before the fade-out to resolve the piece.",
+    9.85,
+    10.76,
+  ],
+] as const;
+const cues = mountainRows.map(
+  ([label, reason, start, end], i): EditOperation => ({
+    ...car,
+    id: "cue" + i,
+    type: "sound",
+    label,
+    reason,
+    start,
+    end,
+    targetClipIds: [],
+    parameters: {
+      assetId: i === 3 ? "catalog:zen-achievement" : "catalog:zen-check",
+      volume: i === 3 ? 0.15 : 0.12,
+    },
+  })
+);
+const preflight = (p: EditProject, ops: EditOperation[]) =>
+  preflightAutonomousPlan(p, ops, assets, undefined, "automatic");
+
+describe("saved-style effect evidence", () => {
+  it("compiles the quantified car move into exported poses and keeps its grade", () => {
+    expect(() => assertExecutableEditPlan([car])).toThrow(/scale keyframes/);
+    expect(() => preflight(project, [car])).toThrow(/scale keyframes/);
+    const compiled = compileDeclaredScaleMotion(car, project.clips);
+    expect(() => assertExecutableEditPlan([compiled])).not.toThrow();
+    const [look] = preflight(project, [compiled]).changes;
+    const final = executeAutonomousPlan(project, [look], assets);
+    const clip = final.clips[0];
+    expect(look.label).toBe(car.label);
+    expect([clip.brightness, clip.contrast, clip.saturation]).toEqual([
+      0.01, 1.06, 1.05,
+    ]);
+    expect(visualFrame(clip, 0).scale).toBe(1);
+    expect(visualFrame(clip, project.duration / 2).scale).toBeCloseTo(1.03, 6);
+    expect(visualFrame(clip, project.duration).scale).toBeCloseTo(1.06, 6);
+    expect(
+      visualFrame(clip, Math.floor((project.duration - 1e-6) * 30) / 30).scale
+    ).toBeCloseTo(1.06, 3);
+    expect(compileDeclaredScaleMotion(compiled, project.clips)).toBe(compiled);
+  });
+  it("preserves source motion, real authored zooms, static crops and user directions", () => {
+    const keys = normalizeVisual({
+      keyframes: [
+        { at: 0, scale: 1 },
+        { at: 1, scale: 1.13 },
+      ],
+    });
+    const animated = {
+      ...car,
+      reason: "Move gradually toward the product",
+      parameters: { visual: keys },
+    };
+    expect(() => assertExecutableEditPlan([animated])).not.toThrow();
+    const typed = compileDeclaredScaleMotion(
+      {
+        ...car,
+        label: "Avvicinamento",
+        reason: "Movimento continuo",
+        parameters: { ...car.parameters, scaleMove: { from: 1, to: 1.06 } },
+      },
+      project.clips
+    );
+    expect(typed.parameters?.visual?.keyframes?.map(k => k.scale)).toEqual([
+      1, 1.06,
+    ]);
+    expect(() => assertExecutableEditPlan([{...typed, label:"Slow pull-out"}])).toThrow(/disagree/);
+    expect(() =>
+      assertExecutableEditPlan([
+        {
+          ...animated,
+          parameters: { scaleMove: { from: 1, to: 1 }, visual: keys },
+        },
+      ])
+    ).toThrow();
+    const held = normalizeVisual({
+      keyframes: [
+        { at: 0, scale: 1, easing: "hold" },
+        { at: 1, scale: 1.13 },
+      ],
+    });
+    expect(() =>
+      assertExecutableEditPlan([{ ...animated, parameters: { visual: held } }])
+    ).toThrow();
+    const intro = normalizeVisual({
+        entrance: { kind: "zoom", duration: 0.5 },
+      }),
+      outro = normalizeVisual({ exit: { kind: "zoom", duration: 0.5 } });
+    expect(
+      visualFrame({ ...project.clips[0], visual: intro }, 0.1).scale
+    ).toBeLessThan(
+      visualFrame({ ...project.clips[0], visual: intro }, 0.4).scale
+    );
+    expect(
+      visualFrame(
+        { ...project.clips[0], visual: outro },
+        project.duration - 0.4
+      ).scale
+    ).toBeGreaterThan(
+      visualFrame(
+        { ...project.clips[0], visual: outro },
+        project.duration - 0.1
+      ).scale
+    );
+    expect(() =>
+      assertExecutableEditPlan([{ ...animated, parameters: { visual: intro } }])
+    ).not.toThrow();
+    expect(() =>
+      assertExecutableEditPlan([{ ...animated, parameters: { visual: outro } }])
+    ).toThrow();
+    expect(() =>
+      assertExecutableEditPlan([
+        {
+          ...animated,
+          label: "Gentle pull-out",
+          parameters: { visual: outro },
+        },
+      ])
+    ).not.toThrow();
+    expect(
+      compileDeclaredScaleMotion(car, [{ ...project.clips[0], visual: keys }])
+    ).toBe(car);
+    expect(() =>
+      compileDeclaredScaleMotion(
+        car,
+        project.clips,
+        "Keep the original framing unchanged. No zoom."
+      )
+    ).toThrow(/fixed framing/);
+    expect(() =>
+      assertExecutableEditPlan([
+        {
+          ...animated,
+          parameters: { visual: normalizeVisual({ scale: 1.13 }) },
+        },
+      ])
+    ).toThrow();
+    for (const label of [
+      "Maintain original push-in",
+      "Static crop",
+      "Warm grade without a push-in",
+    ]) {
+      expect(() => assertExecutableEditPlan([{ ...car, label }])).not.toThrow();
+    }
+  });
+  it("omits the three orphan mountain cues and retains the independent closing cue and its receipt", () => {
+    const check = preflight(project, cues);
+    expect(check.changes.map(c => c.label)).toEqual(["Closing chime"]);
+    expect(
+      check.omittedSounds?.map(c => [c.operationId, c.missingGraphic])
+    ).toEqual([
+      ["cue0", true],
+      ["cue1", true],
+      ["cue2", true],
+    ]);
+    const final = executeAutonomousPlan(project, check.changes, assets);
+    expect(
+      final.clips.filter(c => c.track === "audio").map(c => c.label)
+    ).toEqual(["Closing chime"]);
+    const signedResult = autonomousReceiptReview(
+      preflight(project, check.changes),
+      [],
+      check.omittedSounds
+    );
+    const receipt = autonomousResultReceipt(
+      "",
+      check.changes,
+      signedResult,
+      text => text
+    );
+    expect(receipt.status).toBe("partial");
+    expect(receipt.details.join(" ")).toContain("Zen check: third marker");
+    const withheld = preflight(project, cues.slice(0, 3));
+    const unchanged = executeAutonomousPlan(project, withheld.changes, assets);
+    expect(unchanged.clips).toEqual(project.clips);
+    const empty = autonomousResultReceipt(
+      "Aligned the three markers",
+      withheld.changes,
+      withheld,
+      t => t
+    );
+    expect(empty.summary).toBe("No changes made");
+    expect(empty.planSummary).toBe("");
+    expect(empty.details.join(" ")).not.toContain("Updated the sound");
+  });
+  it("recognizes source-clock marker events, and grounds an explicit dependency only in its named, active graphic", () => {
+    const source = {
+      ...project,
+      clips: [
+        {
+          ...project.clips[0],
+          inPoint: 2,
+          outPoint: 12,
+          duration: 5,
+          speed: 2,
+        },
+      ],
+      sourceReviews: [
+        {
+          assetId: "source",
+          observations: [
+            {
+              start: 2.8,
+              end: 3.2,
+              visualEvidence: "The orange marker settles on the first station.",
+              audioEvidence: "",
+              confidence: 0.9,
+            },
+          ],
+        },
+      ],
+    } as EditProject;
+    expect(preflight(source, [cues[0]]).changes).toHaveLength(1);
+    expect(
+      preflight(
+        {
+          ...source,
+          clips: source.clips.map(c => ({
+            ...c,
+            visual: normalizeVisual({ crop: { right: 40 } }),
+          })),
+        },
+        [cues[0]]
+      ).changes
+    ).toHaveLength(0);
+    expect(
+      preflight(
+        {
+          ...source,
+          clips: source.clips.map(c => ({
+            ...c,
+            visual: normalizeVisual({
+              keyframes: [
+                { at: 0, opacity: 0 },
+                { at: 1, opacity: 0 },
+              ],
+            }),
+          })),
+        },
+        [cues[0]]
+      ).changes
+    ).toHaveLength(0);
+    const timed = { start: 2.8, end: 3.2, confidence: 1 };
+    const sourceRegion = (x: number) => ({
+      ...source,
+      clips: source.clips.map(c => ({
+        ...c,
+        visual: normalizeVisual({ crop: { right: 40 } }),
+      })),
+      sourceReviews: [
+        {
+          ...source.sourceReviews![0],
+          observations: [],
+          visualProtection: {
+            version: 1 as const,
+            sourceDuration: project.duration,
+            coverage: "partial" as const,
+            reviewedRanges: [timed],
+            regions: [
+              {
+                ...timed,
+                id: "marker",
+                kind: "text" as const,
+                rect: { x, y: 0.1, width: 0.1, height: 0.1 },
+              },
+            ],
+            observedText: [
+              {
+                ...timed,
+                id: "words",
+                regionId: "marker",
+                text: "The marker reaches station 1.",
+              },
+            ],
+          },
+        },
+      ],
+    });
+    expect(preflight(sourceRegion(0.1), [cues[0]]).changes).toHaveLength(1);
+    expect(preflight(sourceRegion(0.8), [cues[0]]).changes).toHaveLength(0);
+    const shape = {
+      ...project.clips[0],
+      id: "overlay",
+      assetId: undefined,
+      label: "Gold mark",
+      track: "overlay" as const,
+      start: 3,
+      duration: 2,
+      inPoint: 0,
+      outPoint: 2,
+      graphic: normalizeGraphic({ kind: "ellipse", text: "", x: 70, y: 20 })!,
+    };
+    const graphicProject = { ...project, clips: [...project.clips, shape] };
+    const linked = {
+      ...cues[1],
+      parameters: { ...cues[1].parameters, syncGraphicLabel: "Gold mark" },
+    };
+    expect(preflight(graphicProject, [linked]).changes).toHaveLength(1);
+    const graphicAtCue = (
+      graphic: ReturnType<typeof normalizeGraphic>,
+      start = shape.start,
+      label = shape.label
+    ) => ({
+      ...project,
+      clips: [...project.clips, { ...shape, graphic, start, label }],
+    });
+    expect(
+      preflight(
+        graphicAtCue(
+          normalizeGraphic({
+            ...shape.graphic,
+            motion: [
+              { at: 0, opacity: 0 },
+              { at: 1, opacity: 0 },
+            ],
+          })
+        ),
+        [linked]
+      ).changes
+    ).toHaveLength(0);
+    expect(
+      preflight(
+        graphicAtCue(
+          normalizeGraphic({
+            ...shape.graphic,
+            animation: "slide",
+            y: 100,
+            width: 0.3,
+            height: 0.3,
+          }),
+          4
+        ),
+        [linked]
+      ).changes
+    ).toHaveLength(0);
+    expect(
+      preflight(graphicAtCue(shape.graphic, 3, "Station 2 marker"), [cues[1]])
+        .changes
+    ).toHaveLength(0);
+    expect(
+      preflight(graphicProject, [{ ...linked, start: 5, end: 5.25 }]).changes
+    ).toHaveLength(0);
+    expect(
+      preflight(graphicProject, [
+        {
+          ...linked,
+          parameters: { ...linked.parameters, syncGraphicLabel: "Other mark" },
+        },
+      ]).changes
+    ).toHaveLength(0);
+    const independent = {
+      ...cues[0],
+      label: "Station ambience",
+      reason: "The source opens in a railway station.",
+    };
+    expect(preflight(project, [independent]).changes).toEqual([independent]);
+    const sameBeat = { ...independent, id: "independent" };
+    expect(preflight(project, [cues[0], sameBeat]).changes).toEqual([sameBeat]);
+  });
+});

@@ -27,6 +27,38 @@ describe("bounded provider error diagnostics", () => {
       limit_source: "secret",
     } } }, new Headers(), 402)).toEqual({});
   });
+  it("distinguishes an oversized request from the account balance and from temporary holds", () => {
+    const metadata = {
+      limit_source: "openrouter_credits",
+      reason: "weight_exceeds_budget",
+      remedy_hint: "private account information",
+    };
+    expect(
+      openRouterErrorDiagnostics(
+        { error: { code: 402, message: "Insufficient credits", metadata } },
+        new Headers()
+      )
+    ).toEqual({
+      upstreamCode: "402",
+      billingLimitSource: "openrouter_credits",
+      reportedIssue: "request-cost-reservation",
+    });
+    expect(
+      openRouterErrorDiagnostics(
+        {
+          error: {
+            code: 402,
+            metadata: {
+              ...metadata,
+              limit_source: "openrouter_key_limit",
+              reason: "in_flight_budget_exhausted",
+            },
+          },
+        },
+        new Headers()
+      ).reportedIssue
+    ).toBe("provider-key-limit");
+  });
   it("retains canonical streamed errors without leaking unknown metadata", () => {
     expect(openRouterErrorDiagnostics({error: {code: 502, metadata: {
       error_type: "provider_unavailable", provider_code: "UNAVAILABLE",

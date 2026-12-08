@@ -21,6 +21,13 @@ describe("missing style control correction", () => {
     expect(result[2]).toEqual({ ...draft[2], parameters: { fadeOut: 0.25 } });
     expect(draft[2].parameters).toEqual({ effect: "professional finish" });
   });
+  it("keeps the existing grade and crop when a repair supplies the missing motion", () => {
+    const prior = { brightness: 0.01, contrast: 1.06, saturation: 1.05, scaleMove: {from: 1, to: 1.06}, visual: {crop: {top: 2}} };
+    const keyframes = [{at: 0, scale: 1}, {at: 1, scale: 1.06}];
+    const input = [{...draft[0], parameters: prior}];
+    const fixed = mergeStyleControlRepair(input, [0], {styles: [{operationIndex: 0, parameters: {visual: {keyframes}}}]});
+    expect(fixed[0]).toEqual({...input[0], parameters: {...prior, visual: {crop:{top:2},keyframes}}});
+  });
   it.each([
     { styles: [] },
     { styles: [{ operationIndex: 0, parameters: { fadeOut: 1 } }] },

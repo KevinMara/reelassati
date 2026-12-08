@@ -4,7 +4,7 @@ import type {
   EditProject,
   WorkspaceDocument,
 } from "@contracts/workspace";
-import type { EditorChatAction } from "@contracts/editor-chat";
+import { EDITOR_PLANNING_PLACEHOLDER, type EditorChatAction } from "@contracts/editor-chat";
 import { editorEffectCatalog } from "@contracts/editor-effect-catalog";
 import {
   sharedCatalogPlanningAssets,
@@ -499,6 +499,7 @@ describe("saved additions and input retention", () => {
         m => m.id === addition.id
       )!;
       expect(saved.planningAttempted).toBe(true);
+      expect(saved.text).toBe(EDITOR_PLANNING_PLACEHOLDER);
       expect(saved.request).toEqual(request);
       calls.push(JSON.stringify(request));
       if (calls.length === 1) throw new Error("Response connection was lost");

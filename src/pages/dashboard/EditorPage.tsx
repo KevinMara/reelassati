@@ -366,6 +366,7 @@ export default function EditorPage() {
   const [selectedSections, setSelectedSections] = useState<string[]>([]);
   const [previewZoom, setPreviewZoom] = useState(100);
   const [previewPan, setPreviewPan] = useState({ x: 0, y: 0 });
+  const [canvasFit, setCanvasFit] = useState<{ width: number; height: number; stageHeight: number }>();
   const previewDrag = useRef<{
     x: number;
     y: number;
@@ -3278,7 +3279,7 @@ export default function EditorPage() {
                 : "border-white/5"
             }`}
           >
-            <div className="editor-preview-heading flex h-8 items-center justify-between px-2">
+            <div className="editor-preview-heading relative flex h-8 items-center justify-between px-2">
               <button
                 type="button"
                 onClick={() => setMediaHidden(!mediaHidden)}
@@ -3301,6 +3302,13 @@ export default function EditorPage() {
                   void retrySave();
                 }}
                 title={workspaceError ? workspaceError : undefined}
+                style={canvasFit ? {
+                  position: "absolute",
+                  right: `clamp(8px, calc(50% - ${canvasFit.width * previewZoom / 200 + previewPan.x}px), calc(100% - 120px))`,
+                  top: `clamp(28px, calc(100% + ${(canvasFit.stageHeight - canvasFit.height * previewZoom / 100) / 2 + previewPan.y - 4}px), calc(100% + ${canvasFit.stageHeight - 8}px))`,
+                  transform: "translateY(-100%)",
+                  zIndex: 21,
+                } : undefined}
                 className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs  ${
                   workspaceError
                     ? "bg-destructive/10 text-destructive"
@@ -3414,6 +3422,7 @@ export default function EditorPage() {
                 seekVersion={previewSeekVersion}
                 zoom={previewZoom / 100}
                 pan={previewPan}
+                onCanvasFit={setCanvasFit}
                 selectedClipId={selectedClipId}
                 selectedClipIds={selectedIds}
                 onTransformMany={async changes => {

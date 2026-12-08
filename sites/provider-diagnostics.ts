@@ -1,3 +1,5 @@
+import { providerRetryAfterSeconds } from "./provider-failure";
+
 /** Fixed diagnostic categories and redacted field paths only. Never retain a
  * provider's raw error, prompt, media, URL, headers or free-form message. */
 const openRouterBillingLimits = [
@@ -17,6 +19,7 @@ export type ProviderDiagnostics = {
     | "media-input"
     | "context-limit"
     | "output-reservation"
+    | "request-cost-reservation"
     | "provider-credit-balance"
     | "provider-key-limit"
     | "provider-in-flight-budget"
@@ -31,6 +34,7 @@ export type ProviderDiagnostics = {
 export class ProviderStreamFailure extends Error {
   readonly status: number;
   readonly diagnostics: ProviderDiagnostics;
+  readonly retryAfterSeconds?: number;
   constructor(payload: unknown, headers: Headers) {
     super("Analysis provider stream failed");
     this.name = "ProviderStreamFailure";
@@ -41,8 +45,14 @@ export class ProviderStreamFailure extends Error {
       UNAVAILABLE: 503, DEADLINE_EXCEEDED: 504, FAILED_PRECONDITION: 412,
       OUT_OF_RANGE: 422,
     };
-    const code = statuses[this.diagnostics.upstreamCode ?? ""] ?? Number(this.diagnostics.upstreamCode);
+    const outer = object(object(payload).error).code;
+    // Keep an explicit credit/rate refusal; a generic 502 envelope can still
+    // carry an actionable upstream RESOURCE_EXHAUSTED cause.
+    const code = outer === 402 || outer === 429
+      ? outer : statuses[this.diagnostics.upstreamCode ?? ""] ?? Number(this.diagnostics.upstreamCode);
     this.status = Number.isInteger(code) && code >= 400 && code <= 599 ? code : 502;
+    if (this.status === 429 || (this.status === 402 && this.diagnostics.reportedIssue === "provider-in-flight-budget"))
+      this.retryAfterSeconds = providerRetryAfterSeconds(headers.get("Retry-After"));
   }
 }
 
@@ -181,10 +191,12 @@ export function openRouterErrorDiagnostics(
   if ((httpStatus ?? Number(error.code)) === 402) {
     billingLimitSource = openRouterBillingLimits.find(source => source === metadata.limit_source);
     if (billingLimitSource === "openrouter_in_flight_budget" ||
-        metadata.reason === "in_flight_budget_exhausted")
+        (metadata.limit_source === undefined && metadata.reason === "in_flight_budget_exhausted"))
       billingIssue = "provider-in-flight-budget";
     else if (billingLimitSource === "openrouter_key_limit")
       billingIssue = "provider-key-limit";
+    else if (billingLimitSource === "openrouter_credits" && metadata.reason === "weight_exceeds_budget")
+      billingIssue = "request-cost-reservation";
     else if (/can (?:only afford|afford only)\s+\d|fewer\s+max_tokens/i.test(message))
       billingIssue = "output-reservation";
     else if (billingLimitSource === "openrouter_credits" ||
