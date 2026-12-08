@@ -278,6 +278,24 @@ export function nativeGraphicTextProblems(
   return [...new Set(issues)];
 }
 
+/** Fit a revised label only when the creator has left its scale open.
+ * The words inside a quoted label give no directions about its design. */
+export function allowsNativeTitleFit(prompt: string, hasDesignDirection = false) {
+  const direction = prompt.replace(/"[^"]*"|“[^”]*”|«[^»]*»|‘[^’]*’/gu, " ");
+  const sizeDirection = /\b(?:sizes?|sizing|sized|(?:re)?scale|resiz\w*|dimensions?|width|height|pixels?|px|pt|dimension[ei]|larghezza|altezza|scala|ridimension\w*)\b|\d\s*(?:px|pt|%)/iu;
+  const copyOnly = /\b(?:only|just|solo|soltanto)\s+(?:(?:change|edit|replace|update|cambia|modifica|sostituisci)\s+)?(?:(?:the|its|their|visible|primary|secondary|il|le|la)\s+)*(?:text|copy|words?|wording|labels?|testo|parole|scritte)\b|\b(?:text|copy|words?|wording|labels?)\s+only\b/iu;
+  const preserve = /\b(?:everything else|anything else|nothing else|all (?:other )?(?:properties|styling|formatting)|tutto il resto|nient'altro)\b|\b(?:same|original|unchanged|exact)\s+(?:formatting|styling|dimensions)\b|\b(?:keep|preserve|leave)\s+(?:the |its )?(?:formatting|styling|appearance)\b/iu;
+  const noGrowth = /\b(?:no (?:bigger|larger)|(?:do not|don['’]t|never|non)\s+(?:enlarge|grow|ingrandire|ingrandirlo)|without enlarging|senza ingrandire|(?:not|never)\s+(?:get|become|make it)\s+(?:any )?(?:bigger|larger))\b/iu;
+  if (copyOnly.test(direction) || preserve.test(direction) || noGrowth.test(direction)) return false;
+  if (sizeDirection.test(direction)) {
+    // A numeric or protected size takes precedence over delegated fitting.
+    const fixed = /\d\s*(?:px|pt|%)|\b(?:size|scale|dimensione)\s*(?:at|of|to|[:=])?\s*\d|\b(?:keep|preserve|lock|mantieni)\s+(?:(?:the|its|current|original|same|la)\s+)*(?:size|scale|width|dimensione|scala)\b|\b(?:size|scale|width|dimensione)\s+(?:fixed|locked|unchanged|fissa)\b/iu;
+    const delegated = /\b(?:auto[- ]?fit|resize to fit|increase (?:the |its )?size (?:as needed|to fit)|aumenta la dimensione (?:se necessario|per adattar\w*))\b/iu;
+    return delegated.test(direction) && !fixed.test(direction);
+  }
+  return hasDesignDirection || /\b(?:titles?|text|words?|wording|labels?|copy|readable|legible|titolo|titoli|testo|parole|etichett[ae]|leggibil[ei])\b/iu.test(direction);
+}
+
 /** A native size of 10 fills the canvas width. Keep the existing design and
  * copy, and choose the first passing 0.05 step within that width. */
 export function fitNativeGraphicText(

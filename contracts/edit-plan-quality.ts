@@ -12,7 +12,7 @@ import {
 } from "./autonomous-execution";
 import { normalizeGraphic } from "./motion-graphics";
 import { graphicLayoutSpace } from "./graphic-layout-space";
-import { fitNativeGraphicText, nativeGraphicTemplate, nativeGraphicTextProblems } from "./native-graphics";
+import { allowsNativeTitleFit, fitNativeGraphicText, nativeGraphicTemplate, nativeGraphicTextProblems } from "./native-graphics";
 import { automaticGraphicIntent } from "./automatic-graphic-protection";
 
 export interface EditPlanQualityReview {
@@ -125,6 +125,24 @@ function repositionGraphic(operation: EditOperation, x: number, y: number): Edit
     graphic: { ...graphic, x, y, ...(motion ? { motion } : {}) } } };
 }
 
+/** A palette resemblance alone does not identify an authored native layer. */
+export function canFitSavedNativeTitle(
+  operation: EditOperation | undefined,
+  decision: AutonomousGraphicDecision,
+  savedSources: readonly SavedGraphicSource[]
+) {
+  const parameters = operation?.parameters;
+  const binding = parameters?.styleSource;
+  const nativeId = parameters?.graphic?.native?.id;
+  return Boolean(
+    operation?.type === "graphic" && parameters?.graphicMode !== "update" &&
+    nativeId && binding && !binding.palette &&
+    decision.issues.every(issue => issue.reason === "text-readability") &&
+    savedSources.some(layer => layer.exampleId === binding.exampleId &&
+      layer.layerId === binding.layerId && layer.nativeId === nativeId)
+  );
+}
+
 /** Only unanchored text cards with delegated placement may move.
  * Every candidate uses the full renderer-aware source and motion checks. Text,
  * duration, source timing and every unrelated operation stay untouched. A
@@ -152,43 +170,46 @@ export function finalizeEditPlanGraphics(
     changes.filter(item => !rejected.has(item.id)).map(item => [item.id, item])
   );
   const repairedOperationIds: string[] = [];
+  const canMove = allowsAutomaticGraphicPlacement(request);
   for (const operation of changes) {
     const decision = rejected.get(operation.id);
     const graphic = normalizeGraphic(operation.parameters?.graphic);
     if (
       !decision ||
-      !allowsAutomaticGraphicPlacement(request) ||
       operation.parameters?.graphicMode === "update" ||
       !graphic ||
-      !["text", "callout"].includes(graphic.kind) ||
-      decision.issues.some(issue => !["source-overlap", "competing-text"].includes(issue.reason) &&
-        !(issue.reason === "text-readability" && graphic.native && automaticGraphicIntent(request, graphic) === "requested"))
+      !["text", "callout"].includes(graphic.kind)
     )
       continue;
+    const fitAtAnchor = canFitSavedNativeTitle(operation, decision, savedSources);
+    if (!canMove && !fitAtAnchor) continue;
+    if (decision.issues.some(issue => !["source-overlap", "competing-text"].includes(issue.reason) &&
+        !(issue.reason === "text-readability" && graphic.native &&
+          (fitAtAnchor || automaticGraphicIntent(request, graphic) === "requested")))) continue;
     let source = operation;
     if (graphic.native && decision.issues.some(issue => issue.reason === "text-readability") &&
         nativeGraphicTextProblems(graphic, project.aspectRatio).length) {
-      if (/\b(?:size|dimensione|larghezza|width)\s*[:=]?\s*\d|\d\s*(?:px|pt)\b/iu.test(request)) continue;
+      if (!allowsNativeTitleFit(request, true)) continue;
       const fitted = fitNativeGraphicText(graphic, project.aspectRatio, checkpoint);
       if (!fitted) continue;
       source = { ...operation, parameters: { ...operation.parameters, graphic: fitted } };
     }
-    const measuredSpaces = editPlanGraphicFeedback(project, changes, assets, { ...review, omitted: [decision] }, checkpoint).rejected[0].layoutCandidates;
-    const measured = measuredSpaces.map(r => ({ x: r.x + r.width / 2, y: r.y + r.height / 2 }));
-    const grid = [...new Set([graphic.x, 25, 50, 75])]
-      .flatMap(x =>
+    const positions = fitAtAnchor && source !== operation ? [{ x: graphic.x, y: graphic.y }] : [];
+    if (canMove) {
+      const spaces = editPlanGraphicFeedback(project, changes, assets, { ...review, omitted: [decision] }, checkpoint).rejected[0].layoutCandidates;
+      positions.push(...spaces.map(r => ({ x: r.x + r.width / 2, y: r.y + r.height / 2 })));
+      const grid = [...new Set([graphic.x, 25, 50, 75])].flatMap(x =>
         [...new Set([graphic.y, 15, 30, 50, 70, 85])].map(y => ({ x, y }))
-      )
-      .sort(
-        (a, b) =>
-          Math.hypot(a.x - graphic.x, a.y - graphic.y) -
-          Math.hypot(b.x - graphic.x, b.y - graphic.y)
       );
-    for (const position of [...measured, ...grid]) {
+      positions.push(...grid.sort((a, b) =>
+        Math.hypot(a.x - graphic.x, a.y - graphic.y) - Math.hypot(b.x - graphic.x, b.y - graphic.y)
+      ));
+    }
+    for (const position of positions) {
       checkpoint();
-      if (source === operation && position.x === graphic.x && position.y === graphic.y) continue;
-      const candidate = repositionGraphic(source, position.x, position.y);
-      if (!candidate) continue;
+      const sameAnchor = position.x === graphic.x && position.y === graphic.y;
+      const candidate = sameAnchor ? source : repositionGraphic(source, position.x, position.y);
+      if (!candidate || candidate === operation) continue;
       const attempt = changes.flatMap(item =>
         item.id === operation.id
           ? [candidate]

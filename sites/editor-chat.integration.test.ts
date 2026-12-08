@@ -15,6 +15,7 @@ import { applyEditOperation } from "../contracts/edit-timeline";
 import { captureEditBlueprint } from "../contracts/edit-template-blueprint";
 import { normalizeGraphic } from "../contracts/motion-graphics";
 import { nativeGraphicTextProblems } from "../contracts/native-graphics";
+import { editPlanQualityAssets } from "../contracts/edit-plan-quality";
 import { executeAutonomousPlan } from "../contracts/autonomous-execution";
 import { replaceTimelineClip } from "../src/lib/editor-manual";
 import { initializeSharedCatalog } from "./shared-media-catalog";
@@ -2012,6 +2013,79 @@ describe("foreground K3 auto-edit planning", () => {
         result.changes.map((operation: { id: string }) => operation.id)
       );
       expectAuthorCompatibleK3(providerCalls.at(-1)!);
+    } finally {
+      providerOutputFactory = undefined;
+    }
+  });
+
+  it("fits two verified native example cues at their planned anchors before requesting any provider correction", async () => {
+    const body = await graphicInput();
+    body.graphicRequest = "Use a short neutral cue for the first take and a distinct confirmation cue when the corrected details are spoken. Let the selected examples guide their design.";
+    const project = body.project;
+    const footage = project.clips[0];
+    project.transcript = [
+      { id: "friday-words", start: 1.6, end: 4, text: "Friday at 4", sourceClipId: footage.id },
+      { id: "tuesday-words", start: 12, end: 14.3, text: "Tuesday at 10", sourceClipId: footage.id },
+    ];
+    project.sourceSpeech![0].segments = project.transcript;
+    const designs = [
+      { source: "five", nativeId: "motion-04fa5a546c86", copy: "Friday at 4", x: 32, y: 74, start: 1, end: 5.5 },
+      { source: "six", nativeId: "motion-0155c7d14f4e", copy: "Tuesday at 10", x: 30, y: 74, start: 11, end: 15.7 },
+    ];
+    const profile = captureEditStyle(project);
+    project.editStyleTemplate = {
+      id: "two-designs", name: "Two examples", source: "edit", profile,
+      examples: designs.map(design => ({
+        id: design.source, name: design.source, source: "edit", feedback: "keep", profile,
+        blueprint: captureEditBlueprint({ ...project, clips: [footage, { ...footage,
+          id: design.source, track: "overlay", assetId: undefined, graphic: normalizeGraphic({
+            kind: "text", native: { id: design.nativeId, values: {} }, text: "Reference",
+            x: design.x, y: design.y, size: 2, animation: "none",
+          })!,
+        }] }),
+      })),
+    };
+    const calls = providerCalls.length;
+    providerOutputFactory = () => ({
+      summary: "Two workshop cues with matching sounds.",
+      changes: designs.flatMap(design => [
+        { type: "graphic", label: design.source, reason: "Source-grounded workshop cue", start: design.start,
+          end: design.end, targetClipIds: [footage.id], parameters: {
+            graphicMode: "create", templateExampleId: design.source, templateClipId: "layer-1",
+            graphic: { text: design.copy, x: design.x, y: design.y, size: 2 },
+          } },
+        { type: "sound", label: design.source + " tick", reason: "Accent the visible cue",
+          start: design.start + 1, end: design.start + 1.1, targetClipIds: [], parameters: {
+            assetId: "catalog:swish-01", syncGraphicLabel: design.source,
+          } },
+      ]),
+    });
+    try {
+      const response = await request("/api/ai/edit-plan", body);
+      const result = await response.json();
+      expect(response.status, JSON.stringify(result)).toBe(200);
+      expect(providerCalls.length).toBe(calls + 1);
+      expect(result.qualityReview.withdrawn).toEqual([]);
+      expect(result.qualityReview.repairedOperationIds).toHaveLength(2);
+      const changes: EditOperation[] = result.changes;
+      expect(changes).toHaveLength(4);
+      for (const design of designs) {
+        const graphic = changes.find(op => op.type === "graphic" && op.label === design.source)!;
+        expect(graphic).toMatchObject({ start: design.start, end: design.end, parameters: {
+          styleSource: { exampleId: design.source, layerId: "layer-1" },
+          graphic: { text: design.copy, x: design.x, y: design.y, native: { id: design.nativeId } },
+        } });
+        const fitted = graphic.parameters!.graphic!;
+        expect(fitted.size).toBeGreaterThan(2);
+        expect(nativeGraphicTextProblems(fitted, project.aspectRatio)).toEqual([]);
+        expect(changes.find(op => op.type === "sound" && op.parameters?.syncGraphicLabel === design.source))
+          .toMatchObject({ start: design.start + 1, parameters: { assetId: "catalog:swish-01" } });
+      }
+      const { workspace }: { workspace: WorkspaceDocument } = await (await request("/api/workspace")).json();
+      const output = executeAutonomousPlan(project, changes, editPlanQualityAssets(workspace.assets, []));
+      expect(output.clips.find(clip => clip.id === footage.id)).toEqual(footage);
+      expect(output.transcript).toEqual(project.transcript);
+      expect(output.clips.filter(clip => clip.track === "audio")).toHaveLength(2);
     } finally {
       providerOutputFactory = undefined;
     }

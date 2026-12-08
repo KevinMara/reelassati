@@ -360,6 +360,28 @@ describe("bounded graphic quality correction", () => {
     expect(nativeGraphicTextProblems({ ...saved, size: saved.size - 0.05 }, "9:16").length).toBeGreaterThan(0);
   });
 
+  it.each([
+    ["fixed size", "Let the selected examples guide their design. Keep the existing size.", true, "30 domande", 50, 80, 4],
+    ["unverified native design", "Let the selected examples guide their design.", false, "30 domande", 50, 80, 4],
+    ["unsupported copy", "Let the selected examples guide their design.", true, "Invented sponsor", 50, 80, 4],
+    ["protected source overlap", "Let the selected examples guide their design.", true, "30 domande", 50, 40, 4],
+    ["too little reading time", "Let the selected examples guide their design.", true, "30 domande", 50, 80, 1.12],
+  ] as const)("holds a saved native cue for %s without moving it or changing another edit", (_case, request, realDesign, text, x, y, end) => {
+    const binding = { exampleId: "example", layerId: "layer-1" };
+    const nativeId = "motion-04fa5a546c86";
+    const graphic = normalizeGraphic({ kind: "text", native: { id: nativeId, values: {} },
+      text, size: 2, x, y, animation: "none" })!;
+    const change = { ...safe, end, parameters: { graphicMode: "create" as const, styleSource: binding, graphic } };
+    const before = structuredClone(change);
+    const result = finalizeEditPlanGraphics(project, [grade, change], [asset], request, checkpoint, [
+      { ...binding, nativeId: realDesign ? nativeId : "motion-0155c7d14f4e", palette: [] },
+    ]);
+    expect(result.changes).toEqual([grade]);
+    expect(result.qualityReview.repairedOperationIds).toEqual([]);
+    expect(result.qualityReview.withdrawn.map(item => item.operationId)).toEqual([change.id]);
+    expect(change).toEqual(before);
+  });
+
   it("translates an entire animated path and rechecks every frame without clamping its geometry", () => {
     const graphic = normalizeGraphic({
       ...safe.parameters.graphic!,

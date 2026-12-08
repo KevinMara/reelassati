@@ -48,6 +48,7 @@ import {
   allowsAutomaticGraphicPlacement,
   editPlanQualityAssets,
   editPlanGraphicFeedback,
+  canFitSavedNativeTitle,
   finalizeEditPlanGraphics,
   mergeGraphicRefinement,
   reviewEditPlanGraphics,
@@ -7821,8 +7822,11 @@ async function handleAi(
               checkpoint,
               requestedGraphicSources
             );
-            if (graphicReview.omitted.length && allowsAutomaticGraphicPlacement(graphicRequest)) {
-              // Resolve measured placement locally first. Unresolved graphics
+            const hasSavedNativeFit = graphicReview.omitted.some(item =>
+              canFitSavedNativeTitle(changes.find(op => op.id === item.operationId), item, requestedGraphicSources)
+            );
+            if (graphicReview.omitted.length && (hasSavedNativeFit || allowsAutomaticGraphicPlacement(graphicRequest))) {
+              // Fit verified titles in place, or try delegated placement. Unresolved graphics
               // remain in the proposal for the single creative correction;
               // this is not permission to silently drop a content objective.
               const placed = finalizeEditPlanGraphics(
