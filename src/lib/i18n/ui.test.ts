@@ -14,6 +14,26 @@ function placeholders(text: string) {
 }
 
 describe("interface localization", () => {
+  it("uses the chosen language for Brand DNA preset descriptions and validation", async () => {
+    const labels = [
+      "Fast emphasis for high-energy cuts",
+      "Structured, premium hierarchy",
+      "Quiet typography with fewer distractions",
+      "Enter a brand name.",
+      "Use a six-digit hex color (for example, #6F5AD8).",
+      "Could not save your brand settings.",
+    ];
+    for (const language of INTERFACE_LANGUAGE_CODES) {
+      if (language === "en") continue;
+      const catalog = await loadUiLocale(language);
+      for (const label of labels) {
+        expect(catalog[label], language).toBeTruthy();
+        expect(catalog[label], language).not.toBe(label);
+        expect(uiLocales[language][label], language).toBe(catalog[label]);
+      }
+    }
+  });
+
   it("preserves film title identities in every localized preset picker", () => {
     for (const code of INTERFACE_LANGUAGE_CODES.filter(code => code !== "en")) {
       for (const title of ["The Weekend", "Life in Rome", "Timeless"]) {

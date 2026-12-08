@@ -74,17 +74,20 @@ export default function ClientsPage() {
 
   const saveBrandKit = async (event: FormEvent) => {
     event.preventDefault();
-    if (!draft.name.trim() || !COLOR_PATTERN.test(draft.primaryColor)) {
+    if (!draft.name.trim()) {
       setNotice({
         tone: "error",
-        message: "Add a brand name and use six-digit hexadecimal colors.",
+        message: "Enter a brand name.",
       });
       return;
     }
-    if (!COLOR_PATTERN.test(draft.accentColor)) {
+    if (
+      !COLOR_PATTERN.test(draft.primaryColor) ||
+      !COLOR_PATTERN.test(draft.accentColor)
+    ) {
       setNotice({
         tone: "error",
-        message: "The accent color must use a six-digit hexadecimal value.",
+        message: "Use a six-digit hex color (for example, #6F5AD8).",
       });
       return;
     }
@@ -103,7 +106,7 @@ export default function ClientsPage() {
       setEdits({});
       setNotice({
         tone: "success",
-        message: "Brand DNA saved. New scripts and edits can now use it.",
+        message: "Brand DNA is saved",
       });
     } catch (cause) {
       setNotice({
@@ -111,7 +114,7 @@ export default function ClientsPage() {
         message:
           cause instanceof Error
             ? cause.message
-            : "Brand DNA could not be saved.",
+            : "Could not save your brand settings.",
       });
     }
   };
@@ -156,7 +159,7 @@ export default function ClientsPage() {
           {notice.tone === "success" ? (
             <CheckCircle2 className="h-4 w-4" />
           ) : null}
-          {notice.message}
+          {ui(notice.message)}
         </div>
       ) : null}
 
@@ -326,7 +329,7 @@ export default function ClientsPage() {
                     {ui(preset.label)}
                   </span>
                   <span className="mt-1 block text-xs leading-relaxed text-foreground/70">
-                    {preset.detail}
+                    {ui(preset.detail)}
                   </span>
                 </button>
               ))}
@@ -445,11 +448,13 @@ export default function ClientsPage() {
             </div>
             <div className="p-4">
               <h2 className="text-sm font-medium">
-                {draft.name || "Unnamed brand"}
+                {draft.name || ui("Brand DNA")}
               </h2>
               <p className="mt-1 text-xs leading-relaxed text-foreground/70">
                 {draft.audience ||
-                  "Define the audience tension to make creative decisions more specific."}
+                  ui(
+                    "Who this is for, what they already believe, and what problem creates urgency"
+                  )}
               </p>
               <dl className="mt-4 grid grid-cols-3 gap-2 border-t border-border pt-3 text-center">
                 <div>

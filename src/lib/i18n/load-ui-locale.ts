@@ -1,3 +1,4 @@
+import { brandSettingsUi } from "./locales/ui-brand-settings";
 import { nativeRevealUi } from "./locales/ui-native-reveal";
 import { nativeGraphicsTranslations } from "./locales/ui-native-graphics";
 import { nativeMotionUi } from "./locales/ui-native-motion";
@@ -165,6 +166,7 @@ export function loadUiLocale(
       ...editingTemplateUi[code],
       ...analyzerUi[code],
       ...stylesWorkspaceUi[code],
+      ...brandSettingsUi(code),
     }));
   if (code !== "en")
     pending = pending.then(catalog => ({

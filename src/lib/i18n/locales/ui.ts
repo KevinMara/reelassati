@@ -1,3 +1,5 @@
+import { INTERFACE_LANGUAGE_CODES } from "@contracts/interface-language";
+import { brandSettingsUi } from "./ui-brand-settings";
 import { nativeRevealUi } from "./ui-native-reveal";
 import { nativeGraphicsTranslations } from "./ui-native-graphics";
 import { nativeMotionUi } from "./ui-native-motion";
@@ -146,6 +148,11 @@ for (const [language, translation] of Object.entries(editingTraitUi)) {
 }
 for (const [language, translation] of Object.entries(stylesWorkspaceUi)) {
   Object.assign(uiLocales[language], translation);
+}
+
+for (const language of INTERFACE_LANGUAGE_CODES) {
+  if (language !== "en")
+    Object.assign(uiLocales[language], brandSettingsUi(language));
 }
 
 for (const [code, entries] of Object.entries(captionMotionUi))
