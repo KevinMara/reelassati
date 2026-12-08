@@ -5,6 +5,11 @@ import { GRAPHIC_PRESETS } from "./editor-presets";
 import { instantiateGraphicPreset } from "./graphic-design-evidence";
 import { nativeGraphicTemplate, nativeGraphicTextProblems, nativeTextValue } from "./native-graphics";
 import { visualFrame } from "./clip-visual";
+import { auditAutomatedEdit } from "./automated-edit-audit";
+import {
+  graphicReadabilityProblems, improveNativeRoleBadgeContrast, nativeBadgeColorDirection,
+  nativeRoleBadgeContrast, roleBadgeContrastWarning,
+} from "./graphic-readability";
 import {
   editPlanGraphicFeedback,
   allowsAutomaticGraphicPlacement,
@@ -132,6 +137,49 @@ const checkpoint = () => undefined;
 const compile = (raw: unknown) => raw as EditOperation[];
 
 describe("bounded graphic quality correction", () => {
+  it.each(["motion-fbec20bd16cb", "motion-d7adadd8f400"])(
+    "warns on the exact imported %s badge, and only corrects its separate ink with permission",
+    id => {
+      const preset = GRAPHIC_PRESETS.find(p => p.graphic.native?.id === id)!.graphic;
+      const graphic = normalizeGraphic({ ...preset, text: "Sam Noor", secondaryText: "ED",
+        x: 55.36, y: 81.85, size: 5.3 })!;
+      const clip = { ...project.clips[0], graphic, duration: 4, outPoint: 4 };
+      const source = structuredClone(graphic);
+      expect(nativeRoleBadgeContrast(graphic)?.ratio).toBeCloseTo(1.3266, 4);
+      expect(graphicReadabilityProblems(clip, "16:9")).toEqual([roleBadgeContrastWarning]);
+      const corrected = improveNativeRoleBadgeContrast(graphic);
+      expect(corrected).toEqual({ ...source, native: { ...source.native,
+        values: { ...source.native!.values, "badge-lettering": "#000000" } } });
+      expect(nativeRoleBadgeContrast(normalizeGraphic(corrected)!)?.ratio).toBeCloseTo(15.8299, 4);
+      expect(graphicReadabilityProblems({ ...clip, graphic: corrected }, "16:9")).toEqual([]);
+      expect(improveNativeRoleBadgeContrast(corrected)).toBe(corrected);
+      const blank = { ...graphic, secondaryText: "" };
+      expect(improveNativeRoleBadgeContrast(blank)).toBe(blank);
+      expect(nativeGraphicTextProblems(blank, "16:9")).toEqual([]);
+      expect(nativeGraphicTextProblems({ ...blank, text: "" }, "16:9")).not.toEqual([]);
+      const make = operation("badge", "graphic", { graphicMode: "create", graphic });
+      const at = { ...project, aspectRatio: "16:9" as const,
+        sourceSpeech: [{ assetId: asset.id, segments: [{ id: "speaker-name", start: 1, end: 4, text: "Sam Noor ED",
+          words: [{ text: "Sam", start: 1, end: 2 }, { text: "Noor", start: 2, end: 3 }, { text: "ED", start: 3, end: 4 }] }] }],
+      };
+      const request = 'Add a graphic reading "Sam Noor" with badge "ED". ';
+      const keep = request + "Keep the exact original design.";
+      const exact = finalizeEditPlanGraphics(at, [make], [asset], keep, checkpoint);
+      expect(exact.changes, JSON.stringify(exact.qualityReview)).toEqual([make]);
+      expect(exact.qualityReview.repairedOperationIds).toEqual([]);
+      const review = clientPreflight(at, exact.changes, [asset], checkpoint, { request: keep });
+      expect(review.warnings[0]?.issues).toContainEqual({ reason: "role-badge-contrast", detail: roleBadgeContrastWarning });
+      const applied = executeAutonomousPlan(at, review.changes, [asset]);
+      expect(auditAutomatedEdit(at, applied, [asset])).toContain(roleBadgeContrastWarning);
+      expect(auditAutomatedEdit(at, applied, [asset], undefined, review.preservedRoleBadges)).toEqual([]);
+      const editable = finalizeEditPlanGraphics(at, [make], [asset], request + "Improve the contrast of the role badge.", checkpoint);
+      expect(editable.qualityReview.repairedOperationIds).toEqual(["badge"]);
+      expect(editable.changes[0]?.parameters?.graphic?.native?.values["badge-lettering"]).toBe("#000000");
+      expect(graphic).toEqual(source);
+      expect(nativeBadgeColorDirection('Write "Improve the contrast of the role badge".')).toBeUndefined();
+      expect(nativeBadgeColorDirection("Do not change the badge color. Improve contrast elsewhere.")).toBe("preserve");
+    }
+  );
   it.each(["motion-04fa5a546c86", "motion-0155c7d14f4e", "motion-fbec20bd16cb"])(
     "replaces the actual native title slots and preserves the source and time of %s",
     (nativeId) => {

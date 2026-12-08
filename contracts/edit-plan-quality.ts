@@ -14,6 +14,7 @@ import { normalizeGraphic } from "./motion-graphics";
 import { graphicLayoutSpace } from "./graphic-layout-space";
 import { allowsNativeTitleFit, fitNativeGraphicText, nativeGraphicTemplate, nativeGraphicTextProblems } from "./native-graphics";
 import { automaticGraphicIntent } from "./automatic-graphic-protection";
+import { addressesNativeBadge, improveNativeRoleBadgeContrast, nativeBadgeColorDirection } from "./graphic-readability";
 
 export interface EditPlanQualityReview {
   repairedOperationIds: string[];
@@ -155,6 +156,23 @@ export function finalizeEditPlanGraphics(
   checkpoint: () => void,
   savedSources: readonly SavedGraphicSource[] = []
 ): { changes: EditOperation[]; qualityReview: EditPlanQualityReview } {
+  const adjustedBadges = new Set<string>();
+  if (nativeBadgeColorDirection(request) === "adjust") {
+    const badgeCount = changes.filter(op => nativeGraphicTemplate(op.parameters?.graphic?.native?.id)?.roleBadge).length;
+    changes = changes.map(operation => {
+      const original = operation.parameters?.graphic;
+      if (operation.type !== "graphic" || !original?.native ||
+          project.clips.some(clip => clip.locked && clip.graphic && operation.targetClipIds.includes(clip.id))) return operation;
+      const graphic = normalizeGraphic(original);
+      if (!graphic || !addressesNativeBadge(request, graphic, badgeCount)) return operation;
+      const corrected = improveNativeRoleBadgeContrast(graphic);
+      if (corrected === graphic) return operation;
+      adjustedBadges.add(operation.id);
+      return { ...operation, parameters: { ...operation.parameters, graphic: {
+        ...original, native: { ...original.native, values: corrected.native!.values },
+      } } };
+    });
+  }
   const review = reviewEditPlanGraphics(
     project,
     changes,
@@ -264,7 +282,10 @@ export function finalizeEditPlanGraphics(
     );
   return {
     changes: result,
-    qualityReview: { repairedOperationIds, withdrawn: [...rejected.values()] },
+    qualityReview: {
+      repairedOperationIds: [...new Set([...repairedOperationIds, ...result.filter(op => adjustedBadges.has(op.id)).map(op => op.id)])],
+      withdrawn: [...rejected.values()],
+    },
   };
 }
 

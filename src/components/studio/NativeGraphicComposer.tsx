@@ -15,6 +15,11 @@ import { useUiText } from "@/lib/i18n/ui";
 import { ColorPicker } from "@/components/ui/color-picker";
 import { NativeGraphicRenderer } from "@/lib/native-graphic-renderer";
 import { useWorkspace } from "@/providers/workspace";
+import {
+  improveNativeRoleBadgeContrast,
+  nativeRoleBadgeContrast,
+  roleBadgeContrastWarning,
+} from "@contracts/graphic-readability";
 
 export function nativeControlLabel(c: NativeGraphicControl) {
   if (c.displayLabel) return c.displayLabel;
@@ -78,6 +83,7 @@ export function NativeGraphicComposer({
   const second = template.controls.some(
     c => c.type === "text" && c.textSlot === 1
   );
+  const badge = nativeRoleBadgeContrast(graphic);
   const textFields = template.controls.filter(
     (c, i, all) =>
       c.type === "text" &&
@@ -87,10 +93,6 @@ export function NativeGraphicComposer({
   );
   const save = async () => {
     if (validation.current) return;
-    if (textFields.some(c => !nativeTextValue(c, graphic))) {
-      setError(ui("Write the words for your graphic before adding it."));
-      return;
-    }
     const issues = nativeGraphicTextProblems(graphic, aspectRatio);
     if (issues.length) {
       setError(ui(issues[0]));
@@ -228,10 +230,39 @@ export function NativeGraphicComposer({
       />
       {second && (!template.presentation || template.controls.some(c => c.colorSlot === 1)) && (
         <ColorPicker
-          label={ui(template.presentation === "poster" ? "Accent color" : "Second line color")}
+          label={template.roleBadge ? `${ui("Badge")} · ${ui("Background color")}` :
+            ui(template.presentation === "poster" ? "Accent color" : "Second line color")}
           value={graphic.accent ?? graphic.color}
           onChange={accent => patch({ accent })}
         />
+      )}
+      {badge && (
+        <div className="space-y-2">
+          <ColorPicker
+            label={`${ui("Badge")} · ${ui("Text color")}`}
+            value={badge.ink}
+            onChange={ink => native({ values: { ...graphic.native!.values, [badge.inkKey]: ink } })}
+          />
+          {badge.ratio < 4.5 && (
+            <div className="text-sm">
+              <p role="status">{ui(roleBadgeContrastWarning)}</p>
+              <button type="button" className="mt-1 underline"
+                onClick={() => onChange(improveNativeRoleBadgeContrast(graphic))}>
+                {ui("Improve badge contrast")}
+              </button>
+            </div>
+          )}
+          {graphic.native!.values[badge.inkKey] !== undefined && (
+            <button type="button" className="text-xs underline"
+              onClick={() => {
+                const values = { ...graphic.native!.values };
+                delete values[badge.inkKey];
+                native({ values });
+              }}>
+              {ui("Reset")} · {ui("Badge")}
+            </button>
+          )}
+        </div>
       )}
       {(
         [

@@ -39943,6 +39943,7 @@
   },
   {
     "id": "motion-fbec20bd16cb",
+    "roleBadge": { "inkKey": "badge-lettering", "plateKey": "palette-1" },
     "name": "Executive lower third · fixed badge",
     "description": "Two editable lower-third labels on colored plates.",
     "category": "title",
@@ -40006,7 +40007,7 @@
       },
       {
         "type": "color",
-        "key": "palette-0",
+        "key": "badge-lettering",
         "colorSlot": 0,
         "label": "Lettering",
         "displayLabel": "Lettering",
@@ -40052,6 +40053,7 @@
   },
   {
     "id": "motion-d7adadd8f400",
+    "roleBadge": { "inkKey": "badge-lettering", "plateKey": "palette-1" },
     "name": "Executive lower third · sliding badge",
     "description": "Two editable lower-third labels on colored plates.",
     "category": "title",
@@ -40115,7 +40117,7 @@
       },
       {
         "type": "color",
-        "key": "palette-0",
+        "key": "badge-lettering",
         "colorSlot": 0,
         "label": "Lettering",
         "displayLabel": "Lettering",

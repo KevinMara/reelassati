@@ -1,7 +1,7 @@
 import type { Asset, EditProject } from "./workspace";
 import { effectiveTimelineClips } from "./timeline-mixer";
 import { normalizeGraphic } from "./motion-graphics";
-import { graphicReadabilityProblems } from "./graphic-readability";
+import { graphicReadabilityProblems, roleBadgeAuditKey, roleBadgeContrastWarning } from "./graphic-readability";
 import type { EditPlanValidationReason } from "./edit-plan-validation";
 
 /** Deterministic checks before an automated edit may replace the user's timeline. */
@@ -9,7 +9,8 @@ export function auditAutomatedEdit(
   before: EditProject,
   after: EditProject,
   assets: Asset[],
-  onProblem?: (reason: EditPlanValidationReason) => void
+  onProblem?: (reason: EditPlanValidationReason) => void,
+  preservedRoleBadges?: readonly string[]
 ): string[] {
   const problems: string[] = [];
   const report = (reason: EditPlanValidationReason, ...messages: string[]) => {
@@ -88,7 +89,8 @@ export function auditAutomatedEdit(
         JSON.stringify(originalGraphic.graphic) !==
           JSON.stringify(clip.graphic))
     )
-      report("audit_graphic_readability", ...graphicReadabilityProblems(clip, after.aspectRatio));
+      report("audit_graphic_readability", ...graphicReadabilityProblems(clip, after.aspectRatio)
+        .filter(issue => issue !== roleBadgeContrastWarning || !preservedRoleBadges?.includes(roleBadgeAuditKey(clip))));
     const originalSource = before.clips.filter(c => c.assetId === clip.assetId);
     const words =
       after.sourceSpeech

@@ -37,6 +37,7 @@ export function autonomousReceiptReview(
 type UiText = (text: string) => string;
 
 const graphicReasonKeys = {
+  "role-badge-contrast": "The role text has low contrast against its badge. Choose a contrasting badge text color.",
   "unknown-source-layout": "Source layout is unverified.",
   "source-overlap": "Overlay would cover source content.",
   "repeated-source-text": "Overlay repeats existing text.",

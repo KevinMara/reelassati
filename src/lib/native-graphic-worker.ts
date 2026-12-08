@@ -6,6 +6,7 @@ import {
 import {
   nativeGraphicTemplate,
   nativeGraphicSourceTime,
+  nativeLetteringColor,
   nativeTextValue,
 } from "@contracts/native-graphics";
 
@@ -153,7 +154,7 @@ async function configure(g: MotionGraphic, photo?: Blob) {
           : undefined);
       const color =
         slot === 0
-          ? g.color
+          ? nativeLetteringColor(template, control.key, g)
           : slot === 1
             ? g.accent
             : typeof override === "string"

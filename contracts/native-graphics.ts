@@ -55,6 +55,8 @@ export interface NativeGraphicTemplate {
   defaultEditorSize?: number;
   /** Source composition dimensions for an editable Library photo. */
   portrait?: { width: number; height: number };
+  /** Source-verified independent role lettering and the opaque plate underneath it. */
+  roleBadge?: { inkKey: string; plateKey: string };
   bounds: { x: number; y: number; width: number; height: number };
   fonts: { url: string; sha256: string }[];
   controls: NativeGraphicControl[];
@@ -70,6 +72,17 @@ export const NATIVE_GRAPHIC_TEMPLATES = data as NativeGraphicTemplate[];
 const catalog = new Map(NATIVE_GRAPHIC_TEMPLATES.map(t => [t.id, t]));
 export const nativeGraphicTemplate = (id: string | undefined) =>
   id ? catalog.get(id) : undefined;
+/** Old projects inherit the shared lettering color until the badge is edited. */
+export function nativeLetteringColor(
+  template: NativeGraphicTemplate,
+  key: string,
+  graphic: Pick<MotionGraphic, "color" | "native">
+) {
+  const override = graphic.native?.values[key];
+  return key === template.roleBadge?.inkKey && typeof override === "string"
+    ? override
+    : graphic.color;
+}
 export const isNativePhotoAssetId = (id: unknown): id is string =>
   typeof id === "string" && /^[A-Za-z0-9][A-Za-z0-9_-]{0,199}$/.test(id);
 export function normalizeNativeGraphic(

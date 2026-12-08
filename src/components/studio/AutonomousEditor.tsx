@@ -1206,7 +1206,7 @@ export function AutonomousEditor({
           appliedOperations.push({ type: operation.type });
         }
       );
-      const problems = auditAutomatedEdit(project, working, allAssets);
+      const problems = auditAutomatedEdit(project, working, allAssets, undefined, graphicReview.preservedRoleBadges);
       if (problems.length)
         throw new Error(
           `The AI edit needs correction: ${problems.slice(0, 3).join("; ")}. Your original timeline is intact.`

@@ -23,7 +23,7 @@ import {
 import { captionMotion, captionRuns } from "./caption-runs";
 import { captionMotionFrame } from "./caption-motion";
 import { normalizeTranscriptWords } from "./transcript-timing";
-import { graphicReadabilityProblems } from "./graphic-readability";
+import { graphicReadabilityProblems, roleBadgeContrastWarning } from "./graphic-readability";
 import {
   nativeGraphicTemplate,
   nativeGraphicExtraCopy,
@@ -40,6 +40,7 @@ export type GraphicProtectionReason =
   | "competing-text"
   | "reading-time"
   | "text-readability"
+  | "role-badge-contrast"
   | "unsupported-source-copy"
   | "unverified-style-source";
 export interface GraphicProtectionIssue {
@@ -719,8 +720,11 @@ export function automaticGraphicProblems(
     graphicClip,
     project.aspectRatio
   );
-  if (readability.length)
-    record({ reason: "text-readability", detail: readability.join("; ") });
+  if (readability.includes(roleBadgeContrastWarning))
+    record({ reason: "role-badge-contrast", detail: roleBadgeContrastWarning });
+  const otherReadability = readability.filter(issue => issue !== roleBadgeContrastWarning);
+  if (otherReadability.length)
+    record({ reason: "text-readability", detail: otherReadability.join("; ") });
   if (intent === "automatic" || intent === "source-design") {
     const sourceCopy = timedSpeechPhrases(
       project.transcript,

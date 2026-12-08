@@ -7,6 +7,12 @@ import type {
 import { applyEditOperation } from "./edit-timeline";
 import { assertSupportingMedia } from "./supporting-media";
 import { auditAutomatedEdit } from "./automated-edit-audit";
+import {
+  nativeBadgeColorDirection,
+  nativeRoleBadgeContrast,
+  roleBadgeAuditKey,
+  roleBadgeContrastWarning,
+} from "./graphic-readability";
 import { assertAutonomousTrimSemantics } from "./edit-cut-semantics";
 import { assertDeclaredScaleMotion, ungroundedGraphicSounds } from "./edit-effect-evidence";
 import { orderAutonomousOperations } from "./autonomous-operation-order";
@@ -152,6 +158,7 @@ export interface AutonomousGraphicReview {
   changes: EditOperation[];
   omitted: AutonomousGraphicDecision[];
   warnings: AutonomousGraphicDecision[];
+  preservedRoleBadges?: string[];
   omittedSounds?: Array<{
     operationId: string;
     label: string;
@@ -216,6 +223,8 @@ export function filterAutonomousGraphics(
     return { changes: operations, omitted: [], warnings: [] };
   let changes = operations;
   const omitted: AutonomousGraphicDecision[] = [];
+  const preserveBadge = typeof policy === "object" &&
+    nativeBadgeColorDirection(policy.request) === "preserve";
   // Each nonfinal pass removes at least one operation, so this is bounded by
   // the submitted graphic count. Rebuild because omitting an update restores
   // its original graphic, which can obstruct another previously clear title.
@@ -232,7 +241,7 @@ export function filterAutonomousGraphics(
     );
     const decisions = new Map<
       string,
-      { issues: GraphicProtectionIssue[]; requested: boolean }
+      { issues: GraphicProtectionIssue[]; requested: boolean; exactBadge: boolean }
     >();
     for (const clip of draft.clips) {
       const operationId = graphicOwners.get(clip.id);
@@ -255,6 +264,7 @@ export function filterAutonomousGraphics(
         decisions.set(operationId, {
           issues: [...(decisions.get(operationId)?.issues ?? []), ...issues],
           requested: intent === "requested" || intent === "replace",
+          exactBadge: preserveBadge && nativeRoleBadgeContrast(clip.graphic)?.sourceColors === true,
         });
     }
     const rejected: AutonomousGraphicDecision[] = [],
@@ -271,7 +281,10 @@ export function filterAutonomousGraphics(
           ).values(),
         ],
       };
-      if (result.requested && result.issues.every(issue => issue.uncertain))
+      if (result.issues.every(issue =>
+        (result.requested && issue.uncertain) ||
+        (result.exactBadge && issue.reason === "role-badge-contrast")
+      ))
         warnings.push(decision);
       else rejected.push(decision);
     }
@@ -304,9 +317,12 @@ export function autonomousGraphicReceipt(review: AutonomousGraphicReview) {
     parts.push(
       `Skipped ${review.omitted.length} graphic${review.omitted.length === 1 ? "" : "s"}: ${[...new Set(review.omitted.flatMap(item => item.issues.map(issue => issue.detail)))].slice(0, 2).join(" ")}`
     );
-  if (review.warnings.length)
+  if (review.warnings.some(item => item.issues.some(issue => issue.reason === "role-badge-contrast")))
+    parts.push(roleBadgeContrastWarning);
+  const placementWarnings = review.warnings.filter(item => item.issues.some(issue => issue.uncertain));
+  if (placementWarnings.length)
     parts.push(
-      `Placement of ${review.warnings.length} requested graphic${review.warnings.length === 1 ? "" : "s"} could not be verified from the saved source analysis.`
+      `Placement of ${placementWarnings.length} requested graphic${placementWarnings.length === 1 ? "" : "s"} could not be verified from the saved source analysis.`
     );
   return parts.join(" ");
 }
@@ -361,7 +377,7 @@ export function preflightAutonomousPlan(
           graphicIntent,
           checkpoint
         );
-  let { draft, allAssets } = draftAutonomousPlan(
+  let { draft, allAssets, graphicOwners } = draftAutonomousPlan(
     project,
     review.changes,
     assets,
@@ -385,19 +401,26 @@ export function preflightAutonomousPlan(
     }
     if (ids.size) {
       review.changes = review.changes.filter(op => !ids.has(op.id));
-      ({ draft, allAssets } = draftAutonomousPlan(project, review.changes, assets, checkpoint));
+      ({ draft, allAssets, graphicOwners } = draftAutonomousPlan(project, review.changes, assets, checkpoint));
     }
   }
   let auditReason: EditPlanValidationReason = "validation_failed";
+  const exactBadgeOperations = new Set(review.warnings
+    .filter(warning => warning.issues.some(issue => issue.reason === "role-badge-contrast"))
+    .map(warning => warning.operationId));
+  const preservedRoleBadges = draft.clips
+    .filter(clip => exactBadgeOperations.has(graphicOwners.get(clip.id) ?? ""))
+    .map(roleBadgeAuditKey);
   const problems = auditAutomatedEdit(project, draft, allAssets, reason => {
     if (auditReason === "validation_failed") auditReason = reason;
-  });
+  }, preservedRoleBadges);
   if (problems.length)
     throw new EditPlanValidationError(
       auditReason,
       `The edit plan needs correction: ${problems.slice(0, 3).join("; ")}. No supporting media was generated.`
     );
-  return omittedSounds.length ? { ...review, omittedSounds } : review;
+  return { ...review, ...(omittedSounds.length ? { omittedSounds } : {}),
+    ...(preservedRoleBadges.length ? { preservedRoleBadges } : {}) };
 }
 
 /** Execute one proposal against its original timeline clock. Local operations

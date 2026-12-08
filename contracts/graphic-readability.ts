@@ -3,7 +3,10 @@ import { graphicFrame, normalizeGraphic } from "./motion-graphics";
 import {
   nativeGraphicTextProblems,
   nativeGraphicExtraCopy,
+  nativeGraphicTemplate,
+  nativeLetteringColor,
 } from "./native-graphics";
+import type { MotionGraphic } from "./motion-graphics";
 import { graphicSelectionBounds } from "./graphic-selection";
 import type { EditProject, TimelineClip } from "./workspace";
 
@@ -19,6 +22,77 @@ export function solidColorContrast(a: string, b: string) {
   const left = luminance(a),
     right = luminance(b);
   return (Math.max(left, right) + 0.05) / (Math.min(left, right) + 0.05);
+}
+
+export const roleBadgeContrastWarning =
+  "The role text has low contrast against its badge. Choose a contrasting badge text color.";
+
+/** A dry-run insert and the actual insert receive different clip IDs. Bind a
+ * palette exception to the exact rendered graphic and its source/timeline span. */
+export function roleBadgeAuditKey(clip: TimelineClip) {
+  return JSON.stringify([clip.start, clip.duration, clip.inPoint, clip.outPoint,
+    clip.speed ?? 1, normalizeGraphic(clip.graphic)]);
+}
+
+/** Only evaluate templates with a verified ink and opaque badge plate binding.
+ * The ordinary native catalog and previously saved colors remain source-authored. */
+export function nativeRoleBadgeContrast(graphic: MotionGraphic) {
+  const template = nativeGraphicTemplate(graphic.native?.id);
+  if (!template?.roleBadge || !graphic.secondaryText?.trim()) return;
+  const { inkKey, plateKey } = template.roleBadge;
+  const plate = template.controls.find(control => control.key === plateKey);
+  if (!plate || plate.colorSlot !== 1) return;
+  const background = graphic.accent ?? String(plate.default);
+  const ink = nativeLetteringColor(template, inkKey, graphic);
+  const originalInk = template.controls.find(control => control.key === inkKey)?.default;
+  const ratio = solidColorContrast(ink, background);
+  return {
+    inkKey,
+    ink,
+    ratio,
+    sourceColors: typeof originalInk === "string" &&
+      ink.toUpperCase() === originalInk.toUpperCase() &&
+      background.toUpperCase() === String(plate.default).toUpperCase(),
+    recommendedInk: solidColorContrast("#000000", background) >
+      solidColorContrast("#FFFFFF", background) ? "#000000" : "#FFFFFF",
+  };
+}
+
+/** Match explicit palette direction, excluding quoted on-screen wording. */
+export function nativeBadgeColorDirection(request: string): "preserve" | "adjust" | undefined {
+  const direction = request.replace(/"[^"]*"|“[^”]*”|«[^»]*»|‘[^’]*’/gu, " ");
+  const fixedInk = /#[a-f\d]{6}\b|\b(?:keep|preserve|leave|lock|mantieni|conserva)\b[^.!?;]{0,40}\b(?:lettering|ink|text colou?r|scritte|colore del testo)\b|\b(?:do not|don['’]t|never|non)\b[^.!?;]{0,35}\b(?:lettering|ink|scritte)\b|\b(?:background|plate|sfondo)\s+(?:only|soltanto)\b/iu;
+  // A named or numeric ink constrains the plan but does not authorize an
+  // exception for a different source color if the planner missed the request.
+  if (fixedInk.test(direction)) return;
+  const preserved = /\b(?:exact(?:ly)?|original|unchanged|identic[oa]|esatt[oa]|original[ei])\b.{0,30}\b(?:design|palette|colou?rs?|color[ei]|grafica|template)\b|\b(?:design|palette|colou?rs?|color[ei]|grafica)\b.{0,18}\b(?:unchanged|exactly|original[ei]?|invariat[ai])\b|\b(?:do not|don['’]t|never|non)\b[^.!?;]{0,40}\b(?:contrast|contrasto|colou?rs?|color[ei]|recolou?r)\b/iu;
+  if (preserved.test(direction)) return "preserve";
+  return direction.split(/[.!?;\n]+/u).some(part =>
+    /\b(?:badges?|roles?|ruol[oi]|targhett[ae])\b/iu.test(part) &&
+    /\b(?:fix|improve|increase|correct|adjust|change|make|migliora|aumenta|correggi|modifica|rendi)\b/iu.test(part) &&
+    /\b(?:contrast|readable|legible|contrasto|leggibil[ei])\b/iu.test(part)
+  ) ? "adjust" : undefined;
+}
+
+export function addressesNativeBadge(request: string, graphic: MotionGraphic, badgeCount: number) {
+  if (badgeCount <= 1) return true;
+  return request.split(/[.!?;\n]+/u).some(part => {
+    if (nativeBadgeColorDirection(part) !== "adjust") return false;
+    if (/\b(?:both|all|each|every|entramb[ei]|tutt[ei]|ogni)\b[^.!?;]{0,32}\b(?:badges?|roles?|targhette?|ruoli)\b/iu.test(part)) return true;
+    const words = (value: string) => value.toLocaleLowerCase().match(/[\p{L}\p{N}]+/gu)?.join(" ") ?? "";
+    const sentence = ` ${words(part)} `;
+    return [graphic.text, graphic.secondaryText ?? ""].some(copy =>
+      words(copy).length > 1 && sentence.includes(` ${words(copy)} `)
+    );
+  });
+}
+
+export function improveNativeRoleBadgeContrast(graphic: MotionGraphic): MotionGraphic {
+  const badge = nativeRoleBadgeContrast(graphic);
+  if (!graphic.native || !badge || badge.ratio >= 4.5) return graphic;
+  return { ...graphic, native: { ...graphic.native,
+    values: { ...graphic.native.values, [badge.inkKey]: badge.recommendedInk },
+  } };
 }
 
 /** Conservative delivery failures for generated text. Uses the same font/card
@@ -45,6 +119,8 @@ export function graphicReadabilityProblems(
     const height =
       aspectRatio === "16:9" ? 56.25 : aspectRatio === "1:1" ? 100 : 1600 / 9;
     const issues = nativeGraphicTextProblems(g, aspectRatio);
+    const badge = nativeRoleBadgeContrast(g);
+    if (badge && badge.ratio < 4.5) issues.push(roleBadgeContrastWarning);
     const duration = clip.graphicDuration ?? clip.outPoint ?? clip.duration;
     const enter = Math.min(g.native.enter, duration * 0.3),
       exit = Math.min(g.native.exit, duration * 0.3);
