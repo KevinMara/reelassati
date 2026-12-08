@@ -2682,13 +2682,18 @@ describe("foreground K3 auto-edit planning", () => {
       ...(await graphicInput()),
       requestId: "quality-correction-cancel-20261110",
     };
+    let enteredCorrection!: () => void;
+    const correctionEntered = new Promise<void>(resolve => { enteredCorrection = resolve; });
     let release!: () => void;
     const gate = new Promise<void>(resolve => {
       release = resolve;
     });
     providerOutputFactory = payload => {
       const { feedback } = qualityInput(payload);
-      if (feedback) providerGate = gate;
+      if (feedback) {
+        providerGate = gate;
+        enteredCorrection();
+      }
       return feedback ? { summary: "unused", corrections: [] } : graphicDraft();
     };
     vi.useFakeTimers();
@@ -2706,7 +2711,10 @@ describe("foreground K3 auto-edit planning", () => {
         env as never
       );
       const result = unwrapAnalyzerResponse(raw);
-      await vi.waitFor(() => expect(providerCalls.length).toBe(calls + 2));
+      // Initial compilation uses real crypto. Its completion is independent
+      // of the fake clock used below for the cancellation deadline.
+      await correctionEntered;
+      expect(providerCalls.length).toBe(calls + 2);
       await request("/api/ai/edit-plan/cancel", { requestId: body.requestId });
       await vi.advanceTimersByTimeAsync(10_000);
       expect((await result).status).toBeGreaterThanOrEqual(400);
