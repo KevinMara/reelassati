@@ -45,6 +45,73 @@ export function shortMediaArguments(start: number, duration: number) {
   ];
 }
 
+type EncodedPacket = {
+  codec_type?: string;
+  pts_time?: string;
+  duration_time?: string;
+};
+
+/** MP4 reports the entire last picture's display time. A slow or variable-rate
+ * source can therefore end after the edit, even with no later source picture. */
+export function rangeEndsInFinalPacket(
+  expected: number,
+  measured: number,
+  packets: EncodedPacket[]
+) {
+  const tolerance = 0.002; // browser and MP4 clocks have millisecond rounding
+  if (!Number.isFinite(measured) || measured < expected - tolerance)
+    return false;
+  let finalEnd = 0;
+  let sawVideo = false;
+  for (const packet of packets) {
+    if (packet.codec_type !== "video" && packet.codec_type !== "audio")
+      continue;
+    const start = Number(packet.pts_time),
+      duration = Number(packet.duration_time);
+    if (
+      !Number.isFinite(start) ||
+      !(duration > 0) ||
+      !Number.isFinite(duration)
+    )
+      return false;
+    if (start >= expected + tolerance) return false;
+    sawVideo ||= packet.codec_type === "video";
+    finalEnd = Math.max(finalEnd, start + duration);
+  }
+  return sawVideo && Math.abs(finalEnd - measured) <= tolerance;
+}
+
+async function matchesMeasuredRange(
+  engine: FFmpeg,
+  expected: number,
+  measured: number
+) {
+  if (Math.abs(measured - expected) <= 0.002) return true;
+  // Read only packets near the edit's end, never decode the full original.
+  const status = await engine.ffprobe([
+    "-v",
+    "error",
+    "-read_intervals",
+    `${Math.max(0, expected - 2)}%`,
+    "-show_packets",
+    "-show_entries",
+    "packet=codec_type,pts_time,duration_time",
+    "-of",
+    "json",
+    "/short.mp4",
+    "-o",
+    "/short-packets.json",
+  ]);
+  if (status !== 0 && status !== -1) return false;
+  const text = await engine.readFile("/short-packets.json", "utf8");
+  if (typeof text !== "string") return false;
+  const result = JSON.parse(text);
+  return (
+    Array.isArray(result.packets) &&
+    rangeEndsInFinalPacket(expected, measured, result.packets)
+  );
+}
+
 /** Mount the original Blob without copying it into WASM memory. Accurate input
  * seeking decodes to the requested point instead of copying the previous keyframe. */
 export async function encodeShortMedia(
@@ -101,7 +168,7 @@ export async function encodeShortMedia(
       );
       if (
         !measured.duration ||
-        Math.abs(measured.duration - (end - start)) > 0.1
+        !(await matchesMeasuredRange(ffmpeg, end - start, measured.duration))
       ) {
         throw new Error(
           "The prepared video does not match the selected range."

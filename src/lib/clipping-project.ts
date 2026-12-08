@@ -84,7 +84,7 @@ export function createClippingProject({
     end <= start ||
     end > asset.duration
   )
-    throw new RangeError("Choose a valid range inside a ready video.");
+    throw new RangeError("Choose times within the source video.");
 
   const duration = end - start;
   const clip: TimelineClip = {

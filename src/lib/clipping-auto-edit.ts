@@ -61,7 +61,7 @@ async function sourceRange(
     !asset.duration ||
     end > asset.duration + 0.000001
   ) {
-    throw new Error("Choose a valid range inside a ready video.");
+    throw new Error("Choose times within the source video.");
   }
   if (end - start > 30 * 60)
     throw new Error("Choose a short of 30 minutes or less for Auto-edit.");
