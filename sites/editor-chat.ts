@@ -87,6 +87,7 @@ import {
 import { isPrimaryFootage } from "../contracts/timeline-layers";
 import { normalizeVisual, visualTransitions } from "../contracts/clip-visual";
 import { sharedCatalogPlacement } from "../contracts/shared-media-catalog";
+import { EDITOR_CHAT_PROMPT_LIMIT } from "../contracts/editor-chat";
 import {
   catalogColorLutCandidates,
   resolveCatalogColorLut,
@@ -133,7 +134,7 @@ export function parseEditorChatRequest(raw: unknown): EditorChatRequest {
   if (
     typeof value.prompt !== "string" ||
     !value.prompt.trim() ||
-    value.prompt.length > 6000
+    value.prompt.length > EDITOR_CHAT_PROMPT_LIMIT
   )
     throw new EditorChatInputError("Describe your edit in 1–6,000 characters.");
   if (
@@ -219,8 +220,22 @@ export function parseEditorChatRequest(raw: unknown): EditorChatRequest {
     ? value.history.slice(-12)
     : []) {
     const row = object(entry);
+    if (
+      row.role === "user" &&
+      typeof row.text === "string" &&
+      row.text.length > EDITOR_CHAT_PROMPT_LIMIT
+    )
+      throw new EditorChatInputError(
+        "A previous edit instruction exceeds 6,000 characters."
+      );
     if ((row.role === "user" || row.role === "assistant") && text(row.text))
-      history.push({ role: row.role, text: text(row.text) });
+      history.push({
+        role: row.role,
+        text: text(
+          row.text,
+          row.role === "user" ? EDITOR_CHAT_PROMPT_LIMIT : 2000
+        ),
+      });
   }
   return {
     ...(value.task === "story-sections"

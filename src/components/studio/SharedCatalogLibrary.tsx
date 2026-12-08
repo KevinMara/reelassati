@@ -1,3 +1,4 @@
+import { StudioSelect } from "@/components/ui/studio-select";
 import { useEffect, useRef, useState } from "react";
 import {
   ChevronLeft,
@@ -177,14 +178,14 @@ export function SharedCatalogLibrary({
         </button>
       </form>
       {!!data?.groups.length && (
-        <select
+        <StudioSelect
           aria-label={ui("Category")}
           value={group}
           onChange={event => {
             setGroup(event.target.value);
             setPage(1);
           }}
-          className="w-full rounded border border-border bg-background p-2 text-xs"
+          className="h-8 w-full px-2 text-xs"
         >
           <option value="">{ui("All")}</option>
           {data.groups.map(item => (
@@ -192,7 +193,7 @@ export function SharedCatalogLibrary({
               {item.name} ({item.count})
             </option>
           ))}
-        </select>
+        </StudioSelect>
       )}
       {loading && (
         <Loader2
@@ -303,24 +304,25 @@ export function SharedCatalogLibrary({
                   {item.name}
                 </p>
                 {variants.length > 1 && (
-                  <select
+                  <StudioSelect
                     aria-label={ui("Variant")}
                     value={item.id}
                     onChange={event => {
+                      const variant = event.target.value;
                       setChosenVariants(current => ({
                         ...current,
-                        [item.designId]: event.target.value,
+                        [item.designId]: variant,
                       }));
                       setPreview("");
                     }}
-                    className="mt-1 w-full rounded border border-border bg-background p-1 text-xs"
+                    className="mt-1 h-8 w-full px-2 text-xs"
                   >
                     {variants.map(variant => (
                       <option key={variant.id} value={variant.id}>
                         {displayVariant(variant.variant)}
                       </option>
                     ))}
-                  </select>
+                  </StudioSelect>
                 )}
                 <p className="truncate text-[11px] text-muted-foreground">
                   {displayVariant(item.variant)}

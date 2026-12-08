@@ -16,6 +16,12 @@ import { executeAutonomousPlan } from "../contracts/autonomous-execution";
 import { replaceTimelineClip } from "../src/lib/editor-manual";
 import { initializeSharedCatalog } from "./shared-media-catalog";
 import { VIDEO_ANALYSIS_SCHEMA_VERSION } from "../contracts/video-analysis";
+import {
+  AUTONOMOUS_SOURCE_REVIEW_FOCUS,
+  checkpointAnalyzerReport,
+  type SavedAnalyzerReport,
+} from "../contracts/analyzer-report";
+import { autonomousSourceReviewCost } from "../src/lib/autonomous-credit-estimate";
 import { HOOK_STORY_GUIDANCE } from "../contracts/storytelling-guidance";
 import {
   captureEditStyle,
@@ -829,6 +835,44 @@ describe("foreground K3 auto-edit planning", () => {
       expect(before - balance()).toBe(5);
     } finally {
       providerOutputFactory = undefined;
+    }
+  });
+  it("refuses an oversized auto-edit direction before any provider call or charge", async () => {
+    const before = balance();
+    const calls = providerCalls.length;
+    const response = await request("/api/ai/edit-plan", {
+      ...await input(),
+      graphicRequest: "a".repeat(12000) + "Z",
+    });
+    expect(response.status).toBe(422);
+    expect(await response.text()).toContain("12,000");
+    expect(providerCalls.length).toBe(calls);
+    expect(balance()).toBe(before);
+  });
+  it("passes the complete boundary-length auto-edit direction to the planner", async () => {
+    const original = nextOutput;
+    const before = balance();
+    const calls = providerCalls.length;
+    const direction = "Balance the original audio. ".padEnd(11992, ".") + "END-8626";
+    const command = "AUTONOMOUS COMPLETE EDIT. Style: " + direction;
+    nextOutput = {
+      summary: "Balance the original audio",
+      changes: [{ type: "audio", start: 0, end: 30, targetClipIds: ["clip"], parameters: { volume: 0.8 } }],
+    };
+    try {
+      const response = await request("/api/ai/edit-plan", {
+        ...await input(),
+        command,
+        graphicRequest: direction,
+      });
+      expect(response.status).toBe(200);
+      expect(direction).toHaveLength(12000);
+      const messages = providerCalls.at(-1)!.messages as Array<{ content: string }>;
+      expect(JSON.parse(contextText(messages[1].content)).command).toBe(command);
+      expect(providerCalls.length).toBe(calls + 1);
+      expect(before - balance()).toBe(5);
+    } finally {
+      nextOutput = original;
     }
   });
   it("replans a reviewed single-source moving trim on the original clock within its reservation", async () => {
@@ -3537,6 +3581,51 @@ describe("authenticated paid editing chat route", () => {
       failureLog.mockRestore();
     }
   });
+  it("identifies completed automatic source preparation from the owned input and keeps explicit Analyzer refreshes independent", async () => {
+    const calls = providerCalls.length;
+    for (const focus of [
+      AUTONOMOUS_SOURCE_REVIEW_FOCUS,
+      "Review the pacing again",
+    ]) {
+      nextOutput = videoAnalysisOutput();
+      const response = await request("/api/ai/analyze", {
+        assetId: "source",
+        platform: "tiktok",
+        focus,
+        language: "it-IT",
+      });
+      expect(response.status).toBe(200);
+      const result = (await response.json()) as SavedAnalyzerReport["result"];
+      if (focus === AUTONOMOUS_SOURCE_REVIEW_FOCUS) {
+        expect(result.preparation).toEqual({
+          purpose: "automatic-source-layout-v1",
+          assetId: "source",
+          bytes: expect.any(Number),
+          contentType: "video/mp4",
+          duration: 30,
+          platform: "tiktok",
+          language: "it",
+          provenanceRecordId: result.provenance.recordId,
+        });
+        const { workspace } = await (await request("/api/workspace")).json() as { workspace: WorkspaceDocument };
+        const previous = workspace.analyzerReports;
+        workspace.analyzerReports = checkpointAnalyzerReport(previous, {
+          assetId: "source", duration: 30, platform: "tiktok", createdAt: new Date().toISOString(), result,
+        });
+        expect((await request("/api/workspace", { workspace }, "owner@example.com", "PUT")).status).toBe(200);
+        const { workspace: reopened } = await (await request("/api/workspace")).json() as { workspace: WorkspaceDocument };
+        const asset = reopened.assets.find(item => item.id === "source")!;
+        expect(reopened.analyzerReports.find(item => item.assetId === "source" && item.platform === "tiktok")?.result.preparation)
+          .toEqual(result.preparation);
+        expect(autonomousSourceReviewCost([asset], "tiktok", reopened.analyzerReports, "it")).toBe(0);
+        reopened.analyzerReports = previous;
+        expect((await request("/api/workspace", { workspace: reopened }, "owner@example.com", "PUT")).status).toBe(200);
+      } else {
+        expect(result).not.toHaveProperty("preparation");
+      }
+    }
+    expect(providerCalls).toHaveLength(calls + 2);
+  });
   it("supplies actual full-duration private video bytes and rejects foreign or shortened analysis proxies", async () => {
     nextOutput = videoAnalysisOutput();
     const before = balance();
@@ -3564,6 +3653,7 @@ describe("authenticated paid editing chat route", () => {
     });
     expect(good.status).toBe(200);
     const analyzed = (await good.json()) as { insights: unknown[] };
+    expect(analyzed).not.toHaveProperty("preparation");
     expect(analyzed).toMatchObject({
       schemaVersion: VIDEO_ANALYSIS_SCHEMA_VERSION,
       language: "it",

@@ -281,6 +281,17 @@ describe("Reel cancellation while persisting an action claim", () => {
 });
 
 describe("saved additions and input retention", () => {
+  it.each([false, true])("rejects an oversized draft before saving, queueing or contacting a provider (busy=%s)", async externalBusy => {
+    const chat = useEditorChat(harness.workspace.projects[0], {
+      onSeek: vi.fn(),
+      externalBusy,
+    });
+    const prompt = "a".repeat(6000) + "Z";
+    await expect(chat.send(prompt)).resolves.toBe(false);
+    expect(harness.update).not.toHaveBeenCalled();
+    expect(harness.editorChat).not.toHaveBeenCalled();
+    expect(activeEditorProjects.size).toBe(0);
+  });
   it("rejects a failed initial request save so the composer can restore its input", async () => {
     harness.update.mockRejectedValue(new Error("The workspace has not loaded"));
     const before = structuredClone(harness.workspace);

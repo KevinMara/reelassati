@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import { createHash } from "node:crypto";
 import { normalizeEditorChatState } from "../contracts/editor-chat-state";
 import { parseEditorChatRequest } from "./editor-chat";
+import { oversizedAutoEditField } from "../contracts/editor-chat";
+import { editorialConversationText } from "../contracts/editorial-notes";
 
 const action = {
   id: "action-paid",
@@ -38,6 +40,41 @@ const message = {
 };
 
 describe("saved editing chat continuity", () => {
+  it("preserves the final character of a full chat instruction through save, reopen and planner history", () => {
+    const prompt = "a".repeat(5999) + "Z";
+    const request = {
+      requestId: "request-0123456789",
+      projectId: "project",
+      prompt,
+      mode: "ask" as const,
+      maxCredits: 20,
+    };
+    const state = normalizeEditorChatState({
+      messages: [{ id: "input", role: "user", createdAt: message.createdAt, text: prompt, request }],
+    })!;
+    const saved = state.messages[0];
+    expect(saved.text).toBe(prompt);
+    expect(saved.request?.prompt).toBe(prompt);
+    const history = [{ role: "user", text: editorialConversationText(saved) }];
+    expect(parseEditorChatRequest({ ...request, history })).toMatchObject({ prompt, history });
+    expect(() => parseEditorChatRequest({ ...request, prompt: prompt + "!" })).toThrow(/6,000/);
+    expect(() => parseEditorChatRequest({ ...request, history: [{ role: "user", text: prompt + "!" }] })).toThrow(/6,000/);
+  });
+
+  it("preserves long Analyzer briefs and every accepted auto-edit input through workspace projection", () => {
+    const analyzer = "ANALYZER OPTIMIZATION BRIEF".padEnd(8625, ".") + "Z";
+    const full = "a".repeat(11999) + "Z";
+    for (const brief of [analyzer, full]) {
+      expect(oversizedAutoEditField(brief, full)).toBeUndefined();
+      const inputDetails = [{ label: "Instructions", value: brief }, { label: "Reference", value: full }];
+      const state = normalizeEditorChatState({
+        messages: [{ id: "input", role: "user", createdAt: message.createdAt, text: "AI auto-edit", inputDetails }],
+      })!;
+      expect(state.messages[0].inputDetails).toEqual(inputDetails);
+    }
+    expect(oversizedAutoEditField(full + "!", "")).toBe("Describe the style and outcome");
+    expect(oversizedAutoEditField(analyzer, full + "!")).toBe("Reference");
+  });
   it.each(["running", "completed", "failed", "stopped", "partial"])(
     "preserves pending additions, their inputs, and their %s parent beyond the history limit",
     status => {

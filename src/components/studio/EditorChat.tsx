@@ -55,7 +55,11 @@ import {
   type EditorChatMessage,
   type EditorChatReference,
 } from "@contracts/editor-chat";
-import { editorChatRunStatus } from "@contracts/editor-chat";
+import {
+  editorChatRunStatus,
+  EDITOR_CHAT_PROMPT_LIMIT,
+  EDITOR_INPUT_LIMIT_HINT,
+} from "@contracts/editor-chat";
 import {
   EDITOR_TASK_PRESETS,
   editorTaskPreset,
@@ -415,6 +419,105 @@ export function EditorChat({
       return ref.url;
     }
   }
+  function renderSubmittedInstructions(message: EditorChatMessage) {
+    const rows = [...(message.inputDetails ?? [])];
+    const request = message.request;
+    const add = (label: string, value: string) =>
+      rows.push({ label: ui(label), value });
+
+    if (
+      request?.executionMode === "plan" ||
+      request?.executionMode === "execute"
+    )
+      add(
+        "Plan",
+        ui(request.executionMode === "plan" ? "Plan first" : "Automatic")
+      );
+    if (request?.effort === "balanced" || request?.effort === "max")
+      add(
+        "Reel effort",
+        ui(request.effort === "balanced" ? "Balanced" : "Maximum")
+      );
+
+    const approval = request?.mode ?? message.mode;
+    if (approval === "ask" || approval === "auto")
+      add(
+        "Approval mode",
+        ui(
+          approval === "ask"
+            ? "Ask before extras"
+            : "Approve extras automatically"
+        )
+      );
+    const credits = request?.maxCredits ?? message.maxCredits;
+    if (typeof credits === "number" && Number.isFinite(credits))
+      add("Credit limit per request", String(credits));
+
+    const preset = request?.taskPreset
+      ? editorTaskPreset(request.taskPreset)
+      : undefined;
+    if (preset) add("Reel modes", ui(preset.label));
+    if (request?.task === "story-sections")
+      add("Reel modes", ui("Find sections"));
+
+    const ranges =
+      Array.isArray(request?.ranges) && request.ranges.length
+        ? request.ranges
+        : [request?.range ?? message.range];
+    const times = ranges
+      .filter(
+        (range): range is TimeRange =>
+          !!range && Number.isFinite(range.start) && Number.isFinite(range.end)
+      )
+      .map(range => `${range.start.toFixed(1)}–${range.end.toFixed(1)}s`);
+    if (times.length) add("Time range", times.join(", "));
+
+    if (Array.isArray(request?.selectedClipIds)) {
+      const clips = request.selectedClipIds
+        .filter((id): id is string => typeof id === "string")
+        .map(id => project.clips.find(clip => clip.id === id)?.label ?? id);
+      if (clips.length) add("Selected clip", clips.join(", "));
+    }
+
+    const refs = new Map<string, EditorChatReference>();
+    for (const ref of [
+      ...(request?.references ?? []),
+      ...(message.references ?? []),
+    ])
+      refs.set(referenceKey(ref), ref);
+    for (const ref of refs.values()) {
+      if ("url" in ref) add("Reference", ref.url);
+      else if ("assetId" in ref)
+        add(
+          "Reference",
+          workspace.assets.find(asset => asset.id === ref.assetId)?.name ??
+            ref.assetId
+        );
+      else add("Reference", [ref.name, ref.text].filter(Boolean).join("\n"));
+    }
+
+    if (!rows.length) return null;
+    return (
+      <details className="mt-2 text-xs">
+        <summary className="cursor-pointer text-foreground/65">
+          {ui("Your instructions")}
+        </summary>
+        <dl className="mt-2 space-y-2 border-t border-border pt-2">
+          {rows.map((row, index) => (
+            <div key={index}>
+              <dt className="font-medium text-foreground/60">{row.label}</dt>
+              <dd
+                dir="auto"
+                className="mt-0.5 whitespace-pre-wrap [overflow-wrap:anywhere] leading-relaxed"
+              >
+                {row.value}
+              </dd>
+            </div>
+          ))}
+        </dl>
+      </details>
+    );
+  }
   function addReferences(incoming: EditorChatReference[]) {
     setReferences(current => {
       const found = new Set(current.map(referenceKey));
@@ -512,6 +615,7 @@ export function EditorChat({
     event?.preventDefault();
     const text = prompt.trim();
     if (!text || attachBusy || workingChoice) return;
+    if (text.length > EDITOR_CHAT_PROMPT_LIMIT) return;
     if (references.length > 8) {
       setLocalError(
         ui("Attach up to 8 references per message. Remove one to make room.")
@@ -653,6 +757,7 @@ export function EditorChat({
     findingSections ||
     !!workingChoice;
   const error = localError || chat.error;
+  const promptTooLong = prompt.trim().length > EDITOR_CHAT_PROMPT_LIMIT;
 
   return (
     <section
@@ -839,90 +944,7 @@ export function EditorChat({
                       <p className="whitespace-pre-wrap break-words text-sm leading-relaxed">
                         {message.text}
                       </p>
-                      {(!!message.inputDetails?.length ||
-                        !!message.request) && (
-                        <details className="mt-2 text-xs">
-                          <summary className="cursor-pointer text-foreground/65">
-                            {ui("Your instructions")}
-                          </summary>
-                          <dl className="mt-2 space-y-2 border-t border-border pt-2">
-                            {message.inputDetails?.map((detail, index) => (
-                              <div key={index}>
-                                <dt className="font-medium text-foreground/60">
-                                  {detail.label}
-                                </dt>
-                                <dd className="mt-0.5 whitespace-pre-wrap break-words leading-relaxed">
-                                  {detail.value}
-                                </dd>
-                              </div>
-                            ))}
-                            {message.request && (
-                              <>
-                                <div>
-                                  <dt className="text-foreground/60">
-                                    {ui("Plan")}
-                                  </dt>
-                                  <dd>
-                                    {ui(
-                                      message.request.executionMode === "plan"
-                                        ? "Plan first"
-                                        : "Automatic"
-                                    )}
-                                  </dd>
-                                </div>
-                                <div>
-                                  <dt className="text-foreground/60">
-                                    {ui("Reel effort")}
-                                  </dt>
-                                  <dd>
-                                    {ui(
-                                      message.request.effort === "balanced"
-                                        ? "Balanced"
-                                        : "Maximum"
-                                    )}
-                                  </dd>
-                                </div>
-                                {(message.request.ranges?.length ||
-                                  message.request.range) && (
-                                  <div>
-                                    <dt className="text-foreground/60">
-                                      {ui("Time range")}
-                                    </dt>
-                                    <dd>
-                                      {(message.request.ranges?.length
-                                        ? message.request.ranges
-                                        : [message.request.range!]
-                                      )
-                                        .map(
-                                          range =>
-                                            `${range.start.toFixed(1)}–${range.end.toFixed(1)}s`
-                                        )
-                                        .join(", ")}
-                                    </dd>
-                                  </div>
-                                )}
-                                {!!message.request.selectedClipIds?.length && (
-                                  <div>
-                                    <dt className="text-foreground/60">
-                                      {ui("Selected clip")}
-                                    </dt>
-                                    <dd>
-                                      {message.request.selectedClipIds
-                                        .map(
-                                          id =>
-                                            project.clips.find(
-                                              clip => clip.id === id
-                                            )?.label ?? id
-                                        )
-                                        .join(", ")}
-                                    </dd>
-                                  </div>
-                                )}
-                              </>
-                            )}
-                          </dl>
-                        </details>
-                      )}
+                      {renderSubmittedInstructions(message)}
                       {!!message.references?.length && (
                         <div className="mt-2 flex flex-wrap gap-1.5">
                           {message.references.map((ref, index) => (
@@ -1294,13 +1316,18 @@ export function EditorChat({
           expanded ? "flex min-h-0 flex-1 flex-col" : "shrink-0"
         )}
       >
-        {error && (
+        {(promptTooLong || error) && (
           <p
             role="alert"
             className="mb-2 flex items-start gap-1.5 rounded-lg bg-destructive/10 p-2 text-xs text-destructive"
           >
             <CircleAlert className="mt-0.5 size-3.5 shrink-0" />
-            {ui(editorFailureMessage(error))}
+            {promptTooLong
+              ? ui(EDITOR_INPUT_LIMIT_HINT, {
+                  field: ui("Your instructions"),
+                  limit: EDITOR_CHAT_PROMPT_LIMIT,
+                })
+              : ui(editorFailureMessage(error))}
           </p>
         )}
         <form

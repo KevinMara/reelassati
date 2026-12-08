@@ -123,6 +123,146 @@ function savedReport(): SavedAnalyzerReport {
 }
 
 describe("saved paid review reuse", () => {
+  it.each(["partial", "unknown"] as const)(
+    "reopens a completed %s automatic review after a failed planner without buying it twice",
+    async coverage => {
+      const report = savedReport();
+      const protect = report.result.review!.visualProtection!;
+      protect.coverage = coverage;
+      protect.reviewedRanges =
+        coverage === "partial" ? [{ start: 0, end: 1 }] : [];
+      report.result.provenance = {
+        ...report.result.provenance,
+        operation: "video-analysis",
+        recordId: "verified-review",
+      };
+      report.result.preparation = {
+        purpose: "automatic-source-layout-v1",
+        assetId: source.id,
+        bytes: source.size,
+        contentType: source.contentType,
+        duration: source.duration!,
+        platform: project.platform,
+        language: "it",
+        provenanceRecordId: "verified-review",
+      };
+      let reports: SavedAnalyzerReport[] = [];
+      const initial = fixture();
+      const paidReview = vi.fn(async () => {
+        reports = checkpointAnalyzerReport(reports, report);
+        return report.result;
+      });
+      await prepareAutonomousSources({
+        ...initial,
+        review: paidReview,
+        reviewLanguage: "it-IT",
+        runId: "first-attempt",
+      });
+      expect(paidReview).toHaveBeenCalledTimes(1);
+      // The failed planner never returns a completed project. Only the analyzer
+      // checkpoint survives the workspace round trip and new editor instance.
+      const reopened = JSON.parse(
+        JSON.stringify(reports)
+      ) as SavedAnalyzerReport[];
+      expect(
+        autonomousSourceReviewCost([source], project.platform, reopened, "it-IT")
+      ).toBe(0);
+      const retry = fixture();
+      const reopenedProject: EditProject = {
+        ...project,
+        id: "edit",
+        duration: 4,
+        aspectRatio: "9:16",
+        playhead: 0,
+        clips: [
+          { ...project.clips[0], track: "video", locked: false, label: "Source" },
+        ],
+        proposedChanges: [],
+        qualitySignals: [],
+        revisions: [],
+      };
+      const prepared = await prepareAutonomousSources({
+        ...retry,
+        project: reopenedProject,
+        savedReports: reopened,
+        reviewLanguage: "it-IT",
+        runId: "retry",
+      });
+      expect(retry.review).not.toHaveBeenCalled();
+      expect(prepared.analysis[0].visualProtection).toMatchObject({
+        coverage,
+        reviewedRanges: protect.reviewedRanges,
+      });
+      expect(hasCompleteAutonomousLayout(report.result, source)).toBe(false);
+      const graphic: EditOperation = {
+        id: "new-graphic",
+        type: "graphic",
+        start: 2,
+        end: 3,
+        targetClipIds: ["clip"],
+        label: "A callout",
+        reason: "Explain the scene",
+        confidence: 1,
+        intensity: "balanced",
+        status: "proposed",
+        parameters: {
+          graphic: normalizeGraphic({
+            kind: "text",
+            text: "A callout",
+            x: 50,
+            y: 50,
+          })!,
+        },
+      };
+      const media = {
+        ...source,
+        width: 720,
+        height: 1280,
+        status: "ready" as const,
+      };
+      expect(
+        preflightAutonomousPlan(
+          prepared.working,
+          [graphic],
+          [media],
+          undefined,
+          "automatic"
+        ).omitted.flatMap(row => row.issues.map(issue => issue.reason))
+      ).toContain("unknown-source-layout");
+
+      const cost = timedCreditCost(
+        source.duration,
+        AI_CREDIT_COSTS.videoAnalysisPerMinute
+      );
+      expect(
+        autonomousSourceReviewCost([source], project.platform, reopened, "fr")
+      ).toBe(cost);
+      expect(
+        autonomousSourceReviewCost(
+          [{ ...source, size: source.size + 1 }],
+          project.platform,
+          reopened,
+          "it"
+        )
+      ).toBe(cost);
+      expect(
+        autonomousSourceReviewCost(
+          [{ ...source, id: "another-source" }],
+          project.platform,
+          reopened,
+          "it"
+        )
+      ).toBe(cost);
+      expect(autonomousSourceReviewCost([source], "tiktok", reopened, "it")).toBe(
+        cost
+      );
+      const copied = structuredClone(reopened);
+      copied[0].result.provenance.recordId = "different-analysis";
+      expect(
+        autonomousSourceReviewCost([source], project.platform, copied, "it")
+      ).toBe(cost);
+    }
+  );
   it("turns a formerly omitted source-grounded graphic into an executable native layer after one measured layout refresh", async () => {
     const input = fixture(),
       legacy = savedReport(),

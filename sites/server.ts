@@ -70,6 +70,7 @@ import {
   EDITORIAL_COVERAGE_REPAIR_DIRECTION,
 } from "../contracts/editorial-coverage-repair";
 import { assertPlannedAutonomousComposition } from "../contracts/autonomous-operation-order";
+import { AUTO_EDIT_DETAIL_LIMIT } from "../contracts/editor-chat";
 import {
   EditPlanValidationError,
   editPlanValidationDiagnostic,
@@ -117,7 +118,11 @@ import {
   resolveStock,
   downloadStock,
 } from "./stock-media";
-import { normalizeSavedAnalyzerReports } from "../contracts/analyzer-report";
+import {
+  AUTONOMOUS_SOURCE_REVIEW_FOCUS,
+  normalizeSavedAnalyzerReports,
+  type AutonomousReviewOrigin,
+} from "../contracts/analyzer-report";
 import {
   runPaidMediaRequest,
   type PaidMediaRequestControl,
@@ -6965,6 +6970,14 @@ async function handleAi(
     if (!input.project || !stringValue(input.command)) {
       return errorResponse("Choose a project and describe the edit");
     }
+    if (
+      typeof input.graphicRequest === "string" &&
+      input.graphicRequest.trim().length > AUTO_EDIT_DETAIL_LIMIT
+    )
+      return errorResponse(
+        "Shorten the edit instructions to 12,000 characters or fewer.",
+        422
+      );
     let requestedModel: ReturnType<typeof editModel>;
     try {
       requestedModel = editModel(input.model);
@@ -8058,6 +8071,9 @@ async function handleAi(
     let analysisUsesProxy = false;
     let analysisProxyVerified = false;
     let analysisProxyFramesPerSecond: number | null = 8;
+    let preparationSource:
+      | Pick<AutonomousReviewOrigin, "assetId" | "bytes" | "contentType" | "duration">
+      | undefined;
     if (input.analysisAssetId && (!input.assetId || input.publicUrl))
       return errorResponse(
         "An analysis copy needs its original uploaded video.",
@@ -8082,6 +8098,14 @@ async function handleAi(
       const analysisRow = input.analysisAssetId
         ? await getAssetRow(env, user, input.analysisAssetId)
         : row;
+      if (input.focus === AUTONOMOUS_SOURCE_REVIEW_FOCUS && input.extractStyle !== true) {
+        preparationSource = {
+          assetId: row.id,
+          bytes: row.bytes,
+          contentType: row.content_type,
+          duration: analysisDuration,
+        };
+      }
       if (!analysisRow || !analysisRow.content_type.startsWith("video/"))
         return errorResponse("The private analysis copy is unavailable.", 404);
       analysisUsesProxy = analysisRow.id !== row.id;
@@ -8544,6 +8568,9 @@ async function handleAi(
                 : "full-duration-unverified-proxy"
               : "original-video",
             submissionAction: "analyze-video",
+            ...(preparationSource && (!analysisUsesProxy || analysisProxyVerified)
+              ? { preparationPurpose: "automatic-source-layout-v1" }
+              : {}),
           },
         });
         await completeAiInvocation(env, invocation, output);
@@ -8574,6 +8601,17 @@ async function handleAi(
           schemaVersion: VIDEO_ANALYSIS_SCHEMA_VERSION,
           scoreScope: "audiovisual-editorial-only",
           language: analysisLanguage,
+          ...(preparationSource && (!analysisUsesProxy || analysisProxyVerified)
+            ? {
+                preparation: {
+                  ...preparationSource,
+                  purpose: "automatic-source-layout-v1",
+                  platform: platformValue(input.platform),
+                  language: analysisLanguage,
+                  provenanceRecordId: provenance.recordId,
+                } satisfies AutonomousReviewOrigin,
+              }
+            : {}),
           summary: stringValue(output.summary, "Analysis complete"),
           hook: {
             score: hookSeconds

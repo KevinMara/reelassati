@@ -76,6 +76,7 @@ import {
 import { VIDEO_ANALYSIS_SCHEMA_VERSION } from "@contracts/video-analysis";
 import { editorFailureMessage, editorRateLimitRetryAt } from "@contracts/editor-errors";
 import {
+  AUTONOMOUS_SOURCE_REVIEW_FOCUS,
   eligibleAnalyzerOptimization,
   checkpointAnalyzerReport,
   type SavedAnalyzerReport,
@@ -90,6 +91,11 @@ import type {
   WorkspaceDocument,
 } from "@contracts/workspace";
 import { AI_CREDIT_COSTS, timedCreditCost } from "@contracts/billing";
+import {
+  AUTO_EDIT_DETAIL_LIMIT,
+  EDITOR_INPUT_LIMIT_HINT,
+  oversizedAutoEditField,
+} from "@contracts/editor-chat";
 import { useWorkspace } from "@/providers/workspace";
 import {
   captureUploadRequestScope,
@@ -175,10 +181,15 @@ export function AutonomousEditor({
   const [useStyleCanvas, setUseStyleCanvas] = useState(false);
   const styleCanvas = project.editStyleTemplate?.blueprint;
   const projectFrameRate = project.frameRate ?? 30;
+  const canvasSettingLabel = `${ui("Aspect ratio")} · ${ui("Frame rate")}`;
+  const projectCanvasOption = `${ui("Original")} · ${project.aspectRatio} · ${projectFrameRate} fps`;
+  const styleCanvasOption = styleCanvas
+    ? `${ui("Style")} · ${styleCanvas.aspectRatio} · ${styleCanvas.frameRate ?? 30} fps`
+    : undefined;
   const styleCanvasDiffers =
     styleCanvas &&
     (styleCanvas.aspectRatio !== project.aspectRatio ||
-      styleCanvas.frameRate !== projectFrameRate);
+      (styleCanvas.frameRate ?? 30) !== projectFrameRate);
   async function chooseMatch(mode: "style" | "reference" | null) {
     if (busy || matching) return;
     setMatchMode(mode);
@@ -286,7 +297,8 @@ export function AutonomousEditor({
   const analysisCost = autonomousSourceReviewCost(
     sources,
     project.platform,
-    workspace.analyzerReports
+    workspace.analyzerReports,
+    getUiLocale()
   );
   const transcriptCost = 0;
   const unreviewedExamples =
@@ -350,7 +362,10 @@ export function AutonomousEditor({
           VIDEO_ANALYSIS_SCHEMA_VERSION)) &&
     (!transcriptCost || capabilities.transcription);
 
+  const oversizedField = oversizedAutoEditField(style, referenceBrief);
+
   async function run(quoteOnly = false) {
+    if (oversizedField) return;
     if (matching || activeEditorProjects.has(runKey) || runController.current || Date.now() < retryAt)
       return;
     // Validate before scope capture, paid preparation, or any provider request.
@@ -416,6 +431,10 @@ export function AutonomousEditor({
         {
           label: ui("Style"),
           value: project.editStyleTemplate?.name || ui("No style"),
+        },
+        {
+          label: canvasSettingLabel,
+          value: (useStyleCanvas && styleCanvasOption) || projectCanvasOption,
         },
         { label: ui("Reference"), value: referenceBrief || ui("None") },
         {
@@ -615,6 +634,7 @@ export function AutonomousEditor({
           ),
           captions,
           speechTiming: true,
+          reviewLanguage: getUiLocale(),
           context: JSON.stringify([
             destination,
             workspace.profile.contentLanguage,
@@ -633,7 +653,7 @@ export function AutonomousEditor({
             const review = await analyzeMedia(
               asset,
               project.platform,
-              "Establish source-clock spatial evidence for the full retained footage: protect faces, existing captions/text and meaningful demonstrations with conservative time-bounded regions; transcribe exact readable labels into observedText. Return review.visualProtection with truthful reviewedRanges and coverage. This review prepares editable graphics; do not replace missing layout evidence with general editing advice, and keep unobserved areas unknown.",
+              AUTONOMOUS_SOURCE_REVIEW_FOCUS,
               progress,
               signal,
               scope,
@@ -781,7 +801,7 @@ export function AutonomousEditor({
             transitionPlanning: true,
             graphicRequest: style.startsWith("ANALYZER OPTIMIZATION BRIEF")
               ? ""
-              : style,
+              : style.trim(),
             effort: "max",
             selectedClipIds: [],
             range: { start: 0, end: working.duration },
@@ -1326,9 +1346,9 @@ export function AutonomousEditor({
                     />
                     {styleCanvasDiffers && (
                       <label className="mt-3 block text-xs">
-                        {ui("Aspect ratio")} · {ui("Frame rate")}
+                        {canvasSettingLabel}
                         <StudioSelect
-                          aria-label={`${ui("Aspect ratio")} · ${ui("Frame rate")}`}
+                          aria-label={canvasSettingLabel}
                           value={useStyleCanvas ? "style" : "project"}
                           disabled={busy || matching}
                           onChange={event =>
@@ -1337,12 +1357,10 @@ export function AutonomousEditor({
                           className="mt-1 h-10 w-full rounded-lg border border-border bg-background px-2"
                         >
                           <option value="project">
-                            {ui("Original")} · {project.aspectRatio} ·{" "}
-                            {projectFrameRate} fps
+                            {projectCanvasOption}
                           </option>
                           <option value="style">
-                            {ui("Style")} · {styleCanvas.aspectRatio} ·{" "}
-                            {styleCanvas.frameRate} fps
+                            {styleCanvasOption}
                           </option>
                         </StudioSelect>
                       </label>
@@ -1625,10 +1643,18 @@ export function AutonomousEditor({
                 </div>
               </div>
               <div className="space-y-2">
+                {oversizedField && (
+                  <p role="alert" className="text-sm text-destructive">
+                    {ui(EDITOR_INPUT_LIMIT_HINT, {
+                      field: ui(oversizedField),
+                      limit: AUTO_EDIT_DETAIL_LIMIT,
+                    })}
+                  </p>
+                )}
                 <button
                   type="button"
                   disabled={
-                    busy || !ready || !project.clips.length || !durationTarget || Boolean(retryTime)
+                    busy || !ready || !project.clips.length || !durationTarget || Boolean(oversizedField) || Boolean(retryTime)
                   }
                   onClick={() => void run(false)}
                   className="ai-magic flex w-full items-center justify-center gap-2 rounded-lg px-3 py-2.5 text-sm font-medium disabled:opacity-40"
@@ -1652,7 +1678,7 @@ export function AutonomousEditor({
                   <button
                     type="button"
                     disabled={
-                      busy || !ready || !project.clips.length || !durationTarget || Boolean(retryTime)
+                      busy || !ready || !project.clips.length || !durationTarget || Boolean(oversizedField) || Boolean(retryTime)
                     }
                     onClick={() => void run(true)}
                     title={`${ui("Estimating runs paid review and planning: up to {{credits}} credits. Completed preparation is reused.", { credits: estimatePreparationCost })}${unreviewedExamples.length ? ` ${ui("Style example review: {{credits}} credits.", { credits: styleExampleCost })}` : ""}`}

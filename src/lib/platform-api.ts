@@ -1424,6 +1424,7 @@ export const platformApi = {
       return await requestJson<{
         schemaVersion?: typeof import("@contracts/video-analysis").VIDEO_ANALYSIS_SCHEMA_VERSION;
         scoreScope?: "audiovisual-editorial-only";
+        preparation?: import("@contracts/analyzer-report").AutonomousReviewOrigin;
         summary: string;
         editingStyle?: import("@contracts/edit-style-template").EditStyleProfile;
         hook: { score: number | null; note: string };

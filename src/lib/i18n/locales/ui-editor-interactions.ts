@@ -1,4 +1,5 @@
 import type { InterfaceLanguage } from "@contracts/interface-language";
+import { EDITOR_INPUT_LIMIT_HINT } from "@contracts/editor-chat";
 import { autoEditProgressEntries } from "./ui-auto-edit-progress";
 
 export const editorInteractionKeys = [
@@ -136,6 +137,36 @@ const panLabels: Partial<Record<InterfaceLanguage, string>> = {
   th: "กด Alt ค้างไว้แล้วลากเพื่อเลื่อนมุมมอง การซูมไม่เปลี่ยนกรอบภาพที่ส่งออก",
 };
 const overlapCutKey = "Select all overlapping words to cut them together.";
+const editorInputLimitLabels: Record<InterfaceLanguage, string> = {
+  en: EDITOR_INPUT_LIMIT_HINT,
+  it: "Accorcia «{{field}}» a un massimo di {{limit}} caratteri.",
+  es: "Acorta «{{field}}» a un máximo de {{limit}} caracteres.",
+  fr: "Raccourcissez « {{field}} » à {{limit}} caractères maximum.",
+  de: "Kürze „{{field}}“ auf höchstens {{limit}} Zeichen.",
+  pt: "Reduza «{{field}}» a um máximo de {{limit}} caracteres.",
+  nl: "Kort ‘{{field}}’ in tot maximaal {{limit}} tekens.",
+  pl: "Skróć pole „{{field}}” do maksymalnie {{limit}} znaków.",
+  ro: "Scurtează câmpul „{{field}}” la cel mult {{limit}} caractere.",
+  tr: "“{{field}}” alanını en fazla {{limit}} karakter olacak şekilde kısaltın.",
+  uk: "Скоротіть поле «{{field}}» до {{limit}} символів.",
+  ru: "Сократите поле «{{field}}» до {{limit}} символов.",
+  ar: "اختصر «{{field}}» إلى {{limit}} حرفًا أو أقل.",
+  hi: "“{{field}}” को अधिकतम {{limit}} वर्णों तक छोटा करें।",
+  ja: "「{{field}}」を{{limit}}文字以内に短くしてください。",
+  ko: "‘{{field}}’을(를) {{limit}}자 이하로 줄여 주세요.",
+  zh: "请将“{{field}}”缩短至 {{limit}} 个字符以内。",
+  vi: "Rút ngắn “{{field}}” xuống tối đa {{limit}} ký tự.",
+  da: "Forkort “{{field}}” til højst {{limit}} tegn.",
+  sv: "Korta ned ”{{field}}” till högst {{limit}} tecken.",
+  no: "Forkort «{{field}}» til maksimalt {{limit}} tegn.",
+  fi: "Lyhennä kentän ”{{field}}” teksti enintään {{limit}} merkkiin.",
+  cs: "Zkraťte pole „{{field}}“ na nejvýše {{limit}} znaků.",
+  hu: "Rövidítsd a(z) „{{field}}” mezőt legfeljebb {{limit}} karakterre.",
+  el: "Συντομεύστε το πεδίο «{{field}}» σε έως {{limit}} χαρακτήρες.",
+  he: "יש לקצר את ״{{field}}״ ל־{{limit}} תווים לכל היותר.",
+  id: "Persingkat “{{field}}” menjadi maksimal {{limit}} karakter.",
+  th: "ย่อ “{{field}}” ให้เหลือไม่เกิน {{limit}} อักขระ",
+};
 const overlapCutLabels: Record<InterfaceLanguage, string> = {
   en: overlapCutKey,
   it: "Seleziona tutte le parole sovrapposte per tagliarle insieme.",
@@ -186,6 +217,7 @@ export const editorInteractionUi = Object.fromEntries(
         ...autoEditProgressEntries(language as Exclude<InterfaceLanguage, "en">),
         [panKey, panLabels[language as InterfaceLanguage]],
         [overlapCutKey, overlapCutLabels[language as InterfaceLanguage]],
+        [EDITOR_INPUT_LIMIT_HINT, editorInputLimitLabels[language as InterfaceLanguage]],
         ...editorInteractionKeys.map((key, index) => [key, values[index]]),
         ...inspectorKeys.map((key, index) => [key, inspectorValues[index]]),
       ]),

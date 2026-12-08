@@ -10,6 +10,7 @@ import { mapChatTranscript } from "./editor-chat-execution";
 import { captionOwner } from "@contracts/caption-ownership";
 import {
   normalizeSavedAnalyzerReports,
+  type AutonomousReviewOrigin,
   type SavedAnalyzerReport,
 } from "@contracts/analyzer-report";
 import { normalizeVideoStructure } from "@contracts/video-analysis";
@@ -68,7 +69,7 @@ type Review = Pick<
       Awaited<ReturnType<typeof import("./analyze-media").analyzeMedia>>,
       "insights"
     >
-  > & { savedAt?: string };
+  > & { savedAt?: string; preparation?: AutonomousReviewOrigin };
 type Transcript = {
   transcript: string;
   segments: EditProject["transcript"];
@@ -95,13 +96,32 @@ export function hasCompleteAutonomousLayout(review: Review, asset: Asset) {
   );
 }
 
-/** Reuse only a complete review of this immutable owned source and platform.
- * A saved note never authorizes inference, creates evidence, or changes billing. */
+function matchesPreparation(
+  origin: AutonomousReviewOrigin,
+  asset: Asset,
+  platform: string,
+  language: string
+) {
+  return (
+    origin.purpose === "automatic-source-layout-v1" &&
+    origin.assetId === asset.id &&
+    origin.bytes === asset.size &&
+    origin.contentType === asset.contentType &&
+    asset.duration !== undefined &&
+    Math.abs(origin.duration - asset.duration) <= 0.001 &&
+    origin.platform === platform &&
+    origin.language === language.toLowerCase().split("-")[0]
+  );
+}
+
+/** Legacy reports need complete spatial coverage to replace targeted preparation.
+ * A matching targeted review may honestly record gaps in its observations. */
 export function findSavedAutonomousReview(
   asset: Asset,
   platform: EditProject["platform"],
   reports: SavedAnalyzerReport[] | undefined,
-  requireSpatialEvidence = false
+  requireSpatialEvidence = false,
+  preparationLanguage?: string
 ): Review | undefined {
   if (asset.kind !== "video" || !asset.duration) return;
   const candidates = reports
@@ -120,13 +140,16 @@ export function findSavedAutonomousReview(
         candidate.result.insights
       ).length === 5 &&
       (!requireSpatialEvidence ||
-        normalizeReview(candidate.result.review, asset.duration)
-          .visualProtection?.coverage === "complete")
+        (candidate.result.preparation && preparationLanguage
+          ? matchesPreparation(candidate.result.preparation, asset, platform, preparationLanguage)
+          : normalizeReview(candidate.result.review, asset.duration)
+              .visualProtection?.coverage === "complete"))
   );
   if (!report) return;
   const review = normalizeReview(report.result.review, asset.duration);
   return {
     savedAt: report.createdAt,
+    preparation: report.result.preparation,
     summary: report.result.summary,
     review,
     insights: structuredClone(report.result.insights),
@@ -247,6 +270,7 @@ export async function prepareAutonomousSources(input: {
   sources: Asset[];
   captions: boolean;
   speechTiming?: boolean;
+  reviewLanguage?: string;
   context: string;
   /** Changes only for a new explicit user run; never schedules another attempt. */
   runId?: string;
@@ -280,22 +304,24 @@ export async function prepareAutonomousSources(input: {
         asset,
         input.project.platform,
         input.savedReports,
-        true
+        true,
+        input.reviewLanguage ?? "en"
       );
-      const completeCached =
-        cached && hasCompleteAutonomousLayout(cached, asset)
+      const reusableCached =
+        cached && (cached.preparation
+          ? matchesPreparation(cached.preparation, asset, input.project.platform, input.reviewLanguage ?? "en")
+          : hasCompleteAutonomousLayout(cached, asset))
           ? cached
           : undefined;
-      // A source review must actually establish spatial coverage before it can
-      // bypass preparation for a complete auto-edit. Legacy analysis is useful
-      // context, but cannot make the later graphic-placement review succeed.
+      // Reusing a targeted review preserves its gaps. Graphic preflight still
+      // requires actual spatial coverage at the proposed times and positions.
       const preferSaved =
         saved &&
-        (!completeCached ||
+        (!reusableCached ||
           (saved.savedAt &&
-            (!completeCached.savedAt ||
-              saved.savedAt > completeCached.savedAt)));
-      let result = preferSaved ? saved : completeCached;
+            (!reusableCached.savedAt ||
+              saved.savedAt > reusableCached.savedAt)));
+      let result = preferSaved ? saved : reusableCached;
       if (!result) {
         const attemptKey = JSON.stringify([key, input.runId ?? ""]);
         let attempt = input.cache.reviewAttempts.get(attemptKey);
@@ -307,8 +333,8 @@ export async function prepareAutonomousSources(input: {
           });
           input.cache.reviewAttempts.set(attemptKey, attempt);
         }
-        // Unknown/partial results and failures never trigger another call in
-        // this run. A fresh explicit run can retry with its displayed estimate.
+        // Share one foreground attempt even if it fails. An explicit new run
+        // can retry work that never completed.
         result = await attempt;
       }
       input.checkpoint();

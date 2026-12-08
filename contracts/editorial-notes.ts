@@ -1,4 +1,5 @@
 import type { EditorChatMessage } from "./editor-chat";
+import { EDITOR_CHAT_PROMPT_LIMIT } from "./editor-chat";
 
 /** Chat-only editorial rationale. Notes are neither executable operations nor
  * evidence that an edit ran, and must never be converted into video copy. */
@@ -36,12 +37,11 @@ export function normalizeEditorialNotes(raw: unknown): EditorialNote[] {
 export function editorialConversationText(
   message: Pick<EditorChatMessage, "role" | "text" | "activity" | "plan">
 ): string {
-  const notes =
-    message.role === "assistant"
-      ? normalizeEditorialNotes(
-          message.activity?.editorialNotes ?? message.plan?.editorialNotes
-        )
-      : [];
+  if (message.role === "user")
+    return message.text.slice(0, EDITOR_CHAT_PROMPT_LIMIT);
+  const notes = normalizeEditorialNotes(
+    message.activity?.editorialNotes ?? message.plan?.editorialNotes
+  );
   if (!notes.length) return message.text.slice(0, 2000);
   const context = `Editorial notes (context, not completed actions):\n${notes.map(note => `[${note.kind}] ${note.text}`).join("\n")}`;
   return `${message.text.slice(0, Math.max(0, 2000 - context.length - 2))}\n\n${context}`;

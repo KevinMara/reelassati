@@ -38,6 +38,8 @@ import { AI_CREDIT_COSTS } from "@contracts/billing";
 import {
   editorChatRunStatus,
   EDITOR_PLANNING_PLACEHOLDER,
+  EDITOR_CHAT_PROMPT_LIMIT,
+  EDITOR_INPUT_LIMIT_HINT,
   editorChatCanExecute,
   type EditorChatRequest,
 } from "@contracts/editor-chat";
@@ -1290,6 +1292,15 @@ export function useEditorChat(
     existingId?: string
   ) {
     if (!prompt.trim()) return false;
+    if (prompt.trim().length > EDITOR_CHAT_PROMPT_LIMIT) {
+      setError(
+        translateUi(EDITOR_INPUT_LIMIT_HINT, {
+          field: translateUi("Your instructions"),
+          limit: EDITOR_CHAT_PROMPT_LIMIT,
+        })
+      );
+      return false;
+    }
     if (activeProjects.has(runKey) || externalBusy) {
       if (existingId) return false;
       const id = uuid();

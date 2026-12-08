@@ -1,3 +1,4 @@
+import { StudioSelect } from "@/components/ui/studio-select";
 import { useRef, useState } from "react";
 import { Download, Pencil, Plus, Upload } from "lucide-react";
 import { useWorkspace } from "@/providers/workspace";
@@ -123,12 +124,12 @@ export function PersonalPresetLibrary({
         </div>
         <label className="block space-y-1 text-xs">
           <span>{ui("Customize a stock preset")}</span>
-          <select
+          <StudioSelect
             aria-label={ui("Customize a stock preset")}
             value=""
             disabled={disabled || busy}
             onChange={e => fromStock(e.target.value)}
-            className="w-full rounded-md border border-border bg-background px-2 py-1.5"
+            className="h-8 w-full px-2 text-xs"
           >
             <option value="" disabled>
               {ui("Choose a preset")}
@@ -138,7 +139,7 @@ export function PersonalPresetLibrary({
                 {ui(p.name)}
               </option>
             ))}
-          </select>
+          </StudioSelect>
         </label>
         <input
           ref={file}

@@ -21,6 +21,7 @@ import type {
 } from "./editor-chat";
 import type { EditOperation } from "./workspace";
 import { normalizeEditorialNotes } from "./editorial-notes";
+import { AUTO_EDIT_DETAIL_LIMIT, EDITOR_CHAT_PROMPT_LIMIT } from "./editor-chat";
 import { normalizeEditorialCoverage } from "./editorial-coverage";
 import {
   findCatalogEffect,
@@ -480,7 +481,7 @@ export function normalizeEditorChatState(
     const message: EditorChatMessage = {
       id: string(row.id),
       role: row.role,
-      text: string(row.text, 6000),
+      text: string(row.text, EDITOR_CHAT_PROMPT_LIMIT),
       createdAt: row.createdAt,
       ...(row.role === "assistant" && row.status === "failed" &&
         typeof row.rateLimitRetryAt === "number" && Number.isSafeInteger(row.rateLimitRetryAt) &&
@@ -496,7 +497,7 @@ export function normalizeEditorChatState(
                 ? [
                     {
                       label: string(detail.label, 100),
-                      value: string(detail.value, 12000),
+                      value: string(detail.value, AUTO_EDIT_DETAIL_LIMIT),
                     },
                   ]
                 : [];
@@ -672,7 +673,7 @@ export function normalizeEditorChatState(
       request &&
       /^[a-zA-Z0-9-]{16,80}$/.test(string(request.requestId)) &&
       string(request.projectId) &&
-      string(request.prompt, 6000)
+      string(request.prompt, EDITOR_CHAT_PROMPT_LIMIT)
     ) {
       request.references = references(request.references);
       message.request = request as unknown as EditorChatRequest;

@@ -1,3 +1,4 @@
+import { StudioSelect } from "@/components/ui/studio-select";
 import { useEffect, useRef, useState } from "react";
 import {
   nativeGraphicTemplate,
@@ -134,12 +135,12 @@ export function NativeGraphicComposer({
       {template.portrait && (
         <label className="block text-sm">
           {ui("Library photo")}
-          <select className={field} value={graphic.native?.photoAssetId ?? ""}
+          <StudioSelect aria-label={ui("Library photo")} className={field} value={graphic.native?.photoAssetId ?? ""}
             onChange={event => native({ photoAssetId: event.target.value })}>
             <option value="">{ui("Choose a photo")}</option>
             {workspace.assets.filter(a => a.kind === "image" && a.status === "ready")
               .map(a => <option key={a.id} value={a.id}>{a.name}</option>)}
-          </select>
+          </StudioSelect>
         </label>
       )}
       <div
@@ -300,7 +301,8 @@ export function NativeGraphicComposer({
                 <label key={c.key} className="block text-sm">
                   {ui(nativeControlLabel(c))}
                   {c.options ? (
-                    <select
+                    <StudioSelect
+                      aria-label={ui(nativeControlLabel(c))}
                       className={field}
                       value={graphic.native!.values[c.key] ?? c.default}
                       onChange={e =>
@@ -317,7 +319,7 @@ export function NativeGraphicComposer({
                           {ui(option)}
                         </option>
                       ))}
-                    </select>
+                    </StudioSelect>
                   ) : c.valueType === "Bool" ? (
                     <input
                       className="ml-2 accent-primary"

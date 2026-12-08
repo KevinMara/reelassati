@@ -4,6 +4,16 @@ import type { StoryBeat } from "./story-beats";
 import type { EditorTaskPresetId } from "./editor-chat-presets";
 
 export const EDITOR_ASSISTANT_NAME = "Reel";
+export const EDITOR_CHAT_PROMPT_LIMIT = 6000;
+export const AUTO_EDIT_DETAIL_LIMIT = 12000;
+export const EDITOR_INPUT_LIMIT_HINT =
+  "Shorten “{{field}}” to {{limit}} characters or fewer.";
+
+export function oversizedAutoEditField(brief: string, reference: string) {
+  if (brief.trim().length > AUTO_EDIT_DETAIL_LIMIT)
+    return "Describe the style and outcome";
+  if (reference.length > AUTO_EDIT_DETAIL_LIMIT) return "Reference";
+}
 export const EDITOR_PLANNING_PLACEHOLDER = "Reading your project and planning the requested changes…";
 export type EditorChatMode = "ask" | "auto";
 export type EditorChatScope = "requested" | "necessary" | "extra";

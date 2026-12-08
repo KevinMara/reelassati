@@ -14,6 +14,22 @@ import type { ContentProvenance } from "./compliance";
 import { normalizeReview } from "./source-review";
 import { AI_CREDIT_COSTS, timedCreditCost } from "./billing";
 
+export const AUTONOMOUS_SOURCE_REVIEW_FOCUS =
+  "Establish source-clock spatial evidence for the full retained footage: protect faces, existing captions/text and meaningful demonstrations with conservative time-bounded regions; transcribe exact readable labels into observedText. Return review.visualProtection with truthful reviewedRanges and coverage. This review prepares editable graphics; do not replace missing layout evidence with general editing advice, and keep unobserved areas unknown.";
+
+/** Source and purpose of a completed review. This identifies reusable work,
+ * independently of how much spatial evidence the model could establish. */
+export interface AutonomousReviewOrigin {
+  purpose: "automatic-source-layout-v1";
+  assetId: string;
+  bytes: number;
+  contentType: string;
+  duration: number;
+  platform: string;
+  language: string;
+  provenanceRecordId: string;
+}
+
 export function requiresAnalysisQuoteReview(
   previous: { id: string; duration?: number } | null,
   measured: { id: string; duration?: number }
@@ -41,6 +57,7 @@ export type SavedAnalyzerReport = {
   audience?: AudienceResponse;
   result: {
     schemaVersion: typeof VIDEO_ANALYSIS_SCHEMA_VERSION;
+    preparation?: AutonomousReviewOrigin;
     summary: string;
     hook: { score: number | null; note: string };
     pacing: { score: number | null; note: string };
@@ -94,6 +111,25 @@ export function normalizeSavedAnalyzerReports(
     );
     if (scoreVideoInsights(insights, candidate.duration).status !== "complete")
       return [];
+    const origin = candidate.result.preparation;
+    const preparation =
+      origin?.purpose === "automatic-source-layout-v1" &&
+      candidate.result.provenance.operation === "video-analysis" &&
+      typeof origin.provenanceRecordId === "string" &&
+      origin.provenanceRecordId.length > 0 &&
+      origin.provenanceRecordId === candidate.result.provenance.recordId &&
+      origin.assetId === candidate.assetId &&
+      origin.platform === candidate.platform &&
+      Number.isFinite(origin.duration) &&
+      Math.abs(origin.duration - candidate.duration) <= 0.001 &&
+      Number.isSafeInteger(origin.bytes) &&
+      origin.bytes > 0 &&
+      typeof origin.contentType === "string" &&
+      origin.contentType.startsWith("video/") &&
+      typeof origin.language === "string" &&
+      /^[a-z]{2}$/.test(origin.language)
+        ? origin
+        : undefined;
     return [
       {
         ...candidate,
@@ -110,6 +146,7 @@ export function normalizeSavedAnalyzerReports(
         ),
         result: {
           ...candidate.result,
+          preparation,
           ...(candidate.result.review
             ? {
                 review: normalizeReview(

@@ -7,17 +7,18 @@ import type { Asset, EditOperation, EditProject } from "@contracts/workspace";
 import type { SavedAnalyzerReport } from "@contracts/analyzer-report";
 import { findSavedAutonomousReview } from "./autonomous-preparation";
 
-/** Auto-edit needs measured layout, not only a legacy editorial review. */
+/** Use the same preparation evidence as execution when quoting the review. */
 export function autonomousSourceReviewCost(
   sources: Asset[],
   platform: EditProject["platform"],
-  reports: SavedAnalyzerReport[] | undefined
+  reports: SavedAnalyzerReport[] | undefined,
+  reviewLanguage = "en"
 ) {
   return sources
     .filter(
       asset =>
         asset.kind === "video" &&
-        !findSavedAutonomousReview(asset, platform, reports, true)
+        !findSavedAutonomousReview(asset, platform, reports, true, reviewLanguage)
     )
     .reduce(
       (cost, asset) =>
