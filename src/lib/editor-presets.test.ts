@@ -11,6 +11,8 @@ import {
   getCaptionPreset,
 } from "@contracts/editor-presets";
 import { normalizeGraphic } from "@contracts/motion-graphics";
+import { captionRuns } from "@contracts/caption-runs";
+import { graphicTextLines } from "@contracts/graphic-layout";
 import {
   captionAssEvents,
   captionAssStyle,
@@ -61,6 +63,71 @@ describe("caption presets", () => {
     const wide = captionLines("W".repeat(40), bold).split("\n");
     expect(wide.length).toBeGreaterThan(2);
     expect(wide.every(line => captionLineWidth(line, bold) <= 76)).toBe(true);
+  });
+  it("keeps a short final word with its neighbor in preview and export", () => {
+    const preset = getCaptionPreset("classic-top");
+    const cue = {
+      id: "speech",
+      start: 12.36,
+      end: 14.3,
+      text: "at 10 in the morning, bring a",
+      words: [
+        { text: "at", start: 12.36, end: 12.64 },
+        { text: "10", start: 12.64, end: 12.8 },
+        { text: "in", start: 12.8, end: 12.98 },
+        { text: "the", start: 12.98, end: 13.08 },
+        { text: "morning,", start: 13.08, end: 13.44 },
+        { text: "bring", start: 13.94, end: 14.14 },
+        { text: "a", start: 14.14, end: 14.3 },
+      ],
+    };
+    const saved = structuredClone(cue);
+    const wrapped = "at 10 in the morning,\nbring a";
+    expect(
+      captionRuns(cue, preset, 13)
+        .map(run => run.text)
+        .join("")
+    ).toBe(wrapped);
+    expect(captionAssEvents([cue], preset.id, 15.9)).toContain(
+      wrapped.replace("\n", "\\N")
+    );
+    expect(captionAssEvents([cue], preset.id, 15.9)).toContain(
+      "0:00:12.36,0:00:14.30"
+    );
+    expect(
+      captionRuns(cue, { ...preset, animation: "active-word" }, 14.2)
+        .filter(run => run.active)
+        .map(run => run.text)
+        .join("")
+    ).toBe("a");
+    expect(cue).toEqual(saved);
+  });
+  it("respects authored lines, unspaced scripts, graphic layout and both fit limits", () => {
+    const p = getCaptionPreset("classic-top");
+    expect(captionLines("at 10 in the morning, bring\na", p)).toBe(
+      "at 10 in the morning, bring\na"
+    );
+    const narrow = { ...p, maxCharacters: 11 };
+    for (const phrase of ["uno due tre e", "بيت يوم هنا و"]) {
+      const lines = captionLines(phrase, narrow).split("\n");
+      expect(lines.join(" ")).toBe(phrase);
+      expect(lines.at(-1)?.split(" ")).toHaveLength(2);
+      expect(
+        lines.every(
+          line =>
+            Array.from(line).length <= 11 &&
+            captionLineWidth(line, narrow) <= 76
+        )
+      ).toBe(true);
+    }
+    const compact = { ...p, maxCharacters: 4 };
+    expect(captionLines("春夏秋冬春", compact)).toBe("春夏秋冬\n春");
+    expect(captionLines("地球 🌍🌎🌏🌐🌑", compact)).toBe("地球\n🌍🌎🌏🌐\n🌑");
+    const text = "This is a wide title a";
+    expect(graphicTextLines(text, 8)).toBe("This is a wide title\na");
+    expect(captionLines(text, { ...p, size: 8, maxCharacters: 1000 })).toBe(
+      "This is a wide\ntitle a"
+    );
   });
   it("all offered graphics survive the real render contract without losing settings", () => {
     for (const preset of GRAPHIC_PRESETS)

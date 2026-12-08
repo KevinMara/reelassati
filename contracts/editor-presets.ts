@@ -480,7 +480,11 @@ export function captionLineWidth(text: string, preset: CaptionPreset): number {
 }
 
 /** Explicit line breaks are shared by CSS preview and ASS export. No timing is invented. */
-export function captionLines(text: string, preset: CaptionPreset): string {
+export function captionLines(
+  text: string,
+  preset: CaptionPreset,
+  { avoidWidows = true }: { avoidWidows?: boolean } = {}
+): string {
   const clean = text
     // Caption files may contain control bytes; strip them before either renderer.
     // eslint-disable-next-line no-control-regex
@@ -518,6 +522,27 @@ export function captionLines(text: string, preset: CaptionPreset): string {
         if (part) line = line ? `${line} ${part}` : part;
       }
       if (line) result.push(line);
+      // Move one word only when a lone final word is under a third of the
+      // preceding line's width and both resulting lines can hold their text.
+      // Processing each paragraph separately preserves authored line breaks.
+      if (avoidWidows && result.length > 1) {
+        const last = result[result.length - 1];
+        const previous = result[result.length - 2];
+        const split = previous.lastIndexOf(" ");
+        if (split > 0 && !last.includes(" ")) {
+          const before = previous.slice(0, split);
+          const after = previous.slice(split + 1) + " " + last;
+          const lastWidth = captionLineWidth(last, preset);
+          if (
+            lastWidth * 3 < captionLineWidth(previous, preset) &&
+            captionLineWidth(before, preset) > lastWidth &&
+            fits(after)
+          ) {
+            result[result.length - 2] = before;
+            result[result.length - 1] = after;
+          }
+        }
+      }
       return result;
     })
     .join("\n");
