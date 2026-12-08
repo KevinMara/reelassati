@@ -1,0 +1,44 @@
+import { parseLocalTranscriptSegments } from "./local-transcript";
+import type { SourceSpeech } from "./source-speech";
+import type { Asset, EditProject } from "./workspace";
+
+export function analyzerSourceSpeech(
+  source: SourceSpeech | undefined,
+  assetId: string,
+  duration: number
+): SourceSpeech | undefined {
+  if (
+    !source ||
+    source.assetId !== assetId ||
+    source.provenance?.operation !== "transcription" ||
+    source.provenance.provider !== "Local browser" ||
+    typeof source.provenance.recordId !== "string" ||
+    !source.provenance.recordId.trim() ||
+    typeof source.provenance.model !== "string" ||
+    !source.provenance.model.trim()
+  )
+    return;
+  try {
+    const segments = parseLocalTranscriptSegments(source.segments, duration);
+    return { assetId, segments, provenance: source.provenance };
+  } catch {
+    return;
+  }
+}
+
+export function findAnalyzerSourceSpeech(
+  asset: Pick<Asset, "id" | "duration" | "status">,
+  projects: readonly EditProject[],
+  reportSpeech?: SourceSpeech
+) {
+  if (asset.status !== "ready" || !asset.duration) return;
+  const attached = analyzerSourceSpeech(reportSpeech, asset.id, asset.duration);
+  if (attached) return attached;
+  for (const project of projects) {
+    if (!project.clips.some(clip => clip.assetId === asset.id)) continue;
+    for (const source of project.sourceSpeech ?? []) {
+      const speech = analyzerSourceSpeech(source, asset.id, asset.duration);
+      if (speech) return speech;
+    }
+  }
+}

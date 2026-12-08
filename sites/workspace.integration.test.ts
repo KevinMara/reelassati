@@ -94,6 +94,30 @@ afterAll(() => {
 });
 
 describe("real SQLite workspace separation", () => {
+  it("logs only a safe failure stage when the signed-in social importer is denied a public post", async () => {
+    const remote = vi.mocked(fetch);
+    const previous = remote.getMockImplementation()!;
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    remote.mockImplementation(async (input, init) => {
+      if (String(input).startsWith("https://www.facebook.com/"))
+        return new Response("private response body", { status: 429 });
+      return previous(input, init);
+    });
+    try {
+      const response = await request("/api/imports/social-video", "default", "POST", {
+        url: "https://www.facebook.com/sample/videos/654321/?token=private",
+      });
+      expect(response.status).toBe(422);
+      expect(await response.text()).toContain("This video isn't available right now");
+      expect(warn.mock.calls).toContainEqual(["REELassati public social import failed", {
+        provider: "facebook", stage: "post-status", httpStatus: 429,
+      }]);
+      expect(JSON.stringify(warn.mock.calls)).not.toMatch(/654321|private|sample\/videos|token=/);
+    } finally {
+      remote.mockImplementation(previous);
+      warn.mockRestore();
+    }
+  });
   it("publishes a style MP4 after the save request ends without replacing the open workspace revision", async () => {
     const owner = "detached-style@example.com";
     const response = await request("/api/workspace", "default", "GET", undefined, owner);

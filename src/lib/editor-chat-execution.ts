@@ -12,6 +12,7 @@ import { clipLaneKind } from "@contracts/timeline-layers";
 import { expandLinkedSelection } from "@contracts/clip-groups";
 import { mapTranscriptTime } from "@contracts/transcript-timing";
 import { projectSplitCaptions } from "./editor-manual";
+import { projectChatRippleEdit } from "./editor-chat-ripple";
 import { assertNoShotTransition } from "@contracts/adjacent-transition";
 import type {
   Asset,
@@ -205,11 +206,12 @@ export function applyChatAction(
       )
     )
       return project;
-    if (action.operation.type === "broll")
+    const operation = projectChatRippleEdit(project, action);
+    if (operation.type === "broll")
       assertSupportingMedia(
-        assets.find(asset => asset.id === action.operation.parameters?.assetId),
-        action.operation.parameters?.sourceIn ?? 0,
-        action.operation.end - action.operation.start
+        assets.find(asset => asset.id === operation.parameters?.assetId),
+        operation.parameters?.sourceIn ?? 0,
+        operation.end - operation.start
       );
     next = applyEditOperation(
       {
@@ -218,10 +220,10 @@ export function applyChatAction(
           ...project.proposedChanges.filter(
             op => op.id !== action.operation.id
           ),
-          action.operation,
+          operation,
         ],
       },
-      action.operation
+      operation
     );
   } else if (action.kind === "speech-zoom") {
     if (project.revisions.some(r => r.id === `chat-revision-${action.id}`))

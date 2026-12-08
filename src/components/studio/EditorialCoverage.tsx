@@ -68,3 +68,33 @@ export function EditorialCoverage({
     </details>
   );
 }
+
+export function StyleExampleSources({
+  uses,
+  ui,
+}: {
+  ui: (text: string) => string;
+  uses?: import("@contracts/edit-style-template").StyleExampleUse[];
+}) {
+  if (!uses?.length) return null;
+  const linked = uses.filter(example => example.operations.length).length;
+  return (
+    <details className="mt-2 text-xs">
+      <summary className="cursor-pointer font-medium">
+        {ui("Examples linked to planned layers")} · {linked}/{uses.length}
+      </summary>
+      <ul className="mt-2 space-y-1">
+        {uses.map(example => (
+          <li key={example.exampleId}>
+            <strong>{example.name}</strong> · {example.operations.length}
+            {example.operations.length > 0 && (
+              <span className="ml-1">
+                {example.operations.map(op => op.label).join(" · ")}
+              </span>
+            )}
+          </li>
+        ))}
+      </ul>
+    </details>
+  );
+}

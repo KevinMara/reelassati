@@ -3,7 +3,7 @@ import { creditReceiptTotal } from "@contracts/credit-receipt";
 import { ConciseResponse } from "./ConciseResponse";
 import { EditorialNotes } from "./EditorialNotes";
 import { useEditorRetryClock } from "./useEditorRetryClock";
-import { EditorialCoverage } from "./EditorialCoverage";
+import { EditorialCoverage, StyleExampleSources } from "./EditorialCoverage";
 import { editorFailureMessage } from "@contracts/editor-errors";
 import { editorChatReceipt } from "@/lib/editor-chat-receipt";
 import { persistedAutonomousReceipt } from "@/lib/autonomous-result-receipt";
@@ -1045,6 +1045,10 @@ export function EditorChat({
                           message.activity?.editorialNotes ??
                           message.plan?.editorialNotes
                         }
+                      />
+                      <StyleExampleSources
+                        ui={ui}
+                        uses={message.activity?.styleExampleUse ?? message.plan?.styleExampleUse}
                       />
                       <EditorialCoverage
                         review={message.activity?.editorialCoverage}

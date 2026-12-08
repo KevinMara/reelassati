@@ -1,6 +1,16 @@
 export type SocialVideoProvider =
   "instagram" | "tiktok" | "facebook" | "youtube" | "x";
 
+export function facebookVideoId(url: URL): string | undefined {
+  if (!["facebook.com", "www.facebook.com", "m.facebook.com"].includes(url.hostname))
+    return;
+  const pathId = /^\/(?:reel|[^/]+\/videos)\/(\d+)\/?$/.exec(url.pathname)?.[1];
+  if (pathId) return pathId;
+  if (!/^\/(?:watch\/?|video\.php)$/.test(url.pathname)) return;
+  const ids = url.searchParams.getAll("v");
+  return ids.length === 1 && /^\d+$/.test(ids[0]) ? ids[0] : undefined;
+}
+
 /** Only known public post routes; not profiles, arbitrary hosts or login pages. */
 export function socialVideoSource(
   value: string
@@ -26,12 +36,7 @@ export function socialVideoSource(
       /^\/[\w-]+\/?$/.test(url.pathname)
     )
       provider = "tiktok";
-    if (
-      ["facebook.com", "m.facebook.com"].includes(host) &&
-      (/^\/(?:reel\/\d+|watch)\/?$/.test(url.pathname) ||
-        /^\/[^/]+\/videos\/\d+\/?$/.test(url.pathname))
-    )
-      provider = "facebook";
+    if (facebookVideoId(url)) provider = "facebook";
     if (host === "youtu.be" && /^\/[\w-]{11}$/.test(url.pathname))
       provider = "youtube";
     if (

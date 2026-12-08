@@ -1,3 +1,4 @@
+import { normalizeStyleExampleUse } from "./edit-style-template";
 import {
   catalogAudioPlacement,
   findCatalogAudio,
@@ -521,6 +522,7 @@ export function normalizeEditorChatState(
         ? {
             activity: {
               kind: "auto-edit" as const,
+              styleExampleUse: normalizeStyleExampleUse(record(row.activity)?.styleExampleUse),
               ...(normalizeEditorialCoverage(
                 record(row.activity)?.editorialCoverage
               )
@@ -643,6 +645,7 @@ export function normalizeEditorChatState(
         .filter(Boolean);
       plan.assistant = "Reel";
       plan.message = string(plan.message, 3000);
+      plan.styleExampleUse = normalizeStyleExampleUse(originalPlan.styleExampleUse);
       if (originalPlan.editorialNotes !== undefined)
         plan.editorialNotes = normalizeEditorialNotes(
           originalPlan.editorialNotes

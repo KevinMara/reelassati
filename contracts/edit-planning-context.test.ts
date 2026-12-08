@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { captureEditStyle } from "./edit-style-template";
 import {
   buildEditPlanningContext,
   catalogSoundPeakSeconds,
@@ -553,6 +554,25 @@ describe("evidence-backed auto-edit planning", () => {
     expect(context.libraryMedia.some(row => row.assetId === "failed")).toBe(
       false
     );
+  });
+
+  it("keeps style examples out of usable footage until that asset is on the target timeline", () => {
+    const { project, assets } = fixture();
+    project.editStyleTemplate = {
+      id: "reference-style",
+      name: "Reference footage",
+      source: "reference",
+      profile: captureEditStyle(project),
+      referenceAssetId: "detail",
+    };
+    const separate = buildEditPlanningContext(project, assets);
+    expect(separate.libraryMedia.some(row => row.assetId === "detail")).toBe(false);
+    expect(separate.mediaExcerpts.some(row => row.assetId === "detail")).toBe(false);
+    expect(separate.clipTargets.some(row => row.assetId === "source")).toBe(true);
+    project.clips.push({ ...project.clips[0], id: "placed-detail", assetId: "detail" });
+    const placed = buildEditPlanningContext(project, assets);
+    expect(placed.libraryMedia.some(row => row.assetId === "detail")).toBe(true);
+    expect(placed.mediaExcerpts.some(row => row.assetId === "detail")).toBe(true);
   });
 
   it("keeps unknown or hidden picture explicit without inventing scene observations", () => {

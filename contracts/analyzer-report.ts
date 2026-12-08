@@ -10,6 +10,9 @@ import {
   normalizeVideoRecommendations,
 } from "./video-analysis";
 import type { EditOperation } from "./workspace";
+import type { SourceSpeech } from "./source-speech";
+import { analyzerSourceSpeech } from "./analyzer-speech";
+import { AUTO_EDIT_DETAIL_LIMIT } from "./editor-chat";
 import type { ContentProvenance } from "./compliance";
 import { normalizeReview } from "./source-review";
 import { AI_CREDIT_COSTS, timedCreditCost } from "./billing";
@@ -55,6 +58,7 @@ export type SavedAnalyzerReport = {
   createdAt: string;
   creditsUsed?: number;
   audience?: AudienceResponse;
+  sourceSpeech?: SourceSpeech;
   result: {
     schemaVersion: typeof VIDEO_ANALYSIS_SCHEMA_VERSION;
     preparation?: AutonomousReviewOrigin;
@@ -139,6 +143,7 @@ export function normalizeSavedAnalyzerReports(
           candidate.creditsUsed >= 0
             ? candidate.creditsUsed
             : undefined,
+        sourceSpeech: analyzerSourceSpeech(candidate.sourceSpeech, candidate.assetId, candidate.duration),
         audience: normalizeAudienceResponse(
           candidate.audience,
           candidate.assetId,
@@ -474,6 +479,7 @@ export function buildAnalyzerOptimization(input: {
   recommendations: VideoEditorialRecommendation[];
   response?: AudienceResponse;
   sourceAudio?: AnalyzerSourceAudio;
+  sourceSpeech?: SourceSpeech;
 }): AnalyzerOptimization {
   const rows = normalizeVideoInsights(input.insights, input.duration);
   if (
@@ -504,7 +510,7 @@ export function buildAnalyzerOptimization(input: {
     quietIntervalCount: sourceAudio.quietIntervalCount,
     listedDecodedAudioIntervals: sourceAudio.quietIntervals.map(row => clock(row.start, row.end)),
   };
-  const brief = [
+  let brief = [
     "ANALYZER OPTIMIZATION BRIEF — review before execution",
     `Exact source ID: ${input.assetId}. Duration: ${input.duration.toFixed(3)}s. Platform: ${input.platform}.`,
     "All intervals below are SOURCE seconds. Map them through the exact source clip's inPoint/start/speed. Never apply them to a different source, occurrence or locked clip.",
@@ -532,6 +538,27 @@ export function buildAnalyzerOptimization(input: {
     "EXECUTION: prioritize evidenced problems, preserve evidenced strengths, and use only existing source/library assets and supported editable operations. A rewrite, reshoot, missing asset, uncertain sound or unsupported effect must be reported for a human decision, never silently fabricated or claimed complete. No new image/video/music/voice generation is authorized by this brief. Respect the user's separately accepted credit quote and media budget.",
     "VALIDATE: watch the full rendered result; check source mapping, speech boundaries, source audio, existing captions, legibility/safe areas, continuity, meaningful ending and A/V sync. Report which recommendations were implemented and which require input. No invented before/after scores or guaranteed lift. Validate retention hypotheses with comparable audience data; do not reanalyze or retry automatically.",
   ].join("\n\n");
+  const speech = analyzerSourceSpeech(
+    input.sourceSpeech,
+    input.assetId,
+    input.duration
+  );
+  if (speech) {
+    // All word timings also travel with the exact source in the new editing project.
+    const words = speech.segments.flatMap(segment =>
+      (segment.words ?? []).map(word => [word.start, word.end, word.text])
+    );
+    const provenance = JSON.stringify({
+      model: speech.provenance!.model,
+      record: speech.provenance!.recordId,
+    });
+    const label = `LOCAL SOURCE SPEECH: ${provenance}. Approximate ASR word times in source seconds; verify against the recording. Speech evidence does not establish music, effects, or mix quality.`;
+    const detail = `\n\n${label}\n${JSON.stringify(words)}`;
+    const reference = `\n\n${label} All ${words.length} word timings are attached to this project's sourceSpeech.`;
+    if (brief.length + detail.length <= AUTO_EDIT_DETAIL_LIMIT) brief += detail;
+    else if (brief.length + reference.length <= AUTO_EDIT_DETAIL_LIMIT)
+      brief += reference;
+  }
   return {
     version: 1,
     assetId: input.assetId,

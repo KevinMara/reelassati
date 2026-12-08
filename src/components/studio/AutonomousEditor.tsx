@@ -69,7 +69,6 @@ import {
 } from "@/lib/editor-production";
 import { ReferenceStylePanel } from "./ReferenceStylePanel";
 import { EditStyleTemplates } from "./EditStyleTemplates";
-import { editStyleSourceAssetIds } from "@contracts/edit-style-template";
 import {
   pendingStyleExampleAssets,
   saveStyleExampleReview,
@@ -472,7 +471,8 @@ export function AutonomousEditor({
       planSummary?: string,
       notices?: string[],
       editorialNotes?: import("@contracts/editorial-notes").EditorialNote[],
-      editorialCoverage?: EditorialCoverageReview
+      editorialCoverage?: EditorialCoverageReview,
+      styleExampleUse?: import("@contracts/edit-style-template").StyleExampleUse[]
     ) => {
       await updateWorkspace(current => {
         // Stop may abort the provider request, while its final visible status still needs saving.
@@ -512,6 +512,7 @@ export function AutonomousEditor({
                 ...(notices?.length ? { notices } : {}),
                 ...(editorialNotes?.length ? { editorialNotes } : {}),
                 ...(editorialCoverage ? { editorialCoverage } : {}),
+                ...(styleExampleUse ? { styleExampleUse } : {}),
               },
               creditReceipts: receipts,
               creditReceiptsComplete:
@@ -787,9 +788,6 @@ export function AutonomousEditor({
             expectedProject
           );
         }
-        const styleSourceIds = editStyleSourceAssetIds(
-          working.editStyleTemplate
-        );
         const blueprint = working.editStyleTemplate?.blueprint;
         if (blueprint && useStyleCanvas) {
           working.aspectRatio = blueprint.aspectRatio;
@@ -810,7 +808,6 @@ export function AutonomousEditor({
             captionTreatment.appearance
           );
         }
-        const analysis = prepared.analysis;
         checkpoint();
         if (automaticDuration)
           working = trimObservedEnding(working, runWorkspace.assets);
@@ -824,7 +821,7 @@ export function AutonomousEditor({
         result = await platformApi.generateEditPlan(
           {
             project: working,
-            command: `AUTONOMOUS COMPLETE EDIT. Style: ${style.trim() || AUTOMATIC_EDIT_DIRECTION}. Reference style evidence: ${referenceBrief || "No reference supplied"}. ${durationDirection} Brand: ${workspace.brandKit.name}; voice: ${workspace.brandKit.voice}; audience: ${workspace.brandKit.audience}. Observation intervals below use SOURCE timestamps; map them through each clip inPoint/start/speed before editing. Footage observations: ${JSON.stringify(analysis)}. Existing library: ${JSON.stringify(runWorkspace.assets.filter(a => !styleSourceIds.has(a.id) || working.clips.some(clip => clip.assetId === a.id)).map(a => ({ id: a.id, name: a.name, kind: a.kind, duration: a.duration })))}. Build the story form that fits this footage and brief; deliver its opening promise and meaningful ending without forcing an advertising structure. Remove only evidenced dead space, preserve speech meaning and all locked clips. ${captions ? "Use existing/transcribed words for captions; never fabricate spoken dialogue." : "Do not add captions."} Use editable graphic operations for motivated text, callouts, counters, arrows and highlights. Keep them clear of faces and existing source captions. Do not duplicate burned-in captions. Reuse appropriate library media. Choose supporting images and video shots from the story and actual coverage gaps, subject to every explicit user restriction. Use broll operations with parameters.prompt and parameters.mediaKind. Each generated image is 1K and each generated video is 5 seconds; fit the requested insert to its usable length. Prefer relevant licensed stock or owned footage when it achieves the intended picture. The user brief controls generation permission. If it excludes paid or generated media, use existing media and editable graphics only. Never treat these general editing instructions as overriding that restriction. Mark a generated shot parameters.optional=true only if the core story remains complete without it; required coverage is optional=false. This distinction informs the estimate, never a media quota. Do not add decorative filler just to spend credits. No new voiceover or unpriced generation. For audio, duck existing music under speech. Include executable parameters for every operation.`,
+            command: `AUTONOMOUS COMPLETE EDIT. Style: ${style.trim() || AUTOMATIC_EDIT_DIRECTION}. Reference style evidence: ${referenceBrief || "No reference supplied"}. ${durationDirection} Brand: ${workspace.brandKit.name}; voice: ${workspace.brandKit.voice}; audience: ${workspace.brandKit.audience}. Review observations in project.sourceReviews use SOURCE timestamps; map them through each clip inPoint/start/speed before editing. Use project.sourceReviews for the recorded footage evidence and project.libraryMedia for eligible Library sources. Build the story form that fits this footage and brief; deliver its opening promise and meaningful ending without forcing an advertising structure. Remove only evidenced dead space, preserve speech meaning and all locked clips. ${captions ? "Use existing/transcribed words for captions; never fabricate spoken dialogue." : "Do not add captions."} Use editable graphic operations for motivated text, callouts, counters, arrows and highlights. Keep them clear of faces and existing source captions. Do not duplicate burned-in captions. Reuse appropriate library media. Choose supporting images and video shots from the story and actual coverage gaps, subject to every explicit user restriction. Use broll operations with parameters.prompt and parameters.mediaKind. Each generated image is 1K and each generated video is 5 seconds; fit the requested insert to its usable length. Prefer relevant licensed stock or owned footage when it achieves the intended picture. The user brief controls generation permission. If it excludes paid or generated media, use existing media and editable graphics only. Never treat these general editing instructions as overriding that restriction. Mark a generated shot parameters.optional=true only if the core story remains complete without it; required coverage is optional=false. This distinction informs the estimate, never a media quota. Do not add decorative filler just to spend credits. No new voiceover or unpriced generation. For audio, duck existing music under speech. Include executable parameters for every operation.`,
             model,
             stock: stockMedia,
             catalogMedia: stockMedia,
@@ -950,7 +947,8 @@ export function AutonomousEditor({
           receiptReview.omittedSounds?.some(c => c.missingGraphic) ? undefined : result.summary,
           previewReceipt.details,
           result.editorialNotes,
-          editorialCoverage
+          editorialCoverage,
+          result.styleExampleUse
         );
         setStatus(previewStatus);
         return;
@@ -1253,7 +1251,8 @@ export function AutonomousEditor({
         receipt.planSummary,
         receipt.details,
         result.editorialNotes,
-        editorialCoverage
+        editorialCoverage,
+        result.styleExampleUse
       );
       setFinished(true);
       setStatus(receipt.summary);

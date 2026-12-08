@@ -448,7 +448,7 @@ export async function prepareAutonomousSources(input: {
         )
       : review
   );
-  // The command and structured project context must see the same final facts,
+  // Keep the detached source-clock summary consistent with the final review,
   // including speech measured after the initial picture review.
   for (const asset of input.sources) {
     if (asset.kind !== "video") continue;

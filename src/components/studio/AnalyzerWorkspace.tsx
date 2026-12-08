@@ -1,4 +1,6 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { LOCAL_SPEECH_MODEL } from "@contracts/local-speech-model";
+import type { SourceSpeech } from "@contracts/source-speech";
 import { ArrowRight, Download, Sparkles, Upload } from "lucide-react";
 import { Link, useNavigate } from "react-router-dom";
 import {
@@ -28,6 +30,8 @@ export function AnalyzerWorkspace({
   result,
   platform,
   onCreateProject,
+  sourceSpeech,
+  onTranscribe,
   initialAudience,
   onAudienceChange,
 }: {
@@ -35,8 +39,11 @@ export function AnalyzerWorkspace({
   result: Result;
   platform: string;
   onCreateProject: (
-    optimization: AnalyzerOptimization
+    optimization: AnalyzerOptimization,
+    speech?: SourceSpeech,
   ) => Promise<string | undefined>;
+  sourceSpeech?: SourceSpeech;
+  onTranscribe: (signal: AbortSignal, progress: (stage: string) => void) => Promise<void>;
   initialAudience?: AudienceResponse;
   onAudienceChange?: (response: AudienceResponse | undefined) => Promise<void>;
 }) {
@@ -53,6 +60,41 @@ export function AnalyzerWorkspace({
   const [prepared, setPrepared] = useState(false);
   const [busy, setBusy] = useState(false);
   const [projectId, setProjectId] = useState("");
+  const speechController = useRef<AbortController | null>(null);
+  const [speechProgress, setSpeechProgress] = useState("");
+  const [speechError, setSpeechError] = useState("");
+  useEffect(
+    () => () => {
+      speechController.current?.abort();
+      speechController.current = null;
+    },
+    []
+  );
+  useEffect(() => setProjectId(""), [sourceSpeech?.provenance?.recordId]);
+  async function recognizeSpeech() {
+    if (speechController.current) return;
+    const controller = new AbortController();
+    speechController.current = controller;
+    setSpeechError("");
+    setSpeechProgress(ui("Preparing local speech timing…"));
+    try {
+      await onTranscribe(controller.signal, setSpeechProgress);
+    } catch (error) {
+      if (!controller.signal.aborted)
+        setSpeechError(
+          ui(
+            error instanceof Error
+              ? error.message
+              : "The transcript could not be saved with this analysis."
+          )
+        );
+    } finally {
+      if (speechController.current === controller) {
+        speechController.current = null;
+        setSpeechProgress("");
+      }
+    }
+  }
   const optimization = useMemo(
     () =>
       buildAnalyzerOptimization({
@@ -65,8 +107,9 @@ export function AnalyzerWorkspace({
         recommendations: result.recommendations || [],
         response: audience,
         sourceAudio,
+        sourceSpeech,
       }),
-    [asset, result, platform, audience, sourceAudio]
+    [asset, result, platform, audience, sourceAudio, sourceSpeech]
   );
   return (
     <div className="space-y-5">
@@ -76,6 +119,80 @@ export function AnalyzerWorkspace({
         audience={audience}
         onMeasureSourceAudio={setSourceAudio}
       />
+      <details className="rounded-2xl border border-border bg-surface p-5 text-sm">
+        <summary className="cursor-pointer font-semibold">
+          {ui("Recognized source speech")}
+        </summary>
+        <p className="my-3 text-muted-foreground">
+          {ui(
+            "Word timings are approximate. Verify the transcript against the recording. Speech recognition does not identify music or sound effects."
+          )}
+        </p>
+        {sourceSpeech?.provenance && (
+          <p className="mb-2 text-xs text-muted-foreground">
+            {ui("Model")}: {sourceSpeech.provenance.model}
+          </p>
+        )}
+        {sourceSpeech ? (
+          sourceSpeech.segments.length ? (
+            <ol className="space-y-2">
+              {sourceSpeech.segments.map(segment => (
+                <li key={segment.id}>
+                  <details>
+                    <summary className="cursor-pointer">
+                      <span className="font-mono">
+                        {segment.start.toFixed(2)}–{segment.end.toFixed(2)} s
+                      </span>{" "}
+                      {segment.text}
+                    </summary>
+                    <ul className="pl-4">
+                      {segment.words?.map((word, index) => (
+                        <li key={index}>
+                          <span className="font-mono">
+                            {word.start.toFixed(2)}–{word.end.toFixed(2)} s
+                          </span>{" "}
+                          {word.text}
+                        </li>
+                      ))}
+                    </ul>
+                  </details>
+                </li>
+              ))}
+            </ol>
+          ) : (
+            <p>{ui("No speech detected")}</p>
+          )
+        ) : (
+          <div className="space-y-2">
+            {(asset.duration ?? Infinity) <= LOCAL_SPEECH_MODEL.maxSeconds ? (
+              <>
+                <p>{ui("First use downloads the speech model to this device.")}</p>
+                <button
+                  type="button"
+                  className="rounded-lg border border-border px-3 py-2"
+                  disabled={Boolean(speechProgress)}
+                  onClick={() => void recognizeSpeech()}
+                >
+                  {ui("Transcribe locally · free")}
+                </button>
+                {speechProgress && (
+                  <button
+                    type="button"
+                    className="ml-3 text-primary"
+                    onClick={() => speechController.current?.abort()}
+                  >
+                    {ui("Stop")}
+                  </button>
+                )}
+              </>
+            ) : (
+              <p>{ui("Local transcription supports clips up to 10 minutes.")}</p>
+            )}
+            {speechProgress && <p role="status">{speechProgress}</p>}
+            {speechError && <p role="alert">{speechError}</p>}
+          </div>
+        )}
+      </details>
       <section className="analyzer-response rounded-2xl border border-border bg-surface p-5 sm:p-6">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
@@ -225,11 +342,11 @@ export function AnalyzerWorkspace({
           </div>
           <button
             type="button"
-            disabled={busy}
+            disabled={busy || Boolean(speechProgress)}
             onClick={async () => {
               setBusy(true);
               try {
-                const id = projectId || (await onCreateProject(optimization));
+                const id = projectId || (await onCreateProject(optimization, sourceSpeech));
                 if (id) {
                   setProjectId(id);
                   navigate(
@@ -309,6 +426,7 @@ export function AnalyzerWorkspace({
                           "editorial-v1: duration-weighted 45% attention + 35% clarity + 20% processing ease; not a validated retention predictor",
                         audience,
                         sourceAudio,
+                        sourceSpeech,
                         optimization,
                       },
                       null,
@@ -332,11 +450,11 @@ export function AnalyzerWorkspace({
               ) : (
                 <button
                   type="button"
-                  disabled={busy}
+                  disabled={busy || Boolean(speechProgress)}
                   onClick={async () => {
                     setBusy(true);
                     try {
-                      const id = await onCreateProject(optimization);
+                      const id = await onCreateProject(optimization, sourceSpeech);
                       if (id) setProjectId(id);
                     } finally {
                       setBusy(false);

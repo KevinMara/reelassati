@@ -3,11 +3,15 @@ import {
   createEmptyWorkspace,
   type Asset,
   type EditProject,
+  type EditOperation,
 } from "@contracts/workspace";
 import {
   normalizeEditStyleTemplate,
   editTemplateDirection,
   resolveEditStyleOperations,
+  resolvedStyleLayerSource,
+  styleExampleUse,
+  normalizeStyleExampleUse,
 } from "@contracts/edit-style-template";
 import { normalizeGraphic } from "@contracts/motion-graphics";
 import {
@@ -363,4 +367,45 @@ describe("styles with multiple examples", () => {
       })?.examples
     ).toEqual([]);
   });
+});
+
+it("attributes both workshop cue presets to Six and distinguishes a separately sourced Five cue", () => {
+  const first = project("Five"), second = project("Six");
+  const graphic = (id: string) => ({
+    ...first.clips[1].graphic!,
+    native: { id, values: {}, enter: 0.25, exit: 0.25 },
+  });
+  const five = "motion-04fa5a546c86";
+  const sixA = "motion-0155c7d14f4e", sixB = "motion-8fe360f467f8";
+  first.clips[1].graphic = graphic(five);
+  second.clips[1].graphic = graphic(sixA);
+  second.clips.push({ ...second.clips[1], id: "six-second-cue", graphic: graphic(sixB) });
+  const examples = [projectStyleExample(first, "five"), projectStyleExample(second, "six")];
+  const template = { ...fixture().template, examples };
+  const make = (id: string, preset: string) => ({
+    id, type: "graphic", label: id, parameters: { graphic: graphic(preset) },
+  } as EditOperation);
+  const uses = (operations: EditOperation[]) => styleExampleUse(template, operations)!;
+  const neutral = make("First take", sixA), confirm = make("Tuesday confirmed", sixB);
+  const twoFromSix = uses([neutral, confirm]);
+  expect(twoFromSix.map(e => e.operations.length)).toEqual([0, 2]);
+  expect(twoFromSix[1].operations.map(op => op.id)).toEqual(["First take", "Tuesday confirmed"]);
+  expect(normalizeStyleExampleUse(JSON.parse(JSON.stringify(twoFromSix)))).toEqual(twoFromSix);
+  expect(uses([make("First take", five), confirm]).map(e => e.operations.length)).toEqual([1, 1]);
+  const direction = editTemplateDirection(template, "One treatment from Five and another from Six.");
+  expect(direction).toContain('"requestedNameWords":["five"]');
+  expect(direction).toContain('"requestedNameWords":["six"]');
+  expect(direction).not.toContain("Private Five");
+  first.clips[1].graphic = graphic(sixA);
+  template.examples[0] = projectStyleExample(first, "five");
+  expect(uses([neutral]).map(e => e.operations.length)).toEqual([0, 0]);
+  const explicit = resolvedStyleLayerSource({
+    type: "graphic", parameters: { templateExampleId: "five", templateClipId: "layer-1" },
+  }, template);
+  expect(explicit).toEqual({ exampleId: "five", layerId: "layer-1" });
+  expect(uses([{ ...neutral, parameters: { ...neutral.parameters, styleSource: explicit } }])
+    .map(e => e.operations.length)).toEqual([1, 0]);
+  expect(resolvedStyleLayerSource({ type: "graphic",
+    parameters: { templateExampleId: "five", templateClipId: "layer-0" } }, template)).toBeUndefined();
+  expect(normalizeStyleExampleUse(undefined)).toBeUndefined();
 });

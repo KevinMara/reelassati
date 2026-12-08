@@ -19,6 +19,8 @@ import {
 } from "./shared-media-catalog";
 import { buildEditorialSpeechEvidence } from "./editorial-evidence";
 import { editPlanningMedia } from "./edit-planning-media";
+import { editStyleSourceAssetIds } from "./edit-style-template";
+import { editSourceAssetIds } from "./media-attribution";
 import { sourceReviewFacts } from "./source-review";
 import { effectiveTimelineClips } from "./timeline-mixer";
 import {
@@ -165,8 +167,13 @@ export function buildEditPlanningContext(
       },
     ];
   });
+  const styleSources = editStyleSourceAssetIds(project.editStyleTemplate);
+  const targetSources = editSourceAssetIds(project);
   const libraryMedia = editPlanningMedia(
-    [...assets, ...sharedCatalogPlanningAssets(sharedCatalog)],
+    [
+      ...assets.filter(asset => !styleSources.has(asset.id) || targetSources.has(asset.id)),
+      ...sharedCatalogPlanningAssets(sharedCatalog),
+    ],
     [...projects, project]
   );
   const mediaExcerpts = libraryMedia.flatMap(asset => {

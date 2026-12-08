@@ -159,12 +159,15 @@ export interface EditorChatResponse {
   projectId: string;
   message: string;
   /** Editorial rationale/questions, not execution receipts or video copy. */
+  styleExampleUse?: import("./edit-style-template").StyleExampleUse[];
   editorialNotes?: import("./editorial-notes").EditorialNote[];
   planCredits: number;
   totalCredits: number;
   maxCredits: number;
   budgetExceeded: boolean;
   actions: EditorChatAction[];
+  /** Timed edits in this plan refer to the timeline shown when it was requested. */
+  editTimeBasis?: "original-timeline";
   blockedReasons: string[];
   provenance?: ContentProvenance;
   /** Identifies the server-owned snapshot the proposal was planned against. */
@@ -206,6 +209,7 @@ export interface EditorChatMessage {
     planSummary?: string;
     /** Deterministic execution omissions/limitations, visible beside the receipt. */
     notices?: string[];
+    styleExampleUse?: import("./edit-style-template").StyleExampleUse[];
     editorialNotes?: import("./editorial-notes").EditorialNote[];
     editorialCoverage?: import("./editorial-coverage").EditorialCoverageReview;
   };

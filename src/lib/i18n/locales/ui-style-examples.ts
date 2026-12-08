@@ -58,6 +58,39 @@ export const styleExamplesUi = Object.fromEntries(
   })
 );
 
+
+const linkedLayerLabels: Record<string, string> = {
+  "it": "Esempi collegati ai livelli proposti",
+  "es": "Ejemplos vinculados a las capas propuestas",
+  "fr": "Exemples liés aux calques proposés",
+  "de": "Mit den geplanten Ebenen verknüpfte Beispiele",
+  "pt": "Exemplos vinculados às camadas propostas",
+  "nl": "Voorbeelden gekoppeld aan geplande lagen",
+  "pl": "Przykłady powiązane z planowanymi warstwami",
+  "ro": "Exemple asociate straturilor propuse",
+  "tr": "Planlanan katmanlara bağlı örnekler",
+  "uk": "Приклади, пов’язані із запропонованими шарами",
+  "ru": "Примеры, связанные с предложенными слоями",
+  "ar": "الأمثلة المرتبطة بالطبقات المقترحة",
+  "hi": "प्रस्तावित लेयर से जुड़े उदाहरण",
+  "ja": "提案されたレイヤーに関連付けられた例",
+  "ko": "제안된 레이어에 연결된 예시",
+  "zh": "已关联到拟用图层的示例",
+  "vi": "Ví dụ liên kết với các lớp được đề xuất",
+  "da": "Eksempler knyttet til planlagte lag",
+  "sv": "Exempel kopplade till föreslagna lager",
+  "no": "Eksempler knyttet til foreslåtte lag",
+  "fi": "Ehdotettuihin tasoihin liitetyt esimerkit",
+  "cs": "Příklady propojené s navrženými vrstvami",
+  "hu": "A tervezett rétegekhez kapcsolt példák",
+  "el": "Παραδείγματα που συνδέονται με τα προτεινόμενα επίπεδα",
+  "he": "דוגמאות המקושרות לשכבות המוצעות",
+  "id": "Contoh yang ditautkan ke lapisan yang diusulkan",
+  "th": "ตัวอย่างที่เชื่อมโยงกับเลเยอร์ที่เสนอ"
+};
+for (const [language, label] of Object.entries(linkedLayerLabels)) {
+  styleExamplesUi[language]["Examples linked to planned layers"] = label;
+}
 const preparationKeys = [
   "Estimating runs paid review and planning: up to {{credits}} credits. Completed preparation is reused.",
   "Style example review: {{credits}} credits.",

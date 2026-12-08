@@ -12,6 +12,9 @@ import {
   requiresAnalysisQuoteReview,
   type SavedAnalyzerReport,
 } from "./analyzer-report";
+import { findAnalyzerSourceSpeech } from "./analyzer-speech";
+import type { SourceSpeech } from "./source-speech";
+import type { EditProject } from "./workspace";
 import { normalizeVideoStructure, type VideoInsight } from "./video-analysis";
 
 const moment: VideoInsight = {
@@ -210,6 +213,104 @@ describe("source-clock story sections and optimization", () => {
     insights: rows,
     recommendations: [],
   };
+  const localSpeech: SourceSpeech = {
+    assetId: metadata.assetId,
+    segments: [
+      {
+        id: "s1",
+        text: "Hello",
+        start: 0.4,
+        end: 0.81,
+        words: [{ text: "Hello", start: 0.4, end: 0.81 }],
+      },
+    ],
+    provenance: {
+      recordId: "local-evidence",
+      operation: "transcription",
+      provider: "Local browser",
+      model: "onnx-community/whisper-base_timestamped",
+    } as SourceSpeech["provenance"],
+  };
+  it("includes recorded word boundaries while keeping the native unknown audio finding", () => {
+    const brief = buildAnalyzerOptimization({
+      ...input,
+      sourceSpeech: localSpeech,
+    }).brief;
+    expect(brief).toContain('[[0.4,0.81,"Hello"]]');
+    expect(brief).toContain("Audio was not verified.");
+    expect(brief).toContain(
+      "Speech evidence does not establish music, effects, or mix quality."
+    );
+    expect(
+      buildAnalyzerOptimization({
+        ...input,
+        sourceSpeech: { ...localSpeech, assetId: "another" },
+      }).brief
+    ).not.toContain("LOCAL SOURCE SPEECH");
+    const base = buildAnalyzerOptimization(input).brief.length;
+    const nearLimit = {
+      ...input,
+      summary: input.summary + "x".repeat(12000 - base - 500),
+    };
+    const words = Array.from({ length: 400 }, (_, index) => ({
+      text: "word",
+      start: index / 100,
+      end: (index + 1) / 100,
+    }));
+    const long = {
+      ...localSpeech,
+      segments: [
+        {
+          id: "long",
+          start: 0,
+          end: 4,
+          text: words.map(w => w.text).join(" "),
+          words,
+        },
+      ],
+    };
+    const bounded = buildAnalyzerOptimization({
+      ...nearLimit,
+      sourceSpeech: long,
+    }).brief;
+    expect(bounded.length).toBeLessThanOrEqual(12000);
+    expect(bounded).toContain("All 400 word timings are attached");
+    expect(bounded).toContain(nearLimit.summary);
+  });
+  it("only reuses validated source-clock speech for a connected ready asset", () => {
+    const asset = {
+      id: metadata.assetId,
+      duration: 6,
+      status: "ready" as const,
+    };
+    const project = {
+      clips: [{ assetId: metadata.assetId }],
+      sourceSpeech: [localSpeech],
+    } as EditProject;
+    expect(findAnalyzerSourceSpeech(asset, [project])).toEqual(localSpeech);
+    expect(
+      findAnalyzerSourceSpeech(asset, [{ ...project, clips: [] }])
+    ).toBeUndefined();
+    expect(
+      findAnalyzerSourceSpeech(
+        { ...asset, id: "other" },
+        [project],
+        localSpeech
+      )
+    ).toBeUndefined();
+    expect(
+      findAnalyzerSourceSpeech({ ...asset, status: "processing" }, [project])
+    ).toBeUndefined();
+    expect(
+      findAnalyzerSourceSpeech({ ...asset, duration: 0.5 }, [project])
+    ).toBeUndefined();
+    expect(
+      findAnalyzerSourceSpeech(asset, [], {
+        ...localSpeech,
+        provenance: undefined,
+      })
+    ).toBeUndefined();
+  });
   it("groups only contiguous observations of the same function", () => {
     const sections = buildStorySections(rows, 6);
     expect(

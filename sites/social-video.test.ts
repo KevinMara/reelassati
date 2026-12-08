@@ -3,12 +3,126 @@ import {
   allowedSocialMediaUrl,
   fetchSocialVideo,
   socialMediaCandidates,
+  SocialVideoError,
 } from "./social-video";
 import { socialVideoSource } from "../contracts/social-video";
 
 describe("public social video imports", () => {
   const media =
     "https://scontent.cdninstagram.com/video.mp4?token=sample&expires=1";
+  it("binds public Facebook renditions and canonical redirects to the exact requested video", async () => {
+    const id = "10155589068486772";
+    const target = "https://video.xx.fbcdn.net/requested.mp4";
+    const unrelated = "https://video.xx.fbcdn.net/another-video.mp4";
+    const page = `https://www.facebook.com/reel/${id}/`;
+    const old = `https://www.facebook.com/video.php?v=${id}`;
+    const html = `<meta property="og:url" content="https://www.facebook.com/watch/?v=999"><meta property="og:video" content="${unrelated}">
+      <script type="application/json">${JSON.stringify([
+        { id: "999", browser_native_sd_url: unrelated },
+        {
+          __typename: "Video",
+          id,
+          videoDeliveryLegacyFields: { id, browser_native_sd_url: target },
+          suggested: { id: "999", browser_native_hd_url: unrelated },
+        },
+      ])}</script>`;
+    expect(socialMediaCandidates(html, "facebook", id)).toEqual([target]);
+    expect(socialMediaCandidates(html, "facebook", "000")).toEqual([]);
+    const fetcher = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(null, { status: 302, headers: { location: page } })
+      )
+      .mockResolvedValueOnce(new Response(html))
+      .mockResolvedValueOnce(
+        new Response("media", { headers: { "content-type": "video/mp4" } })
+      );
+    const reply = await fetchSocialVideo(
+      old,
+      new AbortController().signal,
+      fetcher
+    );
+    expect(await reply.text()).toBe("media");
+    expect(fetcher.mock.calls.map(call => call[0])).toEqual([
+      old,
+      page,
+      target,
+    ]);
+    for (const url of [`https://m.facebook.com/watch/?v=${id}`, old])
+      expect(socialVideoSource(url)?.provider).toBe("facebook");
+    for (const url of [
+      "https://facebook.com/watch/",
+      "https://facebook.com/watch?v=12&v=34",
+      "https://facebook.com/video.php?v=none",
+    ])
+      expect(socialVideoSource(url)).toBeUndefined();
+  });
+  it("stops a Facebook post redirect to a different video and reports no private source details", async () => {
+    const url = "https://www.facebook.com/owner/videos/111/";
+    const fetcher = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(null, {
+          status: 302,
+          headers: { location: "https://www.facebook.com/reel/222/" },
+        })
+      );
+    const failure = await fetchSocialVideo(
+      url,
+      new AbortController().signal,
+      fetcher
+    ).catch(cause => cause);
+    expect(failure).toBeInstanceOf(SocialVideoError);
+    expect(failure).toMatchObject({ stage: "post-redirect", httpStatus: 302 });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(failure)).not.toMatch(/facebook|111|222|owner/);
+  });
+  it("distinguishes a missing published file, a rejected media response and a broken stream", async () => {
+    const url = "https://www.facebook.com/watch/?v=111";
+    const secret = "https://video.xx.fbcdn.net/private-file.mp4?token=private";
+    const matched = `<meta property="og:url" content="${url}"><meta property="og:video" content="${secret}">`;
+    const signal = new AbortController().signal;
+    await expect(
+      fetchSocialVideo(
+        url,
+        signal,
+        vi.fn().mockResolvedValue(new Response("<html></html>"))
+      )
+    ).rejects.toMatchObject({ stage: "no-published-media", candidateCount: 0 });
+    const unavailable = vi
+      .fn()
+      .mockResolvedValueOnce(new Response(matched))
+      .mockResolvedValueOnce(new Response(null, { status: 429 }));
+    await expect(
+      fetchSocialVideo(url, signal, unavailable)
+    ).rejects.toMatchObject({
+      stage: "media-status",
+      httpStatus: 429,
+      candidateCount: 1,
+    });
+    const log = vi.fn(),
+      broken = new ReadableStream({
+        pull(controller) {
+          controller.error(new Error(secret));
+        },
+      });
+    const response = await fetchSocialVideo(
+      url,
+      signal,
+      vi
+        .fn()
+        .mockResolvedValueOnce(new Response(matched))
+        .mockResolvedValueOnce(
+          new Response(broken, { headers: { "content-type": "video/mp4" } })
+        ),
+      log
+    );
+    await expect(response.arrayBuffer()).rejects.toMatchObject({
+      stage: "media-body",
+    });
+    expect(log).toHaveBeenCalledOnce();
+    expect(JSON.stringify(log.mock.calls)).not.toMatch(/private|token|fbcdn/);
+  });
   it("reads public Instagram embed data without executing JavaScript", () => {
     const data = JSON.stringify(
       JSON.stringify({ shortcode_media: { video_url: media } })

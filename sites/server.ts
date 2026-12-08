@@ -107,7 +107,7 @@ import {
   normalizeAutonomousTransition,
 } from "../contracts/autonomous-transition";
 import { preflightAutonomousPlan } from "../contracts/autonomous-execution";
-import { fetchSocialVideo } from "./social-video";
+import { fetchSocialVideo, SocialVideoError } from "./social-video";
 import { groundedScoreGapReply } from "./editor-score-review";
 import {
   SOCIAL_VIDEO_UNAVAILABLE,
@@ -235,6 +235,9 @@ import {
   normalizeReferenceEditStyle,
   editTemplateDirection,
   resolveEditStyleOperations,
+  resolvedStyleLayerSource,
+  type EditStyleTemplate,
+  styleExampleUse,
 } from "../contracts/edit-style-template";
 import { projectFromEditBlueprint } from "../contracts/edit-template-blueprint";
 import { verifyExportContainer } from "../src/lib/export-verification";
@@ -4685,7 +4688,8 @@ function mapEditOperations(
   selectedClipIds: string[] = [],
   personalStyles: WorkspaceDocument["editorStyles"] = [],
   preserveExplicitTargets = false,
-  userDirection = ""
+  userDirection = "",
+  styleTemplate?: EditStyleTemplate
 ): EditOperation[] {
   if (!Array.isArray(value)) return [];
   const validSelectedIds = new Set(
@@ -4780,6 +4784,8 @@ function mapEditOperations(
                   .map(clip => clip.id);
       const params = recordValue(typed.parameters) || {};
       const parameters: NonNullable<EditOperation["parameters"]> = {};
+      const styleSource = resolvedStyleLayerSource(typed, styleTemplate);
+      if (styleSource) parameters.styleSource = styleSource;
       if (params.scaleMove !== undefined) {
         const move = recordValue(params.scaleMove);
         const from = move?.from, to = move?.to;
@@ -6168,7 +6174,10 @@ async function handleAi(
           project.duration,
           project.clips,
           [],
-          workspace.editorStyles
+          workspace.editorStyles,
+          false,
+          "",
+          project.editStyleTemplate
         ),
       quoteAudio: (kind, seconds) =>
         kind === "music" ? musicQuote(seconds) : soundEffectQuote(seconds),
@@ -7129,7 +7138,7 @@ async function handleAi(
       editingStyle: normalizeEditStyleTemplate(project.editStyleTemplate)
         ?.profile,
       styleAdaptation: project.editStyleTemplate
-        ? editTemplateDirection(project.editStyleTemplate)
+        ? editTemplateDirection(project.editStyleTemplate, catalogDirection)
         : undefined,
     };
     analysisControl.diagnosticStage = "credit-reservation";
@@ -7405,7 +7414,8 @@ async function handleAi(
             Array.isArray(input.selectedClipIds) ? input.selectedClipIds : [],
             personalStyles,
             true,
-            stringValue(input.graphicRequest, input.command)
+            stringValue(input.graphicRequest, input.command),
+            project.editStyleTemplate
           );
           if (retainOriginalIndexes) originalCompiledChanges = changes;
           const checkedStock = reviewEditorialStockOperations(
@@ -7569,7 +7579,8 @@ async function handleAi(
             input.selectedClipIds ?? [],
             personalStyles,
             true,
-            stringValue(input.graphicRequest, input.command)
+            stringValue(input.graphicRequest, input.command),
+            project.editStyleTemplate
           );
           const styleIndices = missingStyleControls(
             output.changes,
@@ -8036,6 +8047,7 @@ async function handleAi(
                   `stock:${item.provider}:${item.id}`
             )
           ),
+          styleExampleUse: styleExampleUse(project.editStyleTemplate, changes),
           changes: changes.map(change => ({ ...change, provenance })),
           provenance,
         });
@@ -14933,18 +14945,30 @@ async function handleApi(
     request.method === "POST"
   ) {
     const input = await parseJsonBody<{ url?: string }>(request);
-    if (
-      typeof input.url !== "string" ||
-      input.url.length > 4000 ||
-      !socialVideoSource(input.url)
-    )
+    const source = typeof input.url === "string" && input.url.length <= 4000
+      ? socialVideoSource(input.url) : undefined;
+    if (!source) {
+      console.warn("REELassati public social import failed", {
+        provider: "unrecognized", stage: "source-url",
+      });
       return errorResponse(SOCIAL_VIDEO_UNAVAILABLE, 422);
+    }
+    const signal = AbortSignal.any([request.signal, AbortSignal.timeout(120_000)]);
+    const logFailure = (cause: unknown) => {
+      const fault = cause instanceof SocialVideoError ? cause : undefined;
+      console.warn("REELassati public social import failed", {
+        provider: source.provider,
+        stage: fault?.stage ?? (signal.aborted
+          ? signal.reason?.name === "TimeoutError" ? "timeout" : "cancelled"
+          : "resolver"),
+        ...(fault?.httpStatus !== undefined ? { httpStatus: fault.httpStatus } : {}),
+        ...(fault?.candidateCount !== undefined ? { candidateCount: fault.candidateCount } : {}),
+      });
+    };
     try {
-      return await fetchSocialVideo(
-        input.url,
-        AbortSignal.any([request.signal, AbortSignal.timeout(120_000)])
-      );
-    } catch {
+      return await fetchSocialVideo(source.url, signal, fetch, logFailure);
+    } catch (cause) {
+      logFailure(cause);
       return errorResponse(SOCIAL_VIDEO_UNAVAILABLE, 422);
     }
   }

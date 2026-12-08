@@ -1,4 +1,5 @@
 import {
+  facebookVideoId,
   socialVideoSource,
   SOCIAL_VIDEO_UNAVAILABLE,
   type SocialVideoProvider,
@@ -56,7 +57,8 @@ export function socialMediaCandidates(
   requestedPostId?: string
 ): string[] {
   const scopedPost =
-    (provider === "x" || provider === "instagram") && Boolean(requestedPostId);
+    ["x", "instagram", "facebook"].includes(provider) &&
+    Boolean(requestedPostId);
   const found = new Set<string>();
   const add = (value: unknown) => {
     if (typeof value !== "string") return;
@@ -64,6 +66,8 @@ export function socialMediaCandidates(
     if (allowedSocialMediaUrl(url, provider)) found.add(url);
   };
   if (!(provider === "instagram" && requestedPostId)) {
+    const metaMedia: string[] = [];
+    let matchingPage = false;
     for (const tag of html.matchAll(/<meta\b[^>]*>/gi)) {
       const attrs = Object.fromEntries(
         [...tag[0].matchAll(/([\w:-]+)\s*=\s*(["'])(.*?)\2/gs)].map(m => [
@@ -72,12 +76,25 @@ export function socialMediaCandidates(
         ])
       );
       if (
+        provider === "facebook" &&
+        requestedPostId &&
+        attrs.property === "og:url" &&
+        attrs.content
+      ) {
+        const page = socialVideoSource(attrs.content);
+        matchingPage =
+          page?.provider === "facebook" &&
+          facebookVideoId(new URL(page.url)) === requestedPostId;
+      }
+      if (
         /^(og:video(?::url|:secure_url)?|twitter:player:stream)$/.test(
           attrs.property ?? attrs.name ?? ""
         )
       )
-        add(attrs.content);
+        metaMedia.push(attrs.content);
     }
+    if (provider !== "facebook" || !requestedPostId || matchingPage)
+      metaMedia.forEach(add);
   }
   if (!scopedPost) {
     for (const match of html.matchAll(
@@ -100,6 +117,26 @@ export function socialMediaCandidates(
       return;
     }
     const row = value as Record<string, unknown>;
+    if (
+      provider === "facebook" &&
+      requestedPostId &&
+      row.id === requestedPostId
+    ) {
+      add(row.browser_native_sd_url);
+      add(row.browser_native_hd_url);
+      const fields = row.videoDeliveryLegacyFields as Record<
+        string,
+        unknown
+      > | null;
+      if (
+        row.__typename === "Video" &&
+        fields &&
+        (!fields.id || fields.id === requestedPostId)
+      ) {
+        add(fields.browser_native_sd_url);
+        add(fields.browser_native_hd_url);
+      }
+    }
     if (provider === "instagram" && requestedPostId) {
       const media = row.if_not_gated_logged_out as
         | {
@@ -196,8 +233,56 @@ export function socialMediaCandidates(
   return [...found].slice(0, 4);
 }
 
-async function boundedText(response: Response, maxBytes: number) {
-  if (!response.body) throw new Error(SOCIAL_VIDEO_UNAVAILABLE);
+type FailureStage =
+  | "source-url"
+  | "post-request"
+  | "post-status"
+  | "post-redirect"
+  | "post-login"
+  | "post-body"
+  | "post-size"
+  | "no-published-media"
+  | "media-request"
+  | "media-redirect"
+  | "media-status"
+  | "media-type"
+  | "media-size"
+  | "media-body"
+  | "cancelled"
+  | "timeout";
+export class SocialVideoError extends Error {
+  constructor(
+    readonly stage: FailureStage,
+    readonly httpStatus?: number,
+    readonly candidateCount?: number
+  ) {
+    super(SOCIAL_VIDEO_UNAVAILABLE);
+  }
+}
+
+function fetchFailure(
+  signal: AbortSignal,
+  stage: FailureStage,
+  status?: number,
+  candidateCount?: number
+) {
+  return new SocialVideoError(
+    signal.aborted
+      ? signal.reason?.name === "TimeoutError"
+        ? "timeout"
+        : "cancelled"
+      : stage,
+    status,
+    candidateCount
+  );
+}
+
+async function boundedText(
+  response: Response,
+  maxBytes: number,
+  signal: AbortSignal
+) {
+  if (!response.body) throw new SocialVideoError("post-body", response.status);
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let size = 0,
@@ -207,10 +292,15 @@ async function boundedText(response: Response, maxBytes: number) {
       const { done, value } = await reader.read();
       if (done) break;
       size += value.byteLength;
-      if (size > maxBytes) throw new Error(SOCIAL_VIDEO_UNAVAILABLE);
+      if (size > maxBytes)
+        throw new SocialVideoError("post-size", response.status);
       text += decoder.decode(value, { stream: true });
     }
     return text + decoder.decode();
+  } catch (error) {
+    throw error instanceof SocialVideoError
+      ? error
+      : fetchFailure(signal, "post-body", response.status);
   } finally {
     await reader.cancel().catch(() => undefined);
     reader.releaseLock();
@@ -221,7 +311,8 @@ async function publicPostHtml(
   pageUrl: string,
   provider: SocialVideoProvider,
   signal: AbortSignal,
-  fetcher: typeof fetch
+  fetcher: typeof fetch,
+  facebookPostId?: string
 ): Promise<string> {
   for (let redirects = 0; redirects <= 3; redirects++) {
     signal.throwIfAborted();
@@ -229,43 +320,64 @@ async function publicPostHtml(
       redirect: "manual",
       signal,
       headers: { Accept: "text/html" },
+    }).catch(() => {
+      throw fetchFailure(signal, "post-request");
     });
     if (response.status >= 300 && response.status < 400) {
-      const next = new URL(response.headers.get("location") ?? "", pageUrl)
-        .href;
+      const location = response.headers.get("location");
       await response.body?.cancel();
-      if (socialVideoSource(next)?.provider !== provider)
-        throw new Error(SOCIAL_VIDEO_UNAVAILABLE);
-      pageUrl = next;
+      const next =
+        location && URL.canParse(location, pageUrl)
+          ? new URL(location, pageUrl)
+          : undefined;
+      if (next && /\/(?:accounts\/)?login(?:\.php)?(?:\/|$)/i.test(next.pathname))
+        throw new SocialVideoError("post-login", response.status);
+      if (
+        !next ||
+        socialVideoSource(next.href)?.provider !== provider ||
+        (facebookPostId && facebookVideoId(next) !== facebookPostId)
+      )
+        throw new SocialVideoError("post-redirect", response.status);
+      pageUrl = next.href;
       continue;
     }
     if (!response.ok) {
       await response.body?.cancel();
-      throw new Error(SOCIAL_VIDEO_UNAVAILABLE);
+      throw new SocialVideoError("post-status", response.status);
     }
-    return boundedText(response, 4 * 1024 * 1024);
+    return boundedText(response, 4 * 1024 * 1024, signal);
   }
-  throw new Error(SOCIAL_VIDEO_UNAVAILABLE);
+  throw new SocialVideoError("post-redirect");
 }
 
 export async function fetchSocialVideo(
   value: string,
   signal: AbortSignal,
-  fetcher: typeof fetch = fetch
+  fetcher: typeof fetch = fetch,
+  onStreamFailure?: (error: SocialVideoError) => void
 ): Promise<Response> {
   const source = socialVideoSource(value);
-  if (!source) throw new Error(SOCIAL_VIDEO_UNAVAILABLE);
+  if (!source) throw new SocialVideoError("source-url");
   const original = new URL(source.url);
-  const postId = original.pathname.split("/").filter(Boolean).at(-1);
+  const facebookPostId =
+    source.provider === "facebook" ? facebookVideoId(original) : undefined;
+  const postId =
+    facebookPostId ?? original.pathname.split("/").filter(Boolean).at(-1);
   const isInstagram = source.provider === "instagram";
   const firstUrl = isInstagram
     ? original.origin + original.pathname.replace(/\/$/, "") + "/embed/"
     : source.url;
-  const html = await publicPostHtml(firstUrl, source.provider, signal, fetcher);
+  const html = await publicPostHtml(
+    firstUrl,
+    source.provider,
+    signal,
+    fetcher,
+    facebookPostId
+  );
   let candidates = socialMediaCandidates(
     html,
     source.provider,
-    source.provider === "x" ? postId : undefined
+    source.provider === "x" ? postId : facebookPostId
   );
   // Some public embeds omit the video while the public post publishes its
   // renditions specifically under if_not_gated_logged_out for that shortcode.
@@ -278,44 +390,103 @@ export async function fetchSocialVideo(
     );
     candidates = socialMediaCandidates(post, source.provider, postId);
   }
+  let failure = new SocialVideoError(
+    "no-published-media",
+    undefined,
+    candidates.length
+  );
   for (const candidate of candidates) {
     let mediaUrl = candidate;
     for (let redirects = 0; redirects <= 3; redirects++) {
       signal.throwIfAborted();
       if (!allowedSocialMediaUrl(mediaUrl, source.provider)) break;
-      const response = await fetcher(mediaUrl, { redirect: "manual", signal });
+      const response = await fetcher(mediaUrl, {
+        redirect: "manual",
+        signal,
+      }).catch(() => {
+        throw fetchFailure(
+          signal,
+          "media-request",
+          undefined,
+          candidates.length
+        );
+      });
       if (response.status >= 300 && response.status < 400) {
-        mediaUrl = new URL(response.headers.get("location") ?? "", mediaUrl)
-          .href;
+        const location = response.headers.get("location");
+        failure = new SocialVideoError(
+          "media-redirect",
+          response.status,
+          candidates.length
+        );
         await response.body?.cancel();
+        if (!location || !URL.canParse(location, mediaUrl)) break;
+        mediaUrl = new URL(location, mediaUrl).href;
         continue;
       }
       const type = response.headers.get("content-type")?.split(";")[0] ?? "";
-      if (
-        !response.ok ||
-        !response.body ||
-        ![
-          "video/mp4",
-          "video/webm",
-          "video/quicktime",
-          "application/octet-stream",
-        ].includes(type) ||
-        Number(response.headers.get("content-length")) > PUBLIC_VIDEO_MAX_BYTES
-      ) {
+      const unsuitable: FailureStage | undefined = !response.ok
+        ? "media-status"
+        : !response.body
+          ? "media-body"
+          : ![
+                "video/mp4",
+                "video/webm",
+                "video/quicktime",
+                "application/octet-stream",
+              ].includes(type)
+            ? "media-type"
+            : Number(response.headers.get("content-length")) >
+                PUBLIC_VIDEO_MAX_BYTES
+              ? "media-size"
+              : undefined;
+      if (unsuitable || !response.body) {
+        failure = new SocialVideoError(
+          unsuitable ?? "media-body",
+          response.status,
+          candidates.length
+        );
         await response.body?.cancel();
+        if (response.status === 429 || response.status === 401 || response.status === 403)
+          throw failure;
         break;
       }
       let bytes = 0;
-      const body = response.body.pipeThrough(
-        new TransformStream<Uint8Array, Uint8Array>({
-          transform(chunk, controller) {
-            bytes += chunk.byteLength;
+      const reader = response.body.getReader();
+      const body = new ReadableStream<Uint8Array>({
+        async pull(controller) {
+          try {
+            const { done, value } = await reader.read();
+            if (done) {
+              controller.close();
+              return;
+            }
+            bytes += value.byteLength;
             if (bytes > PUBLIC_VIDEO_MAX_BYTES)
-              throw new Error(SOCIAL_VIDEO_UNAVAILABLE);
-            controller.enqueue(chunk);
-          },
-        })
-      );
+              throw new SocialVideoError(
+                "media-size",
+                response.status,
+                candidates.length
+              );
+            controller.enqueue(value);
+          } catch (cause) {
+            const error =
+              cause instanceof SocialVideoError
+                ? cause
+                : fetchFailure(
+                    signal,
+                    "media-body",
+                    response.status,
+                    candidates.length
+                  );
+            onStreamFailure?.(error);
+            controller.error(error);
+            await reader.cancel().catch(() => undefined);
+          }
+        },
+        cancel(reason) {
+          return reader.cancel(reason);
+        },
+      });
       return new Response(body, {
         headers: {
           "Content-Type": type,
@@ -325,5 +496,5 @@ export async function fetchSocialVideo(
       });
     }
   }
-  throw new Error(SOCIAL_VIDEO_UNAVAILABLE);
+  throw failure;
 }

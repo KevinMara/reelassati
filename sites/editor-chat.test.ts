@@ -137,6 +137,7 @@ describe("Reel authorization and actual cost planning", () => {
     ]);
     expect(plan.actions).toHaveLength(1);
     expect(plan.actions[0].kind).toBe("edit");
+    expect(plan.editTimeBasis).toBe("original-timeline");
     expect(plan.totalCredits).toBe(5);
     expect(plan.blockedReasons).toEqual([]);
   });

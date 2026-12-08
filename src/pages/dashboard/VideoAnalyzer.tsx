@@ -47,6 +47,8 @@ import { validateVideoImportUrl } from "@contracts/public-video";
 import { importDirectVideo } from "@/lib/direct-video-import";
 import { selectedBrand } from "@/lib/workspace-scope";
 import type { UploadRequestScope } from "@/lib/platform-api";
+import { analyzerSourceSpeech, findAnalyzerSourceSpeech } from "@contracts/analyzer-speech";
+import type { SourceSpeech } from "@contracts/source-speech";
 import { mapSourceAnalysisToProject } from "@/lib/analysis-project-mapping";
 import { useWorkspace } from "@/providers/workspace";
 import { useFileDropZone } from "@/hooks/useFileDropZone";
@@ -324,6 +326,9 @@ export default function VideoAnalyzer() {
               platform,
               createdAt: new Date().toISOString(),
               creditsUsed,
+              sourceSpeech: current.analyzerReports?.find(report =>
+                report.assetId === readyAsset.id && report.platform === platform
+              )?.sourceSpeech,
               result: {
                 ...analysis,
                 schemaVersion: VIDEO_ANALYSIS_SCHEMA_VERSION,
@@ -491,7 +496,110 @@ export default function VideoAnalyzer() {
     });
   };
 
-  const createAnalyzedProject = async (optimization?: AnalyzerOptimization) => {
+  const reportAsset =
+    analyzedAsset &&
+    analyzedScope.current?.ownerEmail === owner &&
+    analyzedScope.current.brandId === brand
+      ? workspace.assets.find(
+          asset =>
+            asset.id === analyzedAsset.id &&
+            asset.status === "ready" &&
+            asset.kind === "video" &&
+            asset.duration &&
+            Math.abs(asset.duration - (analyzedAsset.duration ?? 0)) <= 0.25
+        )
+      : undefined;
+  const matchingReport = workspace.analyzerReports?.find(
+    report => report.assetId === reportAsset?.id && report.platform === platform
+  );
+  const sourceSpeech = useMemo(
+    () =>
+      reportAsset
+        ? findAnalyzerSourceSpeech(
+            reportAsset,
+            workspace.projects,
+            matchingReport?.sourceSpeech
+          )
+        : undefined,
+    [reportAsset, workspace.projects, matchingReport?.sourceSpeech]
+  );
+
+  const transcribeSource = async (
+    signal: AbortSignal,
+    progress: (stage: string) => void
+  ) => {
+    const scope = analyzedScope.current;
+    const source = reportAsset;
+    const id = generation.current;
+    if (!scope || !source?.duration)
+      throw new Error(
+        ui("The analyzed source is no longer in this workspace.")
+      );
+    await verifyUploadRequestScope(scope);
+    signal.throwIfAborted();
+    const { transcribeMediaLocally } =
+      await import("@/lib/local-transcription");
+    const result = await transcribeMediaLocally(
+      source,
+      undefined,
+      undefined,
+      progress,
+      signal,
+      scope
+    );
+    const speech = analyzerSourceSpeech(
+      {
+        assetId: source.id,
+        segments: result.segments,
+        provenance: result.provenance,
+      },
+      source.id,
+      source.duration
+    );
+    if (!speech)
+      throw new Error(
+        ui("Speech timings could not be verified for this source.")
+      );
+    await verifyUploadRequestScope(scope);
+    await updateWorkspace(current => {
+      signal.throwIfAborted();
+      if (
+        id !== generation.current ||
+        current.profile.email.toLowerCase() !== scope.ownerEmail ||
+        selectedBrand(scope.ownerEmail) !== scope.brandId ||
+        !current.assets.some(
+          asset =>
+            asset.id === source.id &&
+            asset.status === "ready" &&
+            asset.duration === source.duration
+        )
+      )
+        throw new Error(
+          ui("The analyzed source is no longer in this workspace.")
+        );
+      const reports = normalizeSavedAnalyzerReports(
+        current.analyzerReports?.map(report =>
+          report.assetId === source.id && report.platform === platform
+            ? { ...report, sourceSpeech: speech }
+            : report
+        )
+      );
+      if (
+        !reports.some(
+          report =>
+            report.assetId === source.id &&
+            report.platform === platform &&
+            report.sourceSpeech?.provenance?.recordId ===
+              speech.provenance!.recordId
+        )
+      )
+        throw new Error(
+          ui("The transcript could not be saved with this analysis.")
+        );
+      return { ...current, analyzerReports: reports };
+    });
+  };
+  const createAnalyzedProject = async (optimization?: AnalyzerOptimization, speech?: SourceSpeech) => {
     if (!analyzedAsset?.duration || !analyzedScope.current || creatingProject)
       return;
     const source = analyzedAsset;
@@ -520,6 +628,7 @@ export default function VideoAnalyzer() {
             {
               id: projectId,
               ...(optimization ? { analyzerOptimization: optimization } : {}),
+              ...(speech && analyzerSourceSpeech(speech, source.id, duration) ? { sourceSpeech: [speech] } : {}),
               title: source.name.replace(/\.[^.]+$/, "") + " · edit",
               template: "blank",
               status: "editing",
@@ -952,20 +1061,16 @@ export default function VideoAnalyzer() {
             animate={{ opacity: 1, y: 0 }}
             className="space-y-4"
           >
-            {analyzedAsset && (
+            {reportAsset && (
               <AnalyzerWorkspace
-                key={analyzedAsset.id}
-                asset={analyzedAsset}
+                key={JSON.stringify([owner, brand, reportAsset.id, platform])}
+                asset={reportAsset}
+                sourceSpeech={sourceSpeech}
+                onTranscribe={transcribeSource}
                 result={result}
                 platform={platform}
                 onCreateProject={createAnalyzedProject}
-                initialAudience={
-                  workspace.analyzerReports?.find(
-                    report =>
-                      report.assetId === analyzedAsset.id &&
-                      report.platform === platform
-                  )?.audience
-                }
+                initialAudience={matchingReport?.audience}
                 onAudienceChange={saveAudienceResponse}
               />
             )}

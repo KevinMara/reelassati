@@ -1340,6 +1340,7 @@ export const platformApi = {
         sharedCatalog?: import("@contracts/shared-media-catalog").SharedMediaCatalogItem[];
         captionTreatment?: import("@contracts/editorial-captions").AutonomousCaptionTreatment;
         qualityReview?: import("@contracts/edit-plan-quality").EditPlanQualityReview;
+        styleExampleUse?: import("@contracts/edit-style-template").StyleExampleUse[];
         editorialNotes?: import("@contracts/editorial-notes").EditorialNote[];
         editorialCoverage?: import("@contracts/editorial-coverage").EditorialCoverageReview;
         stockReview?: import("@contracts/editorial-stock").EditorialStockReview;
