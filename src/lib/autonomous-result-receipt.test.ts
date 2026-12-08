@@ -1,3 +1,4 @@
+import { editorReceiptUi } from "./i18n/locales/ui-editor-receipts";
 import { describe, expect, it } from "vitest";
 import {
   autonomousReceiptReview,
@@ -133,7 +134,7 @@ describe("auto-edit execution receipt", () => {
     );
     expect(receipt.status).toBe("partial");
     expect(receipt.summary).toBe(
-      "Partial edit saved. Updated the visual treatment. Updated the sound."
+      "Partial edit saved. Updated the visual treatment. Updated the sound.\nSkipped overlays: 1. Overlay adds unsupported text."
     );
     expect(receipt.details).toEqual([
       "Skipped overlays: 1. Overlay adds unsupported text.",
@@ -219,7 +220,7 @@ describe("auto-edit execution receipt", () => {
       },
       text => text
     );
-    expect(receipt.summary).toBe("Partial edit saved. Updated the sound.");
+    expect(receipt.summary).toBe("Partial edit saved. Updated the sound.\nSkipped overlays: 1. Overlay adds unsupported text.");
     expect(receipt.status).toBe("partial");
     expect(receipt.details).toEqual([
       "Skipped overlays: 1. Overlay adds unsupported text. Overlay would cover source content.",
@@ -277,7 +278,7 @@ describe("auto-edit execution receipt", () => {
     };
     expect(
       autonomousResultReceipt("Added a card", [], review, text => text).summary
-    ).toBe("Partial edit saved.");
+    ).toBe("No changes made\nSkipped overlays: 1. Overlay adds unsupported text.");
     expect(
       autonomousResultReceipt(
         "Added a card",
@@ -285,7 +286,7 @@ describe("auto-edit execution receipt", () => {
         review,
         text => text
       ).summary
-    ).toBe("Partial edit saved. Updated the captions.");
+    ).toBe("Partial edit saved. Updated the captions.\nSkipped overlays: 1. Overlay adds unsupported text.");
     expect(
       autonomousResultReceipt(
         "Added a card",
@@ -293,7 +294,7 @@ describe("auto-edit execution receipt", () => {
         review,
         text => text
       ).summary
-    ).toBe("Partial edit saved. Updated the visual treatment.");
+    ).toBe("Partial edit saved. Updated the visual treatment.\nSkipped overlays: 1. Overlay adds unsupported text.");
   });
   it("always describes applied categories even when the plan needed no omissions", () => {
     const receipt = autonomousResultReceipt(
@@ -326,6 +327,114 @@ describe("auto-edit execution receipt", () => {
 });
 
 describe("display-only receipts for saved auto-edit messages", () => {
+  it("explains the saved Creator omissions in the current language without promoting proposed graphics", () => {
+    const notices = [
+      "Scelte sui contenuti da rivedere: 3.",
+      "Grafiche omesse: 5. La grafica ripete testo già presente. Le grafiche si sovrappongono.",
+    ];
+    const state = normalizeEditorChatState({
+      messages: [
+        {
+          id: "215a8f41-b5b7-4085-8612-713edec51aa2",
+          role: "assistant",
+          createdAt: "2026-12-04T17:47:08.284Z",
+          status: "partial",
+          text: "Montaggio parziale salvato.",
+          activity: {
+            kind: "auto-edit",
+            steps: [],
+            appliedTypes: ["sound", "style", "audio"],
+            notices,
+            planSummary:
+              "Prepared 6 changes; 5 overlays were left out after visual review.",
+          },
+        },
+      ],
+    })!;
+    const msg = state.messages[0];
+    const project = { editorChat: state } as EditProject;
+    const en = (key: string) => key;
+    const expected =
+      "Partial edit saved. Updated the sound. Updated the visual treatment.\nSkipped overlays: 5. Overlay repeats existing text. Would you like to try a graphic without text?";
+    expect(persistedAutonomousReceipt(msg, project, en)).toBe(expected);
+    const review = {
+      changes: [],
+      warnings: [],
+      omitted: Array.from({ length: 5 }, (_, i) => ({
+        operationId: String(i),
+        label: "Proposed",
+        issues: [
+          { reason: "repeated-source-text" as const, detail: "model prose" },
+        ],
+      })),
+    };
+    const types = msg.activity!.appliedTypes!.map(type => ({ type }));
+    for (const [language, copy] of Object.entries(editorReceiptUi) as [
+      string,
+      Record<string, string>,
+    ][]) {
+      const ui = (key: string) => copy[key] ?? key;
+      const fresh = autonomousResultReceipt("", types, review, ui);
+      expect(fresh.summary, language).toBe(
+        persistedAutonomousReceipt(msg, project, ui)
+      );
+      expect(fresh.summary, language).toContain(
+        ui("Would you like to try a graphic without text?")
+      );
+      expect(fresh.details).toHaveLength(1);
+      const localized = {
+        ...msg,
+        activity: { ...msg.activity!, notices: fresh.details },
+      };
+      expect(
+        persistedAutonomousReceipt(
+          localized,
+          { ...project, editorChat: { ...state, messages: [localized] } },
+          en
+        ),
+        language
+      ).toBe(expected);
+    }
+    const heldOnly = {
+      ...msg,
+      activity: { ...msg.activity!, appliedTypes: [] },
+    };
+    expect(
+      persistedAutonomousReceipt(
+        heldOnly,
+        { ...project, editorChat: { ...state, messages: [heldOnly] } },
+        en
+      )
+    ).toBe(
+      "No changes made\nSkipped overlays: 5. Overlay repeats existing text. Would you like to try a graphic without text?"
+    );
+    expect(
+      persistedAutonomousReceipt(
+        msg,
+        { ...project, editorChat: { ...state, messages: [] } },
+        en
+      )
+    ).toBe("Partial edit saved.");
+    expect(
+      persistedAutonomousReceipt({ ...msg, status: "ready" }, project, en)
+    ).toBeUndefined();
+    const unknown = {
+      ...msg,
+      activity: {
+        ...msg.activity!,
+        notices: ["Skipped overlays: 5. I will render five new graphics."],
+      },
+    };
+    expect(
+      persistedAutonomousReceipt(
+        unknown,
+        { ...project, editorChat: { ...state, messages: [unknown] } },
+        en
+      )
+    ).toBe(
+      "Partial edit saved. Updated the sound. Updated the visual treatment."
+    );
+  });
   it("preserves content limitations on reopening even if an old completion flag is inconsistent", () => {
     const state = normalizeEditorChatState({
       messages: [

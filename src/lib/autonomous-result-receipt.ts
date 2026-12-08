@@ -1,3 +1,4 @@
+import { editorReceiptUi } from "./i18n/locales/ui-editor-receipts";
 import type { AutonomousGraphicReview } from "./autonomous-execution";
 import type { EditOperation, EditProject } from "@contracts/workspace";
 import type { EditorChatMessage } from "@contracts/editor-chat";
@@ -33,8 +34,83 @@ export function autonomousReceiptReview(
   return { ...local, omitted: [...omitted.values()], ...(sounds.size ? { omittedSounds: [...sounds.values()] } : {}) };
 }
 
+type UiText = (text: string) => string;
+
+const graphicReasonKeys = {
+  "unknown-source-layout": "Source layout is unverified.",
+  "source-overlap": "Overlay would cover source content.",
+  "repeated-source-text": "Overlay repeats existing text.",
+  "unsupported-source-copy": "Overlay adds unsupported text.",
+  "competing-text": "Overlays overlap.",
+  "reading-time": "Not enough reading time.",
+  "text-readability": "Overlay text is not readable.",
+} as const;
+
+type GraphicReason = (typeof graphicReasonKeys)[keyof typeof graphicReasonKeys];
+type GraphicHold = { count: number; reason: GraphicReason };
+
+const translatedGraphicNotices = (
+  Object.values(editorReceiptUi) as Record<string, string>[]
+).map(copy => {
+  const [prefix, suffix] = copy["Skipped overlays: {count}."].split("{count}");
+  return { prefix, suffix, copy };
+});
+
+function withGraphicHold(
+  summary: string,
+  hold: GraphicHold | undefined,
+  ui: UiText
+) {
+  if (!hold) return summary;
+  const count = ui("Skipped overlays: {count}.").replace(
+    "{count}",
+    String(hold.count)
+  );
+  const offer =
+    hold.reason === graphicReasonKeys["repeated-source-text"]
+      ? ui("Would you like to try a graphic without text?")
+      : "";
+  return (
+    summary + "\n" + [count, ui(hold.reason), offer].filter(Boolean).join(" ")
+  );
+}
+
+// Older projects store localized notices. Recognize only our own count and reason
+// templates, then render the result in the current language.
+function savedGraphicHold(
+  notices: readonly string[] = []
+): GraphicHold | undefined {
+  for (const notice of notices) {
+    for (const { prefix, suffix, copy } of translatedGraphicNotices) {
+      if (!notice.startsWith(prefix)) continue;
+      const afterPrefix = notice.slice(prefix.length);
+      const digits = /^\d+/.exec(afterPrefix)?.[0];
+      if (
+        !digits ||
+        !Number.isSafeInteger(Number(digits)) ||
+        Number(digits) < 1
+      )
+        continue;
+      const remainder = afterPrefix.slice(digits.length);
+      if (!remainder.startsWith(suffix + " ")) continue;
+      const reasons = remainder.slice(suffix.length + 1);
+      const reason = Object.values(graphicReasonKeys).find(key => {
+        const localized = copy[key];
+        const matches = (text: string) =>
+          reasons === text || reasons.startsWith(text + " ");
+        // Older non-English builds left the readability notice in English.
+        return (
+          (localized && matches(localized)) ||
+          (key === graphicReasonKeys["text-readability"] && matches(key))
+        );
+      });
+      if (reason) return { count: Number(digits), reason };
+    }
+  }
+}
+
 /** Planning prose is never an execution receipt. Summarize the applied
- * categories and keep the proposed rationale and omissions in the details. */
+ * categories and verified omissions, keeping the proposed rationale in the details. */
 export function autonomousResultReceipt(
   proposedSummary: string,
   applied: ReadonlyArray<Pick<EditOperation, "type">>,
@@ -43,15 +119,13 @@ export function autonomousResultReceipt(
   coverage?: EditorialCoverageReview,
   stockReview?: EditorialStockReview
 ) {
-  const reasonText = {
-    "unknown-source-layout": ui("Source layout is unverified."),
-    "source-overlap": ui("Overlay would cover source content."),
-    "repeated-source-text": ui("Overlay repeats existing text."),
-    "unsupported-source-copy": ui("Overlay adds unsupported text."),
-    "competing-text": ui("Overlays overlap."),
-    "reading-time": ui("Not enough reading time."),
-    "text-readability": ui("Overlay text is not readable."),
-  };
+  const reasonText = (reason: keyof typeof graphicReasonKeys) =>
+    ui(graphicReasonKeys[reason]);
+  const reasons = [
+    ...new Set(
+      review.omitted.flatMap(item => item.issues.map(issue => issue.reason))
+    ),
+  ];
   const skipped = ui("Skipped overlays: {count}.").replace(
     "{count}",
     String(review.omitted.length)
@@ -88,13 +162,13 @@ export function autonomousResultReceipt(
       .replace("{labels}", missingGraphicSounds.map(item => item.label).join(", ")));
   if (review.omitted.length)
     details.push(
-      `${skipped} ${[...new Set(review.omitted.flatMap(item => item.issues.map(issue => reasonText[issue.reason])))].join(" ")}`
+      `${skipped} ${reasons.map(reasonText).join(" ")}`
     );
   if (review.warnings.length)
     for (const reason of new Set(
       review.warnings.flatMap(item => item.issues.map(issue => issue.reason))
     )) {
-      const notice = reasonText[reason];
+      const notice = reasonText(reason);
       if (notice && !details.some(detail => detail.includes(notice)))
         details.push(notice);
     }
@@ -124,13 +198,26 @@ export function autonomousResultReceipt(
   const appliedSummary = appliedCategories.length
     ? appliedCategories.join(" ")
     : ui("Edit saved.");
-  return {
-    status: partial ? ("partial" as const) : ("completed" as const),
-    summary: !appliedCategories.length && missingGraphicSounds.length
+  const summary =
+    !appliedCategories.length &&
+    (missingGraphicSounds.length || review.omitted.length)
       ? ui("No changes made")
       : partial
-      ? `${ui("Partial edit saved.")}${appliedCategories.length ? ` ${appliedSummary}` : ""}`
-      : appliedSummary,
+        ? [ui("Partial edit saved."), ...appliedCategories].join(" ")
+        : appliedSummary;
+  const firstReason = reasons[0];
+  return {
+    status: partial ? ("partial" as const) : ("completed" as const),
+    summary: withGraphicHold(
+      summary,
+      firstReason
+        ? {
+            count: review.omitted.length,
+            reason: graphicReasonKeys[firstReason],
+          }
+        : undefined,
+      ui
+    ),
     details,
     planSummary: missingGraphicSounds.length ? "" : proposedSummary.trim(),
   };
@@ -159,13 +246,27 @@ export function persistedAutonomousReceipt(
     return message.status === "partial"
       ? ui("Partial edit saved.")
       : ui("Edit saved.");
+  const hold = savedGraphicHold(saved.activity?.notices);
   const completeSummary = (summary: string) =>
     saved.status === "partial" ||
-    saved.activity?.editorialCoverage?.status === "partial"
-      ? `${ui("Partial edit saved.")}${summary === ui("Edit saved.") ? "" : ` ${summary}`}`
+    saved.activity?.editorialCoverage?.status === "partial" ||
+    hold
+      ? withGraphicHold(
+          [
+            ui("Partial edit saved."),
+            summary === ui("Edit saved.") ? "" : summary,
+          ]
+            .filter(Boolean)
+            .join(" "),
+          hold,
+          ui
+        )
       : summary;
-  if (saved.status === "partial" && saved.activity?.appliedTypes?.length === 0)
-    return ui("No changes made");
+  if (
+    (saved.status === "partial" || hold) &&
+    saved.activity?.appliedTypes?.length === 0
+  )
+    return withGraphicHold(ui("No changes made"), hold, ui);
   if (saved.activity?.appliedTypes)
     return completeSummary(
       autonomousResultReceipt(

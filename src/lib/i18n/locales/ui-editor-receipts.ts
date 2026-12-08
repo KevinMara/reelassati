@@ -855,6 +855,105 @@ const editorialNotesLabel: Record<string, string> = {
   th: "หมายเหตุการตัดต่อ",
 };
 
+const graphicFollowupKey = "Would you like to try a graphic without text?";
+
+const graphicReceiptCopy: Record<string, [string, string]> = {
+  en: ["Overlay text is not readable.", graphicFollowupKey],
+  it: [
+    "Il testo della grafica non è leggibile.",
+    "Vuoi provare una grafica senza testo?",
+  ],
+  es: [
+    "El texto de la superposición no se puede leer.",
+    "¿Quieres probar un gráfico sin texto?",
+  ],
+  fr: [
+    "Le texte superposé est illisible.",
+    "Voulez-vous essayer un visuel sans texte ?",
+  ],
+  de: [
+    "Der eingeblendete Text ist unleserlich.",
+    "Möchtest du eine Grafik ohne Text ausprobieren?",
+  ],
+  pt: [
+    "O texto da sobreposição não é legível.",
+    "Queres experimentar um elemento gráfico sem texto?",
+  ],
+  nl: [
+    "De tekst in de overlay is onleesbaar.",
+    "Wil je een afbeelding zonder tekst proberen?",
+  ],
+  pl: [
+    "Tekst nakładki jest nieczytelny.",
+    "Chcesz wypróbować grafikę bez tekstu?",
+  ],
+  ro: [
+    "Textul suprapus este ilizibil.",
+    "Vrei să încerci o grafică fără text?",
+  ],
+  tr: [
+    "Bindirme metni okunamıyor.",
+    "Metinsiz bir grafik denemek ister misin?",
+  ],
+  uk: [
+    "Текст накладання нечитабельний.",
+    "Хочете спробувати графіку без тексту?",
+  ],
+  ru: [
+    "Текст наложения неразборчив.",
+    "Хотите попробовать графику без текста?",
+  ],
+  ar: ["نص الطبقة غير مقروء.", "هل تريد تجربة رسم بلا نص؟"],
+  hi: [
+    "ओवरले का टेक्स्ट पढ़ा नहीं जा सकता।",
+    "क्या आप बिना टेक्स्ट वाला ग्राफ़िक आज़माना चाहेंगे?",
+  ],
+  ja: [
+    "オーバーレイの文字が読めません。",
+    "文字のないグラフィックを試しますか？",
+  ],
+  ko: [
+    "오버레이 텍스트를 읽을 수 없습니다.",
+    "텍스트 없는 그래픽을 시도해 볼까요?",
+  ],
+  zh: ["叠加文字难以辨认。", "要试试不带文字的图形吗？"],
+  vi: [
+    "Không thể đọc được chữ trên lớp phủ.",
+    "Bạn muốn thử một hình đồ họa không có chữ không?",
+  ],
+  da: [
+    "Teksten i overlejringen er ulæselig.",
+    "Vil du prøve en grafik uden tekst?",
+  ],
+  sv: [
+    "Texten i överlägget går inte att läsa.",
+    "Vill du prova en grafik utan text?",
+  ],
+  no: [
+    "Teksten i overlegget er uleselig.",
+    "Vil du prøve en grafikk uten tekst?",
+  ],
+  fi: [
+    "Päälle lisätty teksti on lukukelvoton.",
+    "Haluatko kokeilla grafiikkaa ilman tekstiä?",
+  ],
+  cs: [
+    "Text překryvné vrstvy je nečitelný.",
+    "Chcete zkusit grafiku bez textu?",
+  ],
+  hu: [
+    "A ráhelyezett szöveg olvashatatlan.",
+    "Kipróbálsz egy szöveg nélküli grafikát?",
+  ],
+  el: [
+    "Το κείμενο της επικάλυψης είναι δυσανάγνωστο.",
+    "Θέλεις να δοκιμάσεις ένα γραφικό χωρίς κείμενο;",
+  ],
+  he: ["הטקסט בשכבת העל אינו קריא.", "רוצה לנסות גרפיקה בלי טקסט?"],
+  id: ["Teks pada overlay tidak terbaca.", "Mau mencoba grafis tanpa teks?"],
+  th: ["อ่านข้อความซ้อนทับไม่ได้", "ต้องการลองกราฟิกที่ไม่มีข้อความไหม"],
+};
+
 export const editorReceiptUi = Object.fromEntries(
   Object.entries(usedCredits).map(([language, translation]) => [
     language,
@@ -862,6 +961,8 @@ export const editorReceiptUi = Object.fromEntries(
       ...editorCoverageUi[language],
       ...editorialStockUi[language],
       "Credits used": translation,
+      "Overlay text is not readable.": graphicReceiptCopy[language][0],
+      [graphicFollowupKey]: graphicReceiptCopy[language][1],
       "Editorial notes": editorialNotesLabel[language],
       "Skipped sound cues: {count}.": skippedSounds[language],
       "Sound cues left out because their graphic is missing: {labels}.": missingGraphicSounds[language],

@@ -733,7 +733,6 @@ export function TimelinePreview({
             height: fit?.height,
             maxWidth: "100%",
             maxHeight: "100%",
-            containerType: "inline-size",
             isolation: "isolate",
             touchAction: "none",
           }}
@@ -810,13 +809,21 @@ export function TimelinePreview({
                 : ui("Add footage from your Library or upload it below")}
             </p>
           )}
-          <CaptionLayer
-            segments={project.transcript}
-            presetId={project.captionStyle}
-            appearance={project.captionAppearance}
-            frameRate={project.frameRate}
-            time={time}
-          />
+          {/* Scope caption units here so media can lay out before the canvas is measured. */}
+          {project.transcript.length > 0 && (
+            <div
+              className="pointer-events-none absolute inset-0 z-20 [&_button]:pointer-events-auto"
+              style={{ containerType: "inline-size" }}
+            >
+              <CaptionLayer
+                segments={project.transcript}
+                presetId={project.captionStyle}
+                appearance={project.captionAppearance}
+                frameRate={project.frameRate}
+                time={time}
+              />
+            </div>
+          )}
           {selection && !playing && onTransform && canTransform && (
             <>
               {(selected?.graphic || selectedItems.length > 1) && (
