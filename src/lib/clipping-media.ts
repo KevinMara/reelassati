@@ -1,4 +1,8 @@
 import { FFmpeg, FFFSType } from "@ffmpeg/ffmpeg";
+import {
+  readMp4VideoTimingByRange,
+  type AnalysisVideoTiming,
+} from "@contracts/analysis-proxy";
 import type { Asset } from "@contracts/workspace";
 import { withFfmpegLease } from "./ffmpeg-lease";
 import { localSpeechSource } from "./local-speech-source";
@@ -6,11 +10,19 @@ import { resolveVideoMetadata } from "./media-metadata";
 import type { UploadRequestScope } from "./platform-api";
 import { renderEngineBytes } from "./render-engine-bytes";
 
-export function shortMediaArguments(start: number, duration: number) {
+export function shortMediaArguments(
+  start: number,
+  duration: number,
+  decodeStart = start
+) {
+  const offset = start - decodeStart;
+  const picture = ["pad=ceil(iw/2)*2:ceil(ih/2)*2"];
+  if (offset > 0)
+    picture.unshift("settb=AVTB", `setpts=max(0\\,PTS-${offset}/TB)`);
   return [
     "-y",
     "-ss",
-    String(start),
+    String(decodeStart),
     "-i",
     "/source/media",
     "-t",
@@ -22,7 +34,12 @@ export function shortMediaArguments(start: number, duration: number) {
     "-map_metadata",
     "-1",
     "-vf",
-    "pad=ceil(iw/2)*2:ceil(ih/2)*2",
+    picture.join(","),
+    ...(offset > 0
+      ? ["-af", `atrim=start=${offset},asetpts=PTS-${offset}/TB`]
+      : []),
+    "-enc_time_base:v",
+    "1/90000",
     "-vsync",
     "vfr",
     "-c:v",
@@ -45,70 +62,50 @@ export function shortMediaArguments(start: number, duration: number) {
   ];
 }
 
-type EncodedPacket = {
-  codec_type?: string;
-  pts_time?: string;
-  duration_time?: string;
-};
+function mp4Timing(blob: Blob) {
+  return readMp4VideoTimingByRange(blob.size, (offset, length) =>
+    blob.slice(offset, offset + length).arrayBuffer()
+  );
+}
 
-/** MP4 reports the entire last picture's display time. A slow or variable-rate
- * source can therefore end after the edit, even with no later source picture. */
-export function rangeEndsInFinalPacket(
+/** Seek just before the picture already on screen at the selected source time. */
+export function shortDecodeStart(
+  start: number,
+  timing: Pick<AnalysisVideoTiming, "videoDuration" | "frameTimes"> | null
+) {
+  if (!timing || !start || start >= timing.videoDuration) return start;
+  const frames = timing.frameTimes;
+  let low = 0,
+    high = frames.length;
+  while (low < high) {
+    const mid = Math.floor((low + high) / 2);
+    if (frames[mid] <= start) low = mid + 1;
+    else high = mid;
+  }
+  // FFmpeg parses seek positions to microseconds. Round toward the wanted frame.
+  return low ? Math.max(0, Math.floor(frames[low - 1] * 1e6) / 1e6) : start;
+}
+
+/** The MP4 presentation edit list includes the entire last picture's hold.
+ * Packets from older demuxers can omit that hold on a nonzero-start track. */
+export function rangeMatchesPresentation(
   expected: number,
   measured: number,
-  packets: EncodedPacket[]
+  timing: Pick<
+    AnalysisVideoTiming,
+    "duration" | "videoDuration" | "frameTimes" | "audioDuration"
+  > | null
 ) {
   const tolerance = 0.002; // browser and MP4 clocks have millisecond rounding
   if (!Number.isFinite(measured) || measured < expected - tolerance)
     return false;
-  let finalEnd = 0;
-  let sawVideo = false;
-  for (const packet of packets) {
-    if (packet.codec_type !== "video" && packet.codec_type !== "audio")
-      continue;
-    const start = Number(packet.pts_time),
-      duration = Number(packet.duration_time);
-    if (
-      !Number.isFinite(start) ||
-      !(duration > 0) ||
-      !Number.isFinite(duration)
-    )
-      return false;
-    if (start >= expected + tolerance) return false;
-    sawVideo ||= packet.codec_type === "video";
-    finalEnd = Math.max(finalEnd, start + duration);
-  }
-  return sawVideo && Math.abs(finalEnd - measured) <= tolerance;
-}
-
-async function matchesMeasuredRange(
-  engine: FFmpeg,
-  expected: number,
-  measured: number
-) {
-  if (Math.abs(measured - expected) <= 0.002) return true;
-  // Read only packets near the edit's end, never decode the full original.
-  const status = await engine.ffprobe([
-    "-v",
-    "error",
-    "-read_intervals",
-    `${Math.max(0, expected - 2)}%`,
-    "-show_packets",
-    "-show_entries",
-    "packet=codec_type,pts_time,duration_time",
-    "-of",
-    "json",
-    "/short.mp4",
-    "-o",
-    "/short-packets.json",
-  ]);
-  if (status !== 0 && status !== -1) return false;
-  const text = await engine.readFile("/short-packets.json", "utf8");
-  if (typeof text !== "string") return false;
-  const result = JSON.parse(text);
+  if (Math.abs(measured - expected) <= tolerance) return true;
+  if (!timing || !timing.frameTimes.length) return false;
   return (
-    Array.isArray(result.packets) &&
-    rangeEndsInFinalPacket(expected, measured, result.packets)
+    Math.abs(timing.duration - measured) <= tolerance &&
+    Math.abs(timing.videoDuration - measured) <= tolerance &&
+    timing.frameTimes[timing.frameTimes.length - 1] < expected + tolerance &&
+    (timing.audioDuration ?? 0) <= expected + tolerance
   );
 }
 
@@ -144,7 +141,11 @@ export async function encodeShortMedia(
         { blobs: [{ name: "media", data: source }] },
         "/source"
       );
-      const code = await ffmpeg.exec(shortMediaArguments(start, end - start));
+      const decodeStart = shortDecodeStart(start, await mp4Timing(source));
+      signal.throwIfAborted();
+      const code = await ffmpeg.exec(
+        shortMediaArguments(start, end - start, decodeStart)
+      );
       signal.throwIfAborted();
       if (code !== 0)
         throw new Error("Could not prepare the selected video range.");
@@ -168,7 +169,11 @@ export async function encodeShortMedia(
       );
       if (
         !measured.duration ||
-        !(await matchesMeasuredRange(ffmpeg, end - start, measured.duration))
+        !rangeMatchesPresentation(
+          end - start,
+          measured.duration,
+          await mp4Timing(blob)
+        )
       ) {
         throw new Error(
           "The prepared video does not match the selected range."
