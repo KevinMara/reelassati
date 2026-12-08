@@ -1,4 +1,5 @@
 import type { InterfaceLanguage } from "@contracts/interface-language";
+import { captionAppearanceLabels } from "./ui-caption-appearance";
 
 const keys = [
   "Motion controls",
@@ -135,6 +136,7 @@ export const captionMotionUi = Object.fromEntries(
     return [
       code,
       Object.fromEntries([
+        ...captionAppearanceLabels(code as Exclude<InterfaceLanguage, "en">),
         ...keys.map((key, index) => [key, labels[index]]),
         ...descriptionKeys.map((key, index) => [key, copy[index]]),
         ["Vertical anchor", verticalAnchors[code as InterfaceLanguage]![0]],

@@ -101,16 +101,16 @@ export function CaptionAppearanceEditor({
           patch({ animation: animation as CaptionAnimation })
         }
         options={[
-          { value: "none", label: "Whole phrase" },
-          { value: "active-word", label: "Highlight spoken word" },
-          { value: "word-reveal", label: "Reveal words as spoken" },
-          { value: "word-only", label: "One word at a time" },
-          { value: "word-pulse", label: "Pulse with speech" },
-          { value: "word-pop", label: "Pop each spoken word" },
-          { value: "word-slide", label: "Raise each spoken word" },
-          { value: "word-fade", label: "Fade each spoken word" },
-          { value: "word-type", label: "Type each spoken word" },
-          { value: "motion", label: "Editable motion" },
+          { value: "none", label: ui("Whole phrase") },
+          { value: "active-word", label: ui("Highlight spoken word") },
+          { value: "word-reveal", label: ui("Reveal words as spoken") },
+          { value: "word-only", label: ui("One word at a time") },
+          { value: "word-pulse", label: ui("Pulse with speech") },
+          { value: "word-pop", label: ui("Pop each spoken word") },
+          { value: "word-slide", label: ui("Raise each spoken word") },
+          { value: "word-fade", label: ui("Fade each spoken word") },
+          { value: "word-type", label: ui("Type each spoken word") },
+          { value: "motion", label: ui("Editable motion") },
         ]}
       />
       {p.animation === "motion" && (
@@ -133,8 +133,8 @@ export function CaptionAppearanceEditor({
           patch({ position: position as "top" | "bottom" })
         }
         options={[
-          { value: "bottom", label: "Lower frame" },
-          { value: "top", label: "Upper frame" },
+          { value: "bottom", label: ui("Lower frame") },
+          { value: "top", label: ui("Upper frame") },
         ]}
       />
       {(
@@ -147,7 +147,7 @@ export function CaptionAppearanceEditor({
       ).map(([key, label, min, max, step]) => (
         <label key={key} className="block text-xs">
           <span className="flex justify-between">
-            <span>{label}</span>
+            <span>{ui(label)}</span>
             <span className="font-mono text-foreground/60">
               {Number(p[key].toFixed(2))}
               {key === "size" || key === "margin" ? "%" : ""}
@@ -155,7 +155,7 @@ export function CaptionAppearanceEditor({
           </span>
           <input
             type="range"
-            aria-label={label}
+            aria-label={ui(label)}
             value={p[key]}
             min={min}
             max={max}
@@ -180,7 +180,7 @@ export function CaptionAppearanceEditor({
                 checked={p[key]}
                 onChange={e => patch({ [key]: e.target.checked })}
               />
-              {label}
+              {ui(label)}
             </label>
           ))}
         <label className="flex items-center gap-1.5">
