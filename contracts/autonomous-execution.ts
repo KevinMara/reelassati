@@ -16,6 +16,7 @@ import {
   roleBadgeContrastWarning,
 } from "./graphic-readability";
 import { assertAutonomousTrimSemantics } from "./edit-cut-semantics";
+import { generatedSplitParents } from "./timeline-edit-helpers";
 import { assertDeclaredScaleMotion, ungroundedGraphicSounds } from "./edit-effect-evidence";
 import { orderAutonomousOperations } from "./autonomous-operation-order";
 import { applyAutonomousTransition } from "./autonomous-transition";
@@ -591,17 +592,8 @@ export function executeAutonomousPlan(
     }
     // Only IDs actually created by this operation can inherit a source root.
     // Never infer membership by matching unrelated pre-existing clip names.
-    const priorIds = new Set(before.clips.map(c => c.id));
-    const splitParents = [...before.clips].sort(
-      (a, b) => b.id.length - a.id.length
-    );
-    for (const clip of working.clips) {
-      if (priorIds.has(clip.id) || clip.transitionHandle) continue;
-      const parent = splitParents.find(
-        c => clip.id.startsWith(`${c.id}-`) && c.assetId === clip.assetId
-      );
-      if (parent) roots.set(clip.id, roots.get(parent.id) ?? parent.id);
-    }
+    for (const { child, parent } of generatedSplitParents(before.clips, working.clips))
+      roots.set(child.id, roots.get(parent.id) ?? parent.id);
     // A structural decision referring to an original source after it moved or
     // split needs a fresh decision, not a best-effort change to the wrong piece.
     if (

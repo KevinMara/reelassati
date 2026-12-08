@@ -250,6 +250,12 @@ export function applyEditOperation(
     );
   const targets = new Set(op.targetClipIds);
   const targeted = (c: TimelineClip) => targets.has(c.id) && !c.locked;
+  let localAdjustmentApplied = false;
+  const adjusted = (clip: TimelineClip, result: TimelineClip) => {
+    if (!localAdjustmentApplied && JSON.stringify(clip) !== JSON.stringify(result))
+      localAdjustmentApplied = true;
+    return result;
+  };
   if (
     changesLook &&
     !project.clips.some(c => targeted(c) && clipLaneKind(c) === "video")
@@ -516,7 +522,7 @@ export function applyEditOperation(
         };
       }
       if (op.type === "audio")
-        return { ...c, volume: p.volume ?? 0.25, muted: false };
+        return adjusted(c, { ...c, volume: p.volume ?? 0.25, muted: false });
       if (op.type === "style") {
         // Linked audio may need matching interval splits, but its sound and
         // saved visual state do not change when a picture look is applied.
@@ -568,7 +574,7 @@ export function applyEditOperation(
             visual.exit.sourceDuration ??= previousClock.duration;
           }
         }
-        return {
+        return adjusted(c, {
           ...c,
           fit: p.fit ?? c.fit,
           fadeIn: p.fadeIn ?? c.fadeIn,
@@ -602,11 +608,13 @@ export function applyEditOperation(
                     : (c.visualDuration ?? c.outPoint - c.inPoint),
               }
             : {}),
-        };
+        });
       }
       return c;
     });
   }
+  if ((op.type === "style" || op.type === "audio") && !localAdjustmentApplied)
+    throw new Error("No changes made");
   assertLinkedEditTargets(
     project,
     op,

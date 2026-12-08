@@ -1,5 +1,35 @@
+import { generatedSplitParents } from "@contracts/timeline-edit-helpers";
 import type { EditorChatAction } from "@contracts/editor-chat";
 import type { EditOperation, EditProject } from "@contracts/workspace";
+
+function includeTreatmentPieces(
+  project: EditProject,
+  originalTargets: string[],
+  previous: EditOperation,
+  actionId: string
+): string[] {
+  const index = project.revisions.findIndex(r => r.id === `chat-revision-${actionId}`);
+  const before = project.revisions[index - 1], after = project.revisions[index];
+  if (!before || !after) return originalTargets;
+  const ids = new Set(originalTargets);
+  for (const { child, parent } of generatedSplitParents(before.clips, after.clips)) {
+    if (!originalTargets.includes(parent.id) || !previous.targetClipIds.includes(parent.id)) continue;
+    const end = parent.start + parent.duration;
+    const prefix = `${parent.id}-${previous.id}`;
+    const ranges: Array<[string, number, number]> = previous.type === "split"
+      ? [[prefix, previous.start, end]]
+      : [[`${prefix}-before`, parent.start, Math.min(end,previous.start)],
+         [`${prefix}-after`, Math.max(parent.start,previous.end), end]];
+    const interval = ranges.find(([id, from, to]) => child.id === id && from < to);
+    if (!interval || child.track !== parent.track) continue;
+    const [, from, to] = interval;
+    const speed = parent.speed ?? 1;
+    if (Math.abs(child.start - from) < 1e-6 && Math.abs(child.duration - (to - from)) < 1e-6 &&
+        Math.abs(child.inPoint - (parent.inPoint + (from - parent.start) * speed)) < 1e-6)
+      ids.add(child.id);
+  }
+  return ids.size === originalTargets.length ? originalTargets : [...ids];
+}
 
 /** Project original plan times through this plan's committed ripple cuts, in
  * the order they were applied. A pending, failed or unrelated cut never moves a cue. */
@@ -13,21 +43,30 @@ export function projectChatRippleEdit(
   )?.plan;
   if (!plan || plan.projectId !== project.id) return operation;
   // Older plans never declared their clock. Preserve an executable legacy interval.
-  if (!plan.editTimeBasis && operation.end <= project.duration)
-    return operation;
-  const cuts = new Map(
+  const projectCuts = !!plan.editTimeBasis || operation.end > project.duration;
+  const local = operation.type === "style" || operation.type === "audio";
+  const preceding = new Map(
     plan.actions.flatMap(step =>
       step.status === "completed" &&
       step.kind === "edit" &&
-      step.operation.type === "silence"
+      step.id !== action.id
         ? [[step.operation.id, step.id] as const]
         : []
     )
   );
   let current = operation;
+  let expanded = false;
   for (const cut of project.proposedChanges) {
-    const actionId = cuts.get(cut.id);
-    if (!actionId || cut.status !== "accepted" || cut.type !== "silence")
+    const actionId = preceding.get(cut.id);
+    if (!actionId || cut.status !== "accepted") continue;
+    if (local && (cut.type === "style" || cut.type === "audio" || cut.type === "split")) {
+      const targetClipIds = includeTreatmentPieces(project, current.targetClipIds, cut, actionId);
+      if (targetClipIds !== current.targetClipIds) {
+        expanded = true;
+        current = { ...current, targetClipIds };
+      }
+    }
+    if (!projectCuts || cut.type !== "silence")
       continue;
     const projectTime = (time: number) =>
       time <= cut.start
@@ -108,6 +147,15 @@ export function projectChatRippleEdit(
           }
         : {}),
     };
+  }
+  if (expanded) {
+    const ids = new Set(current.targetClipIds);
+    const selected = project.clips.filter(c => ids.has(c.id) &&
+      c.start < current.end && c.start + c.duration > current.start);
+    if (!selected.length) throw new Error("No changes made");
+    if (selected.some(c => c.locked))
+      throw new Error("Choose an unlocked target clip before applying this change.");
+    current = { ...current, targetClipIds: selected.map(c => c.id) };
   }
   if (current !== operation && current.type === "trim") {
     for (const id of current.targetClipIds) {

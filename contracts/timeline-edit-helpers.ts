@@ -5,6 +5,22 @@ import {
   type TimelineLaneKind,
 } from "./timeline-layers";
 
+/** Only clips introduced by this revision can inherit an existing source. Longest
+ * matching ID first distinguishes a generated child from an earlier ancestor. */
+export function generatedSplitParents(before: TimelineClip[], after: TimelineClip[]) {
+  const priorIds = new Set(before.map(c => c.id));
+  const candidates = [...before].sort((a, b) => b.id.length - a.id.length);
+  const pairs: Array<{ child: TimelineClip; parent: TimelineClip }> = [];
+  for (const child of after) {
+    if (priorIds.has(child.id) || child.transitionHandle) continue;
+    const parent = candidates.find(c =>
+      child.id.startsWith(`${c.id}-`) && c.assetId === child.assetId
+    );
+    if (parent) pairs.push({ child, parent });
+  }
+  return pairs;
+}
+
 export function allocateTimelineLane(
   clips: TimelineClip[],
   kind: TimelineLaneKind,
