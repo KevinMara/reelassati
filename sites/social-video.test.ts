@@ -305,7 +305,165 @@ describe("public social video imports", () => {
     await expect(blocked.result).rejects.toMatchObject({ stage: "post-access-gate" });
     expect(blocked.fetcher).toHaveBeenCalledTimes(1);
   });
-  it("reads OpenGraph and public TikTok sources", () => {
+  it("uses the requested YouTube player assignment and its public muxed format without evaluating page code", async () => {
+    const id = "JOhiWY7XmoY",
+      url = "https://rr1.googlevideo.com/desired.mp4";
+    const source = `https://www.youtube.com/watch?v=${id}`;
+    const player = {
+      videoDetails: {
+        videoId: id,
+        title: 'A title with a closing } and an escaped " mark',
+      },
+      playabilityStatus: { status: "OK" },
+      streamingData: {
+        formats: [
+          {
+            mimeType: "video/webm",
+            audioQuality: "AUDIO_QUALITY_MEDIUM",
+            url: "https://rr1.googlevideo.com/other.webm",
+          },
+          {
+            mimeType: "video/mp4",
+            audioQuality: "AUDIO_QUALITY_MEDIUM",
+            signatureCipher: "unusable",
+            url,
+          },
+          {
+            mimeType: 'video/mp4; codecs="avc1, mp4a"',
+            audioQuality: "AUDIO_QUALITY_MEDIUM",
+            url,
+          },
+        ],
+        adaptiveFormats: [
+          {
+            mimeType: "video/mp4",
+            url: "https://rr1.googlevideo.com/picture-only.mp4",
+          },
+        ],
+      },
+    };
+    const script = (data: unknown) =>
+      `<script>var ytInitialPlayerResponse = ${JSON.stringify(data)}; throw new Error("Unrelated script must never run");</script>`;
+    const unrelated = { ...player, videoDetails: { videoId: "anotherId01" } };
+    const html = script(unrelated) + script(player);
+    const fetcher = vi
+      .fn()
+      .mockResolvedValueOnce(new Response(html))
+      .mockResolvedValueOnce(
+        new Response("requested movie", {
+          headers: { "content-type": "video/mp4" },
+        })
+      );
+    expect(
+      await (
+        await fetchSocialVideo(source, new AbortController().signal, fetcher)
+      ).text()
+    ).toBe("requested movie");
+    expect(fetcher.mock.calls.map(([url]) => url)).toEqual([source, url]);
+    for (const body of [
+      script(unrelated),
+      script({ ...player, playabilityStatus: { status: "LOGIN_REQUIRED" } }),
+      script({
+        ...player,
+        streamingData: { adaptiveFormats: player.streamingData.adaptiveFormats },
+      }),
+      script({
+        ...player,
+        streamingData: { formats: [player.streamingData.formats[1]] },
+      }),
+      "<script>var ytInitialPlayerResponse = makePlayer();</script>",
+    ])
+      expect(socialMediaCandidates(body, "youtube", id)).toEqual([]);
+  });
+
+  it("binds a TikTok short link to its canonical item and ignores recommended or unavailable videos", async () => {
+    const id = "7644628485444586782",
+      mediaUrl = "https://v.tiktokcdn.com/selected.mp4";
+    const short = "https://vm.tiktok.com/shortCode/";
+    const canonical = `https://www.tiktok.com/@cabinet/video/${id}`;
+    const other = {
+      id: "1111111111111111111",
+      video: { playAddr: "https://v.tiktokcdn.com/recommendation.mp4" },
+    };
+    const item = { id, video: { playAddr: { UrlList: [mediaUrl] } } };
+    const page = (itemStruct: unknown, statusCode = 0) =>
+      '<script type="application/json">' +
+      JSON.stringify({
+        recommendations: [other],
+        __DEFAULT_SCOPE__: {
+          "webapp.video-detail": { statusCode, itemInfo: { itemStruct } },
+        },
+      }) +
+      "</script>";
+    const fetcher = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(null, { status: 302, headers: { location: canonical } })
+      )
+      .mockResolvedValueOnce(new Response(page(item)))
+      .mockResolvedValueOnce(
+        new Response("requested movie", {
+          headers: { "content-type": "video/mp4" },
+        })
+      );
+    expect(
+      await (
+        await fetchSocialVideo(short, new AbortController().signal, fetcher)
+      ).text()
+    ).toBe("requested movie");
+    expect(fetcher.mock.calls.map(([url]) => url)).toEqual([
+      short,
+      canonical,
+      mediaUrl,
+    ]);
+    for (const html of [
+      page(other),
+      page(item, 10216),
+      page({ ...item, privateItem: true }),
+      '<script type="application/json">' +
+        JSON.stringify({ recommendations: [item, other] }) +
+        "</script>",
+    ])
+      expect(socialMediaCandidates(html, "tiktok", id)).toEqual([]);
+    const legacy =
+      '<script id="SIGI_STATE" type="application/json">' +
+      JSON.stringify({ ItemModule: { [other.id]: other, [id]: item } }) +
+      "</script>";
+    expect(socialMediaCandidates(legacy, "tiktok", id)).toEqual([mediaUrl]);
+  });
+
+  it.each([
+    [
+      "https://www.youtube.com/watch?v=JOhiWY7XmoY",
+      "https://www.youtube.com/shorts/anotherId01",
+      "post-redirect-video",
+    ],
+    [
+      "https://www.tiktok.com/@cabinet/video/7644628485444586782",
+      "https://www.tiktok.com/@cabinet/video/1111111111111111111",
+      "post-redirect-video",
+    ],
+    [
+      "https://www.tiktok.com/@cabinet/video/7644628485444586782",
+      "https://www.tiktok.com/login",
+      "post-login",
+    ],
+  ])(
+    "stops changed video identity or login before fetching media: %s",
+    async (source, location, stage) => {
+      const fetcher = vi
+        .fn()
+        .mockResolvedValueOnce(
+          new Response(null, { status: 302, headers: { location } })
+        );
+      await expect(
+        fetchSocialVideo(source, new AbortController().signal, fetcher)
+      ).rejects.toMatchObject({ stage });
+      expect(fetcher).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  it("reads OpenGraph and identified public TikTok sources", () => {
     expect(
       socialMediaCandidates(
         `<meta content="${media.replace("&", "&amp;")}" property="og:video:secure_url">`,
@@ -314,8 +472,8 @@ describe("public social video imports", () => {
     ).toEqual([media]);
     expect(
       socialMediaCandidates(
-        '<script type="application/json">{"video":{"playAddr":"https://v.tiktokcdn.com/clip.mp4"}}</script>',
-        "tiktok"
+        '<script type="application/json">{"id":"12345","video":{"playAddr":"https://v.tiktokcdn.com/clip.mp4"}}</script>',
+        "tiktok", "12345"
       )
     ).toEqual(["https://v.tiktokcdn.com/clip.mp4"]);
   });

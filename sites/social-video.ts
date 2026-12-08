@@ -5,6 +5,7 @@ import {
   type SocialVideoProvider,
 } from "../contracts/social-video";
 import { PUBLIC_VIDEO_MAX_BYTES } from "../contracts/public-video";
+import { publicPlayerUrls } from "./public-player-sources";
 
 const CDN: Record<SocialVideoProvider, string[]> = {
   instagram: ["cdninstagram.com", "fbcdn.net"],
@@ -65,6 +66,10 @@ export function socialMediaCandidates(
     const url = decodeHtml(value);
     if (allowedSocialMediaUrl(url, provider)) found.add(url);
   };
+  if (provider === "youtube" || provider === "tiktok") {
+    publicPlayerUrls(html, provider, requestedPostId).forEach(add);
+    return [...found].slice(0, 4);
+  }
   if (!(provider === "instagram" && requestedPostId)) {
     const metaMedia: string[] = [];
     let matchingPage = false;
@@ -107,7 +112,6 @@ export function socialMediaCandidates(
       }
     }
   }
-  // TikTok and YouTube publish progressive sources in JSON script elements.
   let visited = 0;
   function walk(value: unknown, depth = 0) {
     if (!value || typeof value !== "object" || depth > 24 || ++visited > 30000)
@@ -185,13 +189,6 @@ export function socialMediaCandidates(
         for (const variant of progressive) add(variant.url);
       }
     }
-    if (
-      !scopedPost &&
-      typeof row.mimeType === "string" &&
-      /^video\/mp4/.test(row.mimeType) &&
-      row.audioQuality
-    )
-      add(row.url);
     for (const [key, item] of Object.entries(row)) {
       if (
         !scopedPost &&
@@ -340,13 +337,23 @@ async function boundedText(
   }
 }
 
+function playerPostId(url: URL, provider: SocialVideoProvider): string | undefined {
+  if (provider === "facebook") return facebookVideoId(url);
+  if (provider === "tiktok") return /\/video\/(\d+)\/?$/.exec(url.pathname)?.[1];
+  if (provider === "youtube") {
+    if (url.pathname !== "/watch") return url.pathname.split("/").filter(Boolean).at(-1);
+    const ids = url.searchParams.getAll("v");
+    return ids.length === 1 ? ids[0] : undefined;
+  }
+}
+
 async function publicPostHtml(
   pageUrl: string,
   provider: SocialVideoProvider,
   signal: AbortSignal,
   fetcher: typeof fetch,
-  facebookPostId?: string
-): Promise<string> {
+  requestedId?: string
+): Promise<{ html: string; url: URL }> {
   for (let redirects = 0; redirects <= 3; redirects++) {
     signal.throwIfAborted();
     const response = await fetcher(pageUrl, {
@@ -376,8 +383,10 @@ async function publicPostHtml(
         throw new SocialVideoError("post-login", response.status);
       if (socialVideoSource(next.href)?.provider !== provider)
         throw new SocialVideoError(provider === "facebook" ? "post-redirect-route" : "post-redirect", response.status);
-      if (facebookPostId && facebookVideoId(next) !== facebookPostId)
+      const nextId = playerPostId(next, provider);
+      if (requestedId && nextId !== requestedId)
         throw new SocialVideoError("post-redirect-video", response.status);
+      if (nextId) requestedId = nextId;
       pageUrl = next.href;
       continue;
     }
@@ -385,7 +394,7 @@ async function publicPostHtml(
       await response.body?.cancel();
       throw new SocialVideoError("post-status", response.status);
     }
-    return boundedText(response, 4 * 1024 * 1024, signal);
+    return { html: await boundedText(response, 4 * 1024 * 1024, signal), url: new URL(pageUrl) };
   }
   throw new SocialVideoError("post-redirect");
 }
@@ -399,25 +408,25 @@ export async function fetchSocialVideo(
   const source = socialVideoSource(value);
   if (!source) throw new SocialVideoError("source-url");
   const original = new URL(source.url);
-  const facebookPostId =
-    source.provider === "facebook" ? facebookVideoId(original) : undefined;
+  const requestedId = playerPostId(original, source.provider);
+  if (source.provider === "youtube" && !requestedId) throw new SocialVideoError("source-url");
   const postId =
-    facebookPostId ?? original.pathname.split("/").filter(Boolean).at(-1);
+    requestedId ?? original.pathname.split("/").filter(Boolean).at(-1);
   const isInstagram = source.provider === "instagram";
   const firstUrl = isInstagram && postId
     ? original.origin + "/p/" + postId + "/embed/"
     : source.url;
-  const html = await publicPostHtml(
+  const page = await publicPostHtml(
     firstUrl,
     source.provider,
     signal,
     fetcher,
-    facebookPostId
+    requestedId
   );
-  let candidates = isInstagram && postId ? instagramWidgetCandidates(html, postId) : socialMediaCandidates(
-    html,
+  let candidates = isInstagram && postId ? instagramWidgetCandidates(page.html, postId) : socialMediaCandidates(
+    page.html,
     source.provider,
-    source.provider === "x" ? postId : facebookPostId
+    source.provider === "x" ? postId : requestedId ?? playerPostId(page.url, source.provider)
   );
   // Some public embeds omit the video while the public post publishes its
   // renditions specifically under if_not_gated_logged_out for that shortcode.
@@ -428,7 +437,7 @@ export async function fetchSocialVideo(
       signal,
       fetcher
     );
-    candidates = socialMediaCandidates(post, source.provider, postId);
+    candidates = socialMediaCandidates(post.html, source.provider, postId);
   }
   let failure = new SocialVideoError(
     "no-published-media",
