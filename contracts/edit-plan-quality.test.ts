@@ -12,6 +12,7 @@ import {
 } from "./graphic-readability";
 import {
   editPlanGraphicFeedback,
+  changedNativeCuePresentation,
   allowsAutomaticGraphicPlacement,
   editPlanQualityAssets,
   finalizeEditPlanGraphics,
@@ -537,6 +538,43 @@ describe("bounded graphic quality correction", () => {
     expect(() => mergeGraphicRefinement([cue], issue, { summary: "Change title", corrections: [
       { operationId: cue.id, nativeTitle: { text: "Fresh wording", secondaryText: "Badge" } },
     ] }, compile, "Leave the badge text empty.", [source])).toThrow();
+  });
+
+  it("prefers named signposts over a two-line duplicate of the concurrent captions while keeping the true native sources", () => {
+    const request = "Use a neutral cue for the first take and a distinct confirmation cue. Let the selected examples guide their design.";
+    const base: EditProject = { ...project, transcript: [
+      { id: "c1", start: 1, end: 2, text: "The workshop starts" },
+      { id: "c2", start: 2, end: 4, text: "Friday at 4, wait, wrong day." },
+      { id: "c3", start: 4, end: 5.5, text: "The workshop starts Tuesday" },
+      { id: "c4", start: 5.5, end: 7, text: "at 10 in the morning, bring a notebook." },
+    ] };
+    const sources = [
+      { exampleId: "five", layerId: "layer-1", nativeId: "motion-04fa5a546c86", palette: [] },
+      { exampleId: "five", layerId: "layer-2", nativeId: "motion-6933cb4e83a6", palette: [] },
+      { exampleId: "six", layerId: "layer-2", nativeId: "motion-0155c7d14f4e", palette: [] },
+    ];
+    const titles = sources.slice(0, 2).map(({ exampleId, layerId, nativeId }, i) => ({
+      ...safe, id: "cue" + i, start: i ? 4 : 1, end: i ? 7 : 4, parameters: {
+        graphicMode: "create" as const, styleSource: { exampleId, layerId },
+        graphic: normalizeGraphic({kind:"text", native:{id:nativeId,values:{}}, text:i?"starts Tuesday":"The workshop starts",
+          secondaryText:i?"at 10 in the morning":"Friday at 4,", x:50,y:15,size:7,animation:"none"})!,
+      },
+    }));
+    const result = finalizeEditPlanGraphics(base, titles, [asset], request, checkpoint, sources);
+    expect(result.qualityReview.withdrawn).toEqual([]);
+    expect(result.changes.map(op => op.parameters!.graphic!.text)).toEqual(["first take","confirmation"]);
+    expect(result.changes.every(op => !op.parameters!.graphic!.secondaryText)).toBe(true);
+    expect(result.changes.map(op => op.parameters!.styleSource)).toEqual(titles.map(op => op.parameters.styleSource));
+    expect([...changedNativeCuePresentation(titles, result.changes).values()]).toEqual([
+      expect.stringMatching(/^“first take” \(x /), expect.stringMatching(/^“confirmation” \(x /),
+    ]);
+    const relocated = { ...titles[0], parameters: { ...titles[0].parameters, graphic: { ...titles[0].parameters.graphic, y: 78.9043 } } };
+    expect(changedNativeCuePresentation(titles, [relocated]).get(relocated.id)).toBe("“The workshop starts” / “Friday at 4,” (x 50%, y 78.9%)");
+    const verbatim = reviewEditPlanGraphics(base, titles, [asset], request + " Use the spoken words.", checkpoint, sources);
+    expect(verbatim.omitted.flatMap(d => d.issues).some(issue => issue.detail.includes("editable captions"))).toBe(false);
+    const earlierOnly = { ...base, transcript: base.transcript.map(c => ({...c,start:0,end:.9})) };
+    expect(reviewEditPlanGraphics(earlierOnly, titles, [asset], request, checkpoint, sources).omitted
+      .flatMap(d => d.issues).some(issue => issue.detail.includes("editable captions"))).toBe(false);
   });
 
   it("preserves cancellation and source failures during finalization", () => {

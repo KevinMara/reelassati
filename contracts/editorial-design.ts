@@ -111,6 +111,16 @@ text titles may already include animated plates. Compare the listed source layou
 motion and reference timing with the function of each new cue. Set the target
 times from this footage and speech. Keep a promised example identifiable in the
 resulting design. Preserve the selected template.
+When project.cueDesign provides requestedRoleLabels, those editorial signposts
+come from the human brief. Put each role on its own beat. An optional badge
+may stay empty. A repeat of dialogue that the captions already display is
+usually a poor signpost. Honor any explicit verbatim-copy or secondary-field direction.
+When compareSelectedDesigns is present, consider a real layer from every
+listed example for the distinct requested beats. Where two candidates both
+serve a beat, prefer the unused selected example to give the treatments a
+visible relationship to both references. If the same example genuinely fits
+both beats better, identify the alternative layer and the concrete design
+reason in an editorial note. Credit only layers that the final timeline uses.
 For an independently drawn graphic, you may instead supply styleInspiration in
 parameters with {exampleId,layerId,palette:[...]} plus the complete graphic:
 cite distinct actual source colors that your design renders, including more than

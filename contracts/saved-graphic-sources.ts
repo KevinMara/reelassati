@@ -1,3 +1,4 @@
+import { requestedEditorialCueLabels } from "./editorial-cue-labels";
 import type { AutonomousGraphicDecision } from "./autonomous-execution";
 import type { EditStyleTemplate } from "./edit-style-template";
 import { normalizeGraphic, type MotionGraphic } from "./motion-graphics";
@@ -85,6 +86,43 @@ export function savedGraphicSources(
       ];
     })
   );
+}
+
+/** A selected example is one source, even if it supplies many authored layers.
+ * Present comparable options together when the human requests distinct cues.
+ * The chosen example/layer on the actual operation remains the attribution. */
+export function planningCueRoles(request: string) {
+  const quotesSpeech = /\b(?:verbatim|word for word|parola per parola|testualmente)\b|\b(?:quote|repeat|use|display|show|ripeti|cita|usa)\s+(?:(?:the|my|their|original|exact|le|il|sue)\s+)*(?:spoken (?:words|lines)|dialogue|captions?|source wording|parole pronunciate|dialogo|sottotitoli)\b/giu;
+  for (const match of request.matchAll(quotesSpeech)) {
+    const preceding = request.slice(0, match.index);
+    if (!/\b(?:do not|don['’]t|never|avoid|without|non|mai|evita|senza)\s+(?:(?:ever|repeat|quote|the|spoken|words|dialogue|copy|text|citare|il|testo)\s+)*$/iu.test(preceding))
+      return [];
+  }
+  return requestedEditorialCueLabels(request);
+}
+
+export function savedCuePlanningContext(request: string, sources: readonly SavedGraphicSource[]) {
+  const roles = planningCueRoles(request);
+  if (!roles.length || !sources.length) return;
+  const examples = new Map<string, SavedGraphicSource[]>();
+  for (const layer of sources) {
+    const example = examples.get(layer.exampleId) ?? [];
+    example.push(layer);
+    examples.set(layer.exampleId, example);
+  }
+  const distinct = roles.length > 1 && examples.size > 1 && requestsSavedGraphicDesign(request) &&
+    /\b(?:distinct|different|contrasting|distint[oaie]|differen\w*|contrastant\w*)\b/iu.test(request);
+  const layers = [...examples.values()];
+  const candidates = distinct
+    ? Array.from({ length: Math.max(...layers.map(group => group.length)) }, (_, i) =>
+        layers.flatMap(group => group[i] ? [group[i]] : [])).flat()
+    : undefined;
+  return {
+    requestedRoleLabels: roles,
+    ...(candidates ? { compareSelectedDesigns: candidates.map(({ exampleId, layerId, nativeId }) => ({
+      exampleId, layerId, nativeId,
+    })) } : {}),
+  };
 }
 
 // The selector supplies the available sources. Only an affirmative style

@@ -281,7 +281,8 @@ export function reviewEditorialCoverage(
  * Repairing a rejected graphic with color cannot complete its content objective. */
 export function reconcileEditorialCoverage(
   original: EditorialCoverageReview,
-  changes: EditOperation[]
+  changes: EditOperation[],
+  revisedCues: ReadonlyMap<string, string> = new Map()
 ): EditorialCoverageReview {
   return review(
     original.scenes.map(scene => {
@@ -298,7 +299,10 @@ export function reconcileEditorialCoverage(
         !remaining.some(operation => contentTypes.has(operation.type))
       )
         issues.push("cosmetic-only");
-      return { ...scene, issues: [...new Set(issues)] };
+      const actualTitles = remaining.flatMap(op => revisedCues.has(op.id) ? [revisedCues.get(op.id)!] : []);
+      return { ...scene,
+        ...(actualTitles.length ? { reason: `The proposed cue reads ${actualTitles.join(" / ")}.` } : {}),
+        issues: [...new Set(issues)] };
     })
   );
 }

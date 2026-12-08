@@ -1,4 +1,4 @@
-import { unboundGraphicDecisions, type SavedGraphicSource } from "./saved-graphic-sources";
+import { planningCueRoles, unboundGraphicDecisions, type SavedGraphicSource } from "./saved-graphic-sources";
 import { projectedSourceRegions } from "./graphic-planning-space";
 import type { Asset, EditOperation, EditProject } from "./workspace";
 import type { StockMedia } from "./stock-media";
@@ -24,6 +24,26 @@ export interface EditPlanQualityReview {
   repairedOperationIds: string[];
   withdrawn: AutonomousGraphicDecision[];
   omittedSounds?: AutonomousGraphicReview["omittedSounds"];
+}
+
+export function nativeCuePresentation(graphic: NonNullable<NonNullable<EditOperation["parameters"]>["graphic"]>) {
+  const copy = [graphic.text, graphic.secondaryText].filter(Boolean).map(value => `“${value}”`).join(" / ");
+  const percent = (value: number) => Number(value.toFixed(1)) + "%";
+  return `${copy} (x ${percent(graphic.x)}, y ${percent(graphic.y)})`;
+}
+
+/** Reconcile claims about visible copy and placement with the final values.
+ * The anchor is in canvas percentages from the top left. */
+export function changedNativeCuePresentation(before: EditOperation[], after: EditOperation[]) {
+  const updated = new Map<string, string>();
+  for (const change of after) {
+    const previous = before.find(op => op.id === change.id)?.parameters?.graphic;
+    const final = change.parameters?.graphic;
+    if (!previous?.native || !final?.native || previous.native.id !== final.native.id ||
+        nativeCuePresentation(previous) === nativeCuePresentation(final)) continue;
+    updated.set(change.id, nativeCuePresentation(final));
+  }
+  return updated;
 }
 
 /** Match the client's measured media inventory; URLs are not needed to draft. */
@@ -78,6 +98,7 @@ export function reviewEditPlanGraphics(
     const decisions: AutonomousGraphicDecision[] = unboundGraphicDecisions(changes, savedSources);
     const roles = assignedCueLabels(changes, savedSources, request);
     const roleNames = new Set([...roles.values()].map(text => text.toLowerCase()));
+    let composed: ReturnType<typeof draftAutonomousPlan> | undefined;
     for (const change of changes) {
       const expected = roles.get(change.id);
       const actual = change.parameters?.graphic?.text?.trim().toLowerCase();
@@ -85,6 +106,25 @@ export function reviewEditPlanGraphics(
         decisions.push({ operationId: change.id, label: change.label, issues: [{
           reason: "unsupported-source-copy",
           detail: "The requested editorial label belongs to a different cue interval.",
+        }] });
+      }
+      const graphic = change.parameters?.graphic;
+      if (!expected || !graphic || (actual === expected.toLowerCase() && !graphic.secondaryText?.trim()) ||
+          !project.transcript.length || nativeGraphicTemplate(graphic.native?.id)?.presentation !== "lower-third" ||
+          /\b(?:badge|secondary|subline|second line|seconda riga|sottotitolo)\b/iu.test(request)) continue;
+      composed ??= draftAutonomousPlan(project, changes, assets, checkpoint);
+      const clip = composed.draft.clips.find(item => composed!.graphicOwners.get(item.id) === change.id);
+      if (!clip) continue;
+      const renderedCaptions = composed.draft.transcript.filter(segment =>
+        segment.start < clip.start + clip.duration && segment.end > clip.start
+      ).map(segment => captionTokens(segment.text));
+      const fields = [graphic.text, graphic.secondaryText ?? ""].map(captionTokens)
+        .filter(copy => copy && copy !== captionTokens(expected));
+      if (fields.length && fields.every(copy => renderedCaptions.some(caption =>
+          ` ${caption} `.includes(` ${copy} `)))) {
+        decisions.push({ operationId: change.id, label: change.label, issues: [{
+          reason: "repeated-source-text",
+          detail: "The requested editorial cue repeats its own beat’s editable captions.",
         }] });
       }
     }
@@ -160,6 +200,8 @@ function isSavedNativeCreate(
 
 const layoutIssues = new Set(["source-overlap", "competing-text"]);
 const copyIssues = new Set(["repeated-source-text", "unsupported-source-copy"]);
+const captionTokens = (text: string) => (text.normalize("NFKC").toLowerCase()
+  .match(/[\p{L}\p{M}]+|\p{N}+(?:[.,]\p{N}+)*/gu) ?? []).join(" ");
 function hasPlacementDirection(request: string) {
   const directions = request.replace(/"[^"]*"|“[^”]*”|«[^»]*»|‘[^’]*’/gu, " ");
   return /\b(?:positions?|placement|anchors?|coordinates?|align\w*|upper|lower[- ](?:left|right)|top|bottom|left|right|cent(?:er|re)|above|below|between|under|underneath|beside|corner|in place|where (?:it|they) (?:is|are)|(?:do not|don['’]t|never) (?:move|reposition|relocate)|posizion\w*|sinistra|destra|centro|angolo|sopra|sotto|tra|non spostare)\b|\d\s*%/iu.test(directions);
@@ -194,7 +236,7 @@ export function canRepairSavedNativeTitle(
 /** Match only an explicit first/last order or a unique requested cue. Two
  * unspecified narrative roles have no automatic chronological assignment. */
 function assignedCueLabels(changes: EditOperation[], savedSources: readonly SavedGraphicSource[], request: string) {
-  const roles = requestedEditorialCueLabels(request);
+  const roles = planningCueRoles(request);
   const cues = changes.filter(op => isSavedNativeCreate(op, savedSources)).sort((a, b) => a.start - b.start);
   const result = new Map<string, string>();
   if (roles.length !== cues.length || !cues.length || cues.some((op, i) => i > 0 && op.start < cues[i - 1].end)) return result;
@@ -282,13 +324,14 @@ export function finalizeEditPlanGraphics(
           (verified || automaticGraphicIntent(request, graphic) === "requested")))) continue;
     let source = operation;
     let revised = graphic;
-    const tokens = (text: string) => text.normalize("NFKC").toLowerCase().match(/[\p{L}\p{M}\p{N}]+/gu)?.join(" ");
-    const wording = tokens(graphic.text);
+    const wording = captionTokens(graphic.text);
     const repeatsOcr = role && wording && sceneFor(operation.id)?.scene.some(scene =>
-      scene.visibleSourceText.some(line => ` ${tokens(line.text)} `.includes(` ${wording} `))
+      scene.visibleSourceText.some(line => ` ${captionTokens(line.text)} `.includes(` ${wording} `))
     );
     if (role && (repeatsOcr || decision.issues.some(issue => copyIssues.has(issue.reason)))) {
-      revised = normalizeGraphic({ ...graphic, text: role })!;
+      const optionalBadge = nativeGraphicTemplate(graphic.native?.id)?.presentation === "lower-third" &&
+        !/\b(?:badge|secondary|subline|second line|seconda riga|sottotitolo)\b/iu.test(request);
+      revised = normalizeGraphic({ ...graphic, text: role, ...(optionalBadge ? { secondaryText: "" } : {}) })!;
       source = { ...operation, parameters: { ...operation.parameters, graphic: revised } };
     }
     if (revised.native && nativeGraphicTextProblems(revised, project.aspectRatio).length) {

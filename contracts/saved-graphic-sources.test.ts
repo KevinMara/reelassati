@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { normalizeGraphic } from "./motion-graphics";
 import {
   requestsSavedGraphicDesign,
+  savedCuePlanningContext,
   savedGraphicSources,
   unboundGraphicDecisions,
   verifiedGraphicSource,
@@ -31,6 +32,22 @@ const op = {
 } as EditOperation;
 
 describe("grounding new graphics in a requested saved design", () => {
+  it("shows candidate layers across the selected examples for distinct requested cues, without claiming their use", () => {
+    const choices = [
+      { ...sources[0], exampleId: "A", layerId: "layer-1" },
+      { ...sources[0], exampleId: "A", layerId: "layer-2" },
+      { ...sources[0], exampleId: "B", layerId: "layer-1" },
+    ];
+    const request = "Use a neutral cue for the first take and a distinct confirmation cue. Let the selected examples guide their design.";
+    const context = savedCuePlanningContext(request, choices)!;
+    expect(context.requestedRoleLabels).toEqual(["first take", "confirmation"]);
+    expect(context.compareSelectedDesigns?.map(c => [c.exampleId, c.layerId])).toEqual([
+      ["A", "layer-1"], ["B", "layer-1"], ["A", "layer-2"],
+    ]);
+    expect(savedCuePlanningContext("Use a confirmation cue.", choices)?.compareSelectedDesigns).toBeUndefined();
+    expect(savedCuePlanningContext(request + " Quote the spoken words.", choices)).toBeUndefined();
+    expect(savedCuePlanningContext(request + " Do not repeat the dialogue.", choices)?.requestedRoleLabels).toEqual(["first take", "confirmation"]);
+  });
   it("uses the original human direction and leaves unrelated or negative directions alone", () => {
     expect(
       requestsSavedGraphicDesign(

@@ -2018,9 +2018,10 @@ describe("foreground K3 auto-edit planning", () => {
     }
   });
 
-  it("fits two verified native example cues at their planned anchors before requesting any provider correction", async () => {
+  it.each(["role", "verbatim"])("fits two verified native example cues at their planned anchors before any provider correction (%s)", async mode => {
     const body = await graphicInput();
     body.graphicRequest = "Use a short neutral cue for the first take and a distinct confirmation cue when the corrected details are spoken. Let the selected examples guide their design.";
+    if (mode === "verbatim") body.graphicRequest += " Use the spoken words on the titles.";
     const project = body.project;
     const footage = project.clips[0];
     project.transcript = [
@@ -2065,6 +2066,14 @@ describe("foreground K3 auto-edit planning", () => {
       const result = await response.json();
       expect(response.status, JSON.stringify(result)).toBe(200);
       expect(providerCalls.length).toBe(calls + 1);
+      if (mode === "role") {
+        expect(qualityInput(providerCalls.at(-1)!).project.cueDesign).toMatchObject({
+          requestedRoleLabels: ["first take", "confirmation"],
+          compareSelectedDesigns: [{ exampleId: "five" }, { exampleId: "six" }],
+        });
+        expect(result.summary).toContain("x 32%, y 74%");
+        expect(result.summary).toContain("x 30%, y 74%");
+      }
       expect(result.qualityReview.withdrawn).toEqual([]);
       expect(result.qualityReview.repairedOperationIds).toHaveLength(2);
       const changes: EditOperation[] = result.changes;
@@ -2073,7 +2082,8 @@ describe("foreground K3 auto-edit planning", () => {
         const graphic = changes.find(op => op.type === "graphic" && op.label === design.source)!;
         expect(graphic).toMatchObject({ start: design.start, end: design.end, parameters: {
           styleSource: { exampleId: design.source, layerId: "layer-1" },
-          graphic: { text: design.copy, x: design.x, y: design.y, native: { id: design.nativeId } },
+          graphic: { text: mode === "verbatim" ? design.copy : design.source === "five" ? "first take" : "confirmation",
+            x: design.x, y: design.y, native: { id: design.nativeId } },
         } });
         const fitted = graphic.parameters!.graphic!;
         expect(fitted.size).toBeGreaterThan(2);

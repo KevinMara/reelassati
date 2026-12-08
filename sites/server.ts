@@ -49,6 +49,8 @@ import {
   editPlanQualityAssets,
   editPlanGraphicFeedback,
   canRepairSavedNativeTitle,
+  changedNativeCuePresentation,
+  nativeCuePresentation,
   finalizeEditPlanGraphics,
   mergeGraphicRefinement,
   reviewEditPlanGraphics,
@@ -240,7 +242,7 @@ import {
   type EditStyleTemplate,
   styleExampleUse,
 } from "../contracts/edit-style-template";
-import { requestsSavedGraphicDesign, savedGraphicSources, verifiedGraphicSource, type SavedGraphicSource } from "../contracts/saved-graphic-sources";
+import { requestsSavedGraphicDesign, savedCuePlanningContext, savedGraphicSources, verifiedGraphicSource, type SavedGraphicSource } from "../contracts/saved-graphic-sources";
 import { projectFromEditBlueprint } from "../contracts/edit-template-blueprint";
 import { verifyExportContainer } from "../src/lib/export-verification";
 import { pcmWaveDuration } from "../contracts/audio-chunks";
@@ -7157,7 +7159,11 @@ async function handleAi(
       sharedCatalog: planningContext.sharedCatalog,
       catalogColorLooks: planningContext.catalogColorLooks,
       localOnly: input.localOnly === true,
-      ...(graphicSources.length ? {savedGraphicSources: graphicSources, graphicRequest: stringValue(input.graphicRequest)} : {}),
+      ...(graphicSources.length ? {
+        savedGraphicSources: graphicSources,
+        graphicRequest: stringValue(input.graphicRequest),
+        cueDesign: savedCuePlanningContext(stringValue(input.graphicRequest), graphicSources),
+      } : {}),
       editingStyle: normalizeEditStyleTemplate(project.editStyleTemplate)
         ?.profile,
       styleAdaptation: project.editStyleTemplate
@@ -7508,6 +7514,7 @@ async function handleAi(
         let changes: EditOperation[];
         let graphicReview: AutonomousGraphicReview | undefined;
         let qualityReview: EditPlanQualityReview | undefined;
+        const mechanicallyRevisedCues = new Map<string, string>();
         let editorialCoverage: EditorialCoverageReview | undefined;
         const qualityAssets = editPlanQualityAssets(
           [
@@ -7840,6 +7847,7 @@ async function handleAi(
               const replacements = new Map(
                 placed.changes.map(operation => [operation.id, operation])
               );
+              for (const [id, text] of changedNativeCuePresentation(changes, placed.changes)) mechanicallyRevisedCues.set(id, text);
               changes = changes.map(
                 operation => replacements.get(operation.id) ?? operation
               );
@@ -8004,6 +8012,7 @@ async function handleAi(
               checkpoint,
               requestedGraphicSources
             );
+            for (const [id, text] of changedNativeCuePresentation(changes, finalized.changes)) mechanicallyRevisedCues.set(id, text);
             changes = finalized.changes;
             const withdrawn = [
               ...qualityReview.withdrawn,
@@ -8068,6 +8077,23 @@ async function handleAi(
             checkpoint();
             return rejectPlan(error, changes);
           }
+        }
+        const actualTitles = changedNativeCuePresentation(originalCompiledChanges, changes);
+        const repairedTitles = changes.filter(op => mechanicallyRevisedCues.has(op.id) && op.parameters?.graphic)
+          .map(op => {
+            const graphic = op.parameters!.graphic!;
+            const text = nativeCuePresentation(graphic);
+            actualTitles.set(op.id, text);
+            return text;
+          }).filter(Boolean);
+        if (editorialCoverage && actualTitles.size)
+          editorialCoverage = reconcileEditorialCoverage(editorialCoverage, changes, actualTitles);
+        if (repairedTitles.length) {
+          // The model's notes preceded the final deterministic copy decision.
+          // Retain independently recorded omissions; never repeat stale wording.
+          if (!qualityReview?.withdrawn.length && !qualityReview?.omittedSounds?.length)
+            summary = `Prepared ${changes.length} changes. Native cues use these canvas anchors from the top left: ${repairedTitles.join("; ")}.`;
+          editorialNotes = [];
         }
         const normalizedProjection = {
           summary,

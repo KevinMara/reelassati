@@ -457,6 +457,16 @@ describe("source-linked editorial coverage", () => {
     expect(normalizeEditorialCoverage(reconciled)?.scenes[0].reason).toBe(reconciled.scenes[0].reason);
     expect(reconciled.scenes[1].reason).toBe(original.scenes[1].reason);
   });
+  it("reports the final displayed cue copy when a retained operation was reworded", () => {
+    const original = reviewEditorialCoverage(preserve(), project, context, []);
+    const saved = { ...original, scenes: original.scenes.map((scene, index) =>
+      index === 0 ? { ...scene, decision: "improve" as const, reason: "The screen says Old copy.", operationIds: ["title"] } : scene
+    ) };
+    const retained = operation("title", "graphic", { start: 0, end: 3 });
+    const result = reconcileEditorialCoverage(saved, [retained], new Map([["title", "“first take”"]]));
+    expect(result.scenes[0].reason).toBe("The proposed cue reads “first take”.");
+    expect(result.scenes[1]).toEqual(original.scenes[1]);
+  });
   it("does not turn missing or malformed persisted review data into complete coverage", () => {
     expect(
       reviewAppliedEditorialCoverage(undefined, project, context, cosmetic)
