@@ -225,6 +225,14 @@ describe("bounded graphic quality correction", () => {
   });
 
   it("never repositions an anchored highlight or a card with an explicit placement request", () => {
+    expect(allowsAutomaticGraphicPlacement("Add the title 'Available space'.")).toBe(false);
+    expect(allowsAutomaticGraphicPlacement("Use the title ‘Clear space’.")).toBe(false);
+    expect(allowsAutomaticGraphicPlacement("Keep the card in place even if there is clear space elsewhere.")).toBe(false);
+    expect(allowsAutomaticGraphicPlacement("Don’t reposition the title into available space.")).toBe(false);
+    expect(allowsAutomaticGraphicPlacement("Non spostare il titolo nello spazio libero.")).toBe(false);
+    expect(allowsAutomaticGraphicPlacement("Place 'Top tips' in available space without covering her face.")).toBe(true);
+    expect(allowsAutomaticGraphicPlacement("Don't move the footage. Place the card in available space.")).toBe(true);
+    expect(allowsAutomaticGraphicPlacement("Use the title ‘Today’s available space’.")).toBe(false);
     expect(allowsAutomaticGraphicPlacement("Find available space at the bottom left")).toBe(false);
     expect(allowsAutomaticGraphicPlacement('Add the title “Available space”')).toBe(false);
     for (const [graphic, request] of [

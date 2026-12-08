@@ -77,7 +77,13 @@ export function reviewEditPlanGraphics(
 export function allowsAutomaticGraphicPlacement(request: string): boolean {
   if (!request.trim()) return true;
   // A copy or style request alone does not relinquish a specific placement.
-  const direction = request.replace(/["“«][^"”»]+["”»]/gu, "");
+  const direction = request.replace(
+    /"[^"]*"|“[^”]*”|«[^»]*»|‘[^‘\n]*?’(?![\p{L}\p{N}])|(?<![\p{L}\p{N}])'[^\n]*?'(?![\p{L}\p{N}])/gu,
+    " "
+  );
+  const fixedPlacement =
+    /\b(?:do not|don['’]t|never)\s+(?:move|reposition|relocate)\s+(?:it|(?:the|this)\s+(?:card|title|graphic|label|overlay))\b|\bnon\s+(?:spostare|riposizionare)\s+(?:il titolo|la grafica|il testo|la scheda)\b|\b(?:keep|leave)\s+(?:(?:the|this)\s+(?:card|title|graphic|label|overlay)|it)\s+(?:exactly\s+)?(?:here|there|in place|where it is)\b/iu;
+  if (fixedPlacement.test(direction)) return false;
   return /\b(?:available space|clear space|where(?:ver)? (?:it fits|there is room)|spazio (?:libero|disponibile))\b/iu.test(direction) &&
     !/\b(?:top|bottom|left|right|cent(?:er|re)|angolo|destra|sinistra|centro|in alto|in basso)\b|\d\s*%/iu.test(direction);
 }
