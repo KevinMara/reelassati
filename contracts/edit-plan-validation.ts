@@ -62,6 +62,7 @@ export const EDIT_PLAN_VALIDATION_REASONS = [
   "audit_source_overrun",
   "audit_graphic_readability",
   "audit_spoken_word_cut",
+  "audit_preserved_scene_removed",
   "validation_failed",
 ] as const;
 export type EditPlanValidationReason =

@@ -66,6 +66,7 @@ import {
 import {
   EDITORIAL_COVERAGE_DIRECTION,
   reviewEditorialCoverage,
+  preservedSourceScenes,
   reconcileEditorialCoverage,
   type EditorialCoverageReview,
 } from "../contracts/editorial-coverage";
@@ -8060,7 +8061,8 @@ async function handleAi(
           }
         }
         checkpoint();
-        if (changes.some(operation => operation.type === "transition" || isGraphicLinkedSound(operation))) {
+        const preservedScenes = preservedSourceScenes(editorialCoverage, planningContext, changes);
+        if (preservedScenes.length || changes.some(operation => operation.type === "transition" || isGraphicLinkedSound(operation))) {
           try {
             validationStage = "composition";
             const review = preflightAutonomousPlan(
@@ -8068,7 +8070,8 @@ async function handleAi(
               changes,
               qualityAssets,
               checkpoint,
-              { request: graphicRequest }
+              { request: graphicRequest },
+              preservedScenes
             );
             const missing = review.omittedSounds?.filter(item => item.missingGraphic) ?? [];
             if (missing.length) {

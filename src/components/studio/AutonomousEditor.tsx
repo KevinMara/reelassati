@@ -36,6 +36,7 @@ import { editPlanQualityAssets } from "@contracts/edit-plan-quality";
 import { buildEditPlanningContext } from "@contracts/edit-planning-context";
 import {
   reviewAppliedEditorialCoverage,
+  preservedSourceScenes,
   type EditorialCoverageReview,
 } from "@contracts/editorial-coverage";
 import { resolveChatCatalogAudio } from "@/lib/editor-chat-catalog-audio";
@@ -881,6 +882,7 @@ export function AutonomousEditor({
                 )
             ))
       );
+      const currentPlanningContext = buildEditPlanningContext(working, runWorkspace.assets);
       const graphicReview = preflightAutonomousPlan(
         working,
         changesToApply,
@@ -896,7 +898,8 @@ export function AutonomousEditor({
         // verbatim human instruction to add or cover source text.
         {
           request: style.startsWith("ANALYZER OPTIMIZATION BRIEF") ? "" : style,
-        }
+        },
+        preservedSourceScenes(result.editorialCoverage, currentPlanningContext, changesToApply)
       );
       changesToApply = graphicReview.changes;
       await preflightEditColorLuts(changesToApply, signal);
@@ -904,7 +907,7 @@ export function AutonomousEditor({
       let editorialCoverage = reviewAppliedEditorialCoverage(
         result.editorialCoverage,
         working,
-        buildEditPlanningContext(working, runWorkspace.assets),
+        currentPlanningContext,
         changesToApply,
         [
           ...runWorkspace.assets,

@@ -7,6 +7,8 @@ import type {
 import { applyEditOperation } from "./edit-timeline";
 import { assertSupportingMedia } from "./supporting-media";
 import { auditAutomatedEdit } from "./automated-edit-audit";
+import type { PreservedSourceScene } from "./editorial-coverage";
+import { effectiveTimelineClips } from "./timeline-mixer";
 import {
   nativeBadgeColorDirection,
   nativeRoleBadgeContrast,
@@ -335,7 +337,8 @@ export function preflightAutonomousPlan(
   operations: EditOperation[],
   assets: Asset[],
   checkpoint: () => void = () => undefined,
-  graphicIntent?: AutomaticGraphicPolicy
+  graphicIntent?: AutomaticGraphicPolicy,
+  preservedScenes: PreservedSourceScene[] = []
 ): AutonomousGraphicReview {
   const omittedSounds: NonNullable<AutonomousGraphicReview["omittedSounds"]> =
     [];
@@ -420,6 +423,21 @@ export function preflightAutonomousPlan(
       auditReason,
       `The edit plan needs correction: ${problems.slice(0, 3).join("; ")}. No supporting media was generated.`
     );
+  if (preservedScenes.length) {
+    const footage = effectiveTimelineClips(draft).filter(clip =>
+      !clip.hidden && !clip.graphic && !clip.transitionHandle &&
+      clip.track !== "audio" && clip.track !== "captions"
+    );
+    const removed = preservedScenes.find(scene => !footage.some(clip => {
+      if (clip.assetId !== scene.assetId) return false;
+      const end = Math.min(clip.outPoint, clip.inPoint + clip.duration * (clip.speed ?? 1));
+      return Math.min(end, scene.sourceEnd) - Math.max(clip.inPoint, scene.sourceStart) > 0.000001;
+    }));
+    if (removed) throw new EditPlanValidationError(
+      "audit_preserved_scene_removed",
+      `The proposed cut removes the entire ${removed.start.toFixed(2)}–${removed.end.toFixed(2)}s scene that the edit plan says to preserve.`
+    );
+  }
   return { ...review, ...(omittedSounds.length ? { omittedSounds } : {}),
     ...(preservedRoleBadges.length ? { preservedRoleBadges } : {}) };
 }

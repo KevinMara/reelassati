@@ -201,9 +201,11 @@ export function autonomousResultReceipt(
     Boolean(review.omittedSounds?.length) ||
     coverage?.status === "partial" ||
     Boolean(stockReview?.omitted.length);
+  const preservedAll = coverage?.status === "accounted" && coverage.scenes.length > 0 &&
+    coverage.scenes.every(scene => scene.decision === "preserve");
   const appliedSummary = appliedCategories.length
     ? appliedCategories.join(" ")
-    : ui("Edit saved.");
+    : ui(preservedAll ? "No changes made" : "Edit saved.");
   const summary =
     !appliedCategories.length &&
     (missingGraphicSounds.length || review.omitted.length)
@@ -279,7 +281,9 @@ export function persistedAutonomousReceipt(
         "",
         saved.activity.appliedTypes.map(type => ({ type })),
         { changes: [], omitted: [], warnings: [] },
-        ui
+        ui,
+        saved.activity.editorialCoverage?.status === "accounted"
+          ? saved.activity.editorialCoverage : undefined
       ).summary
     );
   const next = Math.min(

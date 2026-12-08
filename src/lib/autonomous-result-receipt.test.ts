@@ -30,6 +30,19 @@ const unresolvedCoverage: EditorialCoverageReview = {
 };
 
 describe("auto-edit execution receipt", () => {
+  it("reports an evidenced all-preserve result on completion and reopening, including any actual finishing", () => {
+    const coverage: EditorialCoverageReview = { version: 1, status: "accounted",
+      scenes: [{ ...unresolvedCoverage.scenes[0], decision: "preserve", operationIds: [], issues: [] }] };
+    const review = { changes: [], omitted: [], warnings: [] };
+    const ui = (s: string) => s;
+    expect(autonomousResultReceipt("", [], review, ui, coverage).summary).toBe("No changes made");
+    expect(autonomousResultReceipt("", [{type:"style"}], review, ui, coverage).summary).toBe("Updated the visual treatment.");
+    const message = { id:"keep-ending", createdAt:"2026-12-08T19:00:00Z", status:"completed",
+      activity:{ kind:"auto-edit", steps:[], appliedTypes:[], editorialCoverage:coverage } } as unknown as EditorChatMessage;
+    const project = { editorChat:{ messages:[message] } } as EditProject;
+    expect(persistedAutonomousReceipt(message, project, ui)).toBe("No changes made");
+  });
+
   it("persists an omitted stock insert as partial without claiming the proposed shot was added", () => {
     const receipt = autonomousResultReceipt(
       "Added the exact result shot",

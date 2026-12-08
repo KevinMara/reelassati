@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 import type { Asset, EditOperation, EditProject } from "./workspace";
 import { buildEditPlanningContext } from "./edit-planning-context";
+import { preflightAutonomousPlan } from "./autonomous-execution";
 import { normalizeGraphic } from "./motion-graphics";
 import {
   normalizeEditorialCoverage,
+  preservedSourceScenes,
   reconcileEditorialCoverage,
   reviewAppliedEditorialCoverage,
   reviewEditorialCoverage,
@@ -118,6 +120,36 @@ const cosmetic = [
 ];
 
 describe("source-linked editorial coverage", () => {
+  it("protects the source frames of a preserved ending even after the last spoken word", () => {
+    const prepared = { ...project, proposedChanges: [] };
+    const cut = operation("drop-outro", "silence", { start: 5, end: 10, targetClipIds: ["clip-1"] });
+    const decisions = preserve();
+    const preflight = (ops: EditOperation[], draft: EditProject = prepared) => {
+      const observed = buildEditPlanningContext(draft, [asset]);
+      const review = reviewEditorialCoverage(decisions, draft, observed, ops);
+      return preflightAutonomousPlan(draft, ops, [asset], undefined, "automatic",
+        preservedSourceScenes(review, observed, ops));
+    };
+    expect(() => preflight([cut])).toThrow(/removes the entire 5.00–10.00s scene/);
+    expect(preflight([]).changes).toEqual([]);
+    // Keeping part of the end card is a creative timing decision. A ripple
+    // before it changes the program clock but leaves the source ending.
+    for (const [start, end] of [[8, 10], [2, 3]]) {
+      const partial = { ...cut, start, end, targetClipIds: [start < 5 ? "clip-0" : "clip-1"] };
+      expect(preflight([partial]).changes).toEqual([partial]);
+    }
+    const sameEnding = {
+      ...prepared, duration: 15,
+      clips: [...project.clips, { ...project.clips[1], id: "repeated-ending", start: 10 }],
+    };
+    expect(preflight([cut], sameEnding).changes).toEqual([cut]);
+    // A directed deletion classified as an improvement has no contradictory
+    // preservation instruction. Explicit operation application remains available.
+    decisions[1] = { ...decisions[1], decision: "improve", operationIndexes: [0] };
+    expect(preflight([cut]).changes).toEqual([cut]);
+    expect(preflightAutonomousPlan(prepared, [cut], [asset]).changes).toEqual([cut]);
+  });
+
   it("does not call grade, zoom and four SFX a resolved content improvement", () => {
     const decisions = preserve();
     decisions[0] = {

@@ -1039,6 +1039,38 @@ describe("foreground K3 auto-edit planning", () => {
       providerOutputFactory = undefined;
     }
   });
+  it("releases a plan that cuts out the end card it explicitly says to preserve", async () => {
+    const body = await input();
+    body.project.sourceReviews = [{
+      assetId: "source", reviewedAt: "2026-12-08", summary: "Spoken invitation followed by a readable closing card.",
+      captions: "present", captionNote: "Source captions.", audio: "present", audioNote: "The card carries music.",
+      moments: [], observations: [
+        { start: 0, end: 25, visualEvidence: "The presenter explains the offer.", audioEvidence: "The invitation is spoken.", confidence: 1 },
+        { start: 25, end: 30, visualEvidence: "The closing card displays how to respond.", audioEvidence: "The outro plays.", confidence: 1 },
+      ],
+    }];
+    const original = nextOutput;
+    const initialBalance = balance(), calls = providerCalls.length;
+    nextOutput = {
+      summary: "Keep both established beats.",
+      editorialCoverage: ["Preserve the spoken invitation", "Preserve the displayed response instructions"].map((reason, i) => ({
+        sceneId: `scene:${i}`, purpose: reason, decision: "preserve", reason,
+        evidence: { speechIds: [], observationIndexes: [0] }, operationIndexes: [],
+      })),
+      changes: [{ type: "silence", start: 25, end: 30, targetClipIds: ["clip"], parameters: {} }],
+    };
+    try {
+      const response = await request("/api/ai/edit-plan", { ...body, contentReview: true });
+      const result = await response.json();
+      expect(response.status, JSON.stringify(result)).toBe(422);
+      expect(result.validation).toMatchObject({ stage: "composition", reason: "audit_preserved_scene_removed" });
+      expect(result.creditReceipt).toMatchObject({ status: "released", credits: 0 });
+      expect(balance()).toBe(initialBalance);
+      expect(providerCalls.length).toBe(calls + 1);
+    } finally {
+      nextOutput = original;
+    }
+  });
   it("releases a still-invalid cut correction without starting an inference loop", async () => {
     const before = balance(),
       calls = providerCalls.length;

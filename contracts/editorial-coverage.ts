@@ -34,6 +34,39 @@ export interface EditorialCoverageReview {
   scenes: EditorialSceneDecision[];
 }
 
+export interface PreservedSourceScene {
+  start: number;
+  end: number;
+  assetId: string;
+  sourceStart: number;
+  sourceEnd: number;
+}
+
+/** Match a preserve decision to its original source clock before ripple or trim.
+ * A multi-source scene does not identify which layer supplies its meaning. */
+export function preservedSourceScenes(
+  coverage: EditorialCoverageReview | undefined,
+  context: Pick<EditPlanningContext, "scenes">,
+  changes: EditOperation[]
+): PreservedSourceScene[] {
+  if (!coverage || !changes.some(op => ["trim", "silence", "delete"].includes(op.type)))
+    return [];
+  const decisions = new Map(coverage.scenes.map(row => [row.sceneId, row]));
+  return context.scenes.flatMap(scene => {
+    const decision = decisions.get(scene.id);
+    if (
+      scene.sources.length !== 1 || decision?.decision !== "preserve" ||
+      decision.start !== scene.start || decision.end !== scene.end ||
+      !decision.purpose || !decision.reason || decision.issues.length
+    ) return [];
+    const hasEvidence = decision.speechIds.some(id => scene.speechIds.includes(id)) ||
+      decision.observationIndexes.some(index => scene.observations[index]);
+    if (!hasEvidence) return [];
+    const { assetId, sourceStart, sourceEnd } = scene.sources[0];
+    return [{ start: scene.start, end: scene.end, assetId, sourceStart, sourceEnd }];
+  });
+}
+
 const record = (value: unknown): Record<string, unknown> | undefined =>
   value && typeof value === "object" && !Array.isArray(value)
     ? (value as Record<string, unknown>)
