@@ -84,7 +84,7 @@ import {
 } from "../contracts/editor-preset-catalog";
 import { PresetContentError } from "../contracts/graphic-design-evidence";
 import { normalizeTransitionPresets } from "../contracts/transition-presets";
-import { LOCAL_SPEECH_MODEL } from "../contracts/local-speech-model";
+import { LOCAL_SILENCE_CHECK, LOCAL_SPEECH_MODEL } from "../contracts/local-speech-model";
 import { parseLocalTranscriptSegments } from "../contracts/local-transcript";
 import type { StockMedia } from "../contracts/stock-media";
 import {
@@ -14944,6 +14944,7 @@ async function handleApi(
       assetId?: string;
       projectId?: string;
       segments?: unknown;
+      method?: unknown;
     }>(request);
     const assetId = stringValue(input.assetId),
       projectId = stringValue(input.projectId);
@@ -14956,6 +14957,9 @@ async function handleApi(
     )
       return errorResponse("Choose an owned source and project.", 422);
     let segments: ReturnType<typeof parseLocalTranscriptSegments>;
+    const silent = input.method === LOCAL_SILENCE_CHECK;
+    if (input.method !== undefined && !silent)
+      return errorResponse("Unknown local transcription method.", 422);
     try {
       segments = parseLocalTranscriptSegments(input.segments, asset.duration);
     } catch {
@@ -14964,6 +14968,8 @@ async function handleApi(
         422
       );
     }
+    if (silent && segments.length)
+      return errorResponse("A silent source cannot contain spoken words.", 422);
     const transcript = canonicalTranscriptText(segments),
       invocationId = crypto.randomUUID();
     const metadata = projectId
@@ -14979,16 +14985,16 @@ async function handleApi(
       entityId: projectId
         ? `${projectId}:source:${invocationId}`
         : invocationId,
-      origin: "ai-assisted",
+      origin: silent ? "standard-edit" : "ai-assisted",
       operation: "transcription",
       provider: "Local browser",
-      model: LOCAL_SPEECH_MODEL.id,
+      model: silent ? LOCAL_SILENCE_CHECK : LOCAL_SPEECH_MODEL.id,
       content: transcript,
-      textToken: true,
+      textToken: !silent,
       metadata: {
         ...metadata,
         execution: "client-reported-local",
-        modelRevision: LOCAL_SPEECH_MODEL.revision,
+        ...(silent ? { method: LOCAL_SILENCE_CHECK } : { modelRevision: LOCAL_SPEECH_MODEL.revision }),
         providerCost: 0,
       },
     });

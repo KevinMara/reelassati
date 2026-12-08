@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Asset, EditProject } from "@contracts/workspace";
 import { parseLocalTranscriptSegments } from "@contracts/local-transcript";
+import { LOCAL_SILENCE_CHECK } from "@contracts/local-speech-model";
 import {
   getTranscriptCutWords,
   buildTranscriptCutPlan,
@@ -273,7 +274,10 @@ describe("foreground local transcription lifetime", () => {
     localApi.registerLocalTranscript.mockImplementation(async input => ({
       segments: input.segments,
     }));
-    decode = vi.fn().mockResolvedValue({ duration: 2 });
+    decode = vi.fn().mockResolvedValue({
+      duration: 2, length: 1, numberOfChannels: 1,
+      getChannelData: () => Float32Array.of(0.1),
+    });
     close = vi.fn().mockResolvedValue(undefined);
     vi.stubGlobal(
       "AudioContext",
@@ -320,6 +324,48 @@ describe("foreground local transcription lifetime", () => {
     await vi.waitFor(() => expect(workers).toHaveLength(1));
     return workers[0];
   };
+
+  it("registers an empty transcript for all-zero original channels without starting Whisper", async () => {
+    const zeros = new Float32Array(32_000);
+    decode.mockResolvedValue({
+      duration: 2, length: zeros.length, numberOfChannels: 2,
+      getChannelData: () => zeros,
+    });
+    const downmix = vi.fn();
+    const fetchModel = vi.fn();
+    vi.stubGlobal("OfflineAudioContext", downmix);
+    vi.stubGlobal("fetch", fetchModel);
+    const progress = vi.fn();
+    const result = await transcribeMediaLocally(asset, undefined, undefined, progress);
+    expect(result.segments).toEqual([]);
+    expect(localApi.registerLocalTranscript).toHaveBeenCalledWith(
+      { assetId: asset.id, projectId: undefined, segments: [], method: LOCAL_SILENCE_CHECK },
+      expect.anything()
+    );
+    expect(downmix).not.toHaveBeenCalled();
+    expect(fetchModel).not.toHaveBeenCalled();
+    expect(workers).toHaveLength(0);
+    expect(progress.mock.calls.flat().join(" ")).not.toMatch(/Whisper|Downloading/i);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each([
+    ["a quiet sample in the second channel", [0, 1e-30]],
+    ["stereo that cancels in the mono downmix", [0.25, -0.25]],
+  ] as const)("runs Whisper for %s", async (_label, values) => {
+    const channels = values.map(value => Float32Array.of(0, 0, value));
+    decode.mockResolvedValue({
+      duration: 2, length: 3, numberOfChannels: channels.length,
+      getChannelData: (index: number) => channels[index],
+    });
+    const pending = transcribeMediaLocally(asset);
+    const worker = await waitForWorker();
+    worker.onmessage!({ data: { type: "result", output: { text: "", chunks: [] } } });
+    await pending;
+    expect(localApi.registerLocalTranscript).toHaveBeenCalledWith(
+      { assetId: asset.id, projectId: undefined, segments: [] }, expect.anything()
+    );
+  });
 
   it("closes decoding promptly on Stop and never starts a worker for a late decode", async () => {
     let finishDecode!: (buffer: { duration: number }) => void;
@@ -383,6 +429,24 @@ describe("foreground local transcription lifetime", () => {
     expect(worker.terminate).toHaveBeenCalled();
     expect(localApi.registerLocalTranscript).not.toHaveBeenCalled();
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("exposes a translated timing error and keeps the detailed boundary in its cause", async () => {
+    const pending = transcribeMediaLocally(asset);
+    const failed = pending.catch((error: Error) => error);
+    const worker = await waitForWorker();
+    worker.onmessage!({ data: { type: "result", output: {
+      text: "Wrong", chunks: [{ text: " Wrong", timestamp: [29.98, 29.98] }],
+    } } });
+    const error = await failed;
+    expect(error).toMatchObject({
+      message: "Speech timings could not be verified for this source.",
+      cause: expect.objectContaining({ message: expect.stringContaining("29.98") }),
+    });
+    const key = "Speech timings could not be verified for this source.";
+    expect((await loadUiLocale("it"))[key]).toBeTruthy();
+    expect((await loadUiLocale("it"))[key]).not.toBe(key);
+    expect(localApi.registerLocalTranscript).not.toHaveBeenCalled();
   });
 
   it("saves measured words and clears the worker and timeout after success", async () => {

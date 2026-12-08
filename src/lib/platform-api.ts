@@ -1,4 +1,5 @@
 import { speechCreditCost, speechCharacterCount } from "@contracts/billing";
+import type { LOCAL_SILENCE_CHECK } from "@contracts/local-speech-model";
 import { catalogRequest } from "./catalog-request";
 import {
   readCreditReceipt,
@@ -1496,6 +1497,7 @@ export const platformApi = {
       assetId: string;
       projectId?: string;
       segments: EditProject["transcript"];
+      method?: typeof LOCAL_SILENCE_CHECK;
     },
     options: UploadRequestOptions
   ) =>

@@ -1,7 +1,7 @@
 import { translateUi } from "./i18n/ui";
 import { localSpeechSource } from "./local-speech-source";
-import type { Asset } from "@contracts/workspace";
-import { LOCAL_SPEECH_MODEL } from "@contracts/local-speech-model";
+import type { Asset, TranscriptSegment } from "@contracts/workspace";
+import { LOCAL_SILENCE_CHECK, LOCAL_SPEECH_MODEL } from "@contracts/local-speech-model";
 import { decodedWaveform, TIMELINE_MEDIA_LIMITS } from "./timeline-media";
 import {
   localSpeechSegments,
@@ -33,6 +33,23 @@ function whileActive<T>(
         signal.removeEventListener("abort", aborted);
       });
   });
+}
+
+async function decodedChannelsAreSilent(audio: AudioBuffer, signal: AbortSignal) {
+  if (!audio.numberOfChannels || !audio.length) return false;
+  for (let channel = 0; channel < audio.numberOfChannels; channel++) {
+    const samples = audio.getChannelData(channel);
+    if (samples.length !== audio.length) return false;
+    for (let from = 0; from < samples.length; from += 1_048_576) {
+      signal.throwIfAborted();
+      const end = Math.min(from + 1_048_576, samples.length);
+      for (let i = from; i < end; i++) {
+        if (samples[i] !== 0) return false;
+      }
+      if (end < samples.length) await new Promise(resolve => setTimeout(resolve, 0));
+    }
+  }
+  return true;
 }
 
 /** Local inference runs only while this foreground caller owns the worker. */
@@ -95,6 +112,24 @@ export async function transcribeMediaLocally(
       throw new Error("The media has no decodable audio.");
     if (decoded.duration > LOCAL_SPEECH_MODEL.maxSeconds)
       throw new Error("Local transcription supports clips up to 10 minutes.");
+    const waveform = measureCaptionWaveform && decoded.duration <= TIMELINE_MEDIA_LIMITS.audioSeconds
+      ? await decodedWaveform(decoded, current)
+      : undefined;
+    const register = async (segments: TranscriptSegment[], method?: typeof LOCAL_SILENCE_CHECK) => {
+      current.throwIfAborted();
+      onProgress?.(translateUi("Saving local speech timing · no AI credits…"));
+      const result = await whileActive(current, () =>
+        platformApi.registerLocalTranscript(
+          { assetId: asset.id, projectId, segments, ...(method ? { method } : {}) },
+          { scope, signal: current }
+        )
+      );
+      current.throwIfAborted();
+      return waveform ? { ...result, waveform } : result;
+    };
+    // A mono downmix can cancel opposite-phase stereo. Inspect each decoded channel.
+    if (await decodedChannelsAreSilent(decoded, current))
+      return await register([], LOCAL_SILENCE_CHECK);
     const offline = new OfflineAudioContext(
         1,
         Math.ceil(decoded.duration * LOCAL_SPEECH_MODEL.sampleRate),
@@ -118,10 +153,6 @@ export async function transcribeMediaLocally(
       translateUi("Running Whisper locally · first use downloads the speech model…")
     );
     current.throwIfAborted();
-    // Both original channels remain available before the recognition worker takes the mono buffer.
-    const waveform = measureCaptionWaveform && decoded.duration <= TIMELINE_MEDIA_LIMITS.audioSeconds
-      ? await decodedWaveform(decoded, current)
-      : undefined;
     worker = new Worker(
       new URL("./local-transcription.worker.ts", import.meta.url),
       { type: "module" }
@@ -190,16 +221,13 @@ export async function transcribeMediaLocally(
       }
     });
     current.throwIfAborted();
-    const segments = localSpeechSegments(output, decoded.duration);
-    onProgress?.(translateUi("Saving local speech timing · no AI credits…"));
-    const result = await whileActive(current, () =>
-      platformApi.registerLocalTranscript(
-        { assetId: asset.id, projectId, segments },
-        { scope, signal: current }
-      )
-    );
-    current.throwIfAborted();
-    return waveform ? { ...result, waveform } : result;
+    let segments: TranscriptSegment[];
+    try {
+      segments = localSpeechSegments(output, decoded.duration);
+    } catch (cause) {
+      throw new Error("Speech timings could not be verified for this source.", { cause });
+    }
+    return await register(segments);
   } finally {
     window.clearTimeout(timeout);
     current.removeEventListener("abort", terminate);

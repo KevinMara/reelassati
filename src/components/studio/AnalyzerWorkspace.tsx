@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { LOCAL_SPEECH_MODEL } from "@contracts/local-speech-model";
+import { LOCAL_SILENCE_CHECK, LOCAL_SPEECH_MODEL } from "@contracts/local-speech-model";
 import type { SourceSpeech } from "@contracts/source-speech";
 import { ArrowRight, Download, Sparkles, Upload } from "lucide-react";
 import { Link, useNavigate } from "react-router-dom";
@@ -123,15 +123,19 @@ export function AnalyzerWorkspace({
         <summary className="cursor-pointer font-semibold">
           {ui("Recognized source speech")}
         </summary>
-        <p className="my-3 text-muted-foreground">
-          {ui(
-            "Word timings are approximate. Verify the transcript against the recording. Speech recognition does not identify music or sound effects."
-          )}
-        </p>
-        {sourceSpeech?.provenance && (
-          <p className="mb-2 text-xs text-muted-foreground">
-            {ui("Model")}: {sourceSpeech.provenance.model}
-          </p>
+        {sourceSpeech?.provenance?.model !== LOCAL_SILENCE_CHECK && (
+          <>
+            <p className="my-3 text-muted-foreground">
+              {ui(
+                "Word timings are approximate. Verify the transcript against the recording. Speech recognition does not identify music or sound effects."
+              )}
+            </p>
+            {sourceSpeech?.provenance && (
+              <p className="mb-2 text-xs text-muted-foreground">
+                {ui("Model")}: {sourceSpeech.provenance.model}
+              </p>
+            )}
+          </>
         )}
         {sourceSpeech ? (
           sourceSpeech.segments.length ? (

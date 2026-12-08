@@ -1,4 +1,5 @@
 import { parseLocalTranscriptSegments } from "./local-transcript";
+import { LOCAL_SILENCE_CHECK } from "./local-speech-model";
 import type { SourceSpeech } from "./source-speech";
 import type { Asset, EditProject } from "./workspace";
 
@@ -20,6 +21,10 @@ export function analyzerSourceSpeech(
     return;
   try {
     const segments = parseLocalTranscriptSegments(source.segments, duration);
+    if (
+      source.provenance.model === LOCAL_SILENCE_CHECK &&
+      (source.provenance.origin !== "standard-edit" || segments.length)
+    ) return;
     return { assetId, segments, provenance: source.provenance };
   } catch {
     return;

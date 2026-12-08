@@ -12,6 +12,7 @@ import {
 import type { EditOperation } from "./workspace";
 import type { SourceSpeech } from "./source-speech";
 import { analyzerSourceSpeech } from "./analyzer-speech";
+import { LOCAL_SILENCE_CHECK } from "./local-speech-model";
 import { AUTO_EDIT_DETAIL_LIMIT } from "./editor-chat";
 import type { ContentProvenance } from "./compliance";
 import { normalizeReview } from "./source-review";
@@ -543,7 +544,10 @@ export function buildAnalyzerOptimization(input: {
     input.assetId,
     input.duration
   );
-  if (speech) {
+  if (speech?.provenance?.model === LOCAL_SILENCE_CHECK) {
+    const note = "\n\nLOCAL SOURCE AUDIO: Every sample in every decoded source channel was zero. This recording contains no speech, music, or sound effects.";
+    if (brief.length + note.length <= AUTO_EDIT_DETAIL_LIMIT) brief += note;
+  } else if (speech) {
     // All word timings also travel with the exact source in the new editing project.
     const words = speech.segments.flatMap(segment =>
       (segment.words ?? []).map(word => [word.start, word.end, word.text])

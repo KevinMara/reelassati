@@ -6,3 +6,6 @@ export const LOCAL_SPEECH_MODEL = {
   sampleRate: 16000,
   maxSeconds: 600,
 } as const;
+
+/** Source-channel measurement recorded when recognition is unnecessary. */
+export const LOCAL_SILENCE_CHECK = "web-audio/digital-silence-v1" as const;

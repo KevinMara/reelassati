@@ -741,7 +741,7 @@ describe("stock persistence and strict local speech", () => {
         words: [{ text: "Hi", start: 0, end: 0.06 }],
       },
     ];
-    const request = (value: unknown) =>
+    const request = (value: unknown, method?: string) =>
       new Request("https://studio.example/api/transcripts/local", {
         method: "POST",
         headers: authHeaders,
@@ -749,6 +749,7 @@ describe("stock persistence and strict local speech", () => {
           assetId: source.id,
           projectId: "webm-project",
           segments: value,
+          method,
         }),
       });
     const response = await worker.fetch(request(segments), env as never);
@@ -779,6 +780,17 @@ describe("stock persistence and strict local speech", () => {
       expect(rejected.status).toBe(422);
     }
     expect(DB.state.provenance).toHaveLength(1);
+    const silenceMethod = "web-audio/digital-silence-v1";
+    expect((await worker.fetch(request(segments, silenceMethod), env as never)).status).toBe(422);
+    expect((await worker.fetch(request([], "unknown"), env as never)).status).toBe(422);
+    const quiet = await worker.fetch(request([], silenceMethod), env as never);
+    expect(quiet.status).toBe(200);
+    expect(await quiet.json()).toMatchObject({
+      segments: [], provenance: { origin: "standard-edit", model: silenceMethod, provider: "Local browser" },
+    });
+    const silenceMetadata = JSON.parse(String(DB.state.provenance[1].metadata_json));
+    expect(silenceMetadata).toMatchObject({ method: silenceMethod, providerCost: 0 });
+    expect(silenceMetadata).not.toHaveProperty("modelRevision");
     expect(DB.state.invocations).toHaveLength(0);
     expect(DB.state.creditLedger).toHaveLength(0);
   });

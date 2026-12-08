@@ -13,6 +13,7 @@ import {
   type SavedAnalyzerReport,
 } from "./analyzer-report";
 import { findAnalyzerSourceSpeech } from "./analyzer-speech";
+import { LOCAL_SILENCE_CHECK } from "./local-speech-model";
 import type { SourceSpeech } from "./source-speech";
 import type { EditProject } from "./workspace";
 import { normalizeVideoStructure, type VideoInsight } from "./video-analysis";
@@ -231,6 +232,23 @@ describe("source-clock story sections and optimization", () => {
       model: "onnx-community/whisper-base_timestamped",
     } as SourceSpeech["provenance"],
   };
+  it("reopens a registered silent source as a completed zero-word result", () => {
+    const silent: SourceSpeech = {
+      ...localSpeech, segments: [],
+      provenance: { ...localSpeech.provenance!, origin: "standard-edit", model: LOCAL_SILENCE_CHECK },
+    };
+    const [reopened] = normalizeSavedAnalyzerReports(JSON.parse(JSON.stringify([{
+      ...metadata, platform: "youtube", createdAt: "2026-12-05", sourceSpeech: silent,
+      result: { schemaVersion: "video-analysis-v2", summary: "Review", insights: rows,
+        hook: { score: 70, note: "Opening" }, pacing: { score: 70, note: "Pacing" },
+        retention: [], changes: [], provenance: {} },
+    }])));
+    const asset = { id: metadata.assetId, duration: metadata.duration, status: "ready" as const };
+    expect(findAnalyzerSourceSpeech(asset, [], reopened.sourceSpeech)).toEqual(silent);
+    expect(findAnalyzerSourceSpeech(asset, [], { ...silent, segments: localSpeech.segments })).toBeUndefined();
+    expect(buildAnalyzerOptimization({ ...input, sourceSpeech: reopened.sourceSpeech }).brief)
+      .toContain("Every sample in every decoded source channel was zero");
+  });
   it("includes recorded word boundaries while keeping the native unknown audio finding", () => {
     const brief = buildAnalyzerOptimization({
       ...input,
