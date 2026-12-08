@@ -12,19 +12,37 @@ const negated = /\b(?:no|never|not|don['’]t|without|avoid|exclude|skip|omit|no
 const audioCue = /\b(?:sound|audio|musical|sonor[oa]|musicale)\b/iu;
 const prescribedCopy = /["“«]|(?:^|\s)[‘'][^’'\n]+[’']|\b(?:exact (?:text|words|copy|wording)|(?:no|without) (?:on-screen )?(?:text|words|labels)|text[- ]free|(?:audio|sound)[- ]only|(?:no|without) (?:visual|graphic) cues?|(?:don['’]t|do not|never) (?:display|label|write|show) (?:the |any )?(?:text|words|labels)|senza (?:testo|scritte)|solo (?:audio|suono))\b/iu;
 
-/** Read the human brief alone. Return verbatim labels explicitly tied to a cue. */
-export function requestedEditorialCueLabels(request: string): string[] {
-  const clean = request.normalize("NFKC");
-  if (prescribedCopy.test(clean)) return [];
+// A finished editorial status may be named directly in the cue's timing clause.
+// Only the modifier itself is portable. Other sentences, claims, names and
+// conditional or negated events do not supply alternate display wording.
+const eventModifier = /^\s+(?:when (?:the )?(corrected|updated|revised|confirmed|final|original) (?:details|announcements?|takes?|versions?|schedules?|steps?) (?:is|are) (?:shown|spoken|displayed|heard)|quando (?:vengono mostrati|viene mostrata|si sentono) (?:i dettagli|la versione|i passaggi) (corrett[ai]|aggiornat[ai]|confermat[ai]|final[ei]|original[ei]))\s*$/iu;
+const lockedWording = /\b(?:exact(?:ly)?|literal(?:ly)?|verbatim|as (?:written|provided|given)|word for word|unchanged|(?:do not|don['’]t|never) (?:shorten|abbreviate|reword|paraphrase)|(?:call|label|title|name) (?:it|them)|(?:write|display|spell|use) (?:the )?(?:word|wording|phrase)|(?:title|label|cue) (?:must |should )?(?:say|read)s?|esattamente|testualmente|invariat[oa]|alla lettera|chiamal[oi])\b/iu;
 
-  const labels = new Map<string, string>();
+/** Read the human brief alone. Preserve the role and any directly scoped alternate. */
+export function requestedEditorialCueCopy(request: string): Map<string, string[]> {
+  const clean = request.normalize("NFKC");
+  const labels = new Map<string, string[]>();
+  if (prescribedCopy.test(clean)) return labels;
+  const locked = lockedWording.test(clean);
+
   for (const sentence of clean.split(/[.!?;\n]+/u)) {
     if (!affirmative.test(sentence) || negated.test(sentence) || audioCue.test(sentence)) continue;
     const matches = relationship.flatMap(pattern => [...sentence.matchAll(pattern)]);
     for (const match of matches.sort((a, b) => a.index - b.index)) {
       const role = match[1];
-      labels.set(role.toLowerCase(), role);
+      const event = locked ? undefined : eventModifier.exec(sentence.slice(match.index + match[0].length));
+      const modifier = event?.[1] ?? event?.[2];
+      const key = role.toLowerCase();
+      labels.set(key, modifier && !labels.has(key) ? [role, modifier] : [role]);
     }
   }
-  return [...labels.values()];
+  const allCopy = [...labels.values()].flat().map(text => text.toLowerCase());
+  for (const [key, [role, alternate]] of labels)
+    if (alternate && allCopy.filter(text => text === alternate.toLowerCase()).length > 1)
+      labels.set(key, [role]);
+  return labels;
+}
+
+export function requestedEditorialCueLabels(request: string): string[] {
+  return [...requestedEditorialCueCopy(request).values()].map(([role]) => role);
 }

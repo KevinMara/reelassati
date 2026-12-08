@@ -5,7 +5,7 @@ import type {
   TranscriptSegment,
 } from "./workspace";
 import { visualFrame } from "./clip-visual";
-import { requestedEditorialCueLabels } from "./editorial-cue-labels";
+import { requestedEditorialCueCopy } from "./editorial-cue-labels";
 import {
   graphicFrame,
   normalizeGraphic,
@@ -298,7 +298,9 @@ export function automaticGraphicIntent(
   if (candidate && ["text", "callout"].includes(candidate.kind) &&
       !candidate.secondaryText?.trim() && !nativeGraphicExtraCopy(candidate).some(copy => copy.trim())) {
     const role = copyKey(candidate.text);
-    if (role && requestedEditorialCueLabels(request).some(label => copyKey(label) === role))
+    const choices = [...requestedEditorialCueCopy(request).values()];
+    if (role && choices.some(([label, event]) => copyKey(label) === role ||
+        (native?.presentation === "lower-third" && event && copyKey(event) === role)))
       return "editorial-cue";
   }
   if (!sentences.length) return "automatic";

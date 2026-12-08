@@ -210,6 +210,34 @@ export function nativeGraphicExtraCopy(
 const nativeTextTooSmall =
   "The text is too small for mobile delivery. Shorten the copy or increase the graphic size.";
 
+function nativeControlFit(control: NativeGraphicControl, displayed: string, allCaps: boolean) {
+  const metrics = editorFontMetrics(control.font);
+  if (!metrics) return undefined;
+  const measure = (s: string) => Math.max(...s.split(/\r?\n/u).map(line =>
+    Array.from(line).reduce((width, character) => width + (metrics.advances[character] ?? 1), 0)
+  ));
+  const original = allCaps ? String(control.default).toUpperCase() : String(control.default);
+  return Math.min(1, measure(original) / Math.max(0.01, measure(displayed)),
+    original.split(/\r?\n/u).length / displayed.split(/\r?\n/u).length);
+}
+
+/** Match the most constrained primary text part, including authored splits. */
+export function nativePrimaryCopyFit(graphic: MotionGraphic, text: string) {
+  const template = nativeGraphicTemplate(graphic.native?.id);
+  if (!template || !text.trim()) return undefined;
+  const primary = template.controls.filter(c => c.type === "text" && (c.textSlot ?? 0) === 0);
+  let fit = 1;
+  for (const control of primary) {
+    const value = nativeTextValue(control, { ...graphic, text });
+    const allCaps = control.allCaps ?? template.category === "title";
+    const displayed = allCaps ? value.toUpperCase() : value;
+    const measured = nativeControlFit(control, displayed, allCaps);
+    if (measured === undefined || missingEditorFontCharacters(control.font, displayed).length) return undefined;
+    fit = Math.min(fit, measured);
+  }
+  return primary.length ? fit : undefined;
+}
+
 /** Conservative checks from the exact bundled font metrics. The renderer still
  * measures and fits the actual glyph layout before producing any pixels. */
 export function nativeGraphicTextProblems(
@@ -225,8 +253,7 @@ export function nativeGraphicTextProblems(
   const measurements: { control: NativeGraphicControl; fit: number }[] = [];
   for (const c of template.controls.filter(c => c.type === "text")) {
     const text = nativeTextValue(c, g),
-      font = EDITOR_FONTS.find(f => f.postscript === c.font),
-      metrics = editorFontMetrics(font?.id);
+      font = EDITOR_FONTS.find(f => f.postscript === c.font);
     if (!text) {
       // Lower thirds can introduce a subject without inventing a role or badge.
       if (template.presentation === "lower-third" && c.textSlot === 1 && g.text.trim()) continue;
@@ -241,28 +268,8 @@ export function nativeGraphicTextProblems(
       );
       continue;
     }
-    if (metrics) {
-      const measure = (s: string) =>
-        Math.max(
-          ...s
-            .split(/\r?\n/u)
-            .map(line =>
-              Array.from(line).reduce(
-                (n, c) => n + (metrics.advances[c] ?? 1),
-                0
-              )
-            )
-        );
-      const original = allCaps
-        ? String(c.default).toUpperCase()
-        : String(c.default);
-      const fit = Math.min(
-        1,
-        measure(original) / Math.max(0.01, measure(displayed)),
-        original.split(/\r?\n/u).length / displayed.split(/\r?\n/u).length
-      );
-      measurements.push({ control: c, fit });
-    }
+    const fit = font ? nativeControlFit(c, displayed, allCaps) : undefined;
+    if (fit !== undefined) measurements.push({ control: c, fit });
   }
   for (const { control: c, fit } of measurements) {
     // The renderer fits both halves to the smaller scale so one word cannot

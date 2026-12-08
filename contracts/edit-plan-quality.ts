@@ -12,9 +12,9 @@ import {
 } from "./autonomous-execution";
 import { normalizeGraphic } from "./motion-graphics";
 import { graphicLayoutSpace } from "./graphic-layout-space";
-import { allowsNativeTitleFit, fitNativeGraphicText, nativeGraphicTemplate, nativeGraphicTextProblems } from "./native-graphics";
+import { allowsNativeTitleFit, fitNativeGraphicText, nativeGraphicTemplate, nativeGraphicTextProblems, nativePrimaryCopyFit } from "./native-graphics";
 import { automaticGraphicIntent } from "./automatic-graphic-protection";
-import { requestedEditorialCueLabels } from "./editorial-cue-labels";
+import { requestedEditorialCueCopy, requestedEditorialCueLabels } from "./editorial-cue-labels";
 import { normalizeSourceVisualEvidence } from "./source-visual-evidence";
 import { normalizeTranscriptWords } from "./transcript-timing";
 import { effectiveTimelineClips } from "./timeline-mixer";
@@ -107,18 +107,24 @@ export function reviewEditPlanGraphics(
     );
     const decisions: AutonomousGraphicDecision[] = unboundGraphicDecisions(changes, savedSources);
     const roles = assignedCueLabels(changes, savedSources, request);
-    const roleNames = new Set([...roles.values()].map(text => text.toLowerCase()));
+    const cueCopy = requestedEditorialCueCopy(request);
+    const roleNames = new Set([...roles.values()].flatMap(role => cueCopy.get(role.toLowerCase()) ?? [role]).map(text => text.toLowerCase()));
+    const alternateNames = new Set([...cueCopy.values()].flatMap(([, alternate]) => alternate ? [alternate.toLowerCase()] : []));
     let composed: ReturnType<typeof draftAutonomousPlan> | undefined;
     for (const change of changes) {
       const expected = roles.get(change.id);
       const actual = change.parameters?.graphic?.text?.trim().toLowerCase();
-      if (expected && actual && roleNames.has(actual) && actual !== expected.toLowerCase()) {
+      const graphic = change.parameters?.graphic;
+      const alternateCue = actual && alternateNames.has(actual) && graphic &&
+        change.parameters?.graphicMode !== "update" && !graphic.secondaryText?.trim() &&
+        nativeGraphicTemplate(graphic.native?.id)?.presentation === "lower-third";
+      if (actual && ((expected && roleNames.has(actual)) || alternateCue) &&
+          !cueCopy.get(expected?.toLowerCase() ?? "")?.some(text => text.toLowerCase() === actual)) {
         decisions.push({ operationId: change.id, label: change.label, issues: [{
           reason: "unsupported-source-copy",
           detail: "The requested editorial label belongs to a different cue interval.",
         }] });
       }
-      const graphic = change.parameters?.graphic;
       if (!expected || !graphic || (actual === expected.toLowerCase() && !graphic.secondaryText?.trim()) ||
           !project.transcript.length || nativeGraphicTemplate(graphic.native?.id)?.presentation !== "lower-third" ||
           /\b(?:badge|secondary|subline|second line|seconda riga|sottotitolo)\b/iu.test(request)) continue;
@@ -402,9 +408,30 @@ export function finalizeEditPlanGraphics(
       break;
     }
   }
-  const result = changes.flatMap(item =>
+  let result = changes.flatMap(item =>
     accepted.has(item.id) ? [accepted.get(item.id)!] : []
   );
+  // An authored layout can accept both choices yet shrink one below the
+  // source lettering size. Only a modifier from this very cue's timing clause
+  // can replace its role. Leave a safe original intact if its alternative
+  // collides, repeats source text, or would put the same label on two beats.
+  const cueCopy = requestedEditorialCueCopy(request);
+  for (const [id, role] of roles) {
+    const operation = result.find(op => op.id === id);
+    const graphic = normalizeGraphic(operation?.parameters?.graphic);
+    const alternate = cueCopy.get(role.toLowerCase())?.[1];
+    if (!operation || !graphic || !alternate || graphic.text.toLowerCase() !== role.toLowerCase() ||
+        graphic.secondaryText?.trim() || nativeGraphicTemplate(graphic.native?.id)?.presentation !== "lower-third" ||
+        result.some(op => op.id !== id && op.parameters?.graphic?.text?.toLowerCase() === alternate.toLowerCase())) continue;
+    const previousFit = nativePrimaryCopyFit(graphic, graphic.text);
+    if (previousFit === undefined || previousFit >= 1 || nativePrimaryCopyFit(graphic, alternate) !== 1) continue;
+    const tentative = result.map(op => op.id === id ? { ...op, parameters: { ...op.parameters,
+      graphic: { ...op.parameters!.graphic!, text: alternate } } } : op);
+    if (!reviewEditPlanGraphics(project, tentative, assets, request, checkpoint, savedSources).omitted.length) {
+      result = tentative;
+      repairedOperationIds.push(id);
+    }
+  }
   const finalReview = reviewEditPlanGraphics(
     project,
     result,

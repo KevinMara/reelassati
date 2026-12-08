@@ -3,6 +3,7 @@ import type { Asset, EditOperation, EditProject } from "./workspace";
 import { normalizeGraphic } from "./motion-graphics";
 import { GRAPHIC_PRESETS } from "./editor-presets";
 import { instantiateGraphicPreset } from "./graphic-design-evidence";
+import { requestedEditorialCueCopy } from "./editorial-cue-labels";
 import { nativeGraphicTemplate, nativeGraphicTextProblems, nativeTextValue } from "./native-graphics";
 import { visualFrame } from "./clip-visual";
 import { auditAutomatedEdit } from "./automated-edit-audit";
@@ -589,6 +590,21 @@ describe("bounded graphic quality correction", () => {
     const result = finalizeEditPlanGraphics(base, titles, [asset], request, checkpoint, sources);
     expect(result.qualityReview.withdrawn).toEqual([]);
     expect(result.changes.map(op => op.parameters!.graphic!.text)).toEqual(["first take","confirmation"]);
+    const qualifiedRequest = request.replace("confirmation cue.", "confirmation cue when the corrected details are spoken.");
+    const fitted = finalizeEditPlanGraphics(base, result.changes, [asset], qualifiedRequest, checkpoint, sources);
+    expect(fitted.changes[1].parameters!.graphic).toEqual({ ...result.changes[1].parameters!.graphic, text: "corrected" });
+    expect(fitted.changes[0]).toEqual(result.changes[0]);
+    expect(fitted.qualityReview.withdrawn).toEqual([]);
+    expect(fitted.qualityReview.repairedOperationIds).toContain(result.changes[1].id);
+    const wrongBeat = fitted.changes.map((op, i) => ({ ...op, parameters: { ...op.parameters,
+      graphic: { ...op.parameters!.graphic!, text: i ? "first take" : "corrected" } } }));
+    expect(reviewEditPlanGraphics(base, wrongBeat, [asset], qualifiedRequest, checkpoint, sources)
+      .omitted.map(omission => omission.operationId)).toEqual(expect.arrayContaining(wrongBeat.map(op => op.id)));
+    expect(reviewEditPlanGraphics(base, fitted.changes, [asset], qualifiedRequest, checkpoint, [])
+      .omitted.map(omission => omission.operationId)).toContain(result.changes[1].id);
+    const literal = qualifiedRequest + ' Use the exact title text "first take" and "confirmation" verbatim.';
+    expect(finalizeEditPlanGraphics(base, result.changes, [asset], literal, checkpoint, sources)
+      .changes.find(op => op.id === result.changes[1].id)?.parameters?.graphic).toEqual(result.changes[1].parameters!.graphic);
     expect(result.changes.every(op => !op.parameters!.graphic!.secondaryText)).toBe(true);
     expect(result.changes.map(op => op.parameters!.styleSource)).toEqual(titles.map(op => op.parameters.styleSource));
     expect([...changedNativeCuePresentation(titles, result.changes).values()]).toEqual([
@@ -601,6 +617,23 @@ describe("bounded graphic quality correction", () => {
     const earlierOnly = { ...base, transcript: base.transcript.map(c => ({...c,start:0,end:.9})) };
     expect(reviewEditPlanGraphics(earlierOnly, titles, [asset], request, checkpoint, sources).omitted
       .flatMap(d => d.issues).some(issue => issue.detail.includes("editable captions"))).toBe(false);
+  });
+
+  it("only offers a role modifier positively and directly tied to this cue in the human brief", () => {
+    expect(requestedEditorialCueCopy("Add a comparison cue when the revised version is shown.").get("comparison"))
+      .toEqual(["comparison", "revised"]);
+    expect(requestedEditorialCueCopy("Usa un segnale di conferma quando vengono mostrati i dettagli aggiornati.").get("conferma"))
+      .toEqual(["conferma", "aggiornati"]);
+    expect(requestedEditorialCueCopy("Add a recap cue when the unconfirmed details are shown.").get("recap"))
+      .toEqual(["recap"]);
+    for (const instruction of ["Add a confirmation cue. The corrected details are spoken later.",
+      "Add a confirmation cue when the corrected details are spoken if approved.",
+      "Add a confirmation cue when the corrected details are spoken. Call it Confirmation."])
+      expect(requestedEditorialCueCopy(instruction).get("confirmation")).toEqual(["confirmation"]);
+    expect(requestedEditorialCueCopy("Add a comparison cue when the revised version is shown. Use the wording as written.").get("comparison"))
+      .toEqual(["comparison"]);
+    expect([...requestedEditorialCueCopy("Add a comparison cue when the revised version is shown. Add a correction cue when the revised version is shown.").values()])
+      .toEqual([["comparison"], ["correction"]]);
   });
 
   it("preserves cancellation and source failures during finalization", () => {
