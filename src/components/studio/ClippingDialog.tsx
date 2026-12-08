@@ -127,7 +127,9 @@ function SourcePicker({ onOpenShort }: { onOpenShort: OpenShort }) {
     const job = new AbortController();
     let localUrl: string | undefined;
     setError("");
-    setMeasured(undefined);
+    // Saving a newly measured asset refreshes its metadata and signed URL.
+    // Keep the review and the pending save mounted while the same source refreshes.
+    setMeasured(current => (current?.id === source?.id ? current : undefined));
     async function prepare(item: Asset) {
       try {
         const video = { ...item, kind: "video" as const };
@@ -465,6 +467,21 @@ function ClipReview({
         }))
       );
       const ids = [...new Set(items.map(d => d.projectId))];
+      if (ids.every(id => workspace.projects.some(p => p.id === id))) {
+        const scope = await captureUploadRequestScope();
+        const { workspace: server } = await platformApi.workspace(scope);
+        job.signal.throwIfAborted();
+        await verifyUploadRequestScope(scope);
+        if (scope.ownerEmail !== owner || scope.brandId !== brand) {
+          throw new Error(
+            "Your account or brand changed. Reopen the intended workspace."
+          );
+        }
+        if (ids.every(id => server.projects.some(p => p.id === id))) {
+          setSaved(prior => [...new Set([...prior, ...ids])]);
+          return;
+        }
+      }
       await updateWorkspace(current => {
         job.signal.throwIfAborted();
         const original = current.assets.find(
@@ -717,7 +734,7 @@ function ClipReview({
         onClick={() => void save()}
       >
         <Scissors size={15} />
-        {ui("Create shorts")} ({selected.length})
+        {ui(busy === "save" ? "Saving" : "Create shorts")} ({selected.length})
       </button>
       {saved.length > 0 && (
         <div className="space-y-2" aria-live="polite">
