@@ -37,6 +37,7 @@ import type {
 import { AI_CREDIT_COSTS } from "@contracts/billing";
 import {
   editorChatRunStatus,
+  EDITOR_PLANNING_PLACEHOLDER,
   editorChatCanExecute,
   type EditorChatRequest,
 } from "@contracts/editor-chat";
@@ -1391,7 +1392,7 @@ export function useEditorChat(
             id: assistantId,
             requestId: id,
             role: "assistant",
-            text: "Reading your project and planning the requested changes…",
+            text: EDITOR_PLANNING_PLACEHOLDER,
             createdAt: new Date().toISOString(),
             status: "planning",
             planningAttempted: true,

@@ -50,6 +50,7 @@ import {
 } from "lucide-react";
 import {
   EDITOR_ASSISTANT_NAME,
+  EDITOR_PLANNING_PLACEHOLDER,
   type EditorChatAction,
   type EditorChatMessage,
   type EditorChatReference,
@@ -861,7 +862,7 @@ export function EditorChat({
                         <Sparkles className="size-3 text-primary" />
                         {EDITOR_ASSISTANT_NAME}
                       </div>
-                      {message.text && (
+                      {message.text && !(message.status === "planning" && message.text === EDITOR_PLANNING_PLACEHOLDER) && (
                         <ConciseResponse
                           text={
                             message.status === "failed"

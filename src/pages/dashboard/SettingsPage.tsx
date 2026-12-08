@@ -472,7 +472,7 @@ export default function SettingsPage() {
                       {ui(row.label)}
                     </h3>
                     <p className="mt-1 text-xs leading-relaxed text-foreground/65">
-                      {row.detail}
+                      {ui(row.detail)}
                     </p>
                   </article>
                 ))}

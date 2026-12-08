@@ -4,6 +4,7 @@ import type { StoryBeat } from "./story-beats";
 import type { EditorTaskPresetId } from "./editor-chat-presets";
 
 export const EDITOR_ASSISTANT_NAME = "Reel";
+export const EDITOR_PLANNING_PLACEHOLDER = "Reading your project and planning the requested changes…";
 export type EditorChatMode = "ask" | "auto";
 export type EditorChatScope = "requested" | "necessary" | "extra";
 export type EditorChatActionStatus =
