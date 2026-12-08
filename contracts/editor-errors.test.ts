@@ -2,6 +2,12 @@ import { describe, expect, it } from "vitest";
 import { editorFailureMessage, editorRateLimitRetryAt } from "./editor-errors";
 
 describe("editor failure copy", () => {
+  it("explains an undelivered plan and preserves that advice in history", () => {
+    const text = editorFailureMessage({ status: 502, deliveryIssue: "incomplete" });
+    expect(text).toContain("Check your connection and reopen the project");
+    expect(editorFailureMessage(text)).toBe(text);
+    expect(editorFailureMessage({ status: 502, deliveryIssue: "oversized" })).not.toBe(text);
+  });
   it("keeps the specific incomplete-review reason after reopening chat", () => {
     const text = editorFailureMessage({ status: 422, reason: "review-output-limit" });
     expect(text).toContain("video review is incomplete");

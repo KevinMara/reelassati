@@ -7880,6 +7880,16 @@ async function handleAi(
           const onlyMissingStyle = graphicReview.omitted.every(item =>
             item.issues.every(issue => issue.reason === "unverified-style-source")
           );
+          const canKeepOtherEdits = requestedGraphicSources.length > 0 &&
+            graphicReview.omitted.every(item =>
+              item.issues.every(issue =>
+                issue.reason === "text-readability" || issue.reason === "unsupported-source-copy"
+              ) && changes.some(change =>
+                change.id === item.operationId && change.parameters?.styleSource
+              )
+            ) && graphicReview.changes.some(change =>
+              change.type !== "graphic" && !isGraphicLinkedSound(change)
+            );
           const corrected = await chatJson(
             env,
             user,
@@ -7891,6 +7901,7 @@ async function handleAi(
               project: projectContext,
               captionTreatment,
               editorialCoverage,
+              nativeTitleCorrection: 'For a rejected native title with a copy or readability issue, use {"operationId":"exact rejected ID","nativeTitle":{"text":"exact source-supported words"}}. Use the actual overlapping speech or OCR from this project, or exact user-supplied title words; never infer copy from the operation label. Supply secondaryText only when that slot needs changing. Preserve the existing size unless the measured readability issue requires a different scale (optional size, 2–16). This keeps the original editable source design, targets, timing and other controls.',
               feedback,
             }),
             requestedModel,
@@ -7932,7 +7943,10 @@ async function handleAi(
                 );
               } catch (error) {
                 checkpoint();
-                if (!onlyMissingStyle || !(error instanceof EditPlanValidationError))
+                // Discard the whole out-of-scope correction. Finalize only the
+                // original independently checked operations and report omissions.
+                if (!(error instanceof EditPlanValidationError) ||
+                    (!onlyMissingStyle && !(canKeepOtherEdits && error.reason === "graphic_refinement_scope")))
                   throw error;
               }
             }

@@ -3,7 +3,7 @@ import type { Asset, EditOperation, EditProject } from "./workspace";
 import { normalizeGraphic } from "./motion-graphics";
 import { GRAPHIC_PRESETS } from "./editor-presets";
 import { instantiateGraphicPreset } from "./graphic-design-evidence";
-import { nativeGraphicTextProblems } from "./native-graphics";
+import { nativeGraphicTemplate, nativeGraphicTextProblems, nativeTextValue } from "./native-graphics";
 import { visualFrame } from "./clip-visual";
 import {
   editPlanGraphicFeedback,
@@ -132,6 +132,80 @@ const checkpoint = () => undefined;
 const compile = (raw: unknown) => raw as EditOperation[];
 
 describe("bounded graphic quality correction", () => {
+  it.each(["motion-04fa5a546c86", "motion-0155c7d14f4e", "motion-fbec20bd16cb"])(
+    "replaces the actual native title slots and preserves the source and time of %s",
+    (nativeId) => {
+      const template = nativeGraphicTemplate(nativeId)!;
+      const textControls = template.controls.filter(
+        (control) => control.type === "text" && !control.linkedCopy
+      );
+      const rawValues = Object.fromEntries(
+        textControls
+          .filter((control) => (control.textSlot ?? 0) <= 1)
+          .map((control) => [
+            control.key,
+            control.textSlot === 1 ? "Old detail" : "Old title"
+          ])
+      );
+      const graphic = {
+        ...safe.parameters.graphic!,
+        kind: "text" as const,
+        text: "",
+        secondaryText: "",
+        native: { id: nativeId, values: rawValues, enter: 0.65, exit: 0.65 }
+      };
+      const source = { exampleId: "saved", layerId: "layer-2" };
+      const before = {
+        ...safe,
+        parameters: { ...safe.parameters, graphic, styleSource: source }
+      };
+      const rejected = [
+        {
+          operationId: before.id,
+          label: "Cue",
+          issues: [
+            { reason: "unsupported-source-copy" as const, detail: "Unobserved" }
+          ]
+        }
+      ];
+      const repaired = mergeGraphicRefinement(
+        [grade, before],
+        rejected,
+        {
+          summary: "Change the existing cue",
+          corrections: [
+            {
+              operationId: before.id,
+              nativeTitle: { text: "Tuesday", secondaryText: "", size: 9 }
+            }
+          ]
+        },
+        compile
+      );
+      const reopened: EditOperation = JSON.parse(
+        JSON.stringify(repaired.changes[1])
+      );
+      expect(reopened).toMatchObject({
+        start: before.start,
+        end: before.end,
+        targetClipIds: before.targetClipIds,
+        parameters: {
+          styleSource: source,
+          graphic: { native: { id: nativeId }, text: "Tuesday", size: 9 }
+        }
+      });
+      const actual = reopened.parameters!.graphic!;
+      for (const control of textControls.filter(
+        (control) => (control.textSlot ?? 0) <= 1
+      )) {
+        expect(nativeTextValue(control, actual)).toBe(
+          control.textSlot === 1 ? "" : "Tuesday"
+        );
+        expect(actual.native?.values).not.toHaveProperty(control.key);
+      }
+      expect(repaired.changes[0]).toBe(grade);
+    }
+  );
   it("routes phone-illegible secondary copy through bounded repair while preserving the accepted grade", () => {
     const small = {
       ...safe,

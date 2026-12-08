@@ -4,9 +4,9 @@ import {
   readCreditReceipt,
   type CreditReceipt,
 } from "@contracts/credit-receipt";
-import { ANALYZER_STREAM_TYPE } from "@contracts/analyzer-transport";
+import { ANALYZER_STREAM_TYPE, type EditDeliveryIssue } from "@contracts/analyzer-transport";
 import { videoReviewFailureMessage } from "@contracts/video-analysis-errors";
-import { unwrapAnalyzerResponse } from "./analyzer-response";
+import { AnalyzerTransportError, unwrapAnalyzerResponse } from "./analyzer-response";
 import type {
   Asset,
   CapabilityState,
@@ -50,6 +50,7 @@ interface ApiErrorBody {
 }
 
 export class PlatformApiError extends Error {
+  deliveryIssue?: EditDeliveryIssue;
   releasedEditorPlan = false;
   retryAfterSeconds?: number;
   status: number;
@@ -189,6 +190,10 @@ async function requestJson<T>(
             scope?.brandId ?? selectedBrand(activeSession?.user.email),
           ...init?.headers,
         },
+      }).catch((cause: unknown) => {
+        if (path === "/api/ai/edit-plan" && cause instanceof TypeError && !init?.signal?.aborted)
+          throw new AnalyzerTransportError("fetch");
+        throw cause;
       });
     };
 
@@ -1361,13 +1366,16 @@ export const platformApi = {
     } catch (cause) {
       if (!(cause instanceof PlatformApiError)) {
         await cancelOnce();
-        if (!local.signal.aborted)
-          throw new PlatformApiError(
+        if (!local.signal.aborted) {
+          const failure = new PlatformApiError(
             "The edit plan is incomplete. No edit was applied.",
             502,
             undefined,
             requestId
           );
+          if (cause instanceof AnalyzerTransportError) failure.deliveryIssue = cause.code;
+          throw failure;
+        }
       }
       throw cause;
     } finally {

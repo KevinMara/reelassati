@@ -1,4 +1,9 @@
 export const ANALYZER_STREAM_TYPE = "application/x-reelassati-analysis+ndjson";
+const deliveryIssues = ["fetch", "empty", "interrupted", "incomplete", "invalid", "oversized"] as const;
+export type EditDeliveryIssue = (typeof deliveryIssues)[number];
+export function editDeliveryIssue(value: unknown): EditDeliveryIssue | undefined {
+  return deliveryIssues.find(issue => issue === value);
+}
 export const ANALYZER_DEADLINE_MS = 5 * 60_000;
 // One foreground edit may contain a draft, stock selection, and one graphic
 // correction. This is one fixed total deadline, never reset per invocation.

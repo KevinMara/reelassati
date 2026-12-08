@@ -1,3 +1,5 @@
+import { editDeliveryIssue } from "@contracts/analyzer-transport";
+
 export type EditorRunStage =
   | "activity-save"
   | "capabilities"
@@ -14,8 +16,9 @@ export type EditorRunStage =
 export function editorRunDiagnostic(stage: EditorRunStage, error: unknown) {
   const row =
     error && typeof error === "object"
-      ? (error as { status?: unknown; name?: unknown })
+      ? (error as { status?: unknown; name?: unknown; deliveryIssue?: unknown })
       : {};
+  const delivery = editDeliveryIssue(row.deliveryIssue);
   return {
     stage,
     status:
@@ -25,7 +28,8 @@ export function editorRunDiagnostic(stage: EditorRunStage, error: unknown) {
       row.status <= 599
         ? row.status
         : null,
-    kind:
+    ...(delivery ? { delivery } : {}),
+    kind: delivery ? "transport-or-client" :
       row.name === "AbortError"
         ? "cancelled"
         : row.name === "TypeError"

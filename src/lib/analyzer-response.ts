@@ -1,17 +1,16 @@
 import {
   ANALYZER_MAX_RESULT_BYTES,
   ANALYZER_STREAM_TYPE,
+  type EditDeliveryIssue,
   type AnalyzerFrame,
 } from "@contracts/analyzer-transport";
 
 export class AnalyzerTransportError extends Error {
-  readonly code: "empty" | "interrupted" | "incomplete" | "invalid" | "oversized";
-  constructor(
-    code:
-      "empty" | "interrupted" | "incomplete" | "invalid" | "oversized"
-  ) {
+  readonly code: EditDeliveryIssue;
+  constructor(code: EditDeliveryIssue) {
     super(
       {
+        fetch: "The edit request could not reach the service.",
         empty:
           "The server returned an empty response. Completed work is preserved; reload before continuing.",
         interrupted:

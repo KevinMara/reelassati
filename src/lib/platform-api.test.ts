@@ -358,35 +358,42 @@ describe("platform API transport", () => {
       else expect(body).not.toHaveProperty("transitionPlanning");
     }
   );
-  it("cancels a truncated paid plan using the same request ID, without resubmitting it", async () => {
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValueOnce(planCapabilities())
-      .mockResolvedValueOnce(
-        new Response('{"type":"pending"}\n', {
-          headers: { "Content-Type": ANALYZER_STREAM_TYPE },
+  it.each(["incomplete", "fetch"] as const)(
+    "cancels a failed paid delivery (%s) using the same ID without resubmitting",
+    async (issue) => {
+      const fetchMock = vi.fn().mockResolvedValueOnce(planCapabilities());
+      if (issue === "fetch")
+        fetchMock.mockRejectedValueOnce(
+          new TypeError("fetch failed: private URL")
+        );
+      else
+        fetchMock.mockResolvedValueOnce(
+          new Response('{"type":"pending"}\n', {
+            headers: { "Content-Type": ANALYZER_STREAM_TYPE }
+          })
+        );
+      fetchMock.mockResolvedValueOnce(Response.json({ canceled: true }));
+      vi.stubGlobal("fetch", fetchMock);
+      await expect(
+        platformApi.generateEditPlan({
+          project: {} as never,
+          command: "Edit",
+          selectedClipIds: []
         })
-      )
-      .mockResolvedValueOnce(Response.json({ canceled: true }));
-    vi.stubGlobal("fetch", fetchMock);
-    await expect(
-      platformApi.generateEditPlan({
-        project: {} as never,
-        command: "Edit",
-        selectedClipIds: [],
-      })
-    ).rejects.toMatchObject({
-      status: 502,
-      reference: expect.stringMatching(/^[a-f0-9-]{36}$/),
-    });
-    expect(fetchMock).toHaveBeenCalledTimes(3);
-    expect(String(fetchMock.mock.calls[2][0])).toContain(
-      "/api/ai/edit-plan/cancel"
-    );
-    expect(JSON.parse(fetchMock.mock.calls[2][1].body).requestId).toBe(
-      JSON.parse(fetchMock.mock.calls[1][1].body).requestId
-    );
-  });
+      ).rejects.toMatchObject({
+        status: 502,
+        deliveryIssue: issue,
+        reference: expect.stringMatching(/^[a-f0-9-]{36}$/)
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+      expect(String(fetchMock.mock.calls[2][0])).toContain(
+        "/api/ai/edit-plan/cancel"
+      );
+      expect(JSON.parse(fetchMock.mock.calls[2][1].body).requestId).toBe(
+        JSON.parse(fetchMock.mock.calls[1][1].body).requestId
+      );
+    }
+  );
   it("pins speech retries to the reviewed request and workspace after a lost response", async () => {
     const scope = await captureUploadRequestScope();
     const input = {

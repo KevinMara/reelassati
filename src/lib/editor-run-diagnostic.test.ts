@@ -2,6 +2,25 @@ import { describe, expect, it } from "vitest";
 import { editorRunDiagnostic } from "./editor-run-diagnostic";
 
 describe("editor run diagnostics", () => {
+  it("retains only allowlisted delivery reasons", () => {
+    expect(
+      editorRunDiagnostic("planning", {
+        status: 502,
+        deliveryIssue: "incomplete"
+      })
+    ).toEqual({
+      stage: "planning",
+      status: 502,
+      kind: "transport-or-client",
+      delivery: "incomplete"
+    });
+    expect(
+      editorRunDiagnostic("planning", {
+        status: 502,
+        deliveryIssue: "private URL"
+      })
+    ).not.toHaveProperty("delivery");
+  });
   it("keeps only bounded stage, status and category without private error content", () => {
     expect(
       editorRunDiagnostic("source-review", {

@@ -233,6 +233,34 @@ export function socialMediaCandidates(
   return [...found].slice(0, 4);
 }
 
+/** A public Instagram widget can also describe suggested videos and carousel
+ * children. Only its requested top-level video can become the imported asset. */
+function instagramWidgetCandidates(html: string, shortcode: string): string[] {
+  let structured = false;
+  for (const match of html.matchAll(/"contextJSON"\s*:\s*("(?:\\.|[^"\\])*")/g)) {
+    let widget;
+    try {
+      widget = JSON.parse(JSON.parse(match[1]));
+    } catch {
+      continue;
+    }
+    if (!widget?.context) continue;
+    structured = true;
+    if (widget.context.shortcode !== shortcode) continue;
+    if (widget.context.copyright_blocked === true)
+      throw new SocialVideoError("post-access-gate");
+    const video = widget.gql_data?.shortcode_media;
+    if (video?.shortcode === shortcode && video.__typename === "GraphVideo" &&
+        video.is_video === true && typeof video.video_url === "string" &&
+        allowedSocialMediaUrl(video.video_url, "instagram"))
+      return [video.video_url];
+  }
+  if (structured) return [];
+  // Older embeds publish their own media in page-level OpenGraph tags.
+  const metadata = (html.match(/<meta\b[^>]*>/gi) ?? []).join("\n");
+  return socialMediaCandidates(metadata, "instagram");
+}
+
 type FailureStage =
   | "source-url"
   | "post-request"
@@ -376,8 +404,8 @@ export async function fetchSocialVideo(
   const postId =
     facebookPostId ?? original.pathname.split("/").filter(Boolean).at(-1);
   const isInstagram = source.provider === "instagram";
-  const firstUrl = isInstagram
-    ? original.origin + original.pathname.replace(/\/$/, "") + "/embed/"
+  const firstUrl = isInstagram && postId
+    ? original.origin + "/p/" + postId + "/embed/"
     : source.url;
   const html = await publicPostHtml(
     firstUrl,
@@ -386,7 +414,7 @@ export async function fetchSocialVideo(
     fetcher,
     facebookPostId
   );
-  let candidates = socialMediaCandidates(
+  let candidates = isInstagram && postId ? instagramWidgetCandidates(html, postId) : socialMediaCandidates(
     html,
     source.provider,
     source.provider === "x" ? postId : facebookPostId

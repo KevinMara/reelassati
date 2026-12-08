@@ -1,4 +1,5 @@
 import { v5 as uuidv5 } from "uuid";
+import { editDeliveryIssue } from "./analyzer-transport";
 import type { EditorChatRequest } from "./editor-chat";
 import {
   isVideoReviewFailureMessage,
@@ -65,6 +66,7 @@ export function editorFailureMessage(error: unknown): string {
           status?: number;
           name?: string;
           reason?: unknown;
+          deliveryIssue?: unknown;
         })
       : undefined;
   const text =
@@ -81,12 +83,16 @@ export function editorFailureMessage(error: unknown): string {
     "Your edit changed. Please try again with the current timeline.",
     "Reel couldn't read the audio. Please try again.",
     "Reel couldn't finish this edit. Please try again.",
+    "The edit result didn't arrive. Check your connection and reopen the project before trying again.",
     "Reel is unavailable right now. Please try again.",
     "Reel is temporarily busy. Wait before sending your request again.",
     "Reel is paused by a service billing issue. Please contact support.",
   ];
   if (publicMessages.includes(text) || isVideoReviewFailureMessage(text))
     return text;
+  const delivery = editDeliveryIssue(row?.deliveryIssue);
+  if (delivery && ["fetch", "interrupted", "empty", "incomplete"].includes(delivery))
+    return "The edit result didn't arrive. Check your connection and reopen the project before trying again.";
   const reviewFailure = videoReviewFailureMessage(row?.reason);
   if (reviewFailure) return reviewFailure;
   // Provider credit belongs to the service, not the customer's Reel balance.

@@ -264,11 +264,46 @@ describe("public social video imports", () => {
       fetcher
     );
     expect(fetcher.mock.calls.map(call => call[0])).toEqual([
-      original + "embed/",
+      "https://www.instagram.com/p/" + code + "/embed/",
       original,
       media,
     ]);
     expect([...new Uint8Array(await reply.arrayBuffer())]).toEqual([5, 6]);
+  });
+  it("imports only the matching public top-level Instagram widget video", async () => {
+    const code = "ABC123";
+    const publicPage = "https://www.instagram.com/reel/ABC123/";
+    const other = "https://scontent.cdninstagram.com/recommended.mp4";
+    const widget = (blocked: boolean, type = "GraphVideo", id = code) =>
+      `<script type="application/json">${JSON.stringify({
+        contextJSON: JSON.stringify({
+          context: { shortcode: code, copyright_blocked: blocked },
+          gql_data: { shortcode_media: { __typename: type, shortcode: id, is_video: true, video_url: media } },
+          recommended: { __typename: "GraphVideo", is_video: true, video_url: other },
+        }),
+      })}</script>`;
+    const run = (html: string) => {
+      const fetcher = vi.fn(async (url: string) => {
+        if (url.endsWith("/embed/")) return new Response(html);
+        if (url === publicPage) return new Response("<title>Instagram</title>");
+        if (url === media) return new Response("movie", { headers: { "content-type": "video/mp4" } });
+        throw new Error("Unrelated fetch");
+      });
+      return { result: fetchSocialVideo(publicPage, new AbortController().signal, fetcher), fetcher };
+    };
+    const valid = run(widget(false));
+    expect(await (await valid.result).text()).toBe("movie");
+    expect(valid.fetcher.mock.calls.map(([url]) => url)).toEqual([
+      "https://www.instagram.com/p/ABC123/embed/", media,
+    ]);
+    for (const html of [widget(false, "GraphSidecar"), widget(false, "GraphVideo", "different")]) {
+      const mismatch = run(html);
+      await expect(mismatch.result).rejects.toMatchObject({ stage: "no-published-media" });
+      expect(mismatch.fetcher).toHaveBeenCalledTimes(2);
+    }
+    const blocked = run(widget(true));
+    await expect(blocked.result).rejects.toMatchObject({ stage: "post-access-gate" });
+    expect(blocked.fetcher).toHaveBeenCalledTimes(1);
   });
   it("reads OpenGraph and public TikTok sources", () => {
     expect(
@@ -319,7 +354,7 @@ describe("public social video imports", () => {
       fetcher
     );
     expect(fetcher.mock.calls[0][0]).toBe(
-      "https://www.instagram.com/reel/ABC123/embed/"
+      "https://www.instagram.com/p/ABC123/embed/"
     );
     expect(fetcher.mock.calls[1][1].headers).toBeUndefined();
     expect([...new Uint8Array(await response.arrayBuffer())]).toEqual([

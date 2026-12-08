@@ -2012,6 +2012,150 @@ describe("foreground K3 auto-edit planning", () => {
     }
   });
 
+  it.each(["title", "echo", "foreign-target", "unsupported-copy"] as const)(
+    "repairs or safely holds a saved native cue after a copy/readability rejection (%s)",
+    async (mode) => {
+      const body = await graphicInput();
+      body.graphicRequest =
+        "Use a neutral cue for the first take. Let the selected examples guide their design.";
+      const native = normalizeGraphic({
+        kind: "text",
+        native: { id: "motion-04fa5a546c86", values: {} },
+        text: "Reference only",
+        x: 50,
+        y: 83,
+        size: 8,
+        animation: "none"
+      })!;
+      const example = {
+        ...body.project,
+        clips: [
+          body.project.clips[0],
+          {
+            ...body.project.clips[0],
+            id: "five",
+            track: "overlay" as const,
+            graphic: native
+          }
+        ]
+      };
+      const profile = captureEditStyle(example);
+      body.project.editStyleTemplate = {
+        id: "style",
+        name: "Selected",
+        source: "edit",
+        profile,
+        examples: [
+          {
+            id: "five",
+            name: "Five",
+            source: "edit",
+            feedback: "keep",
+            profile,
+            blueprint: captureEditBlueprint(example)
+          }
+        ]
+      };
+      const calls = providerCalls.length;
+      let beforeCorrection: CorrectionFeedback["rejected"][number] | undefined;
+      providerOutputFactory = (payload) => {
+        const { feedback } = qualityInput(payload);
+        if (!feedback) {
+          const draft = graphicDraft();
+          return {
+            ...draft,
+            changes: [
+              ...draft.changes.slice(0, 2),
+              {
+                ...draft.changes[2],
+                parameters: {
+                  graphicMode: "create",
+                  templateExampleId: "five",
+                  templateClipId: "layer-1",
+                  graphic: { ...native, text: "INVENTED TITLE 🛰" }
+                }
+              }
+            ]
+          };
+        }
+        const prior = feedback.rejected[0];
+        beforeCorrection = prior;
+        const originalParams = prior.operation.parameters as NonNullable<
+          EditOperation["parameters"]
+        >;
+        const fixedGraphic = {
+          ...originalParams.graphic,
+          text: "30 domande",
+          size: 8
+        };
+        const fix =
+          mode === "title" || mode === "unsupported-copy"
+            ? {
+                nativeTitle: {
+                  text: mode === "title" ? "30 domande" : "INVENTED TITLE",
+                  size: 8
+                }
+              }
+            : {
+                operation: {
+                  ...prior.operation,
+                  parameters: { ...originalParams, graphic: fixedGraphic },
+                  ...(mode === "foreign-target"
+                    ? { targetClipIds: ["unrelated"] }
+                    : {})
+                }
+              };
+        return {
+          summary: "Correct the cue",
+          corrections: [{ operationId: prior.operationId, ...fix }]
+        };
+      };
+      try {
+        const response = await request("/api/ai/edit-plan", body);
+        const result = await response.json();
+        expect(beforeCorrection?.issues.map((issue) => issue.reason)).toEqual(
+          expect.arrayContaining(["unsupported-source-copy", "text-readability"])
+        );
+        expect(beforeCorrection?.operation.parameters).toMatchObject({
+          templateExampleId: "five",
+          templateClipId: "layer-1"
+        });
+        expect(beforeCorrection?.operation.parameters).not.toHaveProperty(
+          "styleSource"
+        );
+        expect(response.status).toBe(200);
+        expect(providerCalls.length).toBe(calls + 2);
+        expect(
+          result.changes.slice(0, 2).map((change: EditOperation) => change.type)
+        ).toEqual(["style", "sound"]);
+        if (mode === "foreign-target" || mode === "unsupported-copy") {
+          expect(result.changes).toHaveLength(2);
+          expect(
+            result.qualityReview.withdrawn[0].issues.map(
+              (issue: { reason: string }) => issue.reason
+            )
+          ).toContain("unsupported-source-copy");
+          expect(result.summary).toContain("left out");
+        } else {
+          expect(result.changes[2]).toMatchObject({
+            start: 1,
+            end: 4,
+            targetClipIds: ["clip"],
+            parameters: {
+              styleSource: { exampleId: "five", layerId: "layer-1" },
+              graphic: {
+                text: "30 domande",
+                native: { id: "motion-04fa5a546c86" }
+              }
+            }
+          });
+          expect(result.qualityReview.withdrawn).toEqual([]);
+        }
+      } finally {
+        providerOutputFactory = undefined;
+      }
+    }
+  );
   it.each(["bind", "unresolved", "palette", "malformed"] as const)(
     "repairs or holds an explicitly requested saved graphic source (%s) before one settlement",
     async mode => {

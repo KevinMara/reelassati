@@ -44,6 +44,35 @@ const rows: Partial<Record<InterfaceLanguage, string>> = {
   id: "Tambah media|Unggah berkas|Impor tautan video|Tautan video|Tempel tautan video atau media sosial|Video disimpan ke Pustaka.|Impor|Masuk kembali untuk melanjutkan.|Anda memerlukan lebih banyak kredit untuk melanjutkan.|Suntingan berubah. Coba lagi dengan linimasa saat ini.|Reel tidak dapat membaca audio. Coba lagi.|Reel tidak tersedia saat ini. Coba lagi.|Video ini tidak tersedia saat ini. Coba tautan lain atau unggah berkasnya.",
   th: "เพิ่มสื่อ|อัปโหลดไฟล์|นำเข้าลิงก์วิดีโอ|ลิงก์วิดีโอ|วางลิงก์วิดีโอหรือโซเชียล|บันทึกวิดีโอในคลังแล้ว|นำเข้า|เข้าสู่ระบบอีกครั้งเพื่อดำเนินการต่อ|ต้องมีเครดิตเพิ่มเพื่อดำเนินการต่อ|การตัดต่อเปลี่ยนไปแล้ว ลองอีกครั้งด้วยไทม์ไลน์ปัจจุบัน|Reel อ่านเสียงไม่ได้ โปรดลองอีกครั้ง|Reel ไม่พร้อมใช้งานในขณะนี้ โปรดลองอีกครั้ง|วิดีโอนี้ไม่พร้อมใช้งานในขณะนี้ ลองลิงก์อื่นหรืออัปโหลดไฟล์",
 };
+const missingEditResult: Partial<Record<InterfaceLanguage, string>> = {
+  it: "Il risultato del montaggio non è arrivato. Controlla la connessione e riapri il progetto prima di riprovare.",
+  fr: "Le résultat du montage n’est pas arrivé. Vérifiez votre connexion et rouvrez le projet avant de réessayer.",
+  de: "Das Bearbeitungsergebnis ist nicht angekommen. Prüfe deine Verbindung und öffne das Projekt erneut, bevor du es noch einmal versuchst.",
+  es: "No llegó el resultado de la edición. Comprueba tu conexión y vuelve a abrir el proyecto antes de intentarlo de nuevo.",
+  pt: "O resultado da edição não chegou. Verifique a conexão e reabra o projeto antes de tentar novamente.",
+  nl: "Het resultaat van de bewerking is niet ontvangen. Controleer je verbinding en open het project opnieuw voordat je het nog eens probeert.",
+  pl: "Wynik montażu nie dotarł. Sprawdź połączenie i otwórz projekt ponownie przed kolejną próbą.",
+  ro: "Rezultatul editării nu a sosit. Verifică conexiunea și redeschide proiectul înainte de a încerca din nou.",
+  tr: "Düzenleme sonucu ulaşmadı. Yeniden denemeden önce bağlantınızı kontrol edip projeyi tekrar açın.",
+  uk: "Результат монтажу не надійшов. Перевірте з’єднання та знову відкрийте проєкт перед наступною спробою.",
+  ru: "Результат монтажа не получен. Проверьте соединение и снова откройте проект перед повторной попыткой.",
+  ar: "لم تصل نتيجة المونتاج. تحقّق من الاتصال وأعد فتح المشروع قبل المحاولة مجددًا.",
+  hi: "संपादन का परिणाम नहीं मिला। फिर कोशिश करने से पहले कनेक्शन जाँचें और प्रोजेक्ट दोबारा खोलें।",
+  ja: "編集結果が届きませんでした。接続を確認し、プロジェクトを開き直してから、もう一度お試しください。",
+  ko: "편집 결과를 받지 못했습니다. 연결을 확인하고 프로젝트를 다시 연 후 재시도하세요.",
+  zh: "未收到编辑结果。请检查网络连接，重新打开项目后再试。",
+  vi: "Chưa nhận được kết quả chỉnh sửa. Hãy kiểm tra kết nối và mở lại dự án trước khi thử lại.",
+  da: "Redigeringsresultatet kom ikke frem. Tjek forbindelsen, og åbn projektet igen, før du prøver igen.",
+  sv: "Redigeringsresultatet kom inte fram. Kontrollera anslutningen och öppna projektet igen innan du försöker på nytt.",
+  no: "Redigeringsresultatet kom ikke fram. Sjekk tilkoblingen og åpne prosjektet på nytt før du prøver igjen.",
+  fi: "Muokkauksen tulos ei saapunut. Tarkista yhteys ja avaa projekti uudelleen ennen uutta yritystä.",
+  cs: "Výsledek úprav nedorazil. Před dalším pokusem zkontrolujte připojení a projekt znovu otevřete.",
+  hu: "A szerkesztés eredménye nem érkezett meg. Újabb próbálkozás előtt ellenőrizd a kapcsolatot, és nyisd meg újra a projektet.",
+  el: "Το αποτέλεσμα της επεξεργασίας δεν έφτασε. Ελέγξτε τη σύνδεσή σας και ανοίξτε ξανά το έργο πριν δοκιμάσετε πάλι.",
+  he: "תוצאת העריכה לא התקבלה. יש לבדוק את החיבור ולפתוח מחדש את הפרויקט לפני ניסיון נוסף.",
+  id: "Hasil penyuntingan belum diterima. Periksa koneksi dan buka kembali proyek sebelum mencoba lagi.",
+  th: "ไม่ได้รับผลการตัดต่อ โปรดตรวจสอบการเชื่อมต่อและเปิดโปรเจกต์อีกครั้งก่อนลองใหม่",
+};
 const planFailureText: Partial<Record<InterfaceLanguage, string>> = {
   it: "Reel non è riuscito a completare questo montaggio. Riprova.",
   es: "Reel no pudo terminar esta edición. Vuelve a intentarlo.",
@@ -205,6 +234,9 @@ export const editorNov1Ui = Object.fromEntries(
     copy["Reel couldn't finish this edit. Please try again."] =
       planFailureText[code as InterfaceLanguage] ??
       "Reel couldn't finish this edit. Please try again.";
+    copy["The edit result didn't arrive. Check your connection and reopen the project before trying again."] =
+      missingEditResult[code as InterfaceLanguage] ??
+      "The edit result didn't arrive. Check your connection and reopen the project before trying again.";
     copy["Partial edit saved."] =
       partialEditText[code as InterfaceLanguage] ?? "Partial edit saved.";
     copy["Reel is paused by a service billing issue. Please contact support."] =

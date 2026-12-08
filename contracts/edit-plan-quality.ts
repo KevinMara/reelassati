@@ -12,7 +12,7 @@ import {
 } from "./autonomous-execution";
 import { normalizeGraphic } from "./motion-graphics";
 import { graphicLayoutSpace } from "./graphic-layout-space";
-import { nativeGraphicTextProblems } from "./native-graphics";
+import { nativeGraphicTemplate, nativeGraphicTextProblems } from "./native-graphics";
 import { automaticGraphicIntent } from "./automatic-graphic-protection";
 
 export interface EditPlanQualityReview {
@@ -254,6 +254,23 @@ export function finalizeEditPlanGraphics(
   };
 }
 
+function graphicCorrectionInput(operation: EditOperation | undefined) {
+  const source = operation?.parameters?.styleSource;
+  if (!operation || !source) return operation;
+  const { styleSource: _verified, ...parameters } = operation.parameters!;
+  // The compiler verifies these selectors against the saved examples again.
+  // Its internal styleSource receipt is not a valid edit instruction.
+  return {
+    ...operation,
+    parameters: {
+      ...parameters,
+      ...(source.palette
+        ? { styleInspiration: { ...source } }
+        : { templateExampleId: source.exampleId, templateClipId: source.layerId }),
+    },
+  };
+}
+
 /** Source rectangles are normalized; these measured samples are in canvas %.
  * They help composition but never replace the guard's complete frame sampling. */
 export function editPlanGraphicFeedback(
@@ -268,9 +285,9 @@ export function editPlanGraphicFeedback(
   return {
     rejected: review.omitted.map(decision => ({
       ...decision,
-      operation: changes.find(
+      operation: graphicCorrectionInput(changes.find(
         operation => operation.id === decision.operationId
-      ),
+      )),
       layoutCandidates: (() => {
         if (
           decision.issues.some(
@@ -409,10 +426,56 @@ export function mergeGraphicRefinement(
       !prior ||
       replacements.has(id) ||
       Object.keys(row).some(
-        key => !["operationId", "operation", "placement", "withdraw"].includes(key)
+        key => !["operationId", "operation", "placement", "nativeTitle", "withdraw"].includes(key)
       )
     )
       throw invalid();
+    if (row.nativeTitle !== undefined) {
+      const title = record(row.nativeTitle);
+      const graphic = normalizeGraphic(prior.parameters?.graphic);
+      const controls = nativeGraphicTemplate(graphic?.native?.id)?.controls;
+      if (
+        Object.keys(row).length !== 2 ||
+        !title ||
+        !graphic?.native ||
+        !controls?.some(
+          (control) => control.type === "text" && (control.textSlot ?? 0) === 0
+        ) ||
+        (title.secondaryText &&
+          !controls.some(
+            (control) => control.type === "text" && control.textSlot === 1
+          )) ||
+        !decision.issues.some(
+          (issue) =>
+            issue.reason === "text-readability" ||
+            issue.reason === "unsupported-source-copy"
+        ) ||
+        Object.keys(title).some(
+          (key) => !["text", "secondaryText", "size"].includes(key)
+        ) ||
+        typeof title.text !== "string" ||
+        !title.text.trim() ||
+        title.text.length > 500 ||
+        (title.secondaryText !== undefined &&
+          (typeof title.secondaryText !== "string" ||
+            title.secondaryText.length > 500)) ||
+        (title.size !== undefined &&
+          (typeof title.size !== "number" ||
+            !Number.isFinite(title.size) ||
+            title.size < 2 ||
+            title.size > 16))
+      )
+        throw invalid();
+      // Copy and scale are the only editable fields here. The full composition
+      // passes the same source-copy, native readability and overlap preflight.
+      const updated = normalizeGraphic({ ...graphic, ...title });
+      if (!updated) throw invalid();
+      replacements.set(id, {
+        ...prior,
+        parameters: { ...prior.parameters, graphic: updated }
+      });
+      continue;
+    }
     if (row.placement !== undefined) {
       const p = record(row.placement);
       if (row.operation !== undefined || row.withdraw !== undefined || !p ||
