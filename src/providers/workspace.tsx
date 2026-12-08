@@ -24,7 +24,7 @@ import { WorkspaceSaveLifecycle } from "@/lib/workspace-save-lifecycle";
 import { nextMediaLinkRefresh, renewWorkspaceMediaLinks } from "@/lib/workspace-media-links";
 import { reconcileAcknowledgedWorkspace } from "@/lib/workspace-save-reconcile";
 import { workspaceSaveError } from "@/lib/workspace-save-error";
-import { translateUi } from "@/lib/i18n/ui";
+import { translateUi, useUiText } from "@/lib/i18n/ui";
 import { useAuth } from "@/hooks/useAuth";
 import { rememberAuthNext, safeDashboardNext } from "@/lib/auth-next";
 
@@ -77,7 +77,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const [loading, setLoading] = useState(true);
   const [ready, setReady] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const ui = useUiText();
+  const [failure, setError] = useState<string | { saveError: string } | null>(null);
+  const error = failure && typeof failure === "object" ? ui(failure.saveError) : failure;
   const [authenticationRequired, setAuthenticationRequired] = useState(false);
   const [openingSignIn, setOpeningSignIn] = useState(false);
   const [saveConflict, setSaveConflict] = useState(false);
@@ -262,7 +264,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       }
       if (saveConflictRef.current) {
         throw new Error(
-          "A newer server copy exists. Download a backup, then reload before editing."
+          translateUi(
+            "Editing is paused to prevent an overwrite. Download a backup of your changes, then reload the server copy."
+          )
         );
       }
       const ownerEmail = currentRef.current.profile.email.toLowerCase();
@@ -356,7 +360,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
           )
             uncertainSave.current = pending;
           setWorkspaceUnsaved(true);
-          setError(translateUi(workspaceSaveError(cause)));
+          setError({ saveError: workspaceSaveError(cause) });
           throw cause;
         } finally {
           if (saveLifecycle.current.finish(epoch) === true) setSaving(false);
@@ -512,52 +516,81 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         children
       )}
       {ready && (saveConflict || unsaved) ? (
-        <aside
-          role="alert"
-          className="fixed bottom-4 right-4 z-[10000] w-[min(420px,calc(100vw-2rem))] rounded-xl border border-amber-500/30 bg-background p-4 shadow-xl"
-        >
-          <p className="text-sm font-semibold">
-            {saveConflict
-              ? "A newer workspace copy exists."
-              : "Some visible changes are not saved."}
-          </p>
-          <p className="mt-1 text-xs leading-relaxed text-foreground/60">
-            {saveConflict
-              ? "Editing is paused to prevent an overwrite. Save your visible copy, then load the server version."
-              : error ||
-                "Download a backup or retry the durable workspace save."}
-          </p>
-          <div className="mt-3 flex flex-wrap gap-2">
-            <button
-              type="button"
-              onClick={downloadBackup}
-              className="rounded-lg border border-border px-3 py-2 text-xs font-medium"
-            >
-              Download local backup
-            </button>
-            <button
-              type="button"
-              onClick={() => void refresh()}
-              className={`rounded-lg px-3 py-2 text-xs font-medium ${
-                saveConflict ? "bg-primary text-white" : "border border-border"
-              }`}
-            >
-              {saveConflict ? "Reload server copy" : "Reload server copy"}
-            </button>
-            {!saveConflict ? (
-              <button
-                type="button"
-                onClick={() => void retrySave()}
-                disabled={saving}
-                className="rounded-lg bg-primary px-3 py-2 text-xs font-medium text-white"
-              >
-                Retry save
-              </button>
-            ) : null}
-          </div>
-        </aside>
+        <WorkspaceSaveRecovery
+          saveConflict={saveConflict}
+          saving={saving}
+          error={error}
+          downloadBackup={downloadBackup}
+          reloadServerCopy={refresh}
+          retrySave={retrySave}
+        />
       ) : null}
     </WorkspaceContext.Provider>
+  );
+}
+
+export function WorkspaceSaveRecovery({
+  saveConflict,
+  saving,
+  error,
+  downloadBackup,
+  reloadServerCopy,
+  retrySave,
+}: {
+  saveConflict: boolean;
+  saving: boolean;
+  error: string | null;
+  downloadBackup: () => void;
+  reloadServerCopy: () => void;
+  retrySave: () => void;
+}) {
+  const ui = useUiText();
+  return (
+    <aside
+      role="alert"
+      className="fixed bottom-4 right-4 z-[10000] w-[min(420px,calc(100vw-2rem))] rounded-xl border border-amber-500/30 bg-background p-4 shadow-xl"
+    >
+      <p className="text-sm font-semibold">
+        {saveConflict
+          ? ui("A newer workspace copy exists.")
+          : ui("Some visible changes are not saved.")}
+      </p>
+      <p className="mt-1 text-xs leading-relaxed text-foreground/60">
+        {saveConflict
+          ? ui(
+              "Editing is paused to prevent an overwrite. Download a backup of your changes, then reload the server copy."
+            )
+          : error || ui("Download a backup or try saving again.")}
+      </p>
+      <div className="mt-3 flex flex-wrap gap-2">
+        <button
+          type="button"
+          onClick={downloadBackup}
+          className="rounded-lg border border-border px-3 py-2 text-xs font-medium"
+        >
+          {ui("Download local backup")}
+        </button>
+        <button
+          type="button"
+          onClick={reloadServerCopy}
+          className={`rounded-lg px-3 py-2 text-xs font-medium ${
+            saveConflict ? "bg-primary text-white" : "border border-border"
+          }`}
+        >
+          {ui("Reload server copy")}
+        </button>
+        {!saveConflict ? (
+          <button
+            type="button"
+            onClick={retrySave}
+            disabled={saving}
+            className="rounded-lg bg-primary px-3 py-2 text-xs font-medium text-white"
+          >
+            {ui("Retry save")}
+          </button>
+        ) : null}
+      </div>
+    </aside>
   );
 }
 
