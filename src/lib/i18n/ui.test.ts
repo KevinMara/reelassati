@@ -34,6 +34,23 @@ describe("interface localization", () => {
     }
   });
 
+  it("translates auto-edit progress and saved follow-up messages in each supported locale", async () => {
+    const messages = [
+      "Examining your footage…",
+      "Building the cut, pacing, captions, and visual treatment…",
+      "Added to this edit. I'll include it after the current step.",
+      "Your addition is saved. Resume it when you're ready.",
+    ];
+    for (const language of INTERFACE_LANGUAGE_CODES.filter(code => code !== "en")) {
+      const catalog = await loadUiLocale(language);
+      for (const message of messages) {
+        expect(catalog[message], language).toBeTruthy();
+        expect(catalog[message], language).not.toBe(message);
+        expect(uiLocales[language][message], language).toBe(catalog[message]);
+      }
+    }
+  });
+
   it("preserves film title identities in every localized preset picker", () => {
     for (const code of INTERFACE_LANGUAGE_CODES.filter(code => code !== "en")) {
       for (const title of ["The Weekend", "Life in Rome", "Timeless"]) {

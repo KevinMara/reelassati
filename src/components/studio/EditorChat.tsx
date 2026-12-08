@@ -872,7 +872,7 @@ export function EditorChat({
                                   ui
                                 ) ??
                                 editorChatReceipt(message, ui, project.clips) ??
-                                message.text)
+                                (message.pendingAddition ? ui(message.text) : message.text))
                           }
                           detailsText={
                             message.status === "failed"
