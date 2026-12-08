@@ -367,6 +367,12 @@ export default function EditorPage() {
   const [previewZoom, setPreviewZoom] = useState(100);
   const [previewPan, setPreviewPan] = useState({ x: 0, y: 0 });
   const [canvasFit, setCanvasFit] = useState<{ width: number; height: number; stageHeight: number }>();
+  const previewCornerPosition = canvasFit ? {
+    position: "absolute" as const,
+    top: `clamp(28px, calc(100% + ${(canvasFit.stageHeight - canvasFit.height * previewZoom / 100) / 2 + previewPan.y - 4}px), calc(100% + ${canvasFit.stageHeight - 8}px))`,
+    transform: "translateY(-100%)",
+    zIndex: 21,
+  } : undefined;
   const previewDrag = useRef<{
     x: number;
     y: number;
@@ -3286,6 +3292,10 @@ export default function EditorPage() {
                 aria-label={ui(
                   mediaHidden ? "Show media panel" : "Hide media panel"
                 )}
+                style={canvasFit ? {
+                  ...previewCornerPosition,
+                  left: `clamp(8px, calc(50% - ${canvasFit.width * previewZoom / 200 - previewPan.x}px), calc(100% - 40px))`,
+                } : undefined}
                 className="rounded-lg border border-border p-1.5 text-muted-foreground hover:text-foreground"
               >
                 {mediaHidden ? (
@@ -3303,11 +3313,8 @@ export default function EditorPage() {
                 }}
                 title={workspaceError ? workspaceError : undefined}
                 style={canvasFit ? {
-                  position: "absolute",
+                  ...previewCornerPosition,
                   right: `clamp(8px, calc(50% - ${canvasFit.width * previewZoom / 200 + previewPan.x}px), calc(100% - 120px))`,
-                  top: `clamp(28px, calc(100% + ${(canvasFit.stageHeight - canvasFit.height * previewZoom / 100) / 2 + previewPan.y - 4}px), calc(100% + ${canvasFit.stageHeight - 8}px))`,
-                  transform: "translateY(-100%)",
-                  zIndex: 21,
                 } : undefined}
                 className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs  ${
                   workspaceError

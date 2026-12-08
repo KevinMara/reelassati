@@ -177,6 +177,110 @@ function actionStateLabel(
   return labels[action.status];
 }
 
+const modeDescriptions = {
+  motion: { icon: WandSparkles, description: "Create a graphic" },
+  captions: { icon: Subtitles, description: "Add captions" },
+  image: { icon: Image, description: "Add image to Edit" },
+  audio: { icon: Music2, description: "Add audio to Edit" },
+  reference: { icon: Film, description: "Match a reference" },
+  story: { icon: Scissors, description: "Shape the story" },
+} as const;
+
+function ReelModeMenu({
+  onPlan,
+  onPreset,
+}: {
+  onPlan: () => void;
+  onPreset: (id: EditorTaskPresetId) => void;
+}) {
+  const ui = useUiText();
+  const [shown, setShown] = useState<string | null>(null);
+  const hoverTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pointerInput = useRef(false);
+
+  function hideHelp() {
+    if (hoverTimer.current !== null) clearTimeout(hoverTimer.current);
+    hoverTimer.current = null;
+    setShown(null);
+  }
+
+  useEffect(() => () => {
+    if (hoverTimer.current !== null) clearTimeout(hoverTimer.current);
+  }, []);
+
+  const modes = [
+    {
+      id: "plan", label: "Plan before editing", icon: ClipboardList,
+      description: "Describe the result. Reel will make a plan for you to review…",
+      hint: "", select: onPlan,
+    },
+    ...EDITOR_TASK_PRESETS.filter(preset => preset.id !== "range").map(preset => ({
+      ...modeDescriptions[preset.id], id: preset.id, label: preset.label,
+      hint: preset.hint, select: () => onPreset(preset.id),
+    })),
+  ];
+
+  return (
+    <DropdownMenu onOpenChange={open => {
+      if (!open) {
+        hideHelp();
+        pointerInput.current = false;
+      }
+    }}>
+      <DropdownMenuTrigger asChild>
+        <button
+          type="button"
+          aria-label={ui("Reel modes")}
+          className="flex size-7 shrink-0 items-center justify-center rounded-md text-foreground/60 hover:bg-foreground/5 hover:text-foreground"
+        >
+          <AtSign className="size-3.5" />
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent
+        side="top"
+        align="start"
+        className="w-60 rounded-xl border-border bg-surface p-1.5"
+        onPointerMoveCapture={() => { pointerInput.current = true; }}
+        onPointerDownCapture={() => { pointerInput.current = true; }}
+        onKeyDownCapture={() => { pointerInput.current = false; }}
+      >
+        <DropdownMenuSeparator />
+        {modes.map(mode => (
+          <Tooltip
+            key={mode.id}
+            open={shown === mode.id}
+            onOpenChange={open => {
+              if (!open) setShown(current => current === mode.id ? null : current);
+            }}
+          >
+            <TooltipTrigger asChild>
+              <DropdownMenuItem
+                onSelect={mode.select}
+                onPointerEnter={event => {
+                  if (event.pointerType === "touch") return;
+                  hideHelp();
+                  hoverTimer.current = setTimeout(() => setShown(mode.id), 1000);
+                }}
+                onPointerLeave={hideHelp}
+                onFocus={() => {
+                  // Moving the mouse also focuses Radix menu items.
+                  if (!pointerInput.current) setShown(mode.id);
+                }}
+                onBlur={() => setShown(current => current === mode.id ? null : current)}
+              >
+                <mode.icon /> {ui(mode.label)}
+              </DropdownMenuItem>
+            </TooltipTrigger>
+            <TooltipContent side="left" sideOffset={8} className="pointer-events-none max-w-64 text-xs leading-relaxed">
+              {ui(mode.description)}{mode.hint && <> · {ui(mode.hint)}</>}
+            </TooltipContent>
+          </Tooltip>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
 export function EditorChat({
   project,
   playhead,
@@ -1476,64 +1580,13 @@ export function EditorChat({
                 </DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <button
-                  type="button"
-                  aria-label={ui("Reel modes")}
-                  className="flex size-7 shrink-0 items-center justify-center rounded-md text-foreground/60 hover:bg-foreground/5 hover:text-foreground "
-                >
-                  <AtSign className="size-3.5" />
-                </button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent
-                side="top"
-                align="start"
-                className="w-60 rounded-xl border-border bg-surface p-1.5"
-              >
-                {" "}
-                <DropdownMenuSeparator />
-                <DropdownMenuItem
-                  onSelect={() => {
-                    setExecutionMode("plan");
-                    input.current?.focus();
-                  }}
-                >
-                  <ClipboardList /> {ui("Plan before editing")}
-                </DropdownMenuItem>
-                {EDITOR_TASK_PRESETS.filter(
-                  preset => preset.id !== "range"
-                ).map(preset => (
-                  <Tooltip key={preset.id} delayDuration={1000}>
-                    <TooltipTrigger asChild>
-                      <DropdownMenuItem onSelect={() => starter(preset.id)}>
-                        {preset.id === "captions" ? (
-                          <Subtitles />
-                        ) : preset.id === "image" ? (
-                          <Image />
-                        ) : preset.id === "audio" ? (
-                          <Music2 />
-                        ) : preset.id === "reference" ? (
-                          <Film />
-                        ) : preset.id === "story" ? (
-                          <Scissors />
-                        ) : (
-                          <WandSparkles />
-                        )}
-                        {ui(preset.label)}
-                      </DropdownMenuItem>
-                    </TooltipTrigger>
-                    <TooltipContent
-                      side="left"
-                      sideOffset={8}
-                      className="max-w-64 text-xs leading-relaxed"
-                    >
-                      {ui(preset.hint)}
-                    </TooltipContent>
-                  </Tooltip>
-                ))}
-              </DropdownMenuContent>
-            </DropdownMenu>
+            <ReelModeMenu
+              onPlan={() => {
+                setExecutionMode("plan");
+                input.current?.focus();
+              }}
+              onPreset={starter}
+            />
             <Popover open={rangeOpen} onOpenChange={setRangeOpen}>
               <PopoverAnchor asChild>
                 <span

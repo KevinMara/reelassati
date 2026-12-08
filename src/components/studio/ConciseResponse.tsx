@@ -6,14 +6,18 @@ export function ConciseResponse({
   text,
   detailsText,
   limit = 240,
+  verbatim = false,
 }: {
   text: string;
   detailsText?: string;
   limit?: number;
+  verbatim?: boolean;
 }) {
   const ui = useUiText();
-  text = text.replace(/\banalysis credits\b/gi, "credits");
-  detailsText = detailsText?.replace(/\banalysis credits\b/gi, "credits");
+  if (!verbatim) {
+    text = text.replace(/\banalysis credits\b/gi, "credits");
+    detailsText = detailsText?.replace(/\banalysis credits\b/gi, "credits");
+  }
   const [expanded, setExpanded] = useState(false);
   const long = text.length > limit;
   const hasDetails = Boolean(detailsText?.trim() && detailsText !== text);

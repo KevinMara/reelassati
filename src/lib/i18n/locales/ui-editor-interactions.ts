@@ -1,4 +1,5 @@
 import type { InterfaceLanguage } from "@contracts/interface-language";
+import { autoEditProgressEntries } from "./ui-auto-edit-progress";
 
 export const editorInteractionKeys = [
   "Build my edit",
@@ -182,6 +183,7 @@ export const editorInteractionUi = Object.fromEntries(
     return [
       language,
       Object.fromEntries([
+        ...autoEditProgressEntries(language as Exclude<InterfaceLanguage, "en">),
         [panKey, panLabels[language as InterfaceLanguage]],
         [overlapCutKey, overlapCutLabels[language as InterfaceLanguage]],
         ...editorInteractionKeys.map((key, index) => [key, values[index]]),

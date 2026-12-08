@@ -1,3 +1,4 @@
+import { translateUi } from "./i18n/ui";
 import type { Asset } from "@contracts/workspace";
 import { LOCAL_SPEECH_MODEL } from "@contracts/local-speech-model";
 import {
@@ -68,7 +69,7 @@ export async function transcribeMediaLocally(
     current.throwIfAborted();
     const scope =
       requestScope ?? (await whileActive(current, captureUploadRequestScope));
-    onProgress?.("Preparing local speech timing…");
+    onProgress?.(translateUi("Preparing local speech timing…"));
     if (asset.duration && asset.duration > LOCAL_SPEECH_MODEL.maxSeconds)
       throw new Error(
         "Local transcription supports clips up to 10 minutes. Use the quoted provider option for longer media."
@@ -113,7 +114,7 @@ export async function transcribeMediaLocally(
     }
     current.throwIfAborted();
     onProgress?.(
-      "Running Whisper locally · first use downloads the speech model…"
+      translateUi("Running Whisper locally · first use downloads the speech model…")
     );
     current.throwIfAborted();
     worker = new Worker(
@@ -152,15 +153,15 @@ export async function transcribeMediaLocally(
           // Each download event belongs to one file, not the whole pipeline.
           // Never leave a completed-file percentage on screen during inference.
           onProgress?.(
-            `Downloading speech model · current file ${event.data.percent}%`
+            translateUi("Downloading speech model · current file {{percent}}%", { percent: event.data.percent })
           );
         else if (event.data.type === "stage") {
           if (event.data.stage === "preparing")
-            onProgress?.("Preparing speech recognition…");
+            onProgress?.(translateUi("Preparing speech recognition…"));
           else if (event.data.stage === "detecting-language")
-            onProgress?.("Detecting the spoken language…");
+            onProgress?.(translateUi("Detecting the spoken language…"));
           else if (event.data.stage === "transcribing")
-            onProgress?.("Transcribing speech and measuring word timing…");
+            onProgress?.(translateUi("Transcribing speech and measuring word timing…"));
         }
         else if (event.data.type === "result") {
           cleanup();
@@ -185,7 +186,7 @@ export async function transcribeMediaLocally(
     });
     current.throwIfAborted();
     const segments = localSpeechSegments(output, decoded.duration);
-    onProgress?.("Saving local speech timing · no AI credits…");
+    onProgress?.(translateUi("Saving local speech timing · no AI credits…"));
     const result = await whileActive(current, () =>
       platformApi.registerLocalTranscript(
         { assetId: asset.id, projectId, segments },

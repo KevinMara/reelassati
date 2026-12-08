@@ -1,21 +1,39 @@
-import type { EditOperation } from "./workspace";
+import type { EditOperation, TimelineClip } from "./workspace";
 import { EditPlanValidationError } from "./edit-plan-validation";
 
 /** A cut correction can replace only proposed trims. It cannot silently change
  * the sound, graphics, generation requests or other valid parts of the plan. */
-export function cutRepairScope(error: unknown, raw: unknown): number[] | null {
-  if (
-    !(error instanceof EditPlanValidationError) ||
-    !["trim_duplicate", "trim_bounds_invalid"].includes(error.reason) ||
-    !Array.isArray(raw)
-  )
+export function cutRepairScope(
+  error: unknown,
+  raw: unknown,
+  reviewedClips?: ReadonlyArray<Pick<TimelineClip, "id" | "locked" | "track">>
+): number[] | null {
+  if (!(error instanceof EditPlanValidationError) || !Array.isArray(raw))
     return null;
   const indices = raw.flatMap((operation, index) =>
     operation && typeof operation === "object" && operation.type === "trim"
       ? [index]
       : []
   );
-  return indices.length ? indices : null;
+  if (["trim_duplicate", "trim_bounds_invalid"].includes(error.reason))
+    return indices.length ? indices : null;
+  // A ripple on a single source can be expressed on its original clock without
+  // affecting another layer. Keep existing projects with extra tracks protected.
+  const clip = reviewedClips?.[0];
+  if (
+    error.reason !== "clock_conflict" ||
+    error.operationType !== "trim" ||
+    reviewedClips?.length !== 1 ||
+    !clip ||
+    clip.locked ||
+    clip.track !== "video" ||
+    indices.length !== 1
+  )
+    return null;
+  const ids = raw[indices[0]].targetClipIds;
+  return Array.isArray(ids) && ids.length === 1 && ids[0] === clip.id
+    ? indices
+    : null;
 }
 
 export function mergeCutRepair(

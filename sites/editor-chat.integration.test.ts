@@ -831,6 +831,160 @@ describe("foreground K3 auto-edit planning", () => {
       providerOutputFactory = undefined;
     }
   });
+  it("replans a reviewed single-source moving trim on the original clock within its reservation", async () => {
+    const before = balance();
+    const calls = providerCalls.length;
+    const body = await input();
+    body.command =
+      "Remove the abandoned take and emphasize the gesture in the usable take.";
+    body.project.sourceReviews = [
+      {
+        assetId: "source",
+        reviewedAt: "2026-11-11",
+        summary:
+          "The speaker abandons the first take and records the complete second take.",
+        captions: "absent",
+        captionNote: "",
+        audio: "present",
+        audioNote: "The explanation restarts at seven seconds.",
+        moments: [],
+        observations: [
+          {
+            start: 0,
+            end: 7,
+            visualEvidence: "The speaker stops and resets.",
+            audioEvidence: "An unfinished sentence is followed by a pause.",
+            confidence: 1,
+          },
+          {
+            start: 7,
+            end: 30,
+            visualEvidence:
+              "The speaker demonstrates the gesture at 17–21 seconds.",
+            audioEvidence: "The complete explanation is audible.",
+            confidence: 1,
+          },
+        ],
+      },
+    ];
+    const grade = {
+      type: "style",
+      label: "Emphasize the usable take",
+      reason: "Emphasize the demonstrated gesture",
+      start: 17,
+      end: 21,
+      targetClipIds: ["clip"],
+      parameters: { contrast: 1.1 },
+    };
+    providerOutputFactory = payload => {
+      const messages = payload.messages as Array<{
+        role: string;
+        content: string;
+      }>;
+      if (messages[0].content.includes("Correct only the proposed cuts")) {
+        const context = JSON.parse(contextText(messages[1].content));
+        expect(context.failure.reason).toBe("clock_conflict");
+        expect(context.repairIndices).toEqual([0]);
+        return {
+          cuts: [
+            {
+              type: "silence",
+              label: "Remove the abandoned take",
+              reason: "Retain the complete usable take",
+              start: 0,
+              end: 7,
+              targetClipIds: ["clip"],
+              parameters: {},
+            },
+          ],
+        };
+      }
+      expect(messages[0].content).toContain("accountable AI edit planner");
+      expect(messages[0].content).toContain(
+        "If one retained trim fulfills the entire request, return that trim alone."
+      );
+      return {
+        summary: "Keep the usable take",
+        editorialCoverage: [
+          {
+            sceneId: "scene:0",
+            purpose: "Remove the false start",
+            decision: "improve",
+            reason: "The first sentence stops before the speaker resets.",
+            evidence: { speechIds: [], observationIndexes: [0] },
+            operationIndexes: [0],
+          },
+          {
+            sceneId: "scene:1",
+            purpose: "Keep the complete explanation",
+            decision: "preserve",
+            reason:
+              "The usable take shows the gesture and contains the complete explanation.",
+            evidence: { speechIds: [], observationIndexes: [0] },
+            operationIndexes: [1],
+          },
+        ],
+        changes: [
+          {
+            type: "trim",
+            start: 0,
+            end: 23,
+            targetClipIds: ["clip"],
+            parameters: { sourceIn: 7 },
+          },
+          grade,
+        ],
+      };
+    };
+    try {
+      const response = await request("/api/ai/edit-plan", {
+        ...body,
+        contentReview: true,
+      });
+      const result = await response.json();
+      expect(response.status, JSON.stringify(result)).toBe(200);
+      expect(result.changes).toMatchObject([
+        { type: "silence", start: 0, end: 7 },
+        { type: "style", start: 17, end: 21, parameters: { contrast: 1.1 } },
+      ]);
+      expect(result.editorialCoverage).toMatchObject({
+        status: "accounted",
+        scenes: [
+          {
+            sceneId: "scene:0",
+            decision: "improve",
+            issues: [],
+            operationIds: [result.changes[0].id],
+          },
+          {
+            sceneId: "scene:1",
+            decision: "preserve",
+            issues: [],
+            operationIds: [result.changes[1].id],
+          },
+        ],
+      });
+      const { workspace } = (await (
+        await request("/api/workspace")
+      ).json()) as { workspace: WorkspaceDocument };
+      const applied = executeAutonomousPlan(
+        body.project,
+        result.changes,
+        workspace.assets
+      );
+      expect(applied.duration).toBe(23);
+      expect(applied.clips.find(clip => clip.contrast === 1.1)).toMatchObject({
+        start: 10,
+        duration: 4,
+        inPoint: 17,
+        outPoint: 21,
+      });
+      expect(providerCalls.length - calls).toBe(2);
+      expect(before - balance()).toBe(5);
+    } finally {
+      providerOutputFactory = undefined;
+    }
+  });
   it("releases a still-invalid cut correction without starting an inference loop", async () => {
     const before = balance(),
       calls = providerCalls.length;
@@ -2542,6 +2696,40 @@ describe("foreground K3 auto-edit planning", () => {
         start: 4,
         end: 6,
       });
+    } finally {
+      nextOutput = original;
+    }
+  });
+  it("rejects intersecting original-clock cuts in a new plan before signing or charging", async () => {
+    const original = nextOutput;
+    const before = balance();
+    const calls = providerCalls.length;
+    nextOutput = {
+      summary: "Remove two gaps",
+      changes: [
+        { start: 3, end: 5 },
+        { start: 4, end: 6 },
+      ].map(range => ({
+        type: "silence",
+        targetClipIds: ["clip"],
+        parameters: {},
+        ...range,
+      })),
+    };
+    try {
+      const response = await request("/api/ai/edit-plan", await input());
+      expect(response.status).toBe(422);
+      expect(await response.json()).toMatchObject({
+        validation: {
+          stage: "composition",
+          reason: "ripple_range_invalid",
+          operationIndex: 1,
+          operationType: "silence",
+        },
+        creditReceipt: { status: "released", credits: 0 },
+      });
+      expect(balance()).toBe(before);
+      expect(providerCalls.length).toBe(calls + 1);
     } finally {
       nextOutput = original;
     }

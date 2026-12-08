@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { Asset, EditOperation, EditProject } from "@contracts/workspace";
 import {
   assertAutonomousComposition,
+  assertPlannedAutonomousComposition,
   orderAutonomousOperations,
 } from "@contracts/autonomous-operation-order";
 import { normalizeGraphic } from "@contracts/motion-graphics";
@@ -106,6 +107,50 @@ function fixture(repeated = false) {
 }
 
 describe("retained trims composed with local auto-edit treatments", () => {
+  it("removes adjacent original-clock intervals exactly once and carries later words with the retained shot", () => {
+    const { project, assets } = fixture();
+    const cuts = [
+      operation("first-cut", "silence", 1, 2),
+      operation("next-cut", "silence", 2, 3),
+    ];
+    expect(() =>
+      assertPlannedAutonomousComposition(project, cuts)
+    ).not.toThrow();
+    expect(orderAutonomousOperations(project, cuts).map(cut => cut.id)).toEqual(
+      ["next-cut", "first-cut"]
+    );
+    const edited = executeAutonomousPlan(project, cuts, assets);
+    expect(edited.duration).toBe(8);
+    expect(edited.clips).toMatchObject([
+      { start: 0, duration: 1, inPoint: 0, outPoint: 1 },
+      { start: 1, duration: 7, inPoint: 3, outPoint: 10 },
+    ]);
+    expect(edited.transcript[0].start).toBeCloseTo(2.2);
+    expect(edited.transcript[0].end).toBeCloseTo(2.7);
+    expect(edited.sourceSpeech).toEqual(project.sourceSpeech);
+  });
+
+  it.each([
+    [2, 4, 1, 3],
+    [1, 4, 2, 3],
+    [1, 3, 1, 3],
+  ])(
+    "rejects overlapping original-clock intervals [%s, %s] and [%s, %s] in fresh plans",
+    (a, b, c, d) => {
+      const { project } = fixture();
+      const cuts = [
+        operation("a", "silence", a, b),
+        operation("b", "silence", c, d),
+      ];
+      expect(() => assertPlannedAutonomousComposition(project, cuts)).toThrow(
+        expect.objectContaining({
+          reason: "ripple_range_invalid",
+          operationType: "silence",
+        })
+      );
+    }
+  );
+
   it("applies a rounded global grade and mix over the entire retained fractional source without changing speech", () => {
     const { project, assets } = fixture();
     project.duration = 28.350708;

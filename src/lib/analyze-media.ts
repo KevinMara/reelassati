@@ -1,3 +1,4 @@
+import { translateUi } from "./i18n/ui";
 import { renderEngineBytes } from "./render-engine-bytes";
 import { FFmpeg, FFFSType } from "@ffmpeg/ffmpeg";
 import { VIDEO_ANALYSIS_SCHEMA_VERSION } from "@contracts/video-analysis";
@@ -44,7 +45,7 @@ export async function analyzeMedia(
   };
   signal?.throwIfAborted();
   if (asset.size <= ANALYSIS_DIRECT_BYTES) {
-    onProgress?.(`Analyzing ${asset.name}…`);
+    onProgress?.(translateUi("Analyzing {{name}}…", { name: asset.name }));
     let directReceipt:
       import("@contracts/credit-receipt").CreditReceipt | undefined;
     try {
@@ -74,7 +75,7 @@ export async function analyzeMedia(
   signal?.addEventListener("abort", cancel, { once: true });
   try {
     signal?.throwIfAborted();
-    onProgress?.(`Preparing a full-length analysis copy of ${asset.name}…`);
+    onProgress?.(translateUi("Preparing a full-length analysis copy of {{name}}…", { name: asset.name }));
     const wasm = await renderEngineBytes(signal);
     wasmUrl = URL.createObjectURL(
       new Blob([wasm], { type: "application/wasm" })
@@ -103,7 +104,7 @@ export async function analyzeMedia(
         Math.min(99, Math.floor((time / 1_000_000 / metadata.duration) * 100))
       );
       onProgress?.(
-        `Preparing full-length analysis · ${fraction}% · source frame cadence, complete audio`
+        translateUi("Preparing full-length analysis · {{percent}}% · source frame cadence, complete audio", { percent: fraction })
       );
     };
     ffmpeg.on("progress", progress);
@@ -137,7 +138,7 @@ export async function analyzeMedia(
       );
     signal?.throwIfAborted();
     onProgress?.(
-      "Checking every source frame, presentation cadence and full duration…"
+      translateUi("Checking every source frame, presentation cadence and full duration…")
     );
     verifyAnalysisProxy(
       metadata,
@@ -162,7 +163,7 @@ export async function analyzeMedia(
         "The analysis copy failed its playback check. Your original file is unchanged."
       );
     signal?.throwIfAborted();
-    onProgress?.("Uploading the temporary private analysis copy…");
+    onProgress?.(translateUi("Uploading the temporary private analysis copy…"));
     const file = new File(
       [output.buffer as ArrayBuffer],
       `Temporary analysis · ${asset.name.replace(/\.[^.]+$/, "")}.mp4`,
@@ -180,7 +181,7 @@ export async function analyzeMedia(
     temporaryAssetId = uploaded.id;
     signal?.throwIfAborted();
     onProgress?.(
-      `Analyzing ${asset.name} · source frame cadence and complete audio…`
+      translateUi("Analyzing {{name}} · source frame cadence and complete audio…", { name: asset.name })
     );
     return await platformApi.analyzeVideo(
       {

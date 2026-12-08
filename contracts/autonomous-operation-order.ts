@@ -260,6 +260,28 @@ export function assertAutonomousComposition(
   }
 }
 
+/** New plans describe disjoint cuts on the original timeline. Saved proposals
+ * retain the execution semantics they had when accepted. */
+export function assertPlannedAutonomousComposition(
+  project: Pick<EditProject, "clips">,
+  operations: EditOperation[]
+) {
+  assertAutonomousComposition(project, operations);
+  const rippleCuts = operations
+    .filter(operation => operation.type === "silence")
+    .sort((a, b) => a.start - b.start);
+  for (let index = 1; index < rippleCuts.length; index++) {
+    const cut = rippleCuts[index];
+    if (cut.start < rippleCuts[index - 1].end - EPSILON)
+      throw new EditPlanValidationError(
+        "ripple_range_invalid",
+        "Ripple cuts must use disjoint intervals on the original timeline.",
+        operations.indexOf(cut),
+        cut.type
+      );
+  }
+}
+
 /** Insertions and local treatments use the original clock. Materialize them
  * before ripple cuts project their source samples; otherwise a treatment that
  * spans a later cut would address already-shifted source pieces. Safe retained

@@ -4,6 +4,7 @@ import { INTERFACE_LANGUAGE_CODES } from "@contracts/interface-language";
 import { uiLocales } from "./locales/ui";
 import { westernUi } from "./locales/ui-critical-west";
 import { loadUiLocale } from "./load-ui-locale";
+import { autoEditProgressKeys } from "./locales/ui-auto-edit-progress";
 import { localizedLegacyKeys } from "./translation-resources";
 import { globalLocales } from "./locales/global";
 
@@ -36,6 +37,7 @@ describe("interface localization", () => {
 
   it("translates auto-edit progress and saved follow-up messages in each supported locale", async () => {
     const messages = [
+      ...autoEditProgressKeys,
       "Examining your footage…",
       "Building the cut, pacing, captions, and visual treatment…",
       "Added to this edit. I'll include it after the current step.",

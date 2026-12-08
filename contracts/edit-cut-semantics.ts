@@ -1,9 +1,13 @@
 import type { EditOperation, EditProject } from "./workspace";
 import { EditPlanValidationError } from "./edit-plan-validation";
 
-/** Shared by every planning pass: a retained range is not a removed range. */
-export const EDIT_CUT_GUIDANCE =
-  "Cut semantics: trim REPLACES each target clip with ONE retained range; start is its new timeline position, end-start is the retained duration, and parameters.sourceIn is the beginning to KEEP in source-media seconds. It does not remove the start/end interval. Emit at most one trim per original clip, within that clip's existing source bounds. For example, keeping source seconds 0..8 at the beginning is trim start=0,end=8,sourceIn=0. To REMOVE an evidenced non-meaningful gap at timeline seconds 4..4.3 while preserving both surrounding phrases, use silence start=4,end=4.3. Silence ripple-deletes that interval across unlocked tracks and closes the gap. Multiple gap removals are separate silence operations on the ORIGINAL timeline clock, never multiple trims of the same clip. Do not infer removable silence merely from missing ASR words. Preserve complete speech, meaningful action and visual coverage from the opening; do not leave a black gap where removed footage used to be.";
+/** The executor addresses changes on the original timeline until ripple cuts run. */
+export const EDIT_CUT_GUIDANCE = [
+  "Cut semantics: trim REPLACES each target clip with ONE retained range. start is the new timeline position, end-start is its retained duration, and parameters.sourceIn is the source-media offset of the first frame to KEEP. Emit at most one trim per original clip, inside its existing source bounds.",
+  "If the complete requested edit is to keep one usable take from a single clip, a single trim is sufficient. For example, to keep source 7..12 at 1x and start the result at zero, emit only trim start=0,end=5,sourceIn=7. This retains the embedded voice and removes everything before AND after that take. Do not also move it, remove those intervals, or add a unity-volume operation to preserve the voice.",
+  "When the requested edit needs local treatments as well as removing time, author the treatments on the ORIGINAL timeline and use disjoint silence ripple cuts on that original clock to remove unwanted intervals. A trim that moves a retained take cannot share a plan with other clock-dependent edits on that source. Never combine input and output timestamps.",
+  "To remove an evidenced gap at 4..4.3 while preserving both surrounding phrases, use silence start=4,end=4.3. This ripple-deletes across unlocked tracks and closes the gap. Check every affected track. Never infer removable silence solely from missing ASR words. Use the actual audio, transcript and picture for cut boundaries. Keep each wanted phrase through its last audible word and preserve meaningful visual action.",
+].join(" ");
 
 /** Reject contradictory retained ranges before executing or charging for a plan.
  * Never reinterpret an ambiguous model trim as permission to erase footage. */

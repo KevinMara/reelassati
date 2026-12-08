@@ -6,6 +6,8 @@ import {
   buildTranscriptCutPlan,
 } from "./transcript-cuts";
 import { transcribeMediaLocally } from "./local-transcription";
+import i18n from "./i18n";
+import { loadUiLocale } from "./i18n/load-ui-locale";
 
 const localApi = vi.hoisted(() => ({
   captureUploadRequestScope: vi.fn(),
@@ -384,18 +386,23 @@ describe("foreground local transcription lifetime", () => {
   });
 
   it("saves measured words and clears the worker and timeout after success", async () => {
+    await i18n.init({
+      lng: "it",
+      resources: { it: { ui: await loadUiLocale("it") } },
+      interpolation: { escapeValue: false },
+    });
     const progress = vi.fn();
     const pending = transcribeMediaLocally(asset, undefined, undefined, progress);
     const worker = await waitForWorker();
     worker.onmessage!({ data: { type: "progress", percent: 100 } });
     expect(progress).toHaveBeenLastCalledWith(
-      "Downloading speech model · current file 100%"
+      "Download del modello vocale · file corrente al 100%"
     );
     worker.onmessage!({ data: { type: "stage", stage: "detecting-language" } });
-    expect(progress).toHaveBeenLastCalledWith("Detecting the spoken language…");
+    expect(progress).toHaveBeenLastCalledWith("Rilevamento della lingua parlata…");
     worker.onmessage!({ data: { type: "stage", stage: "transcribing" } });
     expect(progress).toHaveBeenLastCalledWith(
-      "Transcribing speech and measuring word timing…"
+      "Trascrizione del parlato e rilevamento dei tempi delle parole…"
     );
     expect(localApi.registerLocalTranscript).not.toHaveBeenCalled();
     expect(worker.terminate).not.toHaveBeenCalled();

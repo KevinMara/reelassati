@@ -13,6 +13,14 @@ export function getUiLocale() {
 }
 
 /** For event-time feedback outside React render; component copy uses the hook. */
-export function translateUi(text: string) {
-  return i18n.t(text, { ns: "ui", keySeparator: false, nsSeparator: false });
+export function translateUi(
+  text: string,
+  values?: Record<string, string | number>
+) {
+  return i18n.t(text, {
+    ...values,
+    ns: "ui",
+    keySeparator: false,
+    nsSeparator: false,
+  });
 }

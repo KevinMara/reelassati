@@ -379,7 +379,7 @@ export function AutonomousEditor({
     setFinished(false);
     setFailure("");
     setStage(ui("Review"));
-    setStatus("Examining your footage…");
+    setStatus(ui("Examining your footage…"));
     const checkpoint = (
       current: WorkspaceDocument = getWorkspaceSnapshot()
     ) => {
@@ -627,7 +627,7 @@ export function AutonomousEditor({
           review: async asset => {
             diagnosticStage = "source-review";
             setStage(ui("Review"));
-            setStatus(`Reviewing ${asset.name}…`);
+            setStatus(ui("Reviewing {{name}}…", { name: asset.name }));
             const { analyzeMedia } = await import("@/lib/analyze-media");
             checkpoint();
             const review = await analyzeMedia(
@@ -677,7 +677,7 @@ export function AutonomousEditor({
           transcribe: async asset => {
             diagnosticStage = "speech";
             setStage(ui("Captions"));
-            setStatus(`Transcribing ${asset.name}…`);
+            setStatus(ui("Transcribing {{name}}…", { name: asset.name }));
             const { transcribeMediaLocally } =
               await import("@/lib/local-transcription");
             checkpoint();
@@ -696,7 +696,7 @@ export function AutonomousEditor({
           checkpoint();
           diagnosticStage = "style-review";
           setStage(ui("Style examples"));
-          setStatus(`Reviewing ${asset.name}…`);
+          setStatus(ui("Reviewing {{name}}…", { name: asset.name }));
           const { analyzeMedia } = await import("@/lib/analyze-media");
           const review = await analyzeMedia(
             asset,
@@ -767,7 +767,7 @@ export function AutonomousEditor({
           automaticDuration
         );
         diagnosticStage = "planning";
-        setStatus("Building the cut, pacing, captions, and visual treatment…");
+        setStatus(ui("Building the cut, pacing, captions, and visual treatment…"));
         setStage(ui("Edit plan"));
         result = await platformApi.generateEditPlan(
           {
@@ -922,7 +922,7 @@ export function AutonomousEditor({
       for (const item of result.stockMedia ?? []) {
         checkpoint();
         setStage(ui("Supporting shots"));
-        setStatus(`Importing licensed stock · ${item.title}`);
+        setStatus(ui("Importing licensed stock · {{name}}", { name: item.title }));
         let asset = await platformApi.importStock(item, signal, scope);
         if (asset.kind === "video") {
           const { resolveVideoMetadata } = await import("@/lib/media-metadata");
@@ -960,7 +960,7 @@ export function AutonomousEditor({
             "This shared catalog selection is not available in the verified plan."
           );
         checkpoint();
-        setStatus(`Adding catalog media · ${item.name}`);
+        setStatus(ui("Adding catalog media · {{name}}", { name: item.name }));
         const asset = await resolveSharedCatalogAsset(
           item.id,
           [...runWorkspace.assets, ...generatedAssets],
@@ -981,7 +981,7 @@ export function AutonomousEditor({
         const id = op.parameters?.assetId;
         if (!id?.startsWith("catalog:")) continue;
         setStage(ui("Sound"));
-        setStatus(`Adding free sound · ${op.label}`);
+        setStatus(ui("Adding free sound · {{name}}", { name: op.label }));
         const asset = await resolveChatCatalogAudio(
           id.slice(8),
           [...runWorkspace.assets, ...generatedAssets],
@@ -1025,7 +1025,7 @@ export function AutonomousEditor({
         let asset: Asset | undefined;
         if (op.parameters.mediaKind === "video" && videosUsed < videos) {
           videosUsed++;
-          setStatus(`Generating supporting video ${videosUsed}/${videos}…`);
+          setStatus(ui("Generating supporting video {{current}}/{{total}}…", { current: videosUsed, total: videos }));
           const created = await platformApi.createVideo(
             {
               requestId: createUuid(),
@@ -1068,7 +1068,7 @@ export function AutonomousEditor({
             );
         } else if (op.parameters.mediaKind !== "video" && imagesUsed < images) {
           imagesUsed++;
-          setStatus(`Generating supporting image ${imagesUsed}/${images}…`);
+          setStatus(ui("Generating supporting image {{current}}/{{total}}…", { current: imagesUsed, total: images }));
           asset = await platformApi.generateImage(
             {
               requestId: createUuid(),
@@ -1102,7 +1102,7 @@ export function AutonomousEditor({
       }
       checkpoint();
       diagnosticStage = "apply";
-      setStatus("Applying the edit to your timeline…");
+      setStatus(ui("Applying the edit to your timeline…"));
       setStage(ui("Timeline"));
       const allAssets = [...runWorkspace.assets, ...generatedAssets];
       let executable = changesToApply.map(op =>
@@ -1175,7 +1175,7 @@ export function AutonomousEditor({
         label:
           receipt.status === "partial"
             ? ui("Partial edit saved.")
-            : "Saved the finished edit",
+            : ui("Saved the finished edit"),
         project: working,
       });
       await publishAutonomousSteps({
@@ -1248,7 +1248,7 @@ export function AutonomousEditor({
         )}
       </p>
       <div role="status" aria-live="polite">
-        <ConciseResponse text={failure || ui(status)} />
+        <ConciseResponse text={status} verbatim />
       </div>
       {!!completedSteps.length && (
         <details className="text-xs text-muted-foreground">

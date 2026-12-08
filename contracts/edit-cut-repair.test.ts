@@ -43,6 +43,37 @@ describe("foreground cut correction", () => {
       })
     ).toThrow(EditPlanValidationError);
   });
+  it("only corrects a moving trim clock on its single unlocked reviewed video", () => {
+    const clip = { id: "speaker", track: "video" as const, locked: false };
+    const error = new EditPlanValidationError(
+      "clock_conflict",
+      "Timing",
+      0,
+      "trim"
+    );
+    const operations = [
+      { type: "trim", targetClipIds: ["speaker"] },
+      { type: "audio" },
+    ];
+    expect(cutRepairScope(error, operations, [clip])).toEqual([0]);
+    expect(cutRepairScope(error, operations)).toBeNull();
+    expect(
+      cutRepairScope(error, operations, [clip, { ...clip, id: "overlay" }])
+    ).toBeNull();
+    expect(
+      cutRepairScope(error, operations, [{ ...clip, locked: true }])
+    ).toBeNull();
+    expect(
+      cutRepairScope(error, operations, [{ ...clip, id: "other" }])
+    ).toBeNull();
+    expect(
+      cutRepairScope(
+        new EditPlanValidationError("clock_conflict", "Speed", 0, "pacing"),
+        operations,
+        [clip]
+      )
+    ).toBeNull();
+  });
   it.each([
     {},
     { cuts: [] },

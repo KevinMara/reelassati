@@ -1,3 +1,4 @@
+import { translateUi } from "./i18n/ui";
 import { renderEngineBytes } from "./render-engine-bytes";
 import { FFmpeg, FFFSType } from "@ffmpeg/ffmpeg";
 import { sha256 } from "@noble/hashes/sha2.js";
@@ -489,7 +490,7 @@ async function runPreflight(
     )
       throw new Error("Unsupported blend");
     options.onProgress?.(
-      "Checking supporting media against protected source content…"
+      translateUi("Checking supporting media against protected source content…")
     );
     engine = await (options.createEngine ?? browserEngine)(signal);
     checkpoint();
