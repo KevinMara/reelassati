@@ -53,16 +53,22 @@ export function SavedStylePreview({
       className="my-3 overflow-hidden rounded-lg border border-border bg-muted/30"
     >
       <div
-        className="flex items-center justify-center p-3"
-        style={{
-          height:
-            project.aspectRatio === "9:16"
-              ? "min(65vh, 620px)"
-              : project.aspectRatio === "1:1"
-                ? "min(60vh, 520px)"
-                : "min(52vh, 460px)",
-          minHeight: 260,
-        }}
+        className="mx-auto flex items-center justify-center p-3"
+        style={
+          project.aspectRatio === "16:9"
+            ? {
+                aspectRatio: "16 / 9",
+                boxSizing: "content-box",
+                maxHeight: "calc(min(52vh, 460px) - 1.5rem)",
+              }
+            : {
+                height:
+                  project.aspectRatio === "9:16"
+                    ? "min(65vh, 620px)"
+                    : "min(60vh, 520px)",
+                minHeight: 260,
+              }
+        }
       >
         <TimelinePreview
           project={project}

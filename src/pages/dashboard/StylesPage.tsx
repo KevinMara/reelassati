@@ -562,14 +562,14 @@ function StylesWorkspace({ owner, brand }: { owner: string; brand: string }) {
                   </div>
                   {draft.kind === "editing" && draft.value.blueprint && (
                     <SavedStylePreview
-                      key={draft.value.id}
+                      key={`preview-${draft.value.id}`}
                       blueprint={draft.value.blueprint}
                       assets={workspace.assets}
                     />
                   )}
                   {mode === "update" && draft.kind === "editing" && draft.value.blueprint && (
                     <SavedStyleMp4
-                      key={draft.value.id}
+                      key={`mp4-${draft.value.id}`}
                       id={draft.value.id}
                       asset={workspace.assets.find(asset =>
                         asset.id === workspace.editStyleTemplates?.find(style => style.id === draft.value.id)?.referenceAssetId
