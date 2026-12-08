@@ -23,7 +23,10 @@ import type {
   TranscriptSegment,
 } from "@contracts/workspace";
 import type { EditorChatAction } from "@contracts/editor-chat";
-import { exportFrameRates } from "@contracts/export-settings";
+import {
+  exportFrameRates,
+  invalidFrameRateMessage,
+} from "@contracts/export-settings";
 import { assertLinkedEditTargets, splitGrouping } from "@contracts/clip-groups";
 import {
   applyEditOperation,
@@ -263,7 +266,7 @@ export function applyChatAction(
       action.frameRate !== undefined &&
       !exportFrameRates.includes(action.frameRate)
     )
-      throw new Error("Choose a frame rate of 24, 25, 30 or 60 fps.");
+      throw new Error(invalidFrameRateMessage);
     next =
       action.duration !== undefined
         ? resizeTimeline(project, action.duration)

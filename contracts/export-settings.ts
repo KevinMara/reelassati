@@ -1,5 +1,7 @@
 export const exportResolutions = [720, 1080, 2160] as const;
 export const exportFrameRates = [24, 25, 30, 50, 60] as const;
+export const invalidFrameRateMessage =
+  `Choose a frame rate of ${exportFrameRates.slice(0, -1).join(", ")} or ${exportFrameRates.at(-1)} fps.`;
 export const exportFormats = ["mp4", "webm"] as const;
 export type ExportResolution = (typeof exportResolutions)[number];
 export type ExportFrameRate = (typeof exportFrameRates)[number];

@@ -11,7 +11,11 @@ import {
   sharedCatalogPlacement,
 } from "./shared-media-catalog";
 import { readCreditReceipt } from "./credit-receipt";
-import { exportFrameRates, type ExportFrameRate } from "./export-settings";
+import {
+  exportFrameRates,
+  invalidFrameRateMessage,
+  type ExportFrameRate,
+} from "./export-settings";
 import type {
   EditorChatAction,
   EditorChatMessage,
@@ -665,9 +669,9 @@ export function normalizeEditorChatState(
           );
         })
       ) {
-        const reason = "Choose a frame rate of 24, 25, 30 or 60 fps.";
-        if (!(plan.blockedReasons as string[]).includes(reason))
-          (plan.blockedReasons as string[]).push(reason);
+        const reasons = plan.blockedReasons as string[];
+        if (!reasons.includes(invalidFrameRateMessage))
+          reasons.push(invalidFrameRateMessage);
       }
       message.plan = plan as unknown as EditorChatResponse;
     }

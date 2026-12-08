@@ -369,7 +369,7 @@ describe("Reel explicit linked AV planning", () => {
     expect(EDITOR_CHAT_SYSTEM_PROMPT).toContain(
       "every matching linked clip ID explicitly"
     );
-    expect(EDITOR_CHAT_SYSTEM_PROMPT).toContain("frameRate:24|25|30|60");
+    expect(EDITOR_CHAT_SYSTEM_PROMPT).toContain(`frameRate:${exportFrameRates.join("|")} (project/export FPS`);
   });
   it("blocks legacy one-sided story cuts while preserving markers and explicit descending paired splits", () => {
     const ctx = context();
@@ -507,7 +507,7 @@ describe("Reel supported project frame rates", () => {
         context()
       );
       expect(plan.actions).toEqual([]);
-      expect(plan.blockedReasons[0]).toContain("24, 25, 30 or 60 fps");
+      expect(plan.blockedReasons[0]).toContain("24, 25, 30, 50 or 60 fps");
     }
   });
   it("keeps project FPS settings outside a selected local range", () => {
@@ -519,10 +519,10 @@ describe("Reel supported project frame rates", () => {
       "Project settings affect the whole edit"
     );
   });
-  it("executes the serialized FPS proposal into reversible snapshots and does not duplicate replay revisions", () => {
+  it.each([50, 60] as const)("executes the serialized %i fps proposal into reversible snapshots without duplicate replay revisions", frameRate => {
     const ctx = context();
     const wirePlan = JSON.parse(
-      JSON.stringify(normalizeEditorChatPlan({ actions: [fpsStep(60)] }, ctx))
+      JSON.stringify(normalizeEditorChatPlan({ actions: [fpsStep(frameRate)] }, ctx))
     ) as EditorChatResponse;
     const stored = normalizeEditorChatState({
       mode: "ask",
@@ -539,8 +539,8 @@ describe("Reel supported project frame rates", () => {
     })!;
     const action = stored.messages[0].plan!.actions[0],
       edited = applyChatAction(ctx.project, action, []);
-    expect(edited.frameRate).toBe(60);
-    expect(edited.revisions.map(r => r.frameRate)).toEqual([25, 60]);
+    expect(edited.frameRate).toBe(frameRate);
+    expect(edited.revisions.map(r => r.frameRate)).toEqual([25, frameRate]);
     const replay = applyChatAction(edited, action, []);
     expect(replay.revisions).toHaveLength(2);
     const historyAction = {
@@ -558,7 +558,7 @@ describe("Reel supported project frame rates", () => {
       { ...historyAction, direction: "redo" } as EditorChatAction,
       []
     );
-    expect(redone.frameRate).toBe(60);
+    expect(redone.frameRate).toBe(frameRate);
   });
   it("rejects malformed persisted FPS before changing the project or creating a revision", () => {
     const source = project();
@@ -570,7 +570,7 @@ describe("Reel supported project frame rates", () => {
       status: "pending",
     } as unknown as EditorChatAction;
     expect(() => applyChatAction(source, invalid, [])).toThrow(
-      "24, 25, 30 or 60 fps"
+      "24, 25, 30, 50 or 60 fps"
     );
     expect(source.frameRate).toBe(25);
     expect(source.revisions).toEqual([]);
@@ -591,7 +591,7 @@ describe("Reel supported project frame rates", () => {
     })!;
     expect(resumed.messages[0].plan!.actions).toEqual([]);
     expect(resumed.messages[0].plan!.blockedReasons).toContain(
-      "Choose a frame rate of 24, 25, 30 or 60 fps."
+      "Choose a frame rate of 24, 25, 30, 50 or 60 fps."
     );
     let next = source;
     for (const action of resumed.messages[0].plan!.actions)
