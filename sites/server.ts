@@ -23,6 +23,7 @@ import {
   mergeStyleControlRepair,
   EDIT_STYLE_REPAIR_DIRECTION,
 } from "../contracts/edit-style-repair";
+import { projectWithSavedSourceSpeech } from "../contracts/source-speech";
 import {
   EDIT_CUT_GUIDANCE,
   assertAutonomousTrimSemantics,
@@ -107,6 +108,7 @@ import {
 } from "../contracts/autonomous-transition";
 import { preflightAutonomousPlan } from "../contracts/autonomous-execution";
 import { fetchSocialVideo } from "./social-video";
+import { groundedScoreGapReply } from "./editor-score-review";
 import {
   SOCIAL_VIDEO_UNAVAILABLE,
   socialVideoSource,
@@ -6116,10 +6118,11 @@ async function handleAi(
     }
     assertProvenanceConfigured(env);
     const workspace = await getWorkspace(env, user);
-    const project = workspace.projects.find(
+    const savedProject = workspace.projects.find(
       project => project.id === input.projectId
     );
-    if (!project) return errorResponse("Edit project not found", 404);
+    if (!savedProject) return errorResponse("Edit project not found", 404);
+    const project = projectWithSavedSourceSpeech(savedProject, workspace.projects, workspace.assets);
     const currentCapabilities = capabilities(env, user);
     if (!currentCapabilities.ai)
       return errorResponse("Reel is temporarily unavailable", 503);
@@ -6464,6 +6467,13 @@ async function handleAi(
                 "The footage did not yield reliable story sections. No markers were changed and the planning credits were released.",
                 422
               );
+            if (!plan.actions.length) {
+              const reply = groundedScoreGapReply(input.prompt, project, workspace, plan.message);
+              if (reply) {
+                plan.message = reply;
+                delete plan.editorialNotes;
+              }
+            }
             const changes = plan.actions.flatMap(action =>
               action.kind === "edit" ? [action.operation] : []
             );

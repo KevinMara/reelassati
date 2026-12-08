@@ -20,6 +20,126 @@ describe("public social video imports", () => {
       )
     ).toEqual([media]);
   });
+  it("imports a public MP4 rendition for the requested X status only", async () => {
+    const target = "1495091630067654656";
+    const low = "https://video.twimg.com/ext_tw_video/low.mp4";
+    const high = "https://video.twimg.com/ext_tw_video/high.mp4";
+    const item = (id: string, variants: unknown[]) => ({
+      rest_id: id,
+      media_entities2: [
+        { type: "video", video_info: { duration_millis: 45243, variants } },
+      ],
+    });
+    const data = {
+      data: {
+        anotherPublicVideo: {
+          contentUrl: "https://video.twimg.com/unrelated-quoted-post.mp4",
+        },
+        unrelated: item("123", [
+          {
+            content_type: "video/mp4",
+            bitrate: 3000000,
+            url: "https://video.twimg.com/other.mp4",
+          },
+        ]),
+        tweet_result_by_rest_id: {
+          result: item(target, [
+            {
+              content_type: "application/x-mpegURL",
+              url: "https://video.twimg.com/master.m3u8",
+            },
+            { content_type: "video/mp4", bitrate: 288000, url: low },
+            { content_type: "video/mp4", bitrate: 2176000, url: high },
+            {
+              content_type: "video/mp4",
+              bitrate: 3000000,
+              url: "https://unrelated.example/video.mp4",
+            },
+          ]),
+        },
+      },
+    };
+    const html =
+      "<script>someLoader(" +
+      JSON.stringify(JSON.stringify(data)) +
+      ");</script>";
+    expect(socialMediaCandidates(html, "x", target)).toEqual([high, low]);
+    expect(socialMediaCandidates(html, "x", "999")).toEqual([]);
+    const fetcher = vi
+      .fn()
+      .mockResolvedValueOnce(new Response(html))
+      .mockResolvedValueOnce(
+        new Response(new Uint8Array([5, 6]), {
+          headers: { "content-type": "video/mp4" },
+        })
+      );
+    const reply = await fetchSocialVideo(
+      "https://x.com/NASA/status/" + target,
+      new AbortController().signal,
+      fetcher
+    );
+    expect(fetcher.mock.calls.map(call => call[0])).toEqual([
+      "https://x.com/NASA/status/" + target,
+      high,
+    ]);
+    expect([...new Uint8Array(await reply.arrayBuffer())]).toEqual([5, 6]);
+  });
+  it("falls back from an empty public Instagram embed to matching logged-out post renditions", async () => {
+    const code = "C_D4p1yOZE8";
+    const original = "https://www.instagram.com/reel/" + code + "/";
+    const open = (id: string, url: string) => ({
+      if_not_gated_logged_out: {
+        code: id,
+        media_type: 2,
+        video_versions: [{ type: 101, url }],
+      },
+    });
+    const data = {
+      data: {
+        xig_polaris_media: open(code, media),
+        recommended: open(
+          "unrelated",
+          "https://scontent.cdninstagram.com/other.mp4"
+        ),
+        gated: {
+          code,
+          media_type: 2,
+          video_versions: [
+            { url: "https://scontent.cdninstagram.com/gated.mp4" },
+          ],
+        },
+        unrelated: {
+          contentUrl: "https://scontent.cdninstagram.com/another.mp4",
+        },
+      },
+    };
+    const html =
+      '<meta property="og:video" content="https://scontent.cdninstagram.com/page-preview.mp4"><script type="application/json">' +
+      JSON.stringify(data) +
+      "</script>";
+    expect(socialMediaCandidates(html, "instagram", code)).toEqual([media]);
+    expect(socialMediaCandidates(html, "instagram", "no-post")).toEqual([]);
+    const fetcher = vi
+      .fn()
+      .mockResolvedValueOnce(new Response("<title>Instagram</title>"))
+      .mockResolvedValueOnce(new Response(html))
+      .mockResolvedValueOnce(
+        new Response(new Uint8Array([5, 6]), {
+          headers: { "content-type": "video/mp4" },
+        })
+      );
+    const reply = await fetchSocialVideo(
+      original,
+      new AbortController().signal,
+      fetcher
+    );
+    expect(fetcher.mock.calls.map(call => call[0])).toEqual([
+      original + "embed/",
+      original,
+      media,
+    ]);
+    expect([...new Uint8Array(await reply.arrayBuffer())]).toEqual([5, 6]);
+  });
   it("reads OpenGraph and public TikTok sources", () => {
     expect(
       socialMediaCandidates(

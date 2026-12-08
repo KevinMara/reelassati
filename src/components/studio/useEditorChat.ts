@@ -76,6 +76,8 @@ import {
   recoverSavedEditorResults,
 } from "@/lib/editor-generations";
 import { resolveMediaDuration } from "@/lib/media-metadata";
+import { editorSpeechCutBoundaries } from "@/lib/editor-speech-cut-boundaries";
+import { projectWithSavedSourceSpeech } from "@contracts/source-speech";
 import { validateFileSelection } from "@/lib/file-validation";
 import {
   applyChatCompletion,
@@ -1376,6 +1378,17 @@ export function useEditorChat(
       const settings =
         normalizeEditorChatState(getProject().editorChat) ?? DEFAULT_CHAT;
       const history = requestHistory(settings.messages, id, assistantId);
+      const signal = mediaController.current.signal;
+      const currentWorkspace = getWorkspaceSnapshot();
+      const speechCutBoundaries = await editorSpeechCutBoundaries(
+        projectWithSavedSourceSpeech(getProject(), currentWorkspace.projects, currentWorkspace.assets),
+        currentWorkspace.assets,
+        selectedClipIds,
+        signal
+      );
+      signal.throwIfAborted();
+      if (mountedScope.current !== scopeVersion || stopRequested.current)
+        return false;
       const request = {
         ...options,
         requestId: id,
@@ -1385,6 +1398,7 @@ export function useEditorChat(
         maxCredits: settings.maxCredits,
         references,
         history,
+        ...(speechCutBoundaries.length ? { speechCutBoundaries } : {}),
         range,
         selectedClipIds,
       };

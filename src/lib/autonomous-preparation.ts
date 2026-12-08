@@ -1,4 +1,5 @@
 import type { Asset, EditProject } from "@contracts/workspace";
+import { savedSourceSpeech, type SourceSpeech } from "@contracts/source-speech";
 import {
   normalizeReview,
   normalizeSourceObservations,
@@ -25,6 +26,8 @@ export function isAutonomousSpeechSource(asset: Asset) {
     asset.provenance?.operation !== "audio-generation"
   );
 }
+
+export { savedSourceSpeech } from "@contracts/source-speech";
 
 /** Captions on another source are not evidence that this source was transcribed.
  * Linked picture/sound share a speech clock; do not buy it twice. */
@@ -268,6 +271,8 @@ function reconcileMeasuredSpeech(
 export async function prepareAutonomousSources(input: {
   project: EditProject;
   sources: Asset[];
+  workspaceProjects?: readonly EditProject[];
+  onSourceSpeech?: (speech: SourceSpeech) => Promise<void>;
   captions: boolean;
   speechTiming?: boolean;
   reviewLanguage?: string;
@@ -365,16 +370,12 @@ export async function prepareAutonomousSources(input: {
   for (const asset of input.sources) {
     input.checkpoint();
     const key = keys.get(asset.id)!;
-    const measuredSpeech = working.sourceSpeech
-      ?.find(s => s.assetId === asset.id)
-      ?.segments.some(
-        segment =>
-          segment.text.trim() &&
-          Number.isFinite(segment.start) &&
-          Number.isFinite(segment.end) &&
-          segment.end > segment.start
-      );
-    if (measuredSpeech)
+    const savedSpeech = savedSourceSpeech(
+      working,
+      asset.id,
+      input.workspaceProjects
+    );
+    if (savedSpeech)
       working.sourceReviews = working.sourceReviews?.map(review =>
         review.assetId === asset.id && review.audio !== "present"
           ? withMeasuredSpeechStatus(review)
@@ -398,25 +399,23 @@ export async function prepareAutonomousSources(input: {
     ) {
       const result =
         input.cache.transcripts.get(key) ??
-        (working.sourceSpeech?.find(s => s.assetId === asset.id)?.segments
-          .length
-          ? {
-              segments: working.sourceSpeech.find(s => s.assetId === asset.id)!
-                .segments,
-              transcript: "",
-              provenance: working.sourceSpeech.find(s => s.assetId === asset.id)
-                ?.provenance,
-            }
+        (savedSpeech
+          ? { ...structuredClone(savedSpeech), transcript: "" }
           : await input.transcribe(asset));
       input.checkpoint();
       input.cache.transcripts.set(key, result);
+      const measured = {
+        assetId: asset.id,
+        segments: result.segments,
+        provenance: result.provenance,
+      };
+      if (!savedSourceSpeech(working, asset.id) && measured.segments.length) {
+        await input.onSourceSpeech?.(measured);
+        input.checkpoint();
+      }
       working.sourceSpeech = [
         ...(working.sourceSpeech ?? []).filter(s => s.assetId !== asset.id),
-        {
-          assetId: asset.id,
-          segments: result.segments,
-          provenance: result.provenance,
-        },
+        measured,
       ];
       if (
         result.segments.some(

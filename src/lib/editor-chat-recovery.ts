@@ -64,6 +64,9 @@ export function prepareChatReplanRequest(
     prompt: parent.request.prompt,
     mode: parent.mode || parent.request.mode,
     taskPreset: parent.request.taskPreset,
+    ...(parent.request.speechCutBoundaries?.length
+      ? { speechCutBoundaries: parent.request.speechCutBoundaries }
+      : {}),
     executionMode: parent.request.executionMode,
     maxCredits: Math.max(
       5,

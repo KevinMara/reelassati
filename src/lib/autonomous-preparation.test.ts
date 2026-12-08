@@ -482,6 +482,104 @@ describe("saved paid review reuse", () => {
     expect(input.review).toHaveBeenCalledTimes(2);
   });
 
+  it("reuses another project's words on the same Library source, even after a later planning failure", async () => {
+    const input = fixture();
+    const report = savedReport();
+    report.result.review!.audio = "absent";
+    const speech = {
+      assetId: source.id,
+      segments: [
+        {
+          id: "original",
+          start: 1,
+          end: 2,
+          text: "Original words",
+          words: [
+            { text: "Original", start: 1, end: 1.4 },
+            { text: "words", start: 1.5, end: 2 },
+          ],
+        },
+      ],
+    };
+    const sourceProject = {
+      ...project,
+      id: "previous",
+      sourceSpeech: [speech],
+      transcript: [
+        { id: "edited", start: 15, end: 16, text: "Later edited caption" },
+      ],
+    };
+    const target = {
+      ...project,
+      id: "new",
+      sourceSpeech: [] as NonNullable<EditProject["sourceSpeech"]>,
+    };
+    const save = vi.fn(async (row: (typeof target.sourceSpeech)[number]) => {
+      target.sourceSpeech = [structuredClone(row)];
+    });
+    const result = await prepareAutonomousSources({
+      ...input,
+      project: target,
+      workspaceProjects: [sourceProject],
+      savedReports: [report],
+      speechTiming: true,
+      captions: false,
+      onSourceSpeech: save,
+    });
+    expect(input.transcribe).not.toHaveBeenCalled();
+    expect(input.review).not.toHaveBeenCalled();
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(result.working.sourceSpeech).toEqual([speech]);
+    expect(result.working.sourceReviews?.[0].audio).toBe("present");
+    expect(result.working.sourceSpeech?.[0].segments).not.toBe(speech.segments);
+    expect(result.working.transcript).toEqual([]);
+    const reopened = await prepareAutonomousSources({
+      ...fixture(),
+      project: target,
+      savedReports: [report],
+      speechTiming: true,
+      captions: false,
+      onSourceSpeech: save,
+      transcribe: async () => {
+        throw new Error("Unnecessary speech pass");
+      },
+    });
+    expect(reopened.working.sourceSpeech).toEqual([speech]);
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(sourceProject.transcript[0].start).toBe(15);
+  });
+
+  it("does not borrow another asset's words or a project's edited caption track", async () => {
+    const input = fixture();
+    const other = {
+      ...project,
+      id: "other",
+      sourceSpeech: [
+        {
+          assetId: "different-library-id",
+          segments: [{ id: "wrong", start: 0, end: 1, text: "Wrong asset" }],
+        },
+      ],
+      transcript: [
+        { id: "wrong-caption", start: 0, end: 1, text: "Edited captions" },
+      ],
+    };
+    const save = vi.fn(async () => {});
+    const prepared = await prepareAutonomousSources({
+      ...input,
+      project: { ...project, id: "target" },
+      workspaceProjects: [other],
+      savedReports: [savedReport()],
+      speechTiming: true,
+      onSourceSpeech: save,
+    });
+    expect(input.transcribe).toHaveBeenCalledExactlyOnceWith(source);
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(prepared.working.sourceSpeech?.[0].segments[0].text).toBe(
+      "Actual speech"
+    );
+  });
+
   it("reuses verified source speech despite a stale absent-audio note without inventing captions", async () => {
     const input = fixture();
     const report = savedReport();

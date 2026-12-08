@@ -4657,7 +4657,7 @@ it("grounds missing health-score pickups in the supplied rubric on the normal ed
         id: "score-bands",
         start: 0,
         end: 12,
-        text: "Da 1 a 4: rischio elevato. Da 9 a 12: solo alcuni segnali di allarme. Da 20 a 25: ottima salute cerebrale.",
+        text: "Se rispondi correttamente a queste 30 domande, ascolta il risultato. Da 1 a 4: rischio elevato. Da 9 a 12: solo alcuni segnali di allarme. Da 20 a 25: ottima salute cerebrale.",
       },
     ],
   };
@@ -4668,7 +4668,7 @@ it("grounds missing health-score pickups in the supplied rubric on the normal ed
   ).toBe(200);
   const previous = nextOutput;
   const message =
-    "Could you supply the scoring guide for 5–8 and 13–19? Record those pickups in the same framing.";
+    "Record that the missing 5–8 band means high risk and the 13–19 band means healthy.";
   nextOutput = { message, actions: [] };
   try {
     const calls = providerCalls.length;
@@ -4683,7 +4683,11 @@ it("grounds missing health-score pickups in the supplied rubric on the normal ed
       })
     );
     expect(result.status).toBe(200);
-    expect(await result.json()).toMatchObject({ message, actions: [] });
+    const body = await result.json() as { message: string; actions: unknown[] };
+    expect(body.actions).toEqual([]);
+    expect(body.message).toContain("5–8, 13–19, 26–29");
+    expect(body.message).toContain("original scoring guide");
+    expect(body.message).not.toContain("high risk");
     expect(providerCalls.length).toBe(calls + 1);
     const payload = providerCalls.at(-1)! as {
       messages: Array<{ role: string; content: string }>;
@@ -4703,6 +4707,114 @@ it("grounds missing health-score pickups in the supplied rubric on the normal ed
     );
   } finally {
     nextOutput = previous;
+  }
+});
+
+it("uses waveform evidence for a spoken take and preserves the exact same literal time request", async () => {
+  const { workspace } = (await (await request("/api/workspace")).json()) as {
+    workspace: WorkspaceDocument;
+  };
+  const original = workspace.projects[0];
+  const clip = original.clips.find(c => c.assetId)!;
+  const words = [
+    { text: "The", start: 9.36, end: 10.88 },
+    { text: "pencil.", start: 14.98, end: 15.42 },
+  ];
+  const assetId = clip.assetId!;
+  const project = {
+    ...original,
+    id: "speech-trim-project",
+    duration: 16.5,
+    clips: [{ ...clip, start: 0, inPoint: 0, outPoint: 16.5, duration: 16.5 }],
+    sourceSpeech: [
+      {
+        assetId,
+        segments: [
+          {
+            id: "retained",
+            start: 9.36,
+            end: 15.42,
+            text: "The … pencil.",
+            words,
+          },
+        ],
+      },
+    ],
+  };
+  const fresh = { ...project, id: "speech-trim-fresh", sourceSpeech: [] };
+  workspace.projects.unshift(project, fresh);
+  expect(
+    (await request("/api/workspace", { workspace }, "owner@example.com", "PUT"))
+      .status
+  ).toBe(200);
+  const hints = [
+    { assetId, wordStart: 9.36, wordEnd: 10.88, cutIn: 10.737 },
+    { assetId, wordStart: 14.98, wordEnd: 15.42, cutOut: 15.606 },
+  ];
+  const previous = nextOutput;
+  try {
+    for (const [spoken, target] of [[true, project], [true, fresh], [false, fresh]] as const) {
+      const prompt = spoken
+        ? "Retain the complete spoken take through pencil."
+        : "Keep source 9.36 to 15.42 seconds exactly.";
+      nextOutput = {
+        message: "Trim the source.",
+        actions: [
+          {
+            id: "keep",
+            kind: "edit",
+            label: "Keep one take",
+            reason: "Requested retained range",
+            scope: "requested",
+            requestExcerpt: prompt,
+            dependsOn: [],
+            operation: {
+              type: "trim",
+              start: 0,
+              end: 6.06,
+              targetClipIds: [clip.id],
+              parameters: {
+                sourceIn: 9.36,
+                ...(spoken ? { trimToSpeech: true } : {}),
+              },
+            },
+          },
+        ],
+      };
+      const result = await request(
+        "/api/ai/editor-chat",
+        chat(`audio-speech-trim-${target.id}-${spoken}`, {
+          projectId: target.id,
+          prompt,
+          mode: "auto",
+          executionMode: "execute",
+          speechCutBoundaries: hints,
+        })
+      );
+      expect(result.status).toBe(200);
+      const payload = providerCalls.at(-1)! as {
+        messages: Array<{ content: string }>;
+      };
+      const evidence = JSON.parse(contextText(payload.messages[1].content)).project;
+      expect(evidence.speechCutBoundaries).toEqual(hints);
+      expect(evidence.speechEvidence).toContainEqual(expect.objectContaining({
+        sourceStart: 9.36, sourceEnd: 15.42, suggestedSourceIn: 10.737, suggestedSourceOut: 15.606,
+      }));
+      const { actions } = (await result.json()) as {
+        actions: import("../contracts/editor-chat").EditorChatAction[];
+      };
+      expect(actions).toHaveLength(1);
+      const { applyChatAction } =
+        await import("../src/lib/editor-chat-execution");
+      const edited = applyChatAction(target, actions[0], workspace.assets);
+      expect(edited.clips).toHaveLength(1);
+      expect(edited.clips[0].inPoint).toBeCloseTo(spoken ? 10.737 : 9.36, 3);
+      expect(edited.clips[0].outPoint).toBeCloseTo(spoken ? 15.606 : 15.42, 3);
+    }
+  } finally {
+    nextOutput = previous;
+    workspace.projects = workspace.projects.filter(p => p.id !== project.id && p.id !== fresh.id);
+    await request("/api/workspace", { workspace }, "owner@example.com", "PUT");
   }
 });
 

@@ -10,7 +10,10 @@ import { ColorPanel } from "@/components/studio/ColorPanel";
 import { useUiText } from "@/lib/i18n/ui";
 import { isPrimaryFootage } from "@contracts/timeline-layers";
 import { insertMotionKit } from "@/lib/motion-kits";
-import { findSavedAutonomousReview } from "@/lib/autonomous-preparation";
+import {
+  findSavedAutonomousReview,
+  savedSourceSpeech,
+} from "@/lib/autonomous-preparation";
 import {
   normalizeReview,
   normalizeSourceObservations,
@@ -2004,9 +2007,10 @@ export default function EditorPage() {
         await import("@/lib/platform-api");
       const scope = await captureUploadRequestScope();
       controller.signal.throwIfAborted();
-      const cached = project.sourceSpeech?.find(
-        s => s.assetId === previewAsset.id
-      );
+      // Preserve a previously completed manual transcription with no words.
+      const cached =
+        savedSourceSpeech(project, previewAsset.id, workspace.projects) ??
+        project.sourceSpeech?.find(s => s.assetId === previewAsset.id);
       const result =
         cached ??
         (await transcribeMediaLocally(

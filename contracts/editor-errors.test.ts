@@ -110,6 +110,13 @@ describe("editor failure copy", () => {
       })
     ).toBe(expected);
     expect(
+      editorFailureMessage({
+        reason: "edit_plan_invalid",
+        status: 422,
+        message: "The planned cut violates measured speech timing.",
+      })
+    ).toBe(expected);
+    expect(
       editorFailureMessage(
         "The edit plan could not pass the executable timeline checks. No edit was applied."
       )

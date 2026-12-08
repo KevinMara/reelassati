@@ -1,0 +1,155 @@
+import type { EditProject, TranscriptWord } from "./workspace";
+
+/** Source-clock observations for the edges of an existing transcribed word. */
+export interface SpeechCutBoundary {
+  assetId: string;
+  wordStart: number;
+  wordEnd: number;
+  cutIn?: number;
+  cutOut?: number;
+}
+
+const quietPeak = 0.008;
+const audiblePeak = 0.024;
+const maxRelease = 0.35;
+export const MAX_CHAT_SPEECH_BOUNDARIES = 200;
+
+export function parseSpeechCutBoundaries(raw: unknown): SpeechCutBoundary[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.slice(0, MAX_CHAT_SPEECH_BOUNDARIES).flatMap(row => {
+    if (
+      !row ||
+      typeof row.assetId !== "string" ||
+      row.assetId.length > 160 ||
+      !Number.isFinite(row.wordStart) ||
+      !Number.isFinite(row.wordEnd) ||
+      row.wordStart < 0 ||
+      row.wordEnd <= row.wordStart ||
+      !(Number.isFinite(row.cutIn) || Number.isFinite(row.cutOut))
+    )
+      return [];
+    return [
+      {
+        assetId: row.assetId,
+        wordStart: row.wordStart,
+        wordEnd: row.wordEnd,
+        ...(Number.isFinite(row.cutIn) ? { cutIn: row.cutIn } : {}),
+        ...(Number.isFinite(row.cutOut) ? { cutOut: row.cutOut } : {}),
+      },
+    ];
+  });
+}
+
+/** A quiet run corroborates timing, never the meaning or identity of a voice.
+ * Busy sound beds and isolated transients leave the original word clock alone. */
+export function measureSpeechCutBoundaries(
+  assetId: string,
+  words: readonly TranscriptWord[],
+  waveform: { peaks: Float32Array; duration: number }
+): SpeechCutBoundary[] {
+  const { peaks, duration } = waveform;
+  const step = duration / peaks.length;
+  if (!Number.isFinite(step) || step <= 0 || step > 0.035) return [];
+  const hints: SpeechCutBoundary[] = [];
+  const seconds = (bin: number) => Math.round(bin * step * 1000) / 1000;
+  for (const [index, word] of words.entries()) {
+    const first = Math.max(0, Math.floor(word.start / step));
+    const last = Math.min(peaks.length, Math.ceil(word.end / step));
+    if (last <= first || word.end <= word.start) continue;
+    const hint: SpeechCutBoundary = {
+      assetId,
+      wordStart: word.start,
+      wordEnd: word.end,
+    };
+    let onset = first;
+    while (onset < last && peaks[onset] <= quietPeak) onset++;
+    // Keep a short quiet handle before the first sound. Demand two audible
+    // bins within the word so a click alone cannot remove the preceding image.
+    if (
+      (onset - first) * step >= 0.18 &&
+      peaks
+        .subarray(onset, Math.min(last, onset + 6))
+        .filter(v => v >= audiblePeak).length >= 2
+    )
+      hint.cutIn = Math.max(word.start, seconds(onset) - 0.06);
+
+    const nextStart = Math.min(duration, words[index + 1]?.start ?? duration);
+    if (nextStart - word.end >= 0.18 && peaks[last - 1] > quietPeak) {
+      let quiet = last;
+      while (
+        quiet < peaks.length &&
+        seconds(quiet) < Math.min(nextStart, word.end + maxRelease)
+      ) {
+        if (peaks[quiet] <= quietPeak && peaks[quiet + 1] <= quietPeak) break;
+        quiet++;
+      }
+      let after = quiet;
+      while (
+        after < peaks.length &&
+        peaks[after] <= quietPeak &&
+        seconds(after) < nextStart
+      )
+        after++;
+      if (
+        quiet > last &&
+        seconds(quiet) - word.end < maxRelease &&
+        (after - quiet) * step >= 0.12 &&
+        peaks.subarray(last - 1, quiet).filter(v => v >= audiblePeak).length >=
+          2
+      )
+        hint.cutOut = Math.min(nextStart, seconds(quiet) + 0.06);
+    }
+    if (hint.cutIn !== undefined || hint.cutOut !== undefined) hints.push(hint);
+  }
+  return hints;
+}
+
+/** Bind browser observations to real words on the server's own source. */
+export function verifiedSpeechCutBoundaries(
+  project: EditProject,
+  raw?: SpeechCutBoundary[]
+): SpeechCutBoundary[] {
+  if (!raw?.length) return [];
+  const sources = new Map(
+    (project.sourceSpeech ?? []).map(source => [
+      source.assetId,
+      source.segments.flatMap(segment => segment.words ?? []),
+    ])
+  );
+  const result: SpeechCutBoundary[] = [];
+  for (const row of raw) {
+    const words = sources.get(row.assetId);
+    const index =
+      words?.findIndex(
+        w => w.start === row.wordStart && w.end === row.wordEnd
+      ) ?? -1;
+    if (!words || index < 0) continue;
+    const word = words[index];
+    const hint: SpeechCutBoundary = {
+      assetId: row.assetId,
+      wordStart: word.start,
+      wordEnd: word.end,
+    };
+    if (
+      row.cutIn !== undefined &&
+      Number.isFinite(row.cutIn) &&
+      row.cutIn >= word.start &&
+      row.cutIn < word.end
+    )
+      hint.cutIn = row.cutIn;
+    if (
+      row.cutOut !== undefined &&
+      Number.isFinite(row.cutOut) &&
+      row.cutOut > word.end &&
+      row.cutOut <=
+        Math.min(
+          word.end + maxRelease + 0.061,
+          words[index + 1]?.start ?? Infinity
+        )
+    )
+      hint.cutOut = row.cutOut;
+    if (hint.cutIn !== undefined || hint.cutOut !== undefined)
+      result.push(hint);
+  }
+  return result;
+}

@@ -43,6 +43,8 @@ export interface EditorChatRequest {
   /** Whole-run ceiling, including this planning invocation. Never an automatic debit. */
   maxCredits: number;
   selectedClipIds?: string[];
+  /** Optional local waveform observations anchored to saved source words. */
+  speechCutBoundaries?: import("./speech-cut-boundaries").SpeechCutBoundary[];
   range?: { start: number; end: number };
   ranges?: { start: number; end: number }[];
   references?: EditorChatReference[];

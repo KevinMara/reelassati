@@ -59,6 +59,7 @@ import {
 import {
   createAutonomousPreparationCache,
   prepareAutonomousSources,
+  savedSourceSpeech,
 } from "@/lib/autonomous-preparation";
 import {
   EDIT_RECIPES,
@@ -643,6 +644,37 @@ export function AutonomousEditor({
           cache: preparationCache.current,
           runId: messageId,
           savedReports: workspace.analyzerReports,
+          workspaceProjects: runWorkspace.projects,
+          onSourceSpeech: async speech => {
+            // Save source-clock evidence independently of the generated edit.
+            // A rejected plan or a second source failing must not discard it.
+            const retain = (item: EditProject): EditProject =>
+              savedSourceSpeech(item, speech.assetId)
+                ? item
+                : {
+                    ...item,
+                    sourceSpeech: [
+                      ...(item.sourceSpeech ?? []).filter(
+                        row => row.assetId !== speech.assetId
+                      ),
+                      speech,
+                    ],
+                  };
+            await updateWorkspace(current => {
+              checkpoint(current);
+              return {
+                ...current,
+                projects: current.projects.map(item =>
+                  item.id === project.id ? retain(item) : item
+                ),
+              };
+            });
+            expectedProject = retain(expectedProject);
+            cacheKey = keyFor(
+              { ...runWorkspace, analyzerReports: expectedReports },
+              expectedProject
+            );
+          },
           checkpoint,
           review: async asset => {
             diagnosticStage = "source-review";
