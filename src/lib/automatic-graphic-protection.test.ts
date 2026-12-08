@@ -8,6 +8,7 @@ import type {
 import type { SourceVisualEvidence } from "@contracts/source-visual-evidence";
 import { normalizeGraphic } from "@contracts/motion-graphics";
 import { normalizeVisual } from "@contracts/clip-visual";
+import { requestedEditorialCueLabels } from "@contracts/editorial-cue-labels";
 import {
   automaticGraphicIntent,
   automaticGraphicProblems,
@@ -140,6 +141,42 @@ const operation = (clip = graphic()): EditOperation => ({
 });
 const reasons = (p: EditProject, g = graphic(), a = [asset]) =>
   automaticGraphicProblems(p, g, a).map(item => item.reason);
+
+describe("editorial roles explicitly named in a cue instruction", () => {
+  const brief = "Use a short neutral cue for the first take and a distinct confirmation cue when the corrected details are spoken.";
+
+  it("uses only the roles the user named and keeps source facts independently grounded", () => {
+    expect(requestedEditorialCueLabels(brief)).toEqual(["first take", "confirmation"]);
+    expect(requestedEditorialCueLabels("Aggiungi un segnale per la prima ripresa e un segnale di conferma."))
+      .toEqual(["prima ripresa", "conferma"]);
+    for (const [text, expected] of [["First take", "editorial-cue"], ["Confirmation", "editorial-cue"], ["Verified safe", "automatic"]]) {
+      expect(automaticGraphicIntent(brief, { ...graphic().graphic!, text })).toBe(expected);
+    }
+    expect(automaticGraphicIntent(brief, { ...graphic().graphic!, text: "Confirmation", secondaryText: "Unverified fact" })).toBe("automatic");
+    for (const instruction of [
+      "Do not add a confirmation cue.",
+      "Add no confirmation cue.",
+      "Add a sound cue for the first take.",
+      "Use a confirmation cue. No text.",
+      'Use a confirmation cue with the exact words "Tuesday".',
+      "Use the reference style. The first take was good.",
+    ])
+      expect(requestedEditorialCueLabels(instruction)).toEqual([]);
+  });
+
+  it("retains duplicate, occlusion and reading-time checks for an approved editorial role", () => {
+    const g = graphic({ graphic: { ...graphic().graphic!, text: "Confirmation" } });
+    const intent = automaticGraphicIntent(brief, g.graphic);
+    const issues = (p: EditProject, clip = g) => automaticGraphicProblems(p, clip, [asset], intent).map(x => x.reason);
+    expect(issues(project())).not.toContain("unsupported-source-copy");
+    const duplicated = project(evidence({
+      regions: [region()],
+      observedText: [{ id: "card", text: "Confirmation", start: 0, end: 10, confidence: 1, regionId: "prop" }],
+    }));
+    expect(issues(duplicated)).toEqual(expect.arrayContaining(["repeated-source-text", "source-overlap"]));
+    expect(issues(project(), { ...g, duration: 0.1, outPoint: 0.1 })).toContain("reading-time");
+  });
+});
 
 describe("source-aware automatic graphic placement", () => {
   it("uses source fit, fitted-canvas crop, flip, rotation and translation", () => {

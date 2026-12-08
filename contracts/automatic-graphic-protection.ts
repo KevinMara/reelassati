@@ -5,6 +5,7 @@ import type {
   TranscriptSegment,
 } from "./workspace";
 import { visualFrame } from "./clip-visual";
+import { requestedEditorialCueLabels } from "./editorial-cue-labels";
 import {
   graphicFrame,
   normalizeGraphic,
@@ -30,7 +31,7 @@ import {
 } from "./native-graphics";
 
 export type AutomaticGraphicIntent =
-  "automatic" | "source-design" | "requested" | "replace";
+  "automatic" | "source-design" | "editorial-cue" | "requested" | "replace";
 export type AutomaticGraphicPolicy =
   AutomaticGraphicIntent | { request: string };
 export type GraphicProtectionReason =
@@ -293,6 +294,12 @@ export function automaticGraphicIntent(
     )
       return "requested";
     return "automatic";
+  }
+  if (candidate && ["text", "callout"].includes(candidate.kind) &&
+      !candidate.secondaryText?.trim() && !nativeGraphicExtraCopy(candidate).some(copy => copy.trim())) {
+    const role = copyKey(candidate.text);
+    if (role && requestedEditorialCueLabels(request).some(label => copyKey(label) === role))
+      return "editorial-cue";
   }
   if (!sentences.length) return "automatic";
   if (candidate) {
@@ -900,7 +907,7 @@ export function automaticGraphicProblems(
             detail: `The graphic can cover observed ${region.kind} in ${clip.label}.`,
           });
       }
-      if (intent === "automatic" && graphic.text.trim()) {
+      if ((intent === "automatic" || intent === "editorial-cue") && graphic.text.trim()) {
         // OCR often includes the entire caption line ("queste 30 domande")
         // while the added label repeats only its subject ("30 domande").
         // Compare complete tokens, not whole lines or raw substrings: 4 is
@@ -1030,7 +1037,7 @@ export function automaticGraphicProblems(
     }
   }
   if (
-    (intent === "automatic" || intent === "source-design") &&
+    (intent === "automatic" || intent === "source-design" || intent === "editorial-cue") &&
     ["text", "callout"].includes(graphic.kind)
   ) {
     const words = [
