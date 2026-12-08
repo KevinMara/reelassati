@@ -1,4 +1,5 @@
 import { normalizeStyleExampleUse } from "./edit-style-template";
+import { readGraphicSoundCue } from "./graphic-sound-cues";
 import {
   catalogAudioPlacement,
   findCatalogAudio,
@@ -236,7 +237,8 @@ function actionValue(
           entry,
           insert,
           86400,
-          selectedRange
+          selectedRange,
+          true
         );
       }
     } catch {
@@ -291,6 +293,11 @@ function actionValue(
     )
       return undefined;
   } else if (kind === "insert") {
+    if (original.graphicCue !== undefined) {
+      const cue = readGraphicSoundCue(original.graphicCue);
+      if (!cue) return undefined;
+      value.graphicCue = cue;
+    }
     if (
       !string(value.assetId) ||
       !finite(value.start) ||

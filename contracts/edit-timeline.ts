@@ -1,4 +1,5 @@
 import { mapTranscriptTime } from "./transcript-timing";
+import { bindPlannedGraphicSounds, followGraphicSoundEdges } from "./graphic-sound-cues";
 import { captionOwner, projectSplitCaptions } from "./caption-projection";
 import {
   allocateTimelineLane,
@@ -729,6 +730,8 @@ export function applyEditOperation(
       ? { ...c, status: "accepted", reviewedAt: new Date().toISOString() }
       : c
   );
-  return next;
+  const attached = bindPlannedGraphicSounds(next);
+  return op.type === "move" || op.type === "trim"
+    ? followGraphicSoundEdges(project, attached) : attached;
 }
 import { normalizeVisual } from "./clip-visual";

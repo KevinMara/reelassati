@@ -2,11 +2,13 @@ import {
   editorAudioCatalog,
   type EditorAudioCatalogEntry,
 } from "./editor-audio-catalog";
+import { readGraphicSoundCue, type GraphicSoundCue } from "./graphic-sound-cues";
 
 export interface CatalogAudioPlacement {
   start: number;
   duration: number;
   volume?: number;
+  graphicCue?: GraphicSoundCue;
 }
 
 export function validClipGain(value: unknown): value is number {
@@ -42,7 +44,8 @@ export function catalogAudioPlacement(
   entry: EditorAudioCatalogEntry,
   raw: unknown,
   projectDuration: number,
-  range?: { start: number; end: number }
+  range?: { start: number; end: number },
+  savedPlacement = false
 ): CatalogAudioPlacement | undefined {
   if (raw === undefined) return undefined;
   if (!raw || typeof raw !== "object" || Array.isArray(raw))
@@ -85,9 +88,11 @@ export function catalogAudioPlacement(
         ? "This sound extends outside your selected range."
         : "This sound extends beyond the current timeline."
     );
+  const graphicCue = savedPlacement ? readGraphicSoundCue(value.graphicCue) : undefined;
   return {
     start: value.start,
     duration: Math.min(duration, available),
+    ...(graphicCue ? { graphicCue } : {}),
     ...requestedClipGain(value.volume),
   };
 }

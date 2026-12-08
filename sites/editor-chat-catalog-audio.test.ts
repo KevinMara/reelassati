@@ -298,7 +298,7 @@ describe("typed catalog cues on saved graphics", () => {
       );
       expect(plan.actions[0]).toMatchObject({
         catalogId: "zen-achievement",
-        insert: { start: 8.435937, duration: 0.911179, volume: 0.2 },
+        insert: { start: 8.435937, duration: 0.911179, volume: 0.2, graphicCue: { graphicClipId: "graphic-a", edge: "end" } },
       });
     }
   );
@@ -365,6 +365,7 @@ describe("typed catalog cues on saved graphics", () => {
       kind: "insert",
       assetId: "library-file",
       start: 6.435937,
+      graphicCue: { graphicClipId: "graphic-a", edge: "start" },
       duration: 0.911179,
       volume: 0.2,
     });

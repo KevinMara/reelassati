@@ -107,19 +107,18 @@ export function applyChatCatalogAudio(
   const placement = catalogAudioPlacement(
     entry,
     action.insert,
-    project.duration
+    project.duration,
+    undefined,
+    true
   );
   if (!placement) return project;
+  const inserted = insertChatAsset(
+    project, asset, action.id, placement.start, placement.duration, placement.volume, placement.graphicCue
+  );
+  if (inserted === project) return project;
   return recordChatEdit(
     project,
-    insertChatAsset(
-      project,
-      asset,
-      action.id,
-      placement.start,
-      placement.duration,
-      placement.volume
-    ),
+    inserted,
     action.id,
     action.label
   );

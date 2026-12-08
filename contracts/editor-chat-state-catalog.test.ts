@@ -40,6 +40,14 @@ function persisted(rawAction: unknown, range?: { start: number; end: number }) {
 }
 
 describe("catalog actions survive workspace persistence", () => {
+  it("retains the compiled graphic and edge on both catalog and Library placements", () => {
+    const graphicCue = { graphicClipId: "confirmation", edge: "start" };
+    const catalog = { ...action, insert: { ...action.insert, graphicCue } };
+    const library = { ...action, kind: "insert", assetId: "library-cue", start: 4, graphicCue };
+    expect(persisted(catalog)[0]).toMatchObject({ insert: { graphicCue } });
+    expect(persisted(library)[0]).toMatchObject({ graphicCue });
+    expect(persisted({ ...library, graphicCue: { ...graphicCue, edge: "unknown" } })).toEqual([]);
+  });
   it("round-trips exact short-SFX timing, saved asset and lifecycle state", () => {
     const original = {
       ...action,

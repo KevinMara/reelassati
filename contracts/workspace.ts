@@ -116,6 +116,8 @@ export interface TimelineClip {
   groupId?: string;
   /** Explicitly linked, aligned audio/video members; copies use fresh links. */
   linkId?: string;
+  /** Explicit catalog sound attachment, independent from linked AV tracks. */
+  graphicCue?: import("./graphic-sound-cues").GraphicSoundCue;
   /** One-based lane within the visual, audio, text or graphic track family. */
   lane?: number;
   /** Preserve primary-story identity when a transition raises the visual lane. */

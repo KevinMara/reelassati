@@ -1,3 +1,4 @@
+import { bindPlannedGraphicSounds, followGraphicSoundEdges, withDependentSoundIds } from "@contracts/graphic-sound-cues";
 import { mapTranscriptTime } from "@contracts/transcript-timing";
 import type {
   Asset,
@@ -222,6 +223,16 @@ export function replaceTimelineClip(
   replacement?: TimelineClip,
   assets?: Asset[]
 ): EditProject {
+  const before = bindPlannedGraphicSounds(project);
+  return followGraphicSoundEdges(before, replaceSelectedClip(before, id, replacement, assets));
+}
+
+function replaceSelectedClip(
+  project: EditProject,
+  id: string,
+  replacement?: TimelineClip,
+  assets?: Asset[]
+): EditProject {
   const original = project.clips.find(c => c.id === id);
   if (!original) throw new Error("This clip is no longer available.");
   if (!replacement) return deleteClipGroup(project, [id]);
@@ -418,7 +429,8 @@ export function moveClipGroup(
   time: number,
   lane: number
 ): EditProject {
-  ids = expandLinkedSelection(project, ids, { groups: false, links: true });
+  project = bindPlannedGraphicSounds(project);
+  ids = withDependentSoundIds(project.clips, expandLinkedSelection(project, ids, { groups: false, links: true }));
   const group = project.clips.filter(c => ids.includes(c.id)),
     anchor = group.find(c => c.id === anchorId);
   if (!anchor || group.some(c => c.locked))
@@ -484,7 +496,8 @@ export function deleteClipGroup(
   project: EditProject,
   ids: string[]
 ): EditProject {
-  ids = expandLinkedSelection(project, ids, { groups: false, links: true });
+  project = bindPlannedGraphicSounds(project);
+  ids = withDependentSoundIds(project.clips, expandLinkedSelection(project, ids, { groups: false, links: true }));
   const group = project.clips.filter(c => ids.includes(c.id));
   if (group.some(c => c.locked))
     throw new Error("Unlock the selected clips before deleting them.");
@@ -505,22 +518,38 @@ export function pasteClipGroup(
   makeId: () => string,
   sourceTranscript = project.transcript
 ): { project: EditProject; ids: string[] } {
+  project = bindPlannedGraphicSounds(project);
   source = source
     .filter(c => !c.transitionHandle)
     .map(c => transitionFreeClip({ clips: [...project.clips, ...source] }, c));
   if (!source.length) return { project, ids: [] };
   const first = Math.min(...source.map(c => c.start));
+  const originalIds = source.map(c => c.id);
+  const allIds = new Set(withDependentSoundIds(project.clips, originalIds));
+  source = [
+    ...source,
+    ...project.clips.filter(c => allIds.has(c.id) && !originalIds.includes(c.id)),
+  ];
+  const firstPossible = first - Math.min(...source.map(c => c.start));
+  const pastedStart = Math.max(firstPossible, time, 0);
   const added = remapPastedGrouping(
     source,
     source.map(c => ({
       ...structuredClone(c),
       id: makeId(),
-      start: c.start - first + Math.max(0, time),
+      start: c.start - first + pastedStart,
       locked: false,
     })),
     makeId,
     project.clips
   );
+  const copiedIds = new Map(source.map((c,index) => [c.id, added[index].id]));
+  added.forEach(c => {
+    if (!c.graphicCue) return;
+    const parent = copiedIds.get(c.graphicCue.graphicClipId);
+    if (parent) c.graphicCue = { ...c.graphicCue, graphicClipId: parent };
+    else delete c.graphicCue;
+  });
   // Treat pasted clips as a group when allocating lanes to preserve layer order.
   const staged = { ...project, clips: [...project.clips, ...added] };
   const placed = moveClipGroup(

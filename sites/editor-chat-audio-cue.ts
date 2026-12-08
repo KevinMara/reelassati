@@ -215,5 +215,6 @@ export function chatCatalogGraphicCue(
         ? "Inizio del suono"
         : "Sound onset";
   const reason = `${entry.name} · ${sourceAnchor}: ${start} s + ${offset} s = ${anchor} s · ${clip.label}`;
-  return { placement, reason };
+  const graphicCue: import("../contracts/graphic-sound-cues").GraphicSoundCue = { graphicClipId: clip.id, edge };
+  return { placement: { ...placement, graphicCue }, reason };
 }

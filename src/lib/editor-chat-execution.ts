@@ -1,4 +1,5 @@
 import { isPrimaryFootage } from "@contracts/timeline-layers";
+import type { GraphicSoundCue } from "@contracts/graphic-sound-cues";
 import { applyShotTransition } from "@contracts/shot-transition";
 import { sharedCatalogClipDefaults } from "@contracts/shared-media-catalog";
 import { assertSupportingMedia } from "@contracts/supporting-media";
@@ -102,7 +103,8 @@ export function insertChatAsset(
   id: string,
   start: number,
   requestedDuration?: number,
-  volume?: number
+  volume?: number,
+  graphicCue?: GraphicSoundCue
 ): EditProject {
   if (project.clips.some(c => c.id === `chat-clip-${id}`)) return project;
   if (
@@ -118,6 +120,8 @@ export function insertChatAsset(
     );
   const duration = Math.min(available, requestedDuration ?? available);
   const audio = asset.kind === "audio";
+  if (graphicCue && (!audio || !project.clips.some(c => c.graphic && c.id === graphicCue.graphicClipId)))
+    throw new Error("Choose one existing graphic and its start or end for this sound.");
   const catalogDefaults = sharedCatalogClipDefaults(asset);
   const clip: TimelineClip = {
     id: `chat-clip-${id}`,
@@ -143,6 +147,7 @@ export function insertChatAsset(
     ...catalogEffectClipDefaults(asset),
     ...catalogDefaults,
     ...requestedClipGain(volume),
+    ...(graphicCue ? { graphicCue } : {}),
   };
   const clips = [...project.clips, clip];
   return {
@@ -259,7 +264,8 @@ export function applyChatAction(
       action.id,
       action.start,
       action.duration,
-      action.volume
+      action.volume,
+      action.graphicCue
     );
   } else if (action.kind === "settings") {
     if (

@@ -138,6 +138,7 @@ export type EditorChatAction = EditorChatActionBase &
         start: number;
         duration?: number;
         volume?: number;
+        graphicCue?: import("./graphic-sound-cues").GraphicSoundCue;
       }
     | {
         kind: "settings";
