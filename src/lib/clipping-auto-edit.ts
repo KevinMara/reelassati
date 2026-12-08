@@ -5,6 +5,7 @@ import type {
   WorkspaceDocument,
 } from "@contracts/workspace";
 import { shortCaptions } from "./clipping-project";
+import { encodeShortMedia } from "./clipping-media";
 import { savedSourceSpeech, type SourceSpeech } from "@contracts/source-speech";
 import {
   captureUploadRequestScope,
@@ -294,7 +295,6 @@ export async function prepareShortAutoEdit({
       const version = restored.projects.find(item => item.id === versionId);
       if (version) return version;
     }
-    const { encodeShortMedia } = await import("./clipping-media");
     const media = await encodeShortMedia(asset, start, end, signal, scope);
     signal.throwIfAborted();
     await verifyUploadRequestScope(scope);

@@ -28,7 +28,7 @@ import {
   canCaptureEditStyle,
 } from "@contracts/edit-style-template";
 import { mapChatTranscript } from "@/lib/editor-chat-execution";
-import { isEditableShort } from "@/lib/clipping-auto-edit";
+import { isEditableShort, prepareShortAutoEdit } from "@/lib/clipping-auto-edit";
 import { normalizeTranscriptWords } from "@contracts/transcript-timing";
 import {
   appendEditorRevisions,
@@ -645,7 +645,6 @@ export default function EditorPage() {
     setBusyAction("prepare-short");
     setLocalError(null);
     try {
-      const { prepareShortAutoEdit } = await import("@/lib/clipping-auto-edit");
       const result = await prepareShortAutoEdit({
         short,
         getWorkspaceSnapshot,
