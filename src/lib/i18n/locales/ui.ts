@@ -25,6 +25,7 @@ import { librarySourceUi } from "./ui-library-sources";
 import { sharedCatalogUi } from "./ui-shared-catalog";
 import { catalogImportUi } from "./ui-catalog-import";
 import { exportRecoveryUi } from "./ui-export-recovery";
+import { clippingUi } from "./ui-clipping";
 import { editingTemplateUi } from "./ui-edit-templates";
 import { editingTraitUi } from "./ui-edit-template-traits";
 import { italianUi } from "./ui-it";
@@ -116,6 +117,9 @@ for (const [language, translation] of Object.entries(catalogImportUi)) {
 }
 for (const [language, translation] of Object.entries(exportRecoveryUi)) {
   if (language !== "en") Object.assign(uiLocales[language], translation);
+}
+for (const [language, translation] of Object.entries(clippingUi)) {
+  Object.assign(uiLocales[language], translation);
 }
 for (const [language, translation] of Object.entries(sharedCatalogUi)) {
   if (language !== "en") Object.assign(uiLocales[language], translation);

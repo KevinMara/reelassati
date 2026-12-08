@@ -7,10 +7,13 @@ export function savedSourceSpeech(
   assetId: string,
   workspaceProjects: readonly EditProject[] = []
 ): SourceSpeech | undefined {
-  const find = (candidate: EditProject) =>
+  const find = (candidate: EditProject, own = false) =>
     candidate.sourceSpeech?.find(
       item =>
         item.assetId === assetId &&
+        (!item.range || (own && project.clips.filter(c => c.assetId === assetId).every(c =>
+          c.inPoint >= item.range!.start && c.outPoint <= item.range!.end
+        ))) &&
         item.segments.some(
           segment =>
             segment.text.trim() &&
@@ -19,7 +22,7 @@ export function savedSourceSpeech(
             segment.end > segment.start
         )
     );
-  const own = find(project);
+  const own = find(project, true);
   if (own) return own;
   for (const candidate of workspaceProjects) {
     if (candidate.id === project.id) continue;

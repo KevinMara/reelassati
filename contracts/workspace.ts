@@ -276,6 +276,8 @@ export interface EditProject {
   sourceSpeech?: Array<{
     assetId: string;
     segments: TranscriptSegment[];
+    /** Source-clock excerpt. Omitted on a transcript for the entire recording. */
+    range?: { start: number; end: number };
     provenance?: import("./compliance").ContentProvenance;
   }>;
   folderId?: string;

@@ -4,6 +4,7 @@ import type { Asset, EditProject } from "@contracts/workspace";
 import { useWorkspace, WORKSPACE_SAVES_CHANNEL } from "@/providers/workspace";
 import { getUiLocale, useUiText } from "@/lib/i18n/ui";
 import { TimelinePreview } from "./TimelinePreview";
+import { ClippingDialog } from "./ClippingDialog";
 import { CompactSelect } from "@/components/ui/compact-select";
 import { bundledSequences } from "@contracts/bundled-sequences";
 
@@ -55,11 +56,13 @@ export function ProjectBrowser({
   onOpen,
   onCreate,
   onCreateSequence,
+  onOpenShort,
   busy,
 }: {
   onOpen(project: EditProject): void;
   onCreate(): void;
   onCreateSequence(id: string): void;
+  onOpenShort(project: EditProject, autoEdit: boolean): void;
   busy: boolean;
 }) {
   const { workspace, updateWorkspace, refreshProjectList } = useWorkspace();
@@ -129,6 +132,7 @@ export function ProjectBrowser({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h2 className="text-lg font-semibold">{ui("Projects")}</h2>
         <div className="flex flex-wrap items-center gap-2">
+          <ClippingDialog disabled={busy} onOpenShort={onOpenShort} />
           <CompactSelect
             aria-label={ui("Start from a timeline")}
             value=""

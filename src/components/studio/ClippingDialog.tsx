@@ -1,0 +1,721 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Check, Play, Scissors } from "lucide-react";
+import { Link } from "react-router-dom";
+import type { Asset, EditProject } from "@contracts/workspace";
+import type { SourceSpeech } from "@contracts/source-speech";
+import {
+  discoverShortClips,
+  validShortClipRange,
+  type ShortClipPreset,
+} from "@contracts/short-clips";
+import { LOCAL_SPEECH_MODEL } from "@contracts/local-speech-model";
+import { AI_CREDIT_COSTS, timedCreditCost } from "@contracts/billing";
+import { useWorkspace } from "@/providers/workspace";
+import { useUiText } from "@/lib/i18n/ui";
+import { createClippingProject } from "@/lib/clipping-project";
+import { resolveVideoMetadata } from "@/lib/media-metadata";
+import { parseSubtitleFile } from "@/lib/subtitle-files";
+import {
+  captureUploadRequestScope,
+  platformApi,
+  verifyUploadRequestScope,
+} from "@/lib/platform-api";
+import { selectedBrand } from "@/lib/workspace-scope";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+  DialogTrigger,
+} from "@/components/ui/dialog";
+
+const button =
+  "inline-flex min-h-9 items-center justify-center gap-2 rounded-lg border border-border px-3 text-sm disabled:opacity-45";
+const field =
+  "w-full min-w-0 rounded-lg border border-border bg-background px-2.5 py-2 text-sm";
+const primary = button + " border-primary bg-primary text-primary-foreground";
+
+type ClipDraft = {
+  id: string;
+  title: string;
+  start: string;
+  end: string;
+  selected: boolean;
+};
+type OpenShort = (project: EditProject, autoEdit: boolean) => void;
+
+function clock(seconds: number) {
+  const ms = Math.round(seconds * 1000);
+  return [
+    Math.floor(ms / 60000),
+    ((ms % 60000) / 1000).toFixed(2).padStart(5, "0"),
+  ].join(":");
+}
+
+async function shortId(assetId: string, start: number, end: number) {
+  const source = new TextEncoder().encode(
+    JSON.stringify([assetId, start, end])
+  );
+  const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", source));
+  return (
+    "project-short-" +
+    Array.from(hash.slice(0, 16), n => n.toString(16).padStart(2, "0")).join("")
+  );
+}
+
+export function ClippingDialog({
+  disabled,
+  onOpenShort,
+}: {
+  disabled: boolean;
+  onOpenShort: OpenShort;
+}) {
+  const ui = useUiText();
+  const [open, setOpen] = useState(false);
+  return (
+    <Dialog open={open} onOpenChange={setOpen}>
+      <DialogTrigger asChild>
+        <button type="button" className={button} disabled={disabled}>
+          <Scissors size={15} />
+          {ui("Create shorts")}
+        </button>
+      </DialogTrigger>
+      <DialogContent className="sm:max-w-3xl">
+        <DialogHeader>
+          <DialogTitle>{ui("Create shorts")}</DialogTitle>
+          <DialogDescription>
+            {ui(
+              "Choose a video, review the cuts and save each short as an editable project."
+            )}
+          </DialogDescription>
+        </DialogHeader>
+        {open && (
+          <SourcePicker
+            onOpenShort={(project, autoEdit) => {
+              setOpen(false);
+              onOpenShort(project, autoEdit);
+            }}
+          />
+        )}
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function SourcePicker({ onOpenShort }: { onOpenShort: OpenShort }) {
+  const ui = useUiText();
+  const { workspace, updateWorkspace } = useWorkspace();
+  const [sourceId, setSourceId] = useState("");
+  const [preset, setPreset] = useState<ShortClipPreset>("interview");
+  const [measured, setMeasured] = useState<Asset>();
+  const [error, setError] = useState("");
+  const [uploading, setUploading] = useState(false);
+  const uploadRef = useRef<HTMLInputElement>(null);
+  const uploadJob = useRef<AbortController | null>(null);
+  useEffect(() => () => uploadJob.current?.abort(), []);
+  const videos = workspace.assets.filter(
+    a =>
+      a.status === "ready" &&
+      (a.kind === "video" ||
+        (a.kind === "export" && a.contentType.startsWith("video/")))
+  );
+  const source = videos.find(a => a.id === sourceId);
+
+  useEffect(() => {
+    const job = new AbortController();
+    setError("");
+    setMeasured(undefined);
+    if (source) {
+      // The metadata reader measures either a source video or a previously exported video.
+      void resolveVideoMetadata({ ...source, kind: "video" }, job.signal)
+        .then(m => {
+          if (!job.signal.aborted)
+            setMeasured({
+              ...source,
+              duration: m.duration,
+              width: m.width,
+              height: m.height,
+            });
+        })
+        .catch(e => {
+          if (!job.signal.aborted)
+            setError(
+              e instanceof Error ? e.message : "Could not load the video."
+            );
+        });
+    }
+    return () => job.abort();
+  }, [
+    source?.id,
+    source?.url,
+    source?.duration,
+    source?.width,
+    source?.height,
+  ]);
+
+  async function upload(file?: File) {
+    if (!file || uploadJob.current) return;
+    const job = new AbortController();
+    uploadJob.current = job;
+    setUploading(true);
+    setError("");
+    try {
+      const scope = await captureUploadRequestScope();
+      const asset = await platformApi.uploadAsset(
+        file,
+        "video",
+        undefined,
+        undefined,
+        { scope, signal: job.signal }
+      );
+      await verifyUploadRequestScope(scope);
+      await updateWorkspace(current => {
+        job.signal.throwIfAborted();
+        if (
+          scope.ownerEmail !== current.profile.email.toLowerCase() ||
+          scope.brandId !== selectedBrand(scope.ownerEmail)
+        )
+          throw new Error(
+            "Your account or brand changed. Reopen the intended workspace."
+          );
+        return current.assets.some(a => a.id === asset.id)
+          ? current
+          : { ...current, assets: [asset, ...current.assets] };
+      });
+      if (!job.signal.aborted) setSourceId(asset.id);
+    } catch (e) {
+      if (!job.signal.aborted)
+        setError(e instanceof Error ? e.message : "Upload failed");
+    } finally {
+      uploadJob.current = null;
+      if (!job.signal.aborted) setUploading(false);
+    }
+  }
+
+  return (
+    <>
+      <div className="flex flex-wrap items-end gap-3">
+        <label className="min-w-40 flex-1 text-sm">
+          {ui("Source video")}
+          <select
+            className={field}
+            value={sourceId}
+            disabled={uploading}
+            onChange={e => setSourceId(e.target.value)}
+          >
+            <option value="">{ui("Choose a video")}</option>
+            {videos.map(a => (
+              <option key={a.id} value={a.id}>
+                {a.name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <button
+          type="button"
+          className={button}
+          disabled={uploading}
+          onClick={() => uploadRef.current?.click()}
+        >
+          {ui(uploading ? "Uploading" : "Upload video")}
+        </button>
+        <input
+          ref={uploadRef}
+          type="file"
+          accept="video/*"
+          hidden
+          onChange={e => {
+            const f = e.target.files?.[0];
+            e.target.value = "";
+            void upload(f);
+          }}
+        />
+      </div>
+      <div
+        className="flex flex-wrap gap-2"
+        role="group"
+        aria-label={ui("Source type")}
+      >
+        {(["interview", "general"] as const).map(p => (
+          <button
+            key={p}
+            type="button"
+            aria-pressed={preset === p}
+            className={
+              button + (preset === p ? " border-primary bg-primary/10" : "")
+            }
+            onClick={() => setPreset(p)}
+          >
+            {p === "interview"
+              ? ui("Interview or podcast")
+              : ui("Tutorial or other video")}
+          </button>
+        ))}
+      </div>
+      {error && (
+        <p role="alert" className="text-sm text-destructive">
+          {ui(error)}
+        </p>
+      )}
+      {measured && measured.id === sourceId && (
+        <ClipReview
+          key={measured.id}
+          asset={measured}
+          preset={preset}
+          onOpenShort={onOpenShort}
+        />
+      )}
+    </>
+  );
+}
+
+function ClipReview({
+  asset,
+  preset,
+  onOpenShort,
+}: {
+  asset: Asset;
+  preset: ShortClipPreset;
+  onOpenShort: OpenShort;
+}) {
+  const ui = useUiText();
+  const { workspace, updateWorkspace, capabilities } = useWorkspace();
+  const duration = asset.duration!;
+  const [customSpeech, setCustomSpeech] = useState<SourceSpeech>();
+  const [busy, setBusy] = useState("");
+  const [error, setError] = useState("");
+  const [progress, setProgress] = useState("");
+  const [saved, setSaved] = useState<string[]>([]);
+  const subtitleInput = useRef<HTMLInputElement>(null);
+  const player = useRef<HTMLVideoElement>(null);
+  const previewEnd = useRef<number | null>(null);
+  const jobRef = useRef<AbortController | null>(null);
+  useEffect(() => () => jobRef.current?.abort(), []);
+  const report = workspace.analyzerReports?.find(r => r.assetId === asset.id);
+  const speech =
+    customSpeech ??
+    workspace.projects
+      .flatMap(p => p.sourceSpeech ?? [])
+      .find(r => r.assetId === asset.id && !r.range && r.segments.length) ??
+    report?.sourceSpeech;
+  const review = workspace.projects
+    .flatMap(p => p.sourceReviews ?? [])
+    .find(r => r.assetId === asset.id);
+  const suggestions = useMemo(() => {
+    const observations = review?.observations?.length
+      ? review.observations
+      : report?.result.insights;
+    return discoverShortClips({
+      duration,
+      preset,
+      segments: speech?.segments,
+      observations: observations?.length
+        ? observations.map(o => ({
+            start: o.start,
+            end: o.end,
+            text: o.visualEvidence || o.audioEvidence,
+          }))
+        : review?.moments.map(m => ({
+            start: m.start,
+            end: m.end,
+            text: m.note,
+          })),
+    });
+  }, [duration, preset, speech?.segments, review, report]);
+  const [changes, setChanges] = useState<Record<string, Partial<ClipDraft>>>(
+    {}
+  );
+  const drafts = suggestions.map((c, i) => {
+    const key = [preset, c.id, c.start, c.end].join(":");
+    return {
+      id: key,
+      start: String(c.start),
+      end: String(c.end),
+      title: (
+        c.excerpt || asset.name.replace(/\.[^.]+$/, "") + " · " + (i + 1)
+      ).slice(0, 100),
+      selected: true,
+      ...changes[key],
+    };
+  });
+  const selected = drafts.filter(d => d.selected);
+  const valid = (d: ClipDraft) =>
+    !!d.title.trim() &&
+    d.start.trim() !== "" &&
+    d.end.trim() !== "" &&
+    validShortClipRange(Number(d.start), Number(d.end), duration);
+  const change = (id: string, value: Partial<ClipDraft>) =>
+    setChanges(s => ({ ...s, [id]: { ...s[id], ...value } }));
+  const owner = workspace.profile.email.toLowerCase();
+  const brand = selectedBrand(owner);
+
+  async function getSpeech(file?: File, provider = false) {
+    if (jobRef.current) return;
+    const job = new AbortController();
+    jobRef.current = job;
+    setBusy("speech");
+    setError("");
+    setProgress("");
+    try {
+      let next: SourceSpeech;
+      if (file) {
+        if (file.size > 2_000_000)
+          throw new Error("Choose a subtitle file smaller than 2 MB.");
+        next = {
+          assetId: asset.id,
+          segments: parseSubtitleFile(await file.text(), duration).segments,
+        };
+      } else if (provider) {
+        const { transcribeMedia } = await import("@/lib/transcribe-media");
+        setProgress(ui("Transcribing"));
+        const result = await transcribeMedia(
+          asset,
+          undefined,
+          undefined,
+          undefined,
+          job.signal
+        );
+        if (!result.segments.length)
+          throw new Error("No speech was found in this recording.");
+        next = {
+          assetId: asset.id,
+          segments: result.segments,
+          provenance: result.provenance,
+        };
+      } else {
+        const { transcribeMediaLocally } =
+          await import("@/lib/local-transcription");
+        const result = await transcribeMediaLocally(
+          asset,
+          undefined,
+          undefined,
+          setProgress,
+          job.signal
+        );
+        next = {
+          assetId: asset.id,
+          segments: result.segments,
+          provenance: result.provenance,
+        };
+      }
+      if (!job.signal.aborted) {
+        setCustomSpeech(next);
+        setChanges({});
+        setProgress("");
+      }
+    } catch (e) {
+      if (!job.signal.aborted) {
+        setError(
+          e instanceof Error ? e.message : "Local transcription failed."
+        );
+        setProgress("");
+      }
+    } finally {
+      jobRef.current = null;
+      if (!job.signal.aborted) setBusy("");
+    }
+  }
+
+  async function save() {
+    if (jobRef.current || !selected.length || !selected.every(valid)) return;
+    const job = new AbortController();
+    jobRef.current = job;
+    setBusy("save");
+    setError("");
+    try {
+      const items = await Promise.all(
+        selected.map(async d => ({
+          ...d,
+          projectId: await shortId(asset.id, Number(d.start), Number(d.end)),
+        }))
+      );
+      const ids = [...new Set(items.map(d => d.projectId))];
+      await updateWorkspace(current => {
+        job.signal.throwIfAborted();
+        const original = current.assets.find(
+          a => a.id === asset.id && a.status === "ready"
+        );
+        if (
+          !original ||
+          current.profile.email.toLowerCase() !== owner ||
+          selectedBrand(owner) !== brand
+        )
+          throw new Error(
+            "Your account or brand changed. Reopen the intended workspace."
+          );
+        const measuredSource = {
+          ...original,
+          duration,
+          width: asset.width,
+          height: asset.height,
+        };
+        const needsMetadata =
+          original.duration !== duration ||
+          original.width !== asset.width ||
+          original.height !== asset.height;
+        const existing = new Set(current.projects.map(p => p.id));
+        const completeSpeech = current.projects
+          .flatMap(p => p.sourceSpeech ?? [])
+          .concat(
+            (current.analyzerReports ?? []).flatMap(r =>
+              r.sourceSpeech ? [r.sourceSpeech] : []
+            )
+          )
+          .filter(record => record.assetId === asset.id && !record.range);
+        const speechJson =
+          speech && completeSpeech.length
+            ? JSON.stringify(speech.segments)
+            : undefined;
+        let fullSpeechStored = completeSpeech.some(
+          record =>
+            record === speech || JSON.stringify(record.segments) === speechJson
+        );
+        const additions: EditProject[] = [];
+        for (const d of items) {
+          if (existing.has(d.projectId)) continue;
+          additions.push(
+            createClippingProject({
+              asset: measuredSource,
+              start: Number(d.start),
+              end: Number(d.end),
+              title: d.title.trim(),
+              sourceSpeech: speech,
+              keepFullSourceSpeech: !fullSpeechStored,
+              projectId: d.projectId,
+            })
+          );
+          existing.add(d.projectId);
+          if (speech) fullSpeechStored = true;
+        }
+        return additions.length || needsMetadata
+          ? {
+              ...current,
+              projects: additions.length
+                ? [...additions, ...current.projects]
+                : current.projects,
+              assets: needsMetadata
+                ? current.assets.map(a =>
+                    a.id === original.id ? measuredSource : a
+                  )
+                : current.assets,
+            }
+          : current;
+      });
+      if (!job.signal.aborted)
+        setSaved(prior => [...new Set([...prior, ...ids])]);
+    } catch (e) {
+      if (!job.signal.aborted)
+        setError(e instanceof Error ? e.message : "Save failed");
+    } finally {
+      jobRef.current = null;
+      if (!job.signal.aborted) setBusy("");
+    }
+  }
+  async function preview(d: ClipDraft) {
+    const video = player.current;
+    if (!video || !valid(d)) return;
+    video.currentTime = Number(d.start);
+    previewEnd.current = Number(d.end);
+    try {
+      await video.play();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not load the video.");
+    }
+  }
+
+  return (
+    <>
+      <video
+        ref={player}
+        src={asset.url}
+        controls
+        playsInline
+        preload="metadata"
+        className="max-h-44 w-full rounded-lg bg-black"
+        aria-label={asset.name}
+        onTimeUpdate={e => {
+          const el = e.currentTarget;
+          if (
+            previewEnd.current !== null &&
+            el.currentTime >= previewEnd.current
+          ) {
+            el.pause();
+            previewEnd.current = null;
+          }
+        }}
+      />
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          className={button}
+          disabled={!!busy}
+          onClick={() => subtitleInput.current?.click()}
+        >
+          {ui("Import subtitle file")}
+        </button>
+        <input
+          hidden
+          ref={subtitleInput}
+          accept=".srt,.vtt,text/vtt,application/x-subrip"
+          type="file"
+          onChange={e => {
+            const f = e.target.files?.[0];
+            e.target.value = "";
+            if (f) void getSpeech(f);
+          }}
+        />
+        {!speech && duration <= LOCAL_SPEECH_MODEL.maxSeconds && (
+          <button
+            type="button"
+            className={button}
+            disabled={!!busy}
+            onClick={() => void getSpeech()}
+          >
+            {ui("Transcribe locally · free")}
+          </button>
+        )}
+        {!speech?.segments.length &&
+          duration > LOCAL_SPEECH_MODEL.maxSeconds &&
+          capabilities.transcription && (
+            <button
+              type="button"
+              className={button}
+              disabled={!!busy}
+              onClick={() => void getSpeech(undefined, true)}
+            >
+              {ui("Transcribe ·")}{" "}
+              {timedCreditCost(
+                duration,
+                AI_CREDIT_COSTS.transcriptionPerMinute
+              )}{" "}
+              {ui("credits")}
+            </button>
+          )}
+        {!review && !report && asset.kind === "video" && (
+          <Link
+            className={button}
+            to={"/dashboard/analyze?asset=" + encodeURIComponent(asset.id)}
+          >
+            {ui("Analyze source video")}
+          </Link>
+        )}
+        {progress && <span role="status">{progress}</span>}
+      </div>
+      <div className="space-y-3">
+        {drafts.map((d, i) => (
+          <fieldset
+            key={d.id}
+            disabled={!!busy}
+            className="space-y-2 rounded-xl border border-border p-3"
+          >
+            <legend className="px-1 text-xs text-muted-foreground">
+              {ui(
+                suggestions[i].evidence === "time-range"
+                  ? "Manual range"
+                  : suggestions[i].evidence === "speech"
+                    ? "Source speech"
+                    : "Source observation"
+              )}{" "}
+              · {clock(Number(d.start) || 0)} – {clock(Number(d.end) || 0)}
+            </legend>
+            <div className="flex items-center gap-2">
+              <input
+                type="checkbox"
+                checked={d.selected}
+                aria-label={d.title}
+                onChange={e => change(d.id, { selected: e.target.checked })}
+              />
+              <input
+                className={field}
+                aria-label={ui("Title")}
+                maxLength={100}
+                value={d.title}
+                onChange={e => change(d.id, { title: e.target.value })}
+              />
+            </div>
+            {suggestions[i].excerpt && (
+              <p className="text-xs text-muted-foreground">
+                {suggestions[i].excerpt}
+              </p>
+            )}
+            <div className="flex flex-wrap items-end gap-2">
+              {(["start", "end"] as const).map(k => (
+                <label key={k} className="min-w-20 flex-1 text-xs">
+                  {ui(k === "start" ? "Start (seconds)" : "End (seconds)")}
+                  <input
+                    type="number"
+                    step="any"
+                    min={0}
+                    max={duration}
+                    value={d[k]}
+                    className={field}
+                    onChange={e => change(d.id, { [k]: e.target.value })}
+                  />
+                </label>
+              ))}
+              <button
+                type="button"
+                className={button}
+                disabled={!valid(d)}
+                onClick={() => void preview(d)}
+              >
+                <Play size={14} />
+                {ui("Preview")}
+              </button>
+            </div>
+          </fieldset>
+        ))}
+      </div>
+      {error && (
+        <p role="alert" className="text-destructive">
+          {ui(error)}
+        </p>
+      )}
+      {selected.some(d => !valid(d)) && (
+        <p role="status">{ui("Choose times within the source video.")}</p>
+      )}
+      <button
+        type="button"
+        className={primary}
+        disabled={!!busy || !selected.length || !selected.every(valid)}
+        onClick={() => void save()}
+      >
+        <Scissors size={15} />
+        {ui("Create shorts")} ({selected.length})
+      </button>
+      {saved.length > 0 && (
+        <div className="space-y-2" aria-live="polite">
+          {saved
+            .map(id => workspace.projects.find(p => p.id === id))
+            .filter((p): p is EditProject => !!p)
+            .map(p => (
+              <div
+                className="flex flex-wrap items-center gap-2 rounded-lg border border-border p-2"
+                key={p.id}
+              >
+                <Check size={15} />
+                <strong className="min-w-24 flex-1 break-words">
+                  {p.title}
+                </strong>
+                <button
+                  className={button}
+                  type="button"
+                  onClick={() => onOpenShort(p, false)}
+                >
+                  {ui("Open in editor")}
+                </button>
+                <button
+                  className={button}
+                  type="button"
+                  onClick={() => onOpenShort(p, true)}
+                >
+                  {ui("AI auto-edit")}
+                </button>
+              </div>
+            ))}
+        </div>
+      )}
+    </>
+  );
+}

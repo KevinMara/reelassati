@@ -1,0 +1,301 @@
+import { normalizeTranscriptWords, spokenText } from "./transcript-timing";
+import type { TranscriptSegment } from "./workspace";
+
+export type ShortClipPreset = "interview" | "general";
+export interface ShortClipObservation {
+  start: number;
+  end: number;
+  text: string;
+}
+export interface ShortClipCandidate {
+  id: string;
+  /** Editable, original source-clock boundaries in seconds. */
+  start: number;
+  end: number;
+  evidence: "speech" | "observation" | "time-range";
+  /** A source quotation or supplied observation. Time-only ranges have no excerpt. */
+  excerpt: string;
+}
+export interface ShortClipDiscoveryInput {
+  preset: ShortClipPreset;
+  duration: number;
+  segments?: readonly TranscriptSegment[];
+  observations?: readonly ShortClipObservation[];
+  limit?: number;
+}
+
+export function validShortClipRange(
+  start: number,
+  end: number,
+  duration: number
+): boolean {
+  return (
+    Number.isFinite(duration) &&
+    Number.isFinite(start) &&
+    Number.isFinite(end) &&
+    start >= 0 &&
+    end > start &&
+    end <= duration
+  );
+}
+
+type Utterance = ShortClipObservation & { speaker?: string };
+type Scored = ShortClipCandidate & { score: number };
+const sentenceBreak = new Intl.Segmenter(undefined, {
+  granularity: "sentence",
+});
+const terminal = /[.!?…。！？؟।][”’»"'）)\]]*$/u;
+const question = /[?？؟][”’»"'）)\]]*$/u;
+const settings = {
+  interview: { target: 42, maximum: 75, gap: 2.8 },
+  general: { target: 26, maximum: 60, gap: 2.0 },
+};
+
+/** Split a multi-sentence segment only when the actual words establish the cuts. */
+function timedSentences(
+  segment: TranscriptSegment,
+  duration: number
+): Utterance[] {
+  const text = segment.text?.trim();
+  if (!text || !validShortClipRange(segment.start, segment.end, duration))
+    return [];
+  const whole = {
+    start: segment.start,
+    end: segment.end,
+    text,
+    speaker: segment.speaker,
+  };
+  const words = normalizeTranscriptWords(text, segment.words);
+  if (
+    !words ||
+    words.some(
+      w =>
+        !validShortClipRange(w.start, w.end, duration) ||
+        w.start < segment.start - 0.25 ||
+        w.end > segment.end + 0.25
+    )
+  )
+    return [whole];
+  const result: Utterance[] = [];
+  let index = 0;
+  for (const sentence of sentenceBreak.segment(text)) {
+    const quotation = sentence.segment.trim();
+    const length = spokenText(quotation).length;
+    if (!length) continue;
+    const first = index;
+    let measured = 0;
+    while (index < words.length && measured < length)
+      measured += spokenText(words[index++].text).length;
+    if (measured !== length || first === index) return [whole];
+    result.push({
+      start: words[first].start,
+      end: words[index - 1].end,
+      text: quotation,
+      speaker: segment.speaker,
+    });
+  }
+  return index === words.length && result.length ? result : [whole];
+}
+
+/** Caption lines can split one spoken sentence. Reassemble adjacent fragments before ranking. */
+function speechUnits(
+  segments: readonly TranscriptSegment[],
+  duration: number
+): Utterance[] {
+  const spans = segments
+    .flatMap(seg => timedSentences(seg, duration))
+    .sort((a, b) => a.start - b.start || a.end - b.end);
+  const out: Utterance[] = [];
+  for (const span of spans) {
+    const last = out.at(-1);
+    if (
+      last &&
+      last.text === span.text &&
+      last.start === span.start &&
+      last.end === span.end
+    )
+      continue;
+    if (
+      last &&
+      (span.start < last.end ||
+        (!terminal.test(last.text) &&
+          span.start - last.end < 0.9 &&
+          (!last.speaker || !span.speaker || last.speaker === span.speaker)))
+    ) {
+      last.text += " " + span.text;
+      last.end = Math.max(last.end, span.end);
+    } else out.push({ ...span });
+  }
+  return out;
+}
+
+function candidate(
+  evidence: ShortClipCandidate["evidence"],
+  start: number,
+  end: number,
+  excerpt: string,
+  score: number
+): Scored {
+  return {
+    id: `${evidence}-${start}-${end}`,
+    start,
+    end,
+    evidence,
+    excerpt:
+      excerpt.length > 200 ? excerpt.slice(0, 197).trimEnd() + "…" : excerpt,
+    score,
+  };
+}
+
+function speechCandidates(
+  units: Utterance[],
+  preset: ShortClipPreset
+): Scored[] {
+  const { target, maximum, gap } = settings[preset];
+  const result: Scored[] = [];
+  for (let i = 0; i < units.length; i++) {
+    const first = units[i];
+    let bestEnd = -1,
+      bestScore = -Infinity;
+    for (let j = i; j < units.length && j < i + 90; j++) {
+      const current = units[j],
+        length = current.end - first.start;
+      if (length > maximum || (j > i && current.start - units[j - 1].end > gap))
+        break;
+      // End one Q&A before the next question. A run of opening questions can share an answer.
+      if (
+        preset === "interview" &&
+        j > i &&
+        bestEnd >= i &&
+        question.test(current.text)
+      )
+        break;
+      // A question without its answer is a poor standalone interview cut.
+      if (preset === "interview" && question.test(current.text)) continue;
+      const answer =
+        preset === "interview" && question.test(first.text) && j > i;
+      const speakerChange =
+        answer &&
+        first.speaker &&
+        current.speaker &&
+        first.speaker !== current.speaker;
+      const cleanOpening = i === 0 || first.start - units[i - 1].end >= 0.9;
+      const cleanEnding =
+        j === units.length - 1 || units[j + 1].start - current.end >= 0.9;
+      const score =
+        1 -
+        Math.abs(length - target) / target +
+        (terminal.test(current.text) ? 0.65 : 0) +
+        (cleanOpening ? 0.4 : 0) +
+        (cleanEnding ? 0.6 : 0) +
+        (answer ? 1.8 : 0) +
+        (speakerChange ? 0.5 : 0);
+      if (score > bestScore) {
+        bestEnd = j;
+        bestScore = score;
+      }
+    }
+    if (bestEnd >= i)
+      result.push(
+        candidate(
+          "speech",
+          first.start,
+          units[bestEnd].end,
+          units
+            .slice(i, bestEnd + 1)
+            .map(s => s.text)
+            .join(" "),
+          bestScore
+        )
+      );
+  }
+  return result;
+}
+
+/** Find the speech interval containing an observation boundary, without scanning the full transcript per scene. */
+function containing(units: Utterance[], time: number) {
+  let lo = 0,
+    hi = units.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (units[mid].start < time) lo = mid + 1;
+    else hi = mid;
+  }
+  const span = units[lo - 1];
+  return span && span.end > time ? span : undefined;
+}
+
+export function discoverShortClips(
+  input: ShortClipDiscoveryInput
+): ShortClipCandidate[] {
+  const { duration, preset } = input;
+  if (!validShortClipRange(0, duration, duration)) return [];
+  const limit = Number.isFinite(input.limit)
+    ? Math.min(12, Math.max(0, Math.floor(input.limit!)))
+    : 5;
+  if (!limit) return [];
+  const { target, maximum } = settings[preset];
+  const units = speechUnits(input.segments ?? [], duration);
+  const scored = speechCandidates(units, preset);
+  for (const scene of input.observations ?? []) {
+    const text = scene.text?.trim();
+    if (!text || !validShortClipRange(scene.start, scene.end, duration))
+      continue;
+    const start = containing(units, scene.start)?.start ?? scene.start;
+    const end = containing(units, scene.end)?.end ?? scene.end;
+    if (end - start <= maximum)
+      scored.push(
+        candidate(
+          "observation",
+          start,
+          end,
+          text,
+          (preset === "general" ? 4 : 0.5) -
+            Math.abs(end - start - target) / target
+        )
+      );
+  }
+  if (!scored.length) {
+    // These are preview ranges, never a claim that the footage contains an observed highlight.
+    const count = Math.max(
+      1,
+      Math.min(limit, 3, Math.floor(duration / target))
+    );
+    const width = Math.min(duration, target);
+    return Array.from({ length: count }, (_, i) => {
+      const start = count === 1 ? 0 : ((duration - width) * i) / (count - 1);
+      const end = Math.min(duration, start + width);
+      return {
+        id: `time-range-${start}-${end}`,
+        start,
+        end,
+        evidence: "time-range",
+        excerpt: "",
+      };
+    });
+  }
+  const ranked = scored.sort(
+    (a, b) => b.score - a.score || a.start - b.start || a.end - b.end
+  );
+  const chosen: ShortClipCandidate[] = [];
+  const regions = new Set<number>();
+  // Give distant moments a chance before filling from the same portion of a long recording.
+  for (const spread of [true, false]) {
+    for (const { score: _, ...item } of ranked) {
+      const region = Math.min(
+        limit - 1,
+        Math.floor((((item.start + item.end) * 0.5) / duration) * limit)
+      );
+      if (
+        (spread && regions.has(region)) ||
+        chosen.some(c => c.start < item.end && item.start < c.end)
+      )
+        continue;
+      chosen.push(item);
+      regions.add(region);
+      if (chosen.length === limit) break;
+    }
+    if (chosen.length === limit) break;
+  }
+  return chosen.sort((a, b) => a.start - b.start);
+}

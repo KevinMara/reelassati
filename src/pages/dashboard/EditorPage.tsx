@@ -28,6 +28,7 @@ import {
   canCaptureEditStyle,
 } from "@contracts/edit-style-template";
 import { mapChatTranscript } from "@/lib/editor-chat-execution";
+import { isEditableShort } from "@/lib/clipping-auto-edit";
 import { normalizeTranscriptWords } from "@contracts/transcript-timing";
 import {
   appendEditorRevisions,
@@ -332,6 +333,7 @@ export default function EditorPage() {
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [snapping, setSnapping] = useState(true);
   const localSpeechController = useRef<AbortController | null>(null);
+  const shortPreparation = useRef<AbortController | null>(null);
   const mediaAdditionView = useRef<AbortController | null>(null);
   const stopLocalSpeech = useCallback(() => {
     mediaAdditionView.current?.abort();
@@ -421,6 +423,7 @@ export default function EditorPage() {
   );
   const styleDestination = searchParams.get("savedStyle") ?? undefined;
   const styleRoute = useRef("");
+  const openedProjectRoute = useRef(requestedProject?.id);
   const libraryInsertLock = useRef(false);
   const [chatSeed, setChatSeed] = useState<{
     text: string;
@@ -507,6 +510,10 @@ export default function EditorPage() {
     ? editorRunKey(sectionsOwner, sectionsBrand, project.id)
     : "";
   const [editorStateScope, setEditorStateScope] = useState(sectionsRunKey);
+  useEffect(
+    () => () => shortPreparation.current?.abort(),
+    [sectionsRunKey, sectionsOwner, sectionsBrand]
+  );
   if (editorStateScope !== sectionsRunKey) {
     setEditorStateScope(sectionsRunKey);
     setFindingSections(false);
@@ -612,6 +619,65 @@ export default function EditorPage() {
     setExtraSelection([]);
     setClipDraft(null);
   };
+
+  // On a fresh link the account workspace can arrive after the editor mounts.
+  useEffect(() => {
+    if (!requestedProject) {
+      openedProjectRoute.current = undefined;
+      return;
+    }
+    if (openedProjectRoute.current === requestedProject.id) return;
+    openedProjectRoute.current = requestedProject.id;
+    if (selectedProjectId !== requestedProject.id) openProject(requestedProject);
+    // Reconcile navigation once, without reinitializing the user's editable draft on save.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [requestedProject?.id]);
+
+  async function openShortForEditing(short: EditProject, autoEdit: boolean) {
+    if (busyAction || shortPreparation.current) return;
+    if (!autoEdit) {
+      openProject(short);
+      setSearchParams({ project: short.id });
+      return;
+    }
+    const job = new AbortController();
+    shortPreparation.current = job;
+    setBusyAction("prepare-short");
+    setLocalError(null);
+    try {
+      const { prepareShortAutoEdit } = await import("@/lib/clipping-auto-edit");
+      const result = await prepareShortAutoEdit({
+        short,
+        getWorkspaceSnapshot,
+        updateWorkspace,
+        signal: job.signal,
+      });
+      job.signal.throwIfAborted();
+      openProject(result);
+      setSearchParams({ project: result.id });
+      setAutoEditProjectId(result.id);
+      setAutoEditRetryActivity(undefined);
+      setAutoEditOpen(true);
+    } catch (error) {
+      if (!job.signal.aborted) {
+        setLocalError(ui(error instanceof Error ? error.message : "Could not load the video."));
+      }
+    } finally {
+      if (shortPreparation.current === job) {
+        shortPreparation.current = null;
+        setBusyAction(current => current === "prepare-short" ? null : current);
+      }
+    }
+  }
+  const preparingShort = busyAction === "prepare-short" && (
+    <div role="status" className="mb-3 flex items-center gap-2 rounded-lg border border-border p-3 text-sm">
+      <Loader2 className="h-4 w-4 animate-spin" />
+      {ui("Preparing the selected short…")}
+      <button type="button" className="ml-auto text-primary" onClick={() => shortPreparation.current?.abort()}>
+        {ui("Stop")}
+      </button>
+    </div>
+  );
 
   useEffect(() => {
     const target = searchParams.get("project");
@@ -2275,8 +2341,10 @@ export default function EditorPage() {
           className="hidden"
         />
 
+        {preparingShort}
         <ProjectBrowser
           busy={Boolean(busyAction)}
+          onOpenShort={openShortForEditing}
           onCreate={() => void createProject("blank")}
           onCreateSequence={id => void createProject(id)}
           onOpen={item =>
@@ -3097,6 +3165,7 @@ export default function EditorPage() {
           </button>
         </div>
       )}
+      {preparingShort}
       <ResizableWorkspace mediaHidden={mediaHidden}>
         <section
           id="editor-media-panel"
@@ -3998,6 +4067,10 @@ export default function EditorPage() {
               findingSections={findingSections}
               onAutoEdit={retryActivityId => {
                 if (!reelBusy && !autoEditing && !findingSections) {
+                  if (isEditableShort(project)) {
+                    void openShortForEditing(project, true);
+                    return;
+                  }
                   setAutoEditProjectId(project.id);
                   setAutoEditRetryActivity(retryActivityId);
                   setAutoEditOpen(true);

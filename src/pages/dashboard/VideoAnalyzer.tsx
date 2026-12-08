@@ -56,7 +56,7 @@ import { AiProvenanceBadge } from "@/components/compliance/AiProvenanceBadge";
 import { validateFileSelection } from "@/lib/file-validation";
 import posthog from "@/lib/posthog";
 import { AI_CREDIT_COSTS, timedCreditCost } from "@contracts/billing";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 
 type AnalysisResult = Awaited<ReturnType<typeof platformApi.analyzeVideo>>;
 type SourceMode = "upload" | "url";
@@ -127,6 +127,20 @@ export default function VideoAnalyzer() {
   const analyzedScope = useRef<UploadRequestScope | null>(null);
   const owner = workspace.profile.email.toLowerCase();
   const brand = selectedBrand(owner);
+  const [search] = useSearchParams();
+  const requestedAsset = search.get("asset");
+  const openedSource = useRef("");
+  useEffect(() => {
+    if (!requestedAsset || loading) return;
+    const key = JSON.stringify([owner, brand, requestedAsset]);
+    if (openedSource.current === key) return;
+    const asset = workspace.assets.find(a => a.id === requestedAsset && a.kind === "video" && a.status === "ready");
+    if (!asset) return;
+    openedSource.current = key;
+    setSourceMode("upload");
+    setFile(null);
+    setSourceAsset(asset);
+  }, [requestedAsset, loading, owner, brand, workspace.assets]);
   useEffect(
     () => () => {
       generation.current++;

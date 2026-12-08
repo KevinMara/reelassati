@@ -1,0 +1,294 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type {
+  Asset,
+  EditProject,
+  WorkspaceDocument,
+} from "@contracts/workspace";
+import { createClippingProject } from "./clipping-project";
+import { isEditableShort, prepareShortAutoEdit } from "./clipping-auto-edit";
+import { platformApi, verifyUploadRequestScope } from "./platform-api";
+import { encodeShortMedia } from "./clipping-media";
+
+vi.mock("./workspace-scope", () => ({ selectedBrand: () => "default" }));
+vi.mock("./platform-api", () => ({
+  captureUploadRequestScope: async () => ({
+    ownerId: "own",
+    ownerEmail: "owner@test.invalid",
+    brandId: "default",
+  }),
+  verifyUploadRequestScope: vi.fn(),
+  platformApi: {
+    workspace: vi.fn(),
+    uploadAsset: vi.fn(),
+    downloadAssetBlob: vi.fn(),
+  },
+}));
+vi.mock("./clipping-media", () => ({ encodeShortMedia: vi.fn() }));
+
+const source: Asset = {
+  id: "original",
+  kind: "video",
+  name: "Long interview",
+  size: 520000,
+  duration: 4010,
+  width: 1920,
+  height: 1080,
+  contentType: "video/mp4",
+  status: "ready",
+  url: "/original",
+  createdAt: "",
+};
+const shortId = "project-short-" + "a".repeat(32);
+const make = () =>
+  createClippingProject({
+    asset: source,
+    projectId: shortId,
+    title: "Two answers",
+    start: 3600,
+    end: 3610,
+    sourceSpeech: {
+      assetId: source.id,
+      segments: [
+        { id: "outside", start: 8, end: 9, text: "Before" },
+        {
+          id: "in",
+          start: 3601,
+          end: 3603,
+          text: "Keep this.",
+          words: [
+            { text: "Keep", start: 3601, end: 3602 },
+            { text: "this.", start: 3602, end: 3603 },
+          ],
+        },
+      ],
+      provenance: { recordId: "original-only" } as never,
+    },
+  });
+const file = new Blob(["bounded video"], { type: "video/mp4" });
+const uploaded = {
+  ...source,
+  id: "bounded",
+  size: file.size,
+  duration: undefined,
+  url: "/bounded",
+};
+
+function harness(initial = make()) {
+  let local = {
+    profile: { email: "owner@test.invalid" },
+    projects: [initial],
+    assets: [source],
+  } as WorkspaceDocument;
+  let server = structuredClone(local);
+  vi.mocked(platformApi.workspace).mockImplementation(
+    async () => ({ workspace: server, capabilities: {} }) as never
+  );
+  vi.mocked(platformApi.uploadAsset).mockImplementation(async input => {
+    const asset = { ...uploaded, name: input.name };
+    server = { ...server, assets: [...server.assets, asset] };
+    return asset;
+  });
+  vi.mocked(platformApi.downloadAssetBlob).mockResolvedValue(file);
+  vi.mocked(encodeShortMedia).mockResolvedValue({
+    blob: file,
+    width: 1920,
+    height: 1080,
+    duration: 10,
+  });
+  const updateWorkspace = vi.fn(
+    async (apply: (state: WorkspaceDocument) => WorkspaceDocument) => {
+      local = apply(local);
+      server = structuredClone(local);
+      return local;
+    }
+  );
+  const run = (signal = new AbortController().signal) =>
+    prepareShortAutoEdit({
+      short: initial,
+      getWorkspaceSnapshot: () => local,
+      updateWorkspace,
+      signal,
+    });
+  return {
+    run,
+    updateWorkspace,
+    local: () => local,
+    server: () => server,
+    change: (project: EditProject) => {
+      local = { ...local, projects: [project, ...local.projects.slice(1)] };
+    },
+  };
+}
+
+beforeEach(() => vi.resetAllMocks());
+
+describe("optional bounded Auto-edit", () => {
+  it("uses the short's own scoped transcript without transferring its original range or provenance", async () => {
+    const short = make();
+    const own = short.sourceSpeech![0];
+    own.range = { start: 3600, end: 3610 };
+    own.segments = [
+      { id: "custom", start: 3602, end: 3603, text: "Custom title" },
+    ];
+    const app = harness(short);
+    app.local().projects.push({ ...make(), id: "different-transcript" });
+    const target = await app.run();
+    expect(target.sourceSpeech).toEqual([
+      {
+        assetId: uploaded.id,
+        segments: [{ id: "custom", start: 2, end: 3, text: "Custom title" }],
+      },
+    ]);
+    expect(short.sourceSpeech![0].range).toEqual({ start: 3600, end: 3610 });
+  });
+
+  it("borrows matching full source words when an original short was expanded beyond its scoped record", async () => {
+    const short = make();
+    const full = make();
+    full.id = "full-record";
+    full.sourceSpeech![0].segments.push({
+      id: "later",
+      start: 3611,
+      end: 3612,
+      text: "Next point",
+    });
+    short.sourceSpeech![0].range = { start: 3600, end: 3610 };
+    short.sourceSpeech![0].segments = short.sourceSpeech![0].segments.slice(1);
+    short.clips[0].outPoint = 3613;
+    short.clips[0].duration = short.duration = 13;
+    const app = harness(short);
+    const wrong = structuredClone(full);
+    wrong.id = "unrelated-words";
+    wrong.sourceSpeech![0].segments[1].text = "Different source transcription";
+    app.local().projects.push(wrong, full);
+    vi.mocked(encodeShortMedia).mockResolvedValue({
+      blob: file,
+      width: 1920,
+      height: 1080,
+      duration: 13,
+    });
+    const target = await app.run();
+    expect(target.sourceSpeech![0].segments.map(x => x.text)).toEqual([
+      "Keep this.",
+      "Next point",
+    ]);
+    expect(target.sourceSpeech![0].range).toBeUndefined();
+  });
+  it("uses only the selected ten seconds of an hour-long original and drops old provenance", async () => {
+    const short = make();
+    short.clips[0].volume = 0.6;
+    short.transcript[0].text = "My editor caption";
+    short.sourceReviews = [{ assetId: source.id }] as never;
+    short.transcriptProvenance = { recordId: "original-projection" } as never;
+    const existing = structuredClone(short);
+    const app = harness(short);
+    const version = await app.run();
+    expect(encodeShortMedia).toHaveBeenCalledWith(
+      source,
+      3600,
+      3610,
+      expect.any(AbortSignal),
+      expect.objectContaining({ ownerId: "own" })
+    );
+    expect(isEditableShort(short)).toBe(true);
+    expect(isEditableShort(version)).toBe(false);
+    expect(version.clips[0]).toMatchObject({
+      assetId: uploaded.id,
+      inPoint: 0,
+      outPoint: 10,
+      start: 0,
+      volume: 0.6,
+    });
+    expect(version.sourceSpeech).toEqual([
+      {
+        assetId: uploaded.id,
+        segments: [
+          {
+            id: "in",
+            start: 1,
+            end: 3,
+            text: "Keep this.",
+            words: [
+              { text: "Keep", start: 1, end: 2 },
+              { text: "this.", start: 2, end: 3 },
+            ],
+          },
+        ],
+      },
+    ]);
+    expect(version.transcript).toEqual(short.transcript);
+    expect(version.transcriptProvenance).toBeUndefined();
+    expect(version.sourceReviews).toEqual([]);
+    expect(app.local().projects.find(p => p.id === short.id)).toEqual(existing);
+    expect(app.local().assets.find(a => a.id === uploaded.id)).toMatchObject({
+      duration: 10,
+      parentAssetId: source.id,
+      projectId: version.id,
+    });
+    const reopened = await app.run();
+    expect(reopened).toEqual(version);
+    expect(platformApi.uploadAsset).toHaveBeenCalledTimes(1);
+    expect(encodeShortMedia).toHaveBeenCalledTimes(1);
+  });
+
+  it("uses the current original edits and preserves prior saved Auto-edit versions", async () => {
+    const app = harness();
+    const first = await app.run();
+    const original = make();
+    original.title = "New direction";
+    app.change(original);
+    // Keep the first prepared version in the normal project list.
+    app.local().projects.push(first);
+    const second = await app.run();
+    expect(second.id).not.toBe(first.id);
+    expect(second.title).toContain(original.title);
+    expect(app.local().projects).toContain(first);
+  });
+
+  it("does not apply an obsolete range if the original changed during encoding", async () => {
+    const app = harness();
+    vi.mocked(encodeShortMedia).mockImplementationOnce(async () => {
+      const changed = make();
+      changed.clips[0].outPoint = 3608;
+      app.change(changed);
+      return { blob: file, width: 1920, height: 1080, duration: 10 };
+    });
+    await expect(app.run()).rejects.toThrow("short changed");
+    expect(platformApi.uploadAsset).not.toHaveBeenCalled();
+    expect(app.updateWorkspace).not.toHaveBeenCalled();
+  });
+
+  it("reconciles an uploaded file before retrying an interrupted project save", async () => {
+    const app = harness();
+    app.updateWorkspace.mockRejectedValueOnce(new Error("offline"));
+    await expect(app.run()).rejects.toThrow("offline");
+    const version = await app.run();
+    expect(version.clips[0].assetId).toBe(uploaded.id);
+    expect(platformApi.downloadAssetBlob).toHaveBeenCalledTimes(1);
+    expect(platformApi.uploadAsset).toHaveBeenCalledTimes(1);
+    expect(app.local().projects).toHaveLength(2);
+  });
+
+  it("reconciles a successful optimistic file save without repurchasing or re-encoding", async () => {
+    const app = harness();
+    expect((await Promise.all([app.run(), app.run()])).map(p => p.id)).toEqual([
+      expect.any(String),
+      expect.any(String),
+    ]);
+    expect(platformApi.uploadAsset).toHaveBeenCalledTimes(1);
+    expect(app.local().projects).toHaveLength(2);
+  });
+
+  it("does not upload after cancellation or an account change", async () => {
+    const app = harness();
+    const job = new AbortController();
+    job.abort();
+    await expect(app.run(job.signal)).rejects.toThrow();
+    vi.mocked(verifyUploadRequestScope).mockRejectedValueOnce(
+      new Error("account changed")
+    );
+    await expect(app.run()).rejects.toThrow("account changed");
+    expect(platformApi.uploadAsset).not.toHaveBeenCalled();
+    expect(app.updateWorkspace).not.toHaveBeenCalled();
+  });
+});
