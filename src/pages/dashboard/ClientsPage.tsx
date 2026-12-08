@@ -326,7 +326,7 @@ export default function ClientsPage() {
                     {ui(preset.label)}
                   </span>
                   <span className="mt-1 block text-xs leading-relaxed text-foreground/70">
-                    {ui(preset.detail)}
+                    {preset.detail}
                   </span>
                 </button>
               ))}
