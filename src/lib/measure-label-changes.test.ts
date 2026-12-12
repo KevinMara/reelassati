@@ -132,6 +132,65 @@ describe("isolated visual events", () => {
     };
     expect(run([paired])[0]).toBe(paired);
   });
+  it("recognizes the full effect rounded up to a hundredth without moving other decisions", () => {
+    const reveal = { clipId: "main", text: "Trim complete", at: 8.416667 };
+    const check = {
+      ...op,
+      label: "Soft cue at 'Trim complete' state",
+      reason:
+        "A gentle accent marks the interface switching to the completed state.",
+      parameters: { assetId: "catalog:zen-check", volume: 0.12 },
+      start: 8.5,
+      end: 8.77,
+    };
+    const earlier = { ...op, id: "marker", start: 6.9, end: 7.54 };
+    const grade = { ...graphic, type: "style" as const, start: 0, end: 12 };
+    const decisions = [grade, earlier, check];
+    const measured = [
+      reveal,
+      { ...reveal, text: "Play back the trimmed ending" },
+    ];
+    const result = alignPictureBeats(decisions, measured, 12, decisions);
+    expect(result[0]).toBe(grade);
+    expect(result[1]).toBe(earlier);
+    expect(Math.abs(result[2].start + 2775 / 48000 - reveal.at)).toBeLessThan(
+      1e-6
+    );
+    expect(result[2].end - result[2].start).toBeCloseTo(0.27, 6);
+    expect(result[2].parameters).toEqual(check.parameters);
+    expect(check.start).toBe(8.5);
+    const unchanged = (
+      candidate: EditOperation,
+      extra: EditOperation[] = []
+    ) => {
+      const ops = [candidate, ...extra];
+      expect(alignPictureBeats(ops, measured, 12, ops)[0]).toBe(candidate);
+    };
+    unchanged({ ...check, end: 8.76 }); // a shorter 260 ms cue
+    unchanged({ ...check, end: 8.768 }); // not a centisecond rounding
+    unchanged({ ...check, end: 8.78 });
+    unchanged({ ...check, targetClipIds: ["another"] });
+    unchanged({
+      ...check,
+      parameters: { ...check.parameters, sourceIn: 0.01 },
+    });
+    unchanged({
+      ...check,
+      parameters: { ...check.parameters, syncGraphicSourceTime: 0 },
+    });
+    unchanged({ ...check, parameters: { assetId: "voiceover" } });
+    unchanged(check, [{ ...earlier, start: 8.3, end: 8.45 }]);
+    unchanged(check, [{ ...grade, type: "trim" }]);
+    expect(
+      alignPictureBeats([check], measured, 12, [{ cue: { sceneId: "s" } }])[0]
+    ).toBe(check);
+  });
+  it("allows other full cues rounded upwards while preserving their measured peaks", () => {
+    const rounded = { ...op, end: 3.64 };
+    expect(run([rounded])[0].start + 16808 / 48000).toBeCloseTo(3.125, 6);
+    const trimmed = { ...op, end: 3.63 };
+    expect(run([trimmed])[0]).toBe(trimmed);
+  });
   it("leaves graphic entrances, competing sounds, structural edits and weak matches alone", () => {
     expect(run([{ ...graphic, start: 3 }, linked])[1]).toBe(linked);
     expect(run([op, { ...op, start: 2.5, end: 2.99 }])[0]).toBe(op);

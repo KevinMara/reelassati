@@ -103,6 +103,16 @@ export function pictureBeats(project: EditProject, measurements: unknown) {
 
 type Beats = ReturnType<typeof pictureBeats>;
 
+// A planner may round the full effect up to the next hundredth. Execution
+// already stops at the source end. Do not extend the tolerance below it.
+function fullSoundSpan(span: number, duration: number) {
+  const roundedUp = Math.ceil(duration * 100 - 1e-9) / 100;
+  return (
+    Math.abs(span - duration) <= 0.002 ||
+    (span >= duration && Math.abs(span - roundedUp) <= 1e-6)
+  );
+}
+
 /** Only during compilation of blank, full-timeline Build proposals, before
  * signing. A linked cue at the actual graphic edge belongs to the graphic.
  * Reconcile a sustained step card's interior source reveal separately. */
@@ -139,7 +149,7 @@ export function alignPictureBeats(
     if (
       !sound ||
       !hasMeasuredSoundPeak(sound) ||
-      Math.abs(op.end - op.start - sound.duration) > 0.002
+      !fullSoundSpan(op.end - op.start, sound.duration)
     )
       return op;
     const words = " " + key(op.label + " " + op.reason) + " ";
