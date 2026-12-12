@@ -331,6 +331,61 @@ function SourcePicker({ onOpenShort }: { onOpenShort: OpenShort }) {
   );
 }
 
+// Native timeupdate can arrive a quarter-second after the cut. Schedule from
+// the media clock, then recheck it after buffering, pauses and rate changes.
+function previewGuard(video: HTMLVideoElement, start: number, end: number) {
+  const controller = new AbortController();
+  const { signal } = controller;
+  let timer: number | undefined;
+  let starting = true;
+  function cancel(pause = true) {
+    if (signal.aborted) return;
+    controller.abort();
+    window.clearTimeout(timer);
+    if (pause) video.pause();
+  }
+  function check() {
+    window.clearTimeout(timer);
+    if (
+      signal.aborted ||
+      video.paused ||
+      video.seeking ||
+      video.playbackRate <= 0
+    )
+      return;
+    const remaining = ((end - video.currentTime) * 1000) / video.playbackRate;
+    // Allow one display refresh for pause to take effect. Park at the exact
+    // chosen time even when the last source frame spans the boundary.
+    if (remaining <= 16) {
+      cancel();
+      video.currentTime = end;
+      return;
+    }
+    timer = window.setTimeout(check, remaining - 12);
+  }
+  video.addEventListener(
+    "seeking",
+    () => {
+      // A native scrub takes control back from the range preview.
+      if (!starting || Math.abs(video.currentTime - start) > 0.05) cancel(false);
+    },
+    { signal }
+  );
+  video.addEventListener(
+    "seeked",
+    () => {
+      starting = false;
+      check();
+    },
+    { signal }
+  );
+  for (const event of ["playing", "pause", "ratechange", "timeupdate"])
+    video.addEventListener(event, check, { signal });
+  for (const event of ["emptied", "error", "ended"])
+    video.addEventListener(event, () => cancel(false), { signal });
+  return { signal, cancel };
+}
+
 function ClipReview({
   asset,
   preset,
@@ -373,7 +428,11 @@ function ClipReview({
   }, [saved]);
   const subtitleInput = useRef<HTMLInputElement>(null);
   const player = useRef<HTMLVideoElement>(null);
-  const previewEnd = useRef<number | null>(null);
+  const activePreview = useRef<{ id: string; cancel: () => void } | null>(null);
+  useEffect(
+    () => () => activePreview.current?.cancel(),
+    [asset.url, preset, customSpeech]
+  );
   const jobRef = useRef<AbortController | null>(null);
   useEffect(() => () => jobRef.current?.abort(), []);
   const report = workspace.analyzerReports?.find(r => r.assetId === asset.id);
@@ -429,8 +488,14 @@ function ClipReview({
     d.start.trim() !== "" &&
     d.end.trim() !== "" &&
     validShortClipRange(Number(d.start), Number(d.end), duration);
-  const change = (id: string, value: Partial<ClipDraft>) =>
+  const change = (id: string, value: Partial<ClipDraft>) => {
+    if (
+      activePreview.current?.id === id &&
+      ("start" in value || "end" in value)
+    )
+      activePreview.current.cancel();
     setChanges(s => ({ ...s, [id]: { ...s[id], ...value } }));
+  };
   const owner = workspace.profile.email.toLowerCase();
   const brand = selectedBrand(owner);
 
@@ -614,11 +679,20 @@ function ClipReview({
   async function preview(d: ClipDraft) {
     const video = player.current;
     if (!video || !valid(d)) return;
-    video.currentTime = Number(d.start);
-    previewEnd.current = Number(d.end);
+    activePreview.current?.cancel();
+    const start = Number(d.start);
+    const guard = previewGuard(video, start, Number(d.end));
+    activePreview.current = { id: d.id, cancel: guard.cancel };
     try {
+      video.currentTime = start;
       await video.play();
     } catch (e) {
+      if (
+        guard.signal.aborted ||
+        (e instanceof DOMException && e.name === "AbortError")
+      )
+        return;
+      guard.cancel(false);
       setError(e instanceof Error ? e.message : "Could not load the video.");
     }
   }
@@ -634,16 +708,6 @@ function ClipReview({
         className="max-h-44 w-full rounded-lg bg-black"
         aria-label={asset.name}
         onError={onPreviewError}
-        onTimeUpdate={e => {
-          const el = e.currentTarget;
-          if (
-            previewEnd.current !== null &&
-            el.currentTime >= previewEnd.current
-          ) {
-            el.pause();
-            previewEnd.current = null;
-          }
-        }}
       />
       <div className="flex flex-wrap items-center gap-2">
         <button
