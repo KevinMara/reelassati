@@ -20,11 +20,17 @@ import {
   PlatformApiError,
 } from "@/lib/platform-api";
 import { selectedBrand } from "@/lib/workspace-scope";
+import { loadInitialWorkspace } from "@/lib/workspace-load";
 import { WorkspaceSaveLifecycle } from "@/lib/workspace-save-lifecycle";
 import { nextMediaLinkRefresh, renewWorkspaceMediaLinks } from "@/lib/workspace-media-links";
 import { reconcileAcknowledgedWorkspace } from "@/lib/workspace-save-reconcile";
 import { workspaceSaveError } from "@/lib/workspace-save-error";
 import { translateUi, useUiText } from "@/lib/i18n/ui";
+import {
+  workspaceLoadIssue,
+  workspaceLoadMessages,
+  type WorkspaceLoadIssue,
+} from "@/lib/i18n/workspace-load-issue";
 import { useAuth } from "@/hooks/useAuth";
 import { rememberAuthNext, safeDashboardNext } from "@/lib/auth-next";
 
@@ -79,9 +85,12 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const [ready, setReady] = useState(false);
   const [saving, setSaving] = useState(false);
   const ui = useUiText();
-  const [failure, setError] = useState<string | { saveError: string } | null>(null);
-  const error = failure && typeof failure === "object" ? ui(failure.saveError) : failure;
-  const [authenticationRequired, setAuthenticationRequired] = useState(false);
+  const [failure, setError] = useState<
+    WorkspaceLoadIssue | { saveError: string } | null
+  >(null);
+  const error = failure
+    ? ui(typeof failure === "object" ? failure.saveError : workspaceLoadMessages[failure])
+    : null;
   const [openingSignIn, setOpeningSignIn] = useState(false);
   const [saveConflict, setSaveConflict] = useState(false);
   const [unsaved, setUnsaved] = useState(false);
@@ -165,11 +174,13 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     setSaving(false);
     setLoading(true);
     setError(null);
-    setAuthenticationRequired(false);
     try {
       const scope = await captureUploadRequestScope();
       if (!saveLifecycle.current.current(epoch)) return false;
-      const result = await platformApi.workspace(scope);
+      const result = await loadInitialWorkspace(scope, () =>
+        saveLifecycle.current.current(epoch)
+      );
+      if (!result) return false;
       if (!saveLifecycle.current.current(epoch)) return false;
       mutationRef.current += 1;
       setWorkspace(result.workspace);
@@ -184,12 +195,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       return true;
     } catch (cause) {
       if (!saveLifecycle.current.current(epoch)) return false;
-      setAuthenticationRequired(
-        cause instanceof PlatformApiError && cause.status === 401
-      );
-      setError(
-        cause instanceof Error ? cause.message : "Could not load the workspace"
-      );
+      setError(workspaceLoadIssue(cause));
       return false;
     } finally {
       if (saveLifecycle.current.current(epoch)) setLoading(false);
@@ -482,50 +488,12 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   return (
     <WorkspaceContext.Provider value={value}>
       {!loading && !ready ? (
-        <main className="flex min-h-screen items-center justify-center bg-background p-6 text-foreground">
-          <section className="w-full max-w-lg rounded-2xl border border-border bg-surface p-7 shadow-card">
-            <p className="mono-eyebrow text-primary">
-              {authenticationRequired
-                ? "Sign-in required"
-                : "Workspace protected"}
-            </p>
-            <h1 className="mt-3 text-2xl font-semibold">
-              {authenticationRequired
-                ? "Your session has expired."
-                : "Your studio did not load."}
-            </h1>
-            <p className="mt-3 text-sm leading-relaxed text-foreground/60">
-              {authenticationRequired
-                ? "Sign in again to reopen this exact page. Your workspace and media are safe."
-                : error ||
-                  "REELassati blocked editing so an empty placeholder cannot overwrite your real workspace."}
-            </p>
-            <div className="mt-6 flex flex-wrap gap-2">
-              {authenticationRequired ? (
-                <button
-                  type="button"
-                  onClick={() => void openSignIn()}
-                  disabled={openingSignIn}
-                  className="rounded-lg bg-primary px-4 py-2.5 text-sm font-medium text-white transition hover:bg-primary-hover disabled:cursor-wait disabled:opacity-60"
-                >
-                  {openingSignIn ? "Opening sign in…" : "Sign in"}
-                </button>
-              ) : null}
-              <button
-                type="button"
-                onClick={() => void refresh()}
-                disabled={loading || openingSignIn}
-                className={`${
-                  authenticationRequired
-                    ? "border border-border bg-background text-foreground hover:border-primary/40"
-                    : "bg-primary text-white hover:bg-primary-hover"
-                } rounded-lg px-4 py-2.5 text-sm font-medium transition disabled:cursor-wait disabled:opacity-60`}
-              >
-                Try again
-              </button>
-            </div>
-          </section>
-        </main>
+        <WorkspaceLoadRecovery
+          issue={typeof failure === "string" ? failure : "unknown"}
+          openingSignIn={openingSignIn}
+          openSignIn={() => void openSignIn()}
+          retry={() => void refresh()}
+        />
       ) : (
         children
       )}
@@ -540,6 +508,64 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         />
       ) : null}
     </WorkspaceContext.Provider>
+  );
+}
+
+export function WorkspaceLoadRecovery({
+  issue,
+  openingSignIn,
+  openSignIn,
+  retry,
+}: {
+  issue: WorkspaceLoadIssue;
+  openingSignIn: boolean;
+  openSignIn: () => void;
+  retry: () => void;
+}) {
+  const ui = useUiText();
+  const authenticationRequired = issue === "session";
+  return (
+    <main className="flex min-h-screen items-center justify-center bg-background p-6 text-foreground">
+      <section role="alert" className="w-full max-w-lg rounded-2xl border border-border bg-surface p-7 shadow-card">
+        <p className="mono-eyebrow text-primary">
+          {authenticationRequired
+            ? ui("Sign-in required")
+            : ui("Workspace protected")}
+        </p>
+        <h1 className="mt-3 text-2xl font-semibold">
+          {authenticationRequired
+            ? ui("Your session has expired.")
+            : ui("Your studio did not load.")}
+        </h1>
+        <p className="mt-3 text-sm leading-relaxed text-foreground/60">
+          {ui(workspaceLoadMessages[issue])}
+        </p>
+        <div className="mt-6 flex flex-wrap gap-2">
+          {authenticationRequired ? (
+            <button
+              type="button"
+              onClick={openSignIn}
+              disabled={openingSignIn}
+              className="rounded-lg bg-primary px-4 py-2.5 text-sm font-medium text-white transition hover:bg-primary-hover disabled:cursor-wait disabled:opacity-60"
+            >
+              {openingSignIn ? ui("Opening sign in…") : ui("Sign in")}
+            </button>
+          ) : null}
+          <button
+            type="button"
+            onClick={retry}
+            disabled={openingSignIn}
+            className={`${
+              authenticationRequired
+                ? "border border-border bg-background text-foreground hover:border-primary/40"
+                : "bg-primary text-white hover:bg-primary-hover"
+            } rounded-lg px-4 py-2.5 text-sm font-medium transition disabled:cursor-wait disabled:opacity-60`}
+          >
+            {ui("Try again")}
+          </button>
+        </div>
+      </section>
+    </main>
   );
 }
 
