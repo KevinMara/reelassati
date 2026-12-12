@@ -83,6 +83,8 @@ describe("content-specific automatic caption treatment", () => {
       transcript: [{ ...project.transcript[0], text: "È già così — voilà!" }],
     };
     const direction = autonomousCaptionDirection(accented, true);
+    expect(direction).toContain("project.presetCatalog.captions");
+    expect(direction).not.toContain("Available presets:");
     expect(direction).not.toContain("scream (Scream)");
     expect(direction).toContain("roboto-bold (Roboto Bold)");
     expect(

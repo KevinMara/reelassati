@@ -87,6 +87,7 @@ import {
   EDITOR_PRESET_GUIDANCE,
   resolveEditorPresetOperation,
 } from "../contracts/editor-preset-catalog";
+import { plannerPresetPayload } from "./planner-preset-payload";
 import { PresetContentError } from "../contracts/graphic-design-evidence";
 import { normalizeTransitionPresets } from "../contracts/transition-presets";
 import { LOCAL_SILENCE_CHECK, LOCAL_SPEECH_MODEL } from "../contracts/local-speech-model";
@@ -7055,10 +7056,12 @@ async function handleAi(
       catalogEvidence.soundObservations,
       presetWorkspace.transitionPresets
     );
-    const presetCatalog = editorPresetCatalog(
-      personalStyles,
-      presetWorkspace.transitionPresets,
-      catalogDirection
+    const presetCatalog = plannerPresetPayload(
+      editorPresetCatalog(
+        personalStyles,
+        presetWorkspace.transitionPresets,
+        catalogDirection
+      )
     );
     const outputTokens = editPlanOutputTokens(
       planningContext.scenes.length, project.clips.length, duration, input.effort, graphicSources

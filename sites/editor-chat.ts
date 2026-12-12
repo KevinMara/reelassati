@@ -13,6 +13,7 @@ import {
   EDITOR_PRESET_GUIDANCE,
   resolveEditorPresetOperation,
 } from "../contracts/editor-preset-catalog";
+import { plannerPresetPayload } from "./planner-preset-payload";
 import {
   readSelectionRanges,
   assertActionWithinRanges,
@@ -526,15 +527,13 @@ export function editorChatModelContext(context: EditorChatContext) {
         ] as const
       ).map(kind => [kind, context.capability(kind)])
     ),
-    presetCatalog: editorPresetCatalog(
-      context.personalStyles,
-      context.personalTransitions,
-      [request.prompt, ...(request.history ?? []).filter(m => m.role === "user").map(m => m.text)].join(" ")
+    presetCatalog: plannerPresetPayload(
+      editorPresetCatalog(
+        context.personalStyles,
+        context.personalTransitions,
+        [request.prompt, ...(request.history ?? []).filter(m => m.role === "user").map(m => m.text)].join(" ")
+      )
     ),
-    captionStyles: CAPTION_PRESETS.map(({ id, description }) => ({
-      id,
-      description,
-    })),
     sharedMediaCatalog: (context.sharedCatalog || [])
       .filter(item => item.kind !== "lut")
       .map(
@@ -619,7 +618,7 @@ Graphic creation versus revision: use operation.type="graphic" and parameters.gr
 - catalog-audio: catalogId from supplied freeAudioCatalog; optional insert:{start,duration?,volume?,cue?:{graphicClipId,edge:start|end,align:peak|start,requestExcerpt}}. For an explicit sync to an existing graphic, identify its precise saved clip ID and quote the literal alignment instruction with the cue name. The server compiles the saved graphic edge and measured SFX peakSeconds (or file onset for align:start); never substitute file onset for peak or ask the user to measure a supplied peak. With ordinary placements omit cue. Set insert.volume to the requested linear gain (12% = 0.12, mute = 0). Uses an existing verified CC0 or platform-licensed sound/music file, with zero action credits and no audio-generation provider. Prefer this for a whoosh, impact, transition sound, or music bed when a catalog entry fits; never label it newly generated. Use available names/tags to choose, not invented sonic details. Omit insert when only asked to save/find a sound: it goes to Library. Include insert only when asked to add/place sound in the edit. Default duration is bounded by source length and remaining edit/selected range; never stretch or silently loop it. Explicitly requested original/custom generation still uses generate, subject to provider availability. Optional extra sound placements retain extra scope and approval.
 - insert: owned assetId,start,duration?,volume?; only actual image/video/audio assets. For sound or video, carry requested linear gain on this action (12% = 0.12). Reuses the real asset without generation cost.
 For fontId, use only exact compatible font IDs from the supplied captionFontDirection. Preserve spoken text and existing styling unless the request calls for a change.
-- settings: aspectRatio:9:16|16:9|1:1,frameRate:${exportFrameRates.join("|")} (project/export FPS; never approximate an unsupported rate),duration,captionStyle from supplied captionStyles; captionAppearance supports animation:none|active-word|word-reveal|word-only|word-pulse|word-pop|word-slide|word-fade|word-type|motion (every word animation requires measured word timestamps; transcribe first if absent),activeColor:#RRGGBB,color/outlineColor/background:#RRGGBB (background:null removes the box),size:2..12 percent of width,bold:boolean,uppercase:boolean,outline:0..2,position:top|bottom,margin:2..40 percent,maxCharacters:12..64; motion:{recipe:rise|pop|drift|focus|bounce|sweep,unit:letter|word|line,direction:up|down|left|right,duration:0.08..1.5,delay:0..0.5,stagger:0..0.12,amount:0..2,easing:smooth|snappy|bounce|linear,blur:0..1.2,glow:0..1.2,anchor:left|center|right,verticalAnchor:auto|top|center|bottom}. Caption motion changes visual presentation only; preserve measured speech timing. Use these controls for specific styling requests, preserving untouched appearance fields. Do not shorten a project if that would cut locked clips or truncate content outside a requested range.
+- settings: aspectRatio:9:16|16:9|1:1,frameRate:${exportFrameRates.join("|")} (project/export FPS; never approximate an unsupported rate),duration,captionStyle from presetCatalog.captions by exact id; captionAppearance supports animation:none|active-word|word-reveal|word-only|word-pulse|word-pop|word-slide|word-fade|word-type|motion (every word animation requires measured word timestamps; transcribe first if absent),activeColor:#RRGGBB,color/outlineColor/background:#RRGGBB (background:null removes the box),size:2..12 percent of width,bold:boolean,uppercase:boolean,outline:0..2,position:top|bottom,margin:2..40 percent,maxCharacters:12..64; motion:{recipe:rise|pop|drift|focus|bounce|sweep,unit:letter|word|line,direction:up|down|left|right,duration:0.08..1.5,delay:0..0.5,stagger:0..0.12,amount:0..2,easing:smooth|snappy|bounce|linear,blur:0..1.2,glow:0..1.2,anchor:left|center|right,verticalAnchor:auto|top|center|bottom}. Caption motion changes visual presentation only; preserve measured speech timing. Use these controls for specific styling requests, preserving untouched appearance fields. Do not shorten a project if that would cut locked clips or truncate content outside a requested range.
 - speech-zoom: targetClipIds (picture only),amount:1.02..1.4,replacePath:boolean. Zero action credits; creates editable source-time punch-ins at measured speech phrase changes. Requires actual word timestamps belonging to the clip or its linked audio. Transcribe first if absent. Keep replacePath false unless the user explicitly requests replacing existing motion. No face/camera tracking. Whole-clip selection only.
 - beat-cuts: sourceClipId of actual audible music/audio/video,targetClipIds containing the exact picture clips AND every linked AV peer,every:1..8,minimumGap:0.2..10 seconds,sensitivity:0.5..2. Zero action credits. Measures percussive onsets in actual source waveform (five minutes / 16 MB maximum), maps through trim/speed, and splits only targets; independent music stays in place. Does not invent a tempo grid, rearrange shots or infer downbeats. Whole-clip selection only; max48 measured cuts, use spacing for long sources. Never supply invented cut timestamps.
 - history: direction:undo|redo. Do not combine with other mutation actions in one response.
