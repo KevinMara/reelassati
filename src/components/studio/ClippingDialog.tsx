@@ -73,6 +73,8 @@ export function ClippingDialog({
 }) {
   const ui = useUiText();
   const [open, setOpen] = useState(false);
+  const { workspace } = useWorkspace();
+  const owner = workspace.profile.email.toLowerCase();
   return (
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger asChild>
@@ -92,6 +94,7 @@ export function ClippingDialog({
         </DialogHeader>
         {open && (
           <SourcePicker
+            key={JSON.stringify([owner, selectedBrand(owner)])}
             onOpenShort={(project, autoEdit) => {
               setOpen(false);
               onOpenShort(project, autoEdit);
@@ -122,8 +125,27 @@ function SourcePicker({ onOpenShort }: { onOpenShort: OpenShort }) {
         (a.kind === "export" && a.contentType.startsWith("video/")))
   );
   const source = videos.find(a => a.id === sourceId);
+  const fallbackUrl = useRef<string | null>(null);
+
+  // A metadata-only save must not discard a verified private preview. Release
+  // it on selection, file, account or link changes and when the dialog closes.
+  const previewIdentity = JSON.stringify([
+    source?.id,
+    source?.createdAt,
+    source?.size,
+    source?.contentType,
+    source?.url,
+  ]);
+  useEffect(
+    () => () => {
+      if (fallbackUrl.current) URL.revokeObjectURL(fallbackUrl.current);
+      fallbackUrl.current = null;
+    },
+    [previewIdentity]
+  );
 
   useEffect(() => {
+    if (fallbackUrl.current) return;
     const job = new AbortController();
     let localUrl: string | undefined;
     setError("");
@@ -162,21 +184,23 @@ function SourcePicker({ onOpenShort }: { onOpenShort: OpenShort }) {
           width: metadata.width,
           height: metadata.height,
         });
+        if (localUrl) {
+          fallbackUrl.current = localUrl;
+          localUrl = undefined;
+        }
       } catch (e) {
         if (!job.signal.aborted)
           setError(
             e instanceof Error ? e.message : "Could not load the video."
           );
+      } finally {
+        if (localUrl) URL.revokeObjectURL(localUrl);
       }
     }
     if (source) void prepare(source);
-    return () => {
-      job.abort();
-      if (localUrl) URL.revokeObjectURL(localUrl);
-    };
+    return () => job.abort();
   }, [
-    source?.id,
-    source?.url,
+    previewIdentity,
     source?.duration,
     source?.width,
     source?.height,
@@ -231,7 +255,10 @@ function SourcePicker({ onOpenShort }: { onOpenShort: OpenShort }) {
             className={field}
             value={sourceId}
             disabled={uploading}
-            onChange={e => setSourceId(e.target.value)}
+            onChange={e => {
+              setUnplayableUrl("");
+              setSourceId(e.target.value);
+            }}
           >
             <option value="">{ui("Choose a video")}</option>
             {videos.map(a => (
@@ -322,7 +349,28 @@ function ClipReview({
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const [progress, setProgress] = useState("");
-  const [saved, setSaved] = useState<string[]>([]);
+  const [saved, setSaved] = useState<{ ids: string[]; reveal: string }>();
+  const savedRow = useRef<HTMLDivElement>(null);
+  function showSaved(ids: string[]) {
+    setSaved(previous => {
+      const prior = previous?.ids ?? [];
+      return {
+        ids: [...new Set([...prior, ...ids])],
+        reveal: ids.find(id => !prior.includes(id)) ?? ids[0],
+      };
+    });
+  }
+  useEffect(() => {
+    const row = savedRow.current;
+    if (!row) return;
+    const list = row.parentElement;
+    const dialog = row.closest('[role="dialog"]');
+    const target = list && dialog && list.offsetHeight <= dialog.clientHeight
+      ? list
+      : row;
+    target.scrollIntoView({ block: "nearest", inline: "nearest" });
+    row.querySelector("button")?.focus({ preventScroll: true });
+  }, [saved]);
   const subtitleInput = useRef<HTMLInputElement>(null);
   const player = useRef<HTMLVideoElement>(null);
   const previewEnd = useRef<number | null>(null);
@@ -478,7 +526,7 @@ function ClipReview({
           );
         }
         if (ids.every(id => server.projects.some(p => p.id === id))) {
-          setSaved(prior => [...new Set([...prior, ...ids])]);
+          showSaved(ids);
           return;
         }
       }
@@ -554,7 +602,7 @@ function ClipReview({
           : current;
       });
       if (!job.signal.aborted)
-        setSaved(prior => [...new Set([...prior, ...ids])]);
+        showSaved(ids);
     } catch (e) {
       if (!job.signal.aborted)
         setError(e instanceof Error ? e.message : "Save failed");
@@ -736,13 +784,14 @@ function ClipReview({
         <Scissors size={15} />
         {ui(busy === "save" ? "Saving" : "Create shorts")} ({selected.length})
       </button>
-      {saved.length > 0 && (
+      {saved && (
         <div className="space-y-2" aria-live="polite">
-          {saved
+          {saved.ids
             .map(id => workspace.projects.find(p => p.id === id))
             .filter((p): p is EditProject => !!p)
             .map(p => (
               <div
+                ref={p.id === saved.reveal ? savedRow : undefined}
                 className="flex flex-wrap items-center gap-2 rounded-lg border border-border p-2"
                 key={p.id}
               >
