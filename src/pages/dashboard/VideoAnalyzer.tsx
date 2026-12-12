@@ -52,7 +52,10 @@ import { selectedBrand } from "@/lib/workspace-scope";
 import type { UploadRequestScope } from "@/lib/platform-api";
 import { analyzerSourceSpeech, findAnalyzerSourceSpeech } from "@contracts/analyzer-speech";
 import type { SourceSpeech } from "@contracts/source-speech";
-import { mapSourceAnalysisToProject } from "@/lib/analysis-project-mapping";
+import {
+  AnalysisQueueNotice,
+  mapSourceAnalysisToProject,
+} from "@/lib/analysis-project-mapping";
 import { useWorkspace } from "@/providers/workspace";
 import { useFileDropZone } from "@/hooks/useFileDropZone";
 import { AiProvenanceBadge } from "@/components/compliance/AiProvenanceBadge";
@@ -416,8 +419,7 @@ export default function VideoAnalyzer() {
     try {
       await verifyUploadRequestScope(scope);
       if (id !== generation.current) return;
-      let count = 0;
-      let refused: string[] = [];
+      let queueNotice: AnalysisQueueNotice | null = null;
       await updateWorkspace(current => {
         if (
           id !== generation.current ||
@@ -425,11 +427,9 @@ export default function VideoAnalyzer() {
           selectedBrand(scope.ownerEmail) !== scope.brandId ||
           !current.assets.some(a => a.id === analyzedAsset.id)
         )
-          throw new Error(
-            ui("The analyzed source is no longer in this workspace.")
-          );
+          throw new Error("The analyzed source is no longer in this workspace.");
         if (!current.projects.some(p => p.id === selectedProjectId))
-          throw new Error(ui("The selected project is no longer available."));
+          throw new Error("The selected project is no longer available.");
         return {
           ...current,
           projects: current.projects.map(project => {
@@ -451,12 +451,10 @@ export default function VideoAnalyzer() {
             const changes = mapped.changes.filter(
               change => !existing.has(change.id)
             );
-            count = changes.length;
-            refused = mapped.rejected;
-            if (!changes.length && mapped.rejected.length)
-              throw new Error(
-                `No changes were queued. ${mapped.rejected.join("; ")}`
-              );
+            queueNotice = mapped.rejected.length
+              ? new AnalysisQueueNotice(changes.length, mapped.rejected)
+              : null;
+            if (!changes.length && queueNotice) throw queueNotice;
             return {
               ...project,
               status: "editing",
@@ -469,15 +467,12 @@ export default function VideoAnalyzer() {
       });
       if (id !== generation.current) return;
       setQueued(true);
-      if (refused.length)
-        setError(
-          `${count} source-mapped changes queued. Held for an explicit timeline decision: ${refused.join("; ")}`
-        );
+      if (queueNotice) setError(queueNotice);
     } catch (cause) {
       setError(
         cause instanceof Error
-          ? cause.message
-          : "The edit plan could not be queued."
+          ? cause
+          : new Error("The edit plan could not be queued.")
       );
     }
   };
@@ -1023,7 +1018,11 @@ export default function VideoAnalyzer() {
         ) : null}
         {error ? (
           <p className="mt-3 text-sm text-red-500" role="alert">
-            {typeof error === "string" ? error : ui(error.message)}
+            {error instanceof AnalysisQueueNotice ? (
+              <span className="whitespace-pre-line">
+                {error.format(ui, i18n.resolvedLanguage || i18n.language)}
+              </span>
+            ) : typeof error === "string" ? error : ui(error.message)}
             {error instanceof PlatformApiError &&
             videoReviewFailureMessage(error.reason) ? (
               <span className="mt-1 block">
@@ -1196,7 +1195,7 @@ export default function VideoAnalyzer() {
                   {result.changes.length === 0 ? (
                     <p className="rounded-lg border border-border bg-background p-4 text-xs text-foreground/70">
                       {result.noChangesReason ||
-                        "The recommendations above require an editorial decision; no automatic timeline operation is proposed."}
+                        ui("The recommendations above require an editorial decision; no automatic timeline operation is proposed.")}
                     </p>
                   ) : null}
                 </div>

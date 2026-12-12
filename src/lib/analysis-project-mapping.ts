@@ -7,6 +7,31 @@ import type {
 import { expandLinkedSelection } from "@contracts/clip-groups";
 import { clipLaneKind } from "@contracts/timeline-layers";
 
+type HeldChange = { label: string; reason: string };
+
+// Keep the recommendation in its original language, even when it contains
+// delimiters or happens to match a translation key.
+export class AnalysisQueueNotice extends Error {
+  readonly queued: number;
+  readonly held: HeldChange[];
+
+  constructor(queued: number, held: HeldChange[]) {
+    super(queued ? "Changes queued" : "No changes were queued.");
+    this.queued = queued;
+    this.held = held;
+  }
+
+  format(text: (key: string) => string, language: string) {
+    return [
+      this.queued
+        ? text(this.message) + " · " + this.queued.toLocaleString(language)
+        : text(this.message),
+      text("Review on the timeline"),
+      ...this.held.map(({ label, reason }) => "• " + label + " — " + text(reason)),
+    ].join("\n");
+  }
+}
+
 const EPSILON = 0.000001;
 function validSpan(start: number, end: number, duration: number) {
   return (
@@ -76,20 +101,20 @@ export function mapSourceAnalysisToProject(
     );
   clips.forEach(clip => sourceSpan(clip, source.duration));
   const changes: EditOperation[] = [],
-    signals: QualitySignal[] = [],
-    rejected: string[] = [];
+    signals: QualitySignal[] = [];
+  const rejected = new Map<string, HeldChange>();
+  const hold = (label: string, reason: string) =>
+    rejected.set(JSON.stringify([label, reason]), { label, reason });
   for (const change of analysis.changes) {
     if (!validSpan(change.start, change.end, source.duration)) {
-      rejected.push(`${change.label}: invalid source interval`);
+      hold(change.label, "The source time range is invalid.");
       continue;
     }
     if (
       ["silence", "move", "broll", "transition"].includes(change.type) ||
       (change.type === "graphic" && change.parameters?.graphicMode !== "create")
     ) {
-      rejected.push(
-        `${change.label}: this operation needs an explicit timeline decision`
-      );
+      hold(change.label, "This change needs an explicit timeline decision.");
       continue;
     }
     for (const clip of clips) {
@@ -108,7 +133,7 @@ export function mapSourceAnalysisToProject(
             c => c.linkId === clip.linkId && !ids.includes(c.id)
           ))
       ) {
-        rejected.push(`${change.label}: locked or incompatible linked source`);
+        hold(change.label, "The clip is locked or its linked clips are incompatible.");
         continue;
       }
       if (
@@ -116,9 +141,7 @@ export function mapSourceAnalysisToProject(
         (Math.abs(change.start - sourceClock.start) > EPSILON ||
           Math.abs(change.end - sourceClock.end) > EPSILON)
       ) {
-        rejected.push(
-          `${change.label}: a partial source interval cannot alter the whole clip`
-        );
+        hold(change.label, "A partial source interval cannot change the whole clip.");
         continue;
       }
       // A proposed trim's sourceIn is already a source clock; reject a mismatch instead of silently shifting it.
@@ -127,7 +150,7 @@ export function mapSourceAnalysisToProject(
         change.parameters?.sourceIn !== undefined &&
         Math.abs(change.parameters.sourceIn - sourceClock.start) > EPSILON
       ) {
-        rejected.push(`${change.label}: trim source clock is ambiguous`);
+        hold(change.label, "The trim start does not match the source timing.");
         continue;
       }
       const ownedId = `${change.id}-source-${clip.id}`;
@@ -157,5 +180,5 @@ export function mapSourceAnalysisToProject(
         });
     }
   }
-  return { changes, signals, rejected: [...new Set(rejected)] };
+  return { changes, signals, rejected: [...rejected.values()] };
 }
