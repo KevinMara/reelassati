@@ -1,7 +1,15 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { fetchDirectVideo, probePlayableVideo } from "./direct-video-import";
+import { fetchDirectVideo, importDirectVideo, probePlayableVideo } from "./direct-video-import";
 import { PUBLIC_VIDEO_MAX_BYTES } from "@contracts/public-video";
-import { platformApi } from "./platform-api";
+import { INTERFACE_LANGUAGE_CODES } from "@contracts/interface-language";
+import * as platform from "./platform-api";
+import { loadUiLocale } from "./i18n/load-ui-locale";
+import i18n from "./i18n/index";
+
+vi.mock("./i18n/index", async () => ({
+  default: (await import("i18next")).createInstance(),
+}));
+const { platformApi } = platform;
 
 const mp4 = new Uint8Array([0,0,0,24,102,116,121,112,105,115,111,109,0,0,0,0]);
 function fakeVideo(patch: Record<string, unknown> = {}) {
@@ -11,6 +19,60 @@ function fakeVideo(patch: Record<string, unknown> = {}) {
   return video;
 }
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+describe("video import feedback", () => {
+  it.each(INTERFACE_LANGUAGE_CODES.filter(code => code !== "en"))(
+    "translates import stages and preserves all placeholders in %s",
+    async language => {
+      const keys = [
+        "Downloading video · {{size}}",
+        "Checking video duration and playback…",
+        "Saving private video · {{progress}}",
+        "Preparing reference…",
+        "Reference saved · {{duration}}. Review the analysis estimate below.",
+        "Measuring reference duration…",
+        "Duration measured. Review the analysis estimate below.",
+      ];
+      const fields = (s: string) => s.match(/\{\{\w+\}\}/g) ?? [];
+      const catalog = await loadUiLocale(language);
+      for (const key of keys) {
+        expect(catalog[key], key).toBeTruthy();
+        expect(catalog[key], key).not.toBe(key);
+        expect(fields(catalog[key]), key).toEqual(fields(key));
+      }
+    }
+  );
+
+  it("reports the downloaded size, playback check and upload percentage in Italian", async () => {
+    await i18n.init({
+      lng: "it",
+      resources: { it: { ui: await loadUiLocale("it") } },
+      interpolation: { escapeValue: false },
+    });
+    fakeVideo();
+    const bytes = new Uint8Array(512 * 1024);
+    bytes.set(mp4);
+    vi.spyOn(platformApi, "fetchSocialVideo").mockResolvedValue(new Response(bytes));
+    vi.spyOn(platform, "verifyUploadRequestScope").mockResolvedValue(undefined);
+    vi.spyOn(platformApi, "uploadAsset").mockImplementation(async (file, _kind, report) => {
+      report?.(37);
+      return {
+        id: "local", name: file.name, size: file.size, kind: "video",
+        contentType: file.type, url: "/local", status: "ready",
+        createdAt: "2026-12-12T00:00:00Z",
+      };
+    });
+    const stages: string[] = [];
+    await importDirectVideo("https://www.facebook.com/reel/123/", {
+      scope: { ownerId: "test", ownerEmail: "test@example.com", brandId: "default" },
+      onProgress: stage => stages.push(stage),
+    });
+    expect(stages).toEqual([
+      "Download del video · 0,5 MB",
+      "Verifica della durata e della riproduzione del video…",
+      "Salvataggio del video privato · 37%",
+    ]);
+  });
+});
 describe("bounded browser video ingestion", () => {
   it("downloads without browser credentials or referrer and refuses redirects", async () => {
     const video = fakeVideo();

@@ -1,4 +1,4 @@
-import { useUiText } from "@/lib/i18n/ui";
+import { getUiLocale, useUiText } from "@/lib/i18n/ui";
 import { editorFailureMessage } from "@contracts/editor-errors";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { WandSparkles } from "lucide-react";
@@ -20,7 +20,7 @@ import {
   type UploadRequestScope,
 } from "@/lib/platform-api";
 import { selectedBrand } from "@/lib/workspace-scope";
-import { importDirectVideo } from "@/lib/direct-video-import";
+import { importDirectVideo, privateVideoSaveProgress } from "@/lib/direct-video-import";
 import { resolveMediaDuration } from "@/lib/media-metadata";
 import { validateFileSelection } from "@/lib/file-validation";
 import {
@@ -215,7 +215,16 @@ function ReferenceStyleSession({
     setAssetId(imported.id);
     setUrl("");
     setDetail(
-      `Reference saved · ${imported.duration?.toFixed(2)} seconds. Review the analysis quote below.`
+      imported.duration === undefined
+        ? ui("Video saved to Library.")
+        : ui("Reference saved · {{duration}}. Review the analysis estimate below.", {
+            duration: imported.duration.toLocaleString(getUiLocale(), {
+              style: "unit",
+              unit: "second",
+              minimumFractionDigits: 2,
+              maximumFractionDigits: 2,
+            }),
+          })
     );
   }
 
@@ -231,7 +240,7 @@ function ReferenceStyleSession({
       return;
     }
     void run(async (scope, signal, current, progress) => {
-      progress("Measuring the reference video…");
+      progress(ui("Measuring reference duration…"));
       const objectUrl = URL.createObjectURL(file);
       let duration: number;
       try {
@@ -252,7 +261,7 @@ function ReferenceStyleSession({
       const imported = await platformApi.uploadAsset(
         file,
         "video",
-        percent => progress(`Saving private reference · ${percent}%`),
+        percent => progress(privateVideoSaveProgress(percent)),
         undefined,
         { scope, signal }
       );
@@ -277,7 +286,7 @@ function ReferenceStyleSession({
     if (!asset) return;
     const source = asset;
     void run(async (scope, _signal, current, progress) => {
-      progress("Measuring reference duration…");
+      progress(ui("Measuring reference duration…"));
       const duration = await resolveMediaDuration(source);
       await verifyUploadRequestScope(scope);
       current();
@@ -293,7 +302,7 @@ function ReferenceStyleSession({
         };
       });
       current();
-      setDetail("Duration measured. Review the analysis quote below.");
+      setDetail(ui("Duration measured. Review the analysis estimate below."));
     });
   }
 
@@ -540,7 +549,7 @@ function ReferenceStyleSession({
       )}
       {(busy || detail) && (
         <p role="status" className="ai-status-text mt-2 text-xs">
-          {detail || "Preparing reference…"}
+          {detail || ui("Preparing reference…")}
         </p>
       )}
       {error && (

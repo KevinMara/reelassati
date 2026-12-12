@@ -1,4 +1,5 @@
 import type { Asset } from "@contracts/workspace";
+import { getUiLocale, translateUi } from "./i18n/ui";
 import {
   socialVideoSource,
   SOCIAL_VIDEO_UNAVAILABLE,
@@ -138,6 +139,12 @@ export async function fetchDirectVideo(
     );
   }
   const chunks: Uint8Array<ArrayBuffer>[] = [];
+  const downloadSize = new Intl.NumberFormat(getUiLocale(), {
+    style: "unit",
+    unit: "megabyte",
+    minimumFractionDigits: 1,
+    maximumFractionDigits: 1,
+  });
   const reader = response.body.getReader();
   let size = 0;
   let prefix = new Uint8Array(0);
@@ -165,7 +172,9 @@ export async function fetchDirectVideo(
             `The downloaded bytes are not MP4, MOV or WebM video. ${DIRECT_VIDEO_HELP}`
           );
       }
-      onProgress?.(`Downloading video · ${(size / 1024 / 1024).toFixed(1)} MB`);
+      onProgress?.(translateUi("Downloading video · {{size}}", {
+        size: downloadSize.format(size / 1024 / 1024),
+      }));
     }
   } finally {
     await reader.cancel().catch(() => undefined);
@@ -180,10 +189,16 @@ export async function fetchDirectVideo(
     type === "video/webm" ? "webm" : type === "video/quicktime" ? "mov" : "mp4";
   // No external URL, host, signed query or fragment is persisted in asset metadata.
   const file = new File(chunks, `Imported video.${extension}`, { type });
-  onProgress?.("Checking video duration and playable picture…");
+  onProgress?.(translateUi("Checking video duration and playback…"));
   const metadata = await probePlayableVideo(file, boundedSignal);
   boundedSignal.throwIfAborted();
   return { file, duration: metadata.duration };
+}
+
+export function privateVideoSaveProgress(percent: number) {
+  return translateUi("Saving private video · {{progress}}", {
+    progress: (percent / 100).toLocaleString(getUiLocale(), { style: "percent" }),
+  });
 }
 
 export async function importDirectVideo(
@@ -206,7 +221,7 @@ export async function importDirectVideo(
   const asset = await platformApi.uploadAsset(
     media.file,
     "video",
-    percent => options.onProgress?.(`Saving private video · ${percent}%`),
+    percent => options.onProgress?.(privateVideoSaveProgress(percent)),
     undefined,
     { scope, signal: options.signal }
   );
