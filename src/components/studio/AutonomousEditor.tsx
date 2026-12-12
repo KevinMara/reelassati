@@ -845,7 +845,8 @@ export function AutonomousEditor({
       if (captions)
         working = applyAutonomousCaptionTreatment(
           working,
-          result.captionTreatment
+          result.captionTreatment,
+          result.changes
         );
       const preparationCategories: Array<{ type: "trim" | "caption" }> = [];
       if (JSON.stringify(working.clips) !== JSON.stringify(project.clips))

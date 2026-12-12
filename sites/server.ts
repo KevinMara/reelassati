@@ -213,6 +213,7 @@ import {
   autonomousCaptionDirection,
   applyAutonomousCaptionTreatment,
   normalizeAutonomousCaptionTreatment,
+  resolveCaptionPresetAliases,
 } from "../contracts/editorial-captions";
 import { normalizeVisual } from "../contracts/clip-visual";
 import {
@@ -7416,12 +7417,20 @@ async function handleAi(
         }
         let editorialNotes = normalizeEditorialNotes(output.editorialNotes);
         let summary = stringValue(output.summary, "Edit plan ready for review");
-        const captionTreatment = captionStyling
-          ? normalizeAutonomousCaptionTreatment(
-              project,
-              output.captionTreatment
-            )
-          : undefined;
+        // Resolve legacy caption preset IDs before BOTH the style-control
+        // draft and the final compiler. No text or timing is inferred here.
+        let captionTreatment;
+        try {
+          const captions = resolveCaptionPresetAliases(output.changes, personalStyles);
+          output.changes = captions.changes;
+          if (captionStyling) {
+            captionTreatment =
+              normalizeAutonomousCaptionTreatment(project, output.captionTreatment, output.changes) ??
+              normalizeAutonomousCaptionTreatment(project, captions.treatment, output.changes);
+          }
+        } catch (error) {
+          return rejectPlan(error, output.changes);
+        }
         let originalCompiledChanges: EditOperation[] = [];
         const compileChanges = (
           raw: unknown,
@@ -7531,7 +7540,7 @@ async function handleAi(
           stockMedia
         );
         const qualityProject = captionTreatment
-          ? applyAutonomousCaptionTreatment(project, captionTreatment)
+          ? applyAutonomousCaptionTreatment(project, captionTreatment, output.changes)
           : project;
         // Human intent is separate from the generated editing command. Old
         // clients default to automatic protection, never inferred permission.

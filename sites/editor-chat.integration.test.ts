@@ -19,6 +19,7 @@ import { normalizeGraphic } from "../contracts/motion-graphics";
 import { nativeGraphicTextProblems } from "../contracts/native-graphics";
 import { editPlanQualityAssets } from "../contracts/edit-plan-quality";
 import { executeAutonomousPlan } from "../contracts/autonomous-execution";
+import { applyAutonomousCaptionTreatment } from "../contracts/editorial-captions";
 import { replaceTimelineClip } from "../src/lib/editor-manual";
 import { initializeSharedCatalog } from "./shared-media-catalog";
 import { VIDEO_ANALYSIS_SCHEMA_VERSION } from "../contracts/video-analysis";
@@ -621,6 +622,94 @@ const planningInput = async () => ({
 });
 describe("foreground K3 auto-edit planning", () => {
   const input = planningInput;
+  it.each(["built-in", "saved-style", "supplied-text", "empty", "off", "selected"])(
+    "compiles and delivers a caption preset on the eight-operation tutorial draft (%s)",
+    async scenario => {
+      const original = nextOutput, before = balance(), calls = providerCalls.length;
+      const body = { ...(await input()), captionStyling: scenario !== "off" };
+      const project = body.project;
+      const speech = Array.from({ length: 8 }, (_, i) => ({
+        id: "speech-" + i, start: i * 1.5, end: i * 1.5 + 1,
+        text: "Passo" + i,
+        words: [{ text: "Passo" + i, start: i * 1.5, end: i * 1.5 + 1 }],
+      }));
+      project.transcript = scenario === "supplied-text" ? [] : structuredClone(speech);
+      project.captionStyle = "editorial";
+      project.captionAppearance = { size: 4.1 };
+      if (scenario === "saved-style")
+        project.editStyleTemplate = {
+          id: "tutorial", name: "Tutorial", source: "edit",
+          profile: captureEditStyle(project), blueprint: captureEditBlueprint(project),
+        };
+      if (scenario === "selected") body.selectedClipIds = ["clip"];
+      nextOutput = {
+        summary: "Tutorial",
+        changes: speech.map(({ start, end, text }, i) => ({
+          type: "caption", start, end, targetClipIds: ["clip"],
+          parameters: { text, ...(i ? {} : { presetId: scenario === "empty" ? "" : "word-mint" }) },
+        })),
+      };
+      try {
+        const response = await request("/api/ai/edit-plan", body);
+        const result = await response.json();
+        expect(response.status, JSON.stringify(result.validation)).toBe(200);
+        expect(result.changes).toHaveLength(8);
+        expect(result.changes[0]).toMatchObject({
+          type: "caption", parameters: { text: speech[0].text }, provenance: expect.any(Object),
+        });
+        expect(result.changes[0].parameters).not.toHaveProperty("presetId");
+        const prepared = applyAutonomousCaptionTreatment(project, result.captionTreatment, result.changes);
+        const workspace = (await (await request("/api/workspace")).json()).workspace as WorkspaceDocument;
+        const delivered = executeAutonomousPlan(prepared, result.changes, workspace.assets);
+        if (scenario === "supplied-text") {
+          const contents = ({ text, start, end }: typeof speech[number] | typeof delivered.transcript[number]) => ({ text, start, end });
+          expect([...delivered.transcript].sort((a, b) => a.start - b.start).map(contents)).toEqual(speech.map(contents));
+          expect(delivered.transcript.every(s => !s.words)).toBe(true);
+          expect(delivered.captionAppearance?.animation).toBe("none");
+        } else {
+          expect(delivered.transcript).toEqual(speech);
+        }
+        if (scenario === "built-in" || scenario === "supplied-text") {
+          expect(delivered.captionStyle).toBe("word-mint");
+          if (scenario === "built-in") expect(delivered.captionAppearance?.animation).toBe("active-word");
+        } else {
+          expect(result.captionTreatment).toBeUndefined();
+          expect(delivered.captionStyle).toBe("editorial");
+          expect(delivered.captionAppearance).toEqual({ size: 4.1 });
+        }
+        expect(JSON.stringify(providerCalls.at(-1))).toContain("Never put presetId or styling on a caption operation");
+        expect(providerCalls).toHaveLength(calls + 1);
+        expect(balance()).toBe(before - 5);
+      } finally {
+        nextOutput = original;
+      }
+    }
+  );
+  it.each([
+    ["PRIVATE_UNKNOWN", "Text", "preset_unavailable"],
+    ["nameplate", "Text", "preset_unavailable"],
+    ["word-mint", "", "missing_control"],
+  ])("rejects unsafe caption input (%s) before signing or spending", async (presetId, text, reason) => {
+    const original = nextOutput, before = balance(), calls = providerCalls.length;
+    nextOutput = {
+      summary: "PRIVATE_SUMMARY",
+      changes: [{ type: "caption", start: 0, end: 2, parameters: { presetId, text } }],
+    };
+    try {
+      const response = await request("/api/ai/edit-plan", { ...(await input()), captionStyling: true });
+      expect(response.status).toBe(422);
+      const result = await response.json();
+      expect(result).toMatchObject({
+        validation: { reason, operationIndex: 0, operationType: "caption" },
+        creditReceipt: { status: "released", credits: 0 },
+      });
+      expect(JSON.stringify(result)).not.toContain("PRIVATE");
+      expect(providerCalls).toHaveLength(calls + 1);
+      expect(balance()).toBe(before);
+    } finally {
+      nextOutput = original;
+    }
+  });
   it.each([
     "valid",
     "missing-handles",
@@ -2117,7 +2206,9 @@ describe("foreground K3 auto-edit planning", () => {
         const graphic = changes.find(op => op.type === "graphic" && op.label === design.source)!;
         expect(graphic).toMatchObject({ start: design.start, end: design.end, parameters: {
           styleSource: { exampleId: design.source, layerId: "layer-1" },
-          graphic: { text: mode === "verbatim" ? design.copy : design.source === "five" ? "first take" : "confirmation",
+          // The requested role is confirmation. Its short fitted copy comes
+          // from "when the corrected details are spoken", unless quoted verbatim.
+          graphic: { text: mode === "verbatim" ? design.copy : design.source === "five" ? "first take" : "corrected",
             x: design.x, y: design.y, native: { id: design.nativeId } },
         } });
         const fitted = graphic.parameters!.graphic!;
@@ -5705,10 +5796,13 @@ it("compiles the signed-in workshop typed cue from the measured catalog peak and
     const action = plan.actions[0];
     if (action.kind !== "catalog-audio")
       throw new Error("Missing catalog placement");
+    const confirmation = project.clips.find(c => c.label === "Confirmation cue")!;
+    const graphicCue = { graphicClipId: confirmation.id, edge: "start" };
     expect(action.insert).toEqual({
       start: 10.495937,
       duration: 0.911179,
       volume: 0.25,
+      graphicCue,
     });
     expect(plan.message).toContain("10.495937 s + 0.564063 s = 11.06 s");
     expect(plan.editorialNotes).toEqual([
@@ -5731,7 +5825,11 @@ it("compiles the signed-in workshop typed cue from the measured catalog peak and
       duration: 0.911179,
       inPoint: 0,
       volume: 0.25,
+      graphicCue,
     });
+    const peak = catalogSoundPeakSeconds(editorAudioCatalog.find(entry => entry.id === "zen-achievement")!);
+    expect(peak).toBe(0.564063);
+    expect(edited.clips.at(-1)!.start + peak).toBeCloseTo(confirmation.start, 6);
     expect(edited.transcript).toEqual(project.transcript);
     expect(edited.duration).toBe(project.duration);
     const replay = await (await request("/api/ai/editor-chat", body)).json();

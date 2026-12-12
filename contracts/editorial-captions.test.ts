@@ -5,7 +5,9 @@ import {
   autonomousCaptionDirection,
   canStyleAutonomousCaptions,
   normalizeAutonomousCaptionTreatment,
+  resolveCaptionPresetAliases,
 } from "./editorial-captions";
+import { addEditorSavedStyle } from "./editor-style-library";
 
 const project = {
   clips: [],
@@ -28,6 +30,51 @@ const treatment = {
   preset: "word-mint",
   appearance: { size: 5, position: "top", margin: 15 },
 };
+
+describe("caption preset aliases on complete edits", () => {
+  const caption = (presetId: unknown) => ({
+    type: "caption", start: 0, end: 2,
+    parameters: { presetId, text: "Un esempio" },
+  });
+  const saved = addEditorSavedStyle([], {
+    id: "my-style", name: "Tutorial subtitles", type: "captions",
+    captionStyle: "word-mint", captionAppearance: { size: 4.7, color: "#34A38B" },
+  });
+  it("uses the owner's caption design without copying its words or mutating input", () => {
+    const raw = [caption("my-style"), { type: "style", parameters: { presetId: "look" } }];
+    const resolved = resolveCaptionPresetAliases(raw, saved);
+    expect(resolved.changes).toEqual([
+      { type: "caption", start: 0, end: 2, parameters: { text: "Un esempio" } },
+      raw[1],
+    ]);
+    expect(raw[0].parameters.presetId).toBe("my-style");
+    const styled = applyAutonomousCaptionTreatment(project, resolved.treatment, resolved.changes);
+    expect(styled.captionStyle).toBe("word-mint");
+    expect(styled.captionAppearance).toMatchObject({ size: 4.7, color: "#34A38B", animation: "active-word" });
+    expect(styled.transcript).toBe(project.transcript);
+  });
+  it("keeps a saved blueprint and a burned-in source out of automatic restyling", () => {
+    const blueprintOnly = {
+      ...project, editStyleTemplate: { profile: {}, blueprint: { captionStyle: "editorial" } },
+    } as EditProject;
+    const burned = { ...project, sourceReviews: [{ captions: "present" }] } as EditProject;
+    for (const p of [blueprintOnly, burned])
+      expect(applyAutonomousCaptionTreatment(p, treatment, [caption("word-mint")])).toBe(p);
+  });
+  it("ignores empty slots without allowing non-caption designs or conflicting styles", () => {
+    for (const id of ["", "  ", null, undefined])
+      expect(resolveCaptionPresetAliases([caption(id)]).treatment).toBeUndefined();
+    for (const id of ["unknown", "nameplate", 123, ["word-mint"], { id: "word-mint" }])
+      expect(() => resolveCaptionPresetAliases([caption(id)])).toThrow(
+        expect.objectContaining({ reason: "preset_unavailable", operationIndex: 0 })
+      );
+    expect(() => resolveCaptionPresetAliases([caption("classic"), caption("word-mint")])).toThrow(
+      expect.objectContaining({ reason: "reference_conflict", operationIndex: 1 })
+    );
+    expect(resolveCaptionPresetAliases([caption("classic"), caption("classic")]).treatment?.preset)
+      .toBe("classic");
+  });
+});
 
 describe("content-specific automatic caption treatment", () => {
   it("offers only fonts that can render the transcript and preserves captions on incompatible output", () => {

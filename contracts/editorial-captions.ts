@@ -4,6 +4,11 @@ import {
   type CaptionAppearance,
 } from "./editor-presets";
 import { normalizeTranscriptWords } from "./transcript-timing";
+import { EditPlanValidationError } from "./edit-plan-validation";
+import {
+  normalizeEditorSavedStyles,
+  type EditorSavedStyle,
+} from "./editor-style-library";
 import type { EditProject } from "./workspace";
 import {
   editorFontDirection,
@@ -15,14 +20,66 @@ export interface AutonomousCaptionTreatment {
   appearance: CaptionAppearance;
 }
 
+const record = (value: unknown) =>
+  value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+
+/** Some plans put the project-wide presentation on a caption operation.
+ * Consume only this alias. Text, targets, timing and original indexes still
+ * go through the ordinary compiler, including its missing-word checks. */
+export function resolveCaptionPresetAliases(
+  changes: unknown,
+  styles: EditorSavedStyle[] = []
+) {
+  let treatment: AutonomousCaptionTreatment | undefined;
+  let selected: string | undefined;
+  if (!Array.isArray(changes)) return { changes, treatment };
+  const resolved = changes.map((item, index) => {
+    const operation = record(item);
+    const params = record(operation?.parameters);
+    if (operation?.type !== "caption" || !params || !("presetId" in params))
+      return item;
+    const { presetId, ...parameters } = params;
+    const clean = { ...operation, parameters };
+    if (presetId == null || (typeof presetId === "string" && !presetId.trim()))
+      return clean;
+    if (presetId === selected) return clean;
+    const saved = normalizeEditorSavedStyles(styles).find(s => s.id === presetId);
+    const builtin = CAPTION_PRESETS.find(p => p.id === presetId);
+    if ((!saved && !builtin) || (saved && saved.type !== "captions"))
+      throw new EditPlanValidationError(
+        "preset_unavailable",
+        "Choose an available caption preset.",
+        index,
+        "caption"
+      );
+    if (selected)
+      throw new EditPlanValidationError(
+        "reference_conflict",
+        "The edit supports one caption treatment.",
+        index,
+        "caption"
+      );
+    treatment = saved
+      ? { preset: saved.captionStyle, appearance: saved.captionAppearance }
+      : { preset: builtin!.id, appearance: {} };
+    selected = presetId as string;
+    return clean;
+  });
+  return { changes: resolved, treatment };
+}
+
 export function canStyleAutonomousCaptions(
   project: EditProject,
-  enabled: boolean
+  enabled: boolean,
+  addedWords = false
 ) {
   return (
     enabled &&
-    project.transcript.length > 0 &&
+    (project.transcript.length > 0 || addedWords) &&
     !project.sourceReviews?.some(review => review.captions === "present") &&
+    !project.editStyleTemplate?.blueprint?.captionStyle &&
     !project.editStyleTemplate?.profile.captionTreatment
   );
 }
@@ -30,10 +87,24 @@ export function canStyleAutonomousCaptions(
 /** A single bounded presentation choice, never new text or estimated word timing. */
 export function normalizeAutonomousCaptionTreatment(
   project: EditProject,
-  value: unknown
+  value: unknown,
+  changes?: unknown
 ): AutonomousCaptionTreatment | undefined {
+  // Newly supplied text has no measured word clocks. Repeated prepared
+  // captions keep their original clocks and do not create a second layer.
+  const additions: string[] = [];
+  if (Array.isArray(changes)) {
+    for (const change of changes) {
+      if (change?.type !== "caption") continue;
+      const text = change.parameters?.text;
+      if (typeof text !== "string" || !text.trim()) continue;
+      if (!project.transcript.some(s =>
+        s.text === text && s.start <= change.start + 0.001 && s.end >= change.end - 0.001
+      )) additions.push(text);
+    }
+  }
   if (
-    !canStyleAutonomousCaptions(project, true) ||
+    !canStyleAutonomousCaptions(project, true, additions.length > 0) ||
     !value ||
     typeof value !== "object" ||
     Array.isArray(value)
@@ -53,16 +124,16 @@ export function normalizeAutonomousCaptionTreatment(
       : undefined;
   const p = getCaptionPreset(row.preset, appearance);
   if (
-    project.transcript.some(
-      s =>
+    [...project.transcript.map(s => s.text), ...additions].some(
+      text =>
         missingEditorFontCharacters(
           p.fontId,
-          p.uppercase ? s.text.toUpperCase() : s.text
+          p.uppercase ? text.toUpperCase() : text
         ).length
     )
   )
     return;
-  const timed = project.transcript.every(segment => {
+  const timed = !additions.length && project.transcript.every(segment => {
     const words = normalizeTranscriptWords(segment.text, segment.words);
     return Boolean(
       words?.length &&
@@ -95,9 +166,10 @@ export function normalizeAutonomousCaptionTreatment(
 
 export function applyAutonomousCaptionTreatment(
   project: EditProject,
-  value: unknown
+  value: unknown,
+  changes?: unknown
 ): EditProject {
-  const treatment = normalizeAutonomousCaptionTreatment(project, value);
+  const treatment = normalizeAutonomousCaptionTreatment(project, value, changes);
   return treatment
     ? {
         ...project,
@@ -111,9 +183,11 @@ export function autonomousCaptionDirection(
   project: EditProject,
   enabled: boolean
 ) {
+  const operations = "Never put presetId or styling on a caption operation. It requires exact supplied parameters.text and timing. Do not repeat prepared captions or change their measured words. ";
   if (!canStyleAutonomousCaptions(project, enabled))
-    return "Do not return captionTreatment. Preserve the explicit template and prepared caption treatment; never add or restyle burned-in source captions.";
+    return operations + "Do not return captionTreatment. Preserve the explicit template and prepared caption treatment; never add or restyle burned-in source captions.";
   return (
+    operations +
     editorFontDirection(project.transcript.map(s => s.text).join(" ")) +
     ` You may return one optional top-level captionTreatment:{preset,appearance} for the prepared editable captions. Choose its typography and rhythm from this content and any specific user style request; do not default every source to word-pop or giant uppercase text. This styles existing transcript words only. Available presets: ${JSON.stringify(CAPTION_PRESETS.map(({ id, description }) => ({ id, description })))}. Appearance supports color/outlineColor/activeColor:#RRGGBB,background:#RRGGBB|null,size:2..12,bold:boolean,uppercase:boolean,outline:0..2,position:top|bottom,margin:2..40,maxCharacters:12..64,animation:none|active-word|word-reveal|word-only|word-pulse|word-pop|word-slide|word-fade|word-type|motion. For animation:motion, optional motion:{recipe:rise|pop|drift|focus|bounce|sweep,unit:letter|word|line,direction:up|down|left|right,duration:0.08..1.5,delay:0..0.5,stagger:0..0.12,amount:0..2,easing:smooth|snappy|bounce|linear,blur:0..1.2,glow:0..1.2,anchor:left|center|right,verticalAnchor:auto|top|center|bottom}. Durations, delay and stagger are visual seconds bounded to each measured word interval and never alter transcript clocks. Use motion only with complete measured word clocks; otherwise use none. Keep short readable lines, sufficient outline or a contrasting surface, and observed space around faces, demonstrations and other text. Preserve any explicit template treatment. Omit captionTreatment when the existing treatment already suits the content.`
   );
