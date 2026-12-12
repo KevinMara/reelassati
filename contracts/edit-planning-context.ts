@@ -34,7 +34,8 @@ import {
 } from "./edit-plan-validation";
 import {
   editorAudioCatalog,
-  catalogSoundPeakSeconds,
+  catalogSoundPeaks,
+  soundCuePeak,
 } from "./editor-audio-catalog";
 
 const finite = (value: unknown): value is number =>
@@ -260,7 +261,7 @@ export function buildEditPlanningContext(
         duration: entry.duration,
         tags: entry.tags,
         type: entry.type,
-        peakSeconds: catalogSoundPeakSeconds(entry),
+        ...catalogSoundPeaks(entry),
         sourceRanges: [{ start: 0, end: entry.duration }],
       })),
       ...sharedCatalog
@@ -632,9 +633,18 @@ export function resolveEditPlanningReferences(
             "source_offset_conflict",
             `Edit ${index + 1} cannot combine a sound cue with a source offset.`
           );
-        start = time - (cue.align === "peak" ? sound.peakSeconds : 0);
-        if (cue.align === "peak" && typeof parameters.syncGraphicLabel === "string" && parameters.syncGraphicLabel.trim())
-          parameters.syncGraphicSourceTime = sound.peakSeconds;
+        if (cue.align === "peak") {
+          const peak = soundCuePeak(sound, time);
+          start = time - peak.seconds;
+          if (typeof parameters.syncGraphicLabel === "string" && parameters.syncGraphicLabel.trim())
+            parameters.syncGraphicSourceTime = peak.seconds;
+          if (peak.nearPeak) {
+            const receipt = `${sound.name} · ≥99% max @ ${peak.seconds} s`;
+            operation.reason = typeof operation.reason === "string" && operation.reason.trim()
+              ? `${receipt} · ${operation.reason}`
+              : receipt;
+          }
+        }
         // Crop the unavailable lead-in at the opening, retaining peak alignment.
         parameters.sourceIn = round(Math.max(0, -start));
         end = Math.min(duration, start + sound.duration);
@@ -1040,8 +1050,9 @@ for very short clips). Set fadeIn/fadeOut explicitly for a deliberate hard start
 musical resolution or other authored envelope; SFX retain their short natural tails.
 For a catalog sound cue, use cue:{speechId,wordIndex,edge:start,align:peak|start} or
 cue:{sceneId,edge:start,align:peak|start}; omit duration/start/end and sourceIn. The
-compiler aligns the measured waveform peak estimate or file onset, preserves natural
-source length, and crops only at edit boundaries. Peak is amplitude evidence, not beat
+compiler aligns peakSeconds or file onset and preserves natural source length.
+If the peak would cut off the opening, nearPeakSeconds (when supplied) aligns
+an earlier attack at >=99% of maximum amplitude. Peak is amplitude evidence, not beat
 detection; align:peak is only for SFX, while music uses align:start. Shared sounds
 include sourceRanges actually heard in their review. Select sourceIn and duration
 inside one of those ranges; never cross an unheard gap. Use explicit start/end and

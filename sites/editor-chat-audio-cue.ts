@@ -3,8 +3,9 @@ import {
   findCatalogAudio,
 } from "../contracts/editor-catalog-audio";
 import {
-  catalogSoundPeakSeconds,
+  catalogSoundPeaks,
   editorAudioCatalog,
+  soundCuePeak,
   type EditorAudioCatalogEntry,
 } from "../contracts/editor-audio-catalog";
 import type { EditorChatRequest } from "../contracts/editor-chat";
@@ -191,7 +192,14 @@ export function chatCatalogGraphicCue(
     throw new Error(
       "This effect needs a measured catalog waveform for peak alignment."
     );
-  const offset = align === "peak" ? catalogSoundPeakSeconds(entry) : 0;
+  const peak = align === "peak"
+    ? soundCuePeak(
+        catalogSoundPeaks(entry),
+        anchor - (request.range?.start ?? 0),
+        typeof raw.duration === "number" ? raw.duration : undefined
+      )
+    : undefined;
+  const offset = peak?.seconds ?? 0;
   const start = Math.round((anchor - offset) * 1e6) / 1e6;
   const placement = catalogAudioPlacement(
     entry,
@@ -206,14 +214,11 @@ export function chatCatalogGraphicCue(
   // A factual receipt remains valid in a mixed-language project and for renamed Library files.
   const isItalian =
     /\b(?:picco|allinea|sincronizza|inizio|uscita|ingresso)\b/i.test(clause);
-  const sourceAnchor =
-    align === "peak"
-      ? isItalian
-        ? "Picco"
-        : "Peak"
-      : isItalian
-        ? "Inizio del suono"
-        : "Sound onset";
+  const sourceAnchor = !peak
+    ? isItalian ? "Inizio del suono" : "Sound onset"
+    : peak.nearPeak
+      ? isItalian ? "Picco anticipato (≥99%)" : "Near-peak (≥99%)"
+      : isItalian ? "Picco" : "Peak";
   const reason = `${entry.name} · ${sourceAnchor}: ${start} s + ${offset} s = ${anchor} s · ${clip.label}`;
   const graphicCue: import("../contracts/graphic-sound-cues").GraphicSoundCue = { graphicClipId: clip.id, edge };
   return { placement: { ...placement, graphicCue }, reason };

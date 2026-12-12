@@ -22,13 +22,83 @@ export interface EditorAudioCatalogEntry {
   waveform: readonly number[];
 }
 
-/** Waveform bins are measured amplitude samples, not detected musical beats. */
-export function catalogSoundPeakSeconds(entry: EditorAudioCatalogEntry) {
+// Zero-based frames of the loudest absolute sample across both channels at
+// 48 kHz, keyed by the shipped bytes. To verify, run node scripts/check-sfx-peaks.mjs.
+// The optional earlier local maximum reaches >=99% of the peak amplitude.
+const peakFrames = new Map<string, readonly [number, number?]>([
+  ["b1e0d611b585760e83fc5661d287460251768d1262d08cfbe075847a074a4609", [2775]], // check.mp3
+  ["50c332e62db4ffb1b08b3ed5481ac14cc0cd086309c69313a58e2540bf9a59cc", [16808, 8117]], // complete.mp3
+  ["db2e532e969cde14c5a15182a8213a9ff389325003731e791ba760a0bdc5c729", [2180]], // close.mp3
+  ["aa5d63f6a0b2090789b098abdcd254f3cb1627ed4b2901fdfc834747cb2cc802", [3808]], // collapse.mp3
+  ["a08ef03690a3f3558067e701d9112ae3f05808b35d059bef70a3758593824f1a", [6778]], // connect.mp3
+  ["55542a3dd4aa94f8b4e2a111e20649d0c14c1f9c478e95a143c5ed23f5869b90", [191]], // copy.mp3
+  ["6e91ff577aa011e48d9557d566fb258e242d61da3915ec3151efe71c7214dfea", [5324]], // checkpoint.mp3
+  ["bce4bd4abc21de63decb728b5f4087f0a37148c2068be147d88f4c9f765fe7fc", [26854]], // achievement.mp3
+  ["80e96881049373a3deb9fc16cc6e1eac37698608bce78b1233117fec373b06d4", [2821]], // swish-01.wav
+  ["72b9a26fd27d5bc0c0c3c6610ff92fd0d78525eaae0d709e4dfa83d2905290f8", [1885]], // swish-02.wav
+  ["329975a59fe03ed8cf477cf71b6d22c3baa11c69bd8c84443d898725a9b3b464", [3328]], // swish-03.wav
+  ["e5552682ecff481205bf06f352d982161d8e74fe9c7798a40396ca35e9bf59eb", [3233]], // swish-04.wav
+  ["f0f3b86e78543757d9e2af742090804c9dd43c5233308d02ae1d2eb683e303fa", [2131]], // swish-05.wav
+  ["9f982aa9df81f4db19d15c1622205a983ceaa3a2a21bd9680094df00478e9acc", [2433]], // swish-06.wav
+  ["40f224ef26bc7396c1dd5ecbbc7d75fcca2eb6b28a3023ef73d47900af34a449", [2667]], // swish-07.wav
+  ["35732664e9e5466033c68384fa8e8c1b44e726b69ebb019021f5257a48fadfe6", [3683]], // swish-08.wav
+  ["a9cd3fbd1615ff2ab1465029068d8b020fa6edb55d04ad3e167469cb629b6b14", [3752]], // swish-09.wav
+  ["e15871a7129b590b97b2fdd4b60bccc66e4afe9440f477fd157ebafff9b985e5", [1060]], // swish-10.wav
+  ["a6e9e1a87f5c8bb8ddb19952b920a53d22eabb193794e4f9a9c1703a65249ecb", [1673]], // swish-11.wav
+  ["ddbaf144aea68facee5527ba5a68df1a9f2b6f19f286d5e8a2b2e6f8cc5ca5da", [1224]], // swish-12.wav
+  ["4411a066c7710be1ccc2ce0e2472e9be781664995bf7b0550889b9dd0f46889e", [1104]], // swish-13.wav
+  ["c11bf7627e0a16ba2ae81bf57249c7c8a129c693cb03760bc564d7723e5153ad", [5403]], // recorded-bing1.wav
+  ["90325b61a77ef96b6566b944754416211ea30d010d36224191baff2530b96720", [4894]], // recorded-bong1.wav
+  ["d5f45f04127741cb88b5fbd1e718c7ce44915d87508138da72b15b7903ad302d", [2072]], // recorded-clink1.wav
+  ["49e080c4ddc5abddc8e56ab3a352c16beb3af60311d28d2409bcbe0127ad903f", [2095]], // recorded-clink2.wav
+  ["b3b095371facc538efaaaa49d306a9888db8239aee72c43d519f8f2496eb0e85", [2305]], // recorded-clink3.wav
+  ["8ffc516de67a7d0c42cd4e1564c6df7267535354366a685e03a95b4eed29972a", [1942]], // recorded-thud2.wav
+  ["e84167f2899779e025437ef5002e28a2c69601003e04877f36947d9d2ccfc861", [1880]], // recorded-thud3.wav
+  ["844612bed9fdeb52e9c221678d2281a6a3b851a5f8c74606520efde6540a084a", [4359, 826]], // qubodupimpactmeat01.wav
+  ["5fc1b631b4bb18255f78c68395ba3f452a5bab4e52336d50662ba59400c02050", [828]], // qubodupimpactmeat02.wav
+  ["523843b26fd6dae2e211d1d096a2a5a6adb6b20134dda26adb8f10d47ec03293", [1149]], // qubodupimpactmetal.wav
+  ["a930b21c01d3c341dd028898411dfef5542c17b167a2e640b01650bdaee14455", [182]], // qubodupimpactstone.wav
+  ["e0ea6e556ed58e5e53b8eaf77f45045e4f3db0e4f55a258305b099ad44ba2a35", [152]], // qubodupimpactwood.wav
+  ["f578ae67317a507b064c1f3c7aec7cba6c30e42957adabba5e967e5111cd9535", [114330, 59556]], // air-whoosh-loop.wav
+  ["d176b64340b485bacb8f14bb44069bca71ba789e60a38ac7cf285fdf0455f458", [673303]], // wilhelm-original-takes.wav
+]);
+
+type SoundPeaks = { peakSeconds: number; nearPeakSeconds?: number };
+const frameTime = (frame: number) => Math.round((frame / 48000) * 1e6) / 1e6;
+
+export function catalogSoundPeaks(entry: EditorAudioCatalogEntry): SoundPeaks {
+  const measured = entry.type === "sfx" && entry.license === "CC0-1.0"
+    ? peakFrames.get(entry.sha256)
+    : undefined;
+  if (measured && frameTime(measured[0]) < entry.duration) {
+    const [frame, earlier] = measured;
+    return {
+      peakSeconds: frameTime(frame),
+      ...(earlier === undefined ? {} : { nearPeakSeconds: frameTime(earlier) }),
+    };
+  }
+  // Keep the display-waveform estimate for unmeasured or replaced files.
   const peak = Math.max(...entry.waveform);
   const index = entry.waveform.indexOf(peak);
-  return entry.waveform.length > 1 && peak > 0
+  const peakSeconds = entry.waveform.length > 1 && peak > 0
     ? Math.round((index / (entry.waveform.length - 1)) * entry.duration * 1e6) / 1e6
     : 0;
+  return { peakSeconds };
+}
+
+export function catalogSoundPeakSeconds(entry: EditorAudioCatalogEntry) {
+  return catalogSoundPeaks(entry).peakSeconds;
+}
+
+/** Prefer the global maximum. Preserve an earlier near-equal attack if the
+ * opening or the requested clip length would otherwise exclude the hit. */
+export function soundCuePeak(sound: SoundPeaks, leadIn: number, duration = Infinity) {
+  const earlier = sound.nearPeakSeconds;
+  const fits = sound.peakSeconds <= Math.round(leadIn * 1e6) / 1e6 &&
+    sound.peakSeconds < duration;
+  return earlier !== undefined && !fits
+    ? { seconds: earlier, nearPeak: true }
+    : { seconds: sound.peakSeconds, nearPeak: false };
 }
 
 export const editorAudioCatalog: readonly EditorAudioCatalogEntry[] = [
