@@ -122,6 +122,88 @@ function savedReport(): SavedAnalyzerReport {
   };
 }
 
+describe("speech subtitles and instructional text", () => {
+  const speech = {
+    assetId: source.id,
+    segments: [{
+      id: "narration", text: "Adjust the sound", start: 0.3, end: 2,
+      words: [
+        { text: "Adjust", start: 0.3, end: 0.9 },
+        { text: "the", start: 0.9, end: 1.1 },
+        { text: "sound", start: 1.1, end: 2 },
+      ],
+    }],
+  };
+  function tutorial() {
+    const report = savedReport();
+    const review = report.result.review!;
+    review.captionNote = "Testo nei frame: titolo, sottotitolo che cambia per fase, etichette. Non sono caption di parlato ma istruzioni dell'interfaccia tutorial.";
+    const layout = review.visualProtection!;
+    layout.regions = [{
+      id: "steps", kind: "text", start: 0, end: 4, confidence: 0.92,
+      rect: { x: 0.02, y: 0.1, width: 0.6, height: 0.1 },
+    }];
+    layout.observedText = [
+      { id: "a", start: 0, end: 2, text: "Drag the handle", regionId: "steps", confidence: 0.94 },
+      { id: "b", start: 2, end: 4, text: "Check playback", regionId: "steps", confidence: 0.93 },
+    ];
+    return report;
+  }
+  it.each(["saved", "new", "off"])("reconciles an explicit interface-only observation with measured speech (%s)", async mode => {
+    const input = fixture();
+    const report = tutorial();
+    const review = report.result.review!;
+    if (mode === "new") review.captionNote = "These are UI labels, not speech captions.";
+    const before = structuredClone(report);
+    input.review.mockResolvedValue(report.result as never);
+    input.transcribe.mockResolvedValue({ ...speech, transcript: "Adjust the sound" } as never);
+    const { working } = await prepareAutonomousSources({
+      ...input, speechTiming: true, captions: mode !== "off",
+      ...(mode === "new" ? {} : {
+        project: { ...project, sourceSpeech: [speech] }, savedReports: [report],
+      }),
+    });
+    expect(working.sourceReviews?.[0]).toMatchObject({
+      captions: "absent", captionNote: review.captionNote, visualProtection: review.visualProtection,
+    });
+    if (mode === "off") expect(working.transcript).toEqual([]);
+    else expect(working.transcript).toMatchObject([{
+      text: speech.segments[0].text, words: speech.segments[0].words, sourceClipId: "clip",
+    }]);
+    expect(input.review).toHaveBeenCalledTimes(mode === "new" ? 1 : 0);
+    expect(input.transcribe).toHaveBeenCalledTimes(mode === "new" ? 1 : 0);
+    expect(report).toEqual(before);
+  });
+  it.each(["mixed", "translated", "uncertain", "matching", "partial", "missing", "no-words", "range"])(
+    "keeps the existing subtitle protection for %s evidence",
+    async scenario => {
+      const input = fixture();
+      const report = tutorial();
+      const review = report.result.review!;
+      const evidence = review.visualProtection!;
+      const measured = structuredClone(speech);
+      if (scenario === "mixed") review.captionNote = "Speech captions also appear. These are interface labels, not speech captions.";
+      if (scenario === "translated") review.captionNote = "Translated dialogue subtitles alongside tutorial labels.";
+      if (scenario === "uncertain") review.captionNote = "May be UI labels, not speech captions.";
+      if (scenario === "matching") evidence.observedText[0].text = "THE SOUND!";
+      if (scenario === "partial") evidence.coverage = "partial";
+      if (scenario === "missing") evidence.observedText.pop();
+      if (scenario === "no-words") measured.segments[0].words = [];
+      const sourceSpeech = {
+        ...measured, ...(scenario === "range" ? { range: { start: 0, end: 4 } } : {}),
+      };
+      input.review.mockResolvedValue(report.result as never);
+      const { working } = await prepareAutonomousSources({
+        ...input, speechTiming: true, project: { ...project, sourceSpeech: [sourceSpeech] },
+      });
+      expect(working.sourceReviews?.[0].captions).toBe("present");
+      expect(working.transcript).toEqual([]);
+      expect(working.sourceSpeech?.[0].range).toEqual(sourceSpeech.range);
+      expect(input.transcribe).not.toHaveBeenCalled();
+    }
+  );
+});
+
 describe("saved paid review reuse", () => {
   it.each(["partial", "unknown"] as const)(
     "reopens a completed %s automatic review after a failed planner without buying it twice",

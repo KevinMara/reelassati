@@ -2,6 +2,8 @@ import {
   normalizeSourceVisualEvidence,
   type SourceVisualEvidence,
 } from "./source-visual-evidence";
+import { normalizeTranscriptWords, spokenText } from "./transcript-timing";
+import type { SourceSpeech } from "./source-speech";
 
 export interface SourceObservation {
   start: number;
@@ -31,6 +33,72 @@ export interface ObservedEnding {
   trailingContent: "empty" | "meaningful" | "unknown";
   note: string;
 }
+
+// Older reviews sometimes used "present" for all visible text while explicitly
+// identifying it as interface instructions only. Accept an unqualified conclusion,
+// never a keyword, a local denial, or an inference from the language of the text.
+function interfaceOnly(note: string) {
+  const sentences = note.normalize("NFKC").toLowerCase().trim().split(/(?<=[.!?])\s+/);
+  const conclusion = sentences.pop()?.replace(/[.!]$/, "") ?? "";
+  if (sentences.some(s =>
+    /\b(?:captions?|subtitles|spoken|speech|dialogue?|lyrics|karaoke|translated|parlato|dialoghi?|sottotitoli|tradotti|incerto|uncertain)\b/u.test(s)
+  )) return false;
+  return /^(?:(?:these|they) are |only )?(?:ui|interface|on-screen) (?:labels|instructions|prompts)(?: only)?,? (?:not|no) (?:speech|spoken|dialogue) (?:captions|subtitles)$/u.test(conclusion) ||
+    /^(?:(?:these|they) are not|no) (?:speech|spoken|dialogue) (?:captions|subtitles)[,;]? (?:but |only |just )?(?:ui|interface|on-screen) (?:labels|instructions|prompts)(?: only)?$/u.test(conclusion) ||
+    /^non sono (?:captions?|sottotitoli) (?:di|del) parlato,? ma (?:solo )?(?:istruzioni|etichette) (?:dell['’]interfaccia|a schermo)(?: (?:del )?tutorial)?$/u.test(conclusion);
+}
+
+/** Reconcile only the prepared copy. Keep the original note and every visual
+ * protection region. A translated subtitle need not match speech verbatim, so
+ * a text mismatch alone can never override an existing subtitle finding. */
+export function reconcileSourceCaptions(
+  review: SourceReview,
+  speech: SourceSpeech
+): SourceReview {
+  const evidence = review.visualProtection;
+  if (
+    review.captions !== "present" ||
+    review.assetId !== speech.assetId ||
+    speech.range ||
+    !speech.segments.length ||
+    !interfaceOnly(review.captionNote) ||
+    evidence?.coverage !== "complete" ||
+    !evidence.sourceDuration ||
+    !evidence.observedText.length
+  ) return review;
+  const regions = evidence.regions.filter(r => r.kind === "text");
+  if (!regions.length || evidence.observedText.some(t =>
+    t.confidence <= 0 || !regions.some(r =>
+      r.id === t.regionId && r.start <= t.start && r.end >= t.end
+    )
+  )) return review;
+  for (const region of regions) {
+    let through = region.start;
+    for (const entry of evidence.observedText
+      .filter(t => t.regionId === region.id)
+      .sort((a, b) => a.start - b.start)) {
+      if (entry.start > through) return review;
+      through = Math.max(through, entry.end);
+    }
+    if (region.confidence <= 0 || through < region.end) return review;
+  }
+  const lines = evidence.observedText.map(t => spokenText(t.text));
+  const phrases: string[] = [];
+  for (const segment of speech.segments) {
+    const words = normalizeTranscriptWords(segment.text, segment.words);
+    const phrase = spokenText(segment.text);
+    if (!phrase || !words || !(segment.start >= 0 && segment.end <= evidence.sourceDuration) ||
+        words.some(w => w.start < segment.start || w.end > segment.end) ||
+        lines.some(line => line.includes(phrase))) return review;
+    phrases.push(phrase);
+  }
+  // A complete visible line matching speech anywhere on this source is a
+  // counterexample, including captions spanning two transcription segments.
+  const words = phrases.join("");
+  if (lines.some(line => !line || words.includes(line))) return review;
+  return { ...review, captions: "absent" };
+}
+
 export function normalizeReview(
   value: unknown,
   duration?: number

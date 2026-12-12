@@ -182,6 +182,7 @@ export function normalizeSourceVisualEvidence(
 export const SOURCE_VISUAL_EVIDENCE_GUIDANCE = `
 Return review.visualProtection version 1 with sourceDuration equal to the supplied source duration.
 Record exact readable on-screen text separately in observedText {id,start,end,text,confidence,regionId:null|string}.
+review.captions describes burned-in speech captions or dialogue subtitles only, including translations and paraphrases. Use present if any are visible, even alongside other text or on only part of the recording. Interface labels, tutorial steps, titles, charts and callouts alone are not speech captions. Use absent when speech captions are demonstrably absent, unknown when uncertain. State the distinction in captionNote. Keep all readable labels and instructions in observedText and their protected text regions regardless of caption status.
 Text is what the source visibly contains, never a correction, interpretation, missing range, fact check or proposed addition.
 Protect existing text/captions, faces and meaningful demonstrations/products/props with regions {id,start,end,kind:text|face|demonstration,rect:{x,y,width,height},confidence}.
 All times use SOURCE seconds. Rect coordinates use 0..1 of the ORIGINAL source frame (origin top left), not a crop or output canvas.

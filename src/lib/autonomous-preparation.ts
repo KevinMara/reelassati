@@ -3,6 +3,7 @@ import { savedSourceSpeech, type SourceSpeech } from "@contracts/source-speech";
 import {
   normalizeReview,
   normalizeSourceObservations,
+  reconcileSourceCaptions,
   sourceReviewFacts,
   type SourceObservation,
   type SourceReview,
@@ -77,6 +78,7 @@ type Review = Pick<
 type Transcript = {
   transcript: string;
   segments: EditProject["transcript"];
+  range?: SourceSpeech["range"];
   waveform?: TimelineWaveform;
   provenance?: import("@contracts/compliance").ContentProvenance;
 };
@@ -380,8 +382,11 @@ export async function prepareAutonomousSources(input: {
     );
     if (savedSpeech)
       working.sourceReviews = working.sourceReviews?.map(review =>
-        review.assetId === asset.id && review.audio !== "present"
-          ? withMeasuredSpeechStatus(review)
+        review.assetId === asset.id
+          ? reconcileSourceCaptions(
+              review.audio === "present" ? review : withMeasuredSpeechStatus(review),
+              savedSpeech
+            )
           : review
       );
     const review = working.sourceReviews?.find(r => r.assetId === asset.id);
@@ -411,6 +416,7 @@ export async function prepareAutonomousSources(input: {
         assetId: asset.id,
         segments: result.segments,
         provenance: result.provenance,
+        ...(result.range ? { range: result.range } : {}),
       };
       if (!savedSourceSpeech(working, asset.id) && measured.segments.length) {
         await input.onSourceSpeech?.(measured);
@@ -426,11 +432,16 @@ export async function prepareAutonomousSources(input: {
         )
       )
         working.sourceReviews = working.sourceReviews?.map(review =>
-          review.assetId === asset.id && review.audio !== "present"
-            ? withMeasuredSpeechStatus(review)
+          review.assetId === asset.id
+            ? reconcileSourceCaptions(
+                review.audio === "present" ? review : withMeasuredSpeechStatus(review),
+                measured
+              )
             : review
         );
-      if (!input.captions || review?.captions === "present") continue;
+      if (!input.captions) continue;
+      // Recheck the reconciled review and any linked picture, not the stale
+      // status captured before this source's speech timing became available.
       const targets = autonomousTranscriptTargets(working, asset);
       if (!targets.length) continue;
       let waveform = result.waveform;

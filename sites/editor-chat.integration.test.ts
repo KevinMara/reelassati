@@ -4409,6 +4409,11 @@ describe("authenticated paid editing chat route", () => {
       const body = (await response.json()) as { editingStyle: unknown };
       expect(body.editingStyle).toEqual(normalizeReferenceEditStyle(profile));
       expect(JSON.stringify(body.editingStyle)).not.toContain("PRIVATE");
+      const direction = JSON.stringify(providerCalls.at(-1)?.messages);
+      expect(direction).toContain("burned-in speech captions or dialogue subtitles only");
+      expect(direction).toContain("including translations and paraphrases");
+      expect(direction).toContain("Interface labels, tutorial steps, titles, charts and callouts alone");
+      expect(direction).toContain("unknown when uncertain");
       expect(JSON.stringify(providerCalls.at(-1)?.response_format)).toContain(
         '"editingStyle"'
       );
