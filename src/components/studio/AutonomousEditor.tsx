@@ -30,6 +30,7 @@ import {
 import {
   autonomousReceiptReview,
   autonomousResultReceipt,
+  autonomousStopReceipt,
 } from "@/lib/autonomous-result-receipt";
 import {
   autonomousCreditEstimate,
@@ -1293,12 +1294,13 @@ export function AutonomousEditor({
         );
       if (signal.aborted || (e instanceof Error && "reason" in e && e.reason === "missing_control")) planCache.clear();
       if (!mounted.current || runController.current !== controller) return;
-      const failureText = signal.aborted
-        ? `Stopped. Provider work already submitted may still finish in your Library; no further steps will start. ${timelineSaveStarted ? "The timeline save had already started; review your project and use Undo if needed." : "Your original timeline is intact."}`
-        : editorFailureMessage(e);
+      const stopReceipt = signal.aborted
+        ? autonomousStopReceipt(timelineSaveStarted, ui)
+        : undefined;
+      const failureText = stopReceipt?.text ?? editorFailureMessage(e);
       rateLimitRetryAt = signal.aborted ? undefined : editorRateLimitRetryAt(e);
       if (rateLimitRetryAt !== undefined) setLocalRetry({ key: runKey, at: rateLimitRetryAt });
-      setFailure(signal.aborted ? failureText : ui(failureText));
+      setFailure(stopReceipt?.summary ?? ui(failureText));
       await saveActivity(
         failureText,
         signal.aborted ? "stopped" : "failed"

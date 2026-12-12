@@ -3,8 +3,11 @@ import { describe, expect, it } from "vitest";
 import {
   autonomousReceiptReview,
   autonomousResultReceipt,
+  autonomousStopReceipt,
   persistedAutonomousReceipt,
 } from "./autonomous-result-receipt";
+import { INTERFACE_LANGUAGE_CODES } from "@contracts/interface-language";
+import { loadUiLocale } from "./i18n/load-ui-locale";
 import type { EditOperation, EditProject } from "@contracts/workspace";
 import type { EditorChatMessage } from "@contracts/editor-chat";
 import { normalizeEditorChatState } from "@contracts/editor-chat-state";
@@ -28,6 +31,68 @@ const unresolvedCoverage: EditorialCoverageReview = {
     },
   ],
 };
+
+describe("stopped Auto-edit receipts", () => {
+  const stopped = (text: string): EditorChatMessage => ({
+    id: "stop-estimate",
+    createdAt: "2026-12-12T10:00:00Z",
+    role: "assistant",
+    status: "stopped",
+    text,
+    activity: { kind: "auto-edit", steps: [] },
+  });
+  const legacy = "Stopped. Provider work already submitted may still finish in your Library; no further steps will start. ";
+
+  it.each(INTERFACE_LANGUAGE_CODES)(
+    "shows the current language before and during a save, including reopened messages in %s",
+    async language => {
+      const catalog = await loadUiLocale(language);
+      const ui = (key: string) => {
+        if (language === "en") return key;
+        expect(catalog[key], key).toBeTruthy();
+        expect(catalog[key], key).not.toBe(key);
+        return catalog[key];
+      };
+      for (const saving of [false, true]) {
+        const receipt = autonomousStopReceipt(saving, ui);
+        const original = legacy + (saving
+          ? "The timeline save had already started; review your project and use Undo if needed."
+          : "Your original timeline is intact.");
+        const chat = normalizeEditorChatState(JSON.parse(JSON.stringify({
+          messages: [stopped(receipt.text)],
+        })))!;
+        const project = { editorChat: chat } as EditProject;
+        const saved = chat.messages[0];
+        expect(saved.status).toBe("stopped");
+        expect(persistedAutonomousReceipt(saved, project, ui)).toBe(receipt.summary);
+        expect(persistedAutonomousReceipt(stopped(original), project, ui)).toBe(receipt.summary);
+        expect(receipt.summary.length).toBeLessThanOrEqual(240);
+        expect(receipt.summary).not.toContain("{undo}");
+        if (saving) expect(receipt.summary).toContain(ui("Undo"));
+        if (language !== "en") expect(receipt.summary).not.toMatch(/Stopped\.|your Library|original timeline/);
+        if (language === "it") {
+          expect(receipt.summary).toContain("I lavori già inviati possono ancora concludersi e apparire nella Libreria.");
+          expect(receipt.summary).toContain("Non verranno avviati altri passaggi.");
+          expect(receipt.summary).toContain(saving
+            ? "Il salvataggio della timeline era già iniziato. Controlla il progetto e usa Annulla se necessario."
+            : "La timeline originale è intatta.");
+        }
+      }
+    }
+  );
+
+  it("leaves other saved messages and user text untouched", () => {
+    const message = stopped(autonomousStopReceipt(false, key => key).text);
+    for (const other of [
+      { ...message, text: message.text + " Custom note." },
+      { ...message, role: "user" as const },
+      { ...message, activity: undefined },
+      { ...message, status: "ready" as const },
+    ]) {
+      expect(persistedAutonomousReceipt(other, {} as EditProject, key => key)).toBeUndefined();
+    }
+  });
+});
 
 describe("auto-edit execution receipt", () => {
   it("reports an evidenced all-preserve result on completion and reopening, including any actual finishing", () => {

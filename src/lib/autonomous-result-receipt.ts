@@ -37,6 +37,29 @@ export function autonomousReceiptReview(
 
 type UiText = (text: string) => string;
 
+// Preserve the two existing activity texts as stable identifiers. The open
+// dialog and restored chat both display the current language, including when
+// a project was saved before translated stop messages were available.
+const stopPrefix =
+  "Stopped. Provider work already submitted may still finish in your Library; no further steps will start. ";
+const stoppedBeforeSave = stopPrefix + "Your original timeline is intact.";
+const stoppedDuringSave = stopPrefix +
+  "The timeline save had already started; review your project and use Undo if needed.";
+
+export function autonomousStopReceipt(timelineSaveStarted: boolean, ui: UiText) {
+  const notice = ui(
+    "Stopped. Work already submitted may still finish and appear in your Library. No further steps will start."
+  );
+  const timeline = timelineSaveStarted
+    ? ui("The timeline save had already started. Check your project and use {undo} if needed.")
+        .replace("{undo}", ui("Undo"))
+    : ui("Your original timeline is intact.");
+  return {
+    text: timelineSaveStarted ? stoppedDuringSave : stoppedBeforeSave,
+    summary: notice + " " + timeline,
+  };
+}
+
 const graphicReasonKeys = {
   "role-badge-contrast": "The role text has low contrast against its badge. Choose a contrasting badge text color.",
   "unknown-source-layout": "Source layout is unverified.",
@@ -244,11 +267,13 @@ export function persistedAutonomousReceipt(
   project: EditProject,
   ui: (text: string) => string
 ): string | undefined {
-  if (
-    message.activity?.kind !== "auto-edit" ||
-    !["completed", "partial"].includes(message.status ?? "")
-  )
+  if (message.activity?.kind !== "auto-edit") return;
+  if (message.status === "stopped" && message.role === "assistant") {
+    if (message.text === stoppedBeforeSave || message.text === stoppedDuringSave)
+      return autonomousStopReceipt(message.text === stoppedDuringSave, ui).summary;
     return;
+  }
+  if (!["completed", "partial"].includes(message.status ?? "")) return;
   const saved = project.editorChat?.messages.find(
     candidate =>
       candidate.id === message.id && candidate.createdAt === message.createdAt

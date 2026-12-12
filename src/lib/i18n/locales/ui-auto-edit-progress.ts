@@ -24,6 +24,9 @@ export const autoEditProgressKeys = [
   "Generating supporting image {{current}}/{{total}}…",
   "Applying the edit to your timeline…",
   "Saved the finished edit",
+  "Stopped. Work already submitted may still finish and appear in your Library. No further steps will start.",
+  "Your original timeline is intact.",
+  "The timeline save had already started. Check your project and use {undo} if needed.",
 ] as const;
 
 // Each locale follows the same sequence of foreground processing stages.
@@ -52,6 +55,9 @@ const rows: Record<Exclude<InterfaceLanguage, "en">, readonly string[]> = {
     "Generazione dell’immagine di supporto {{current}}/{{total}}…",
     "Applicazione del montaggio alla timeline…",
     "Montaggio finale salvato",
+    "Operazione interrotta. I lavori già inviati possono ancora concludersi e apparire nella Libreria. Non verranno avviati altri passaggi.",
+    "La timeline originale è intatta.",
+    "Il salvataggio della timeline era già iniziato. Controlla il progetto e usa {undo} se necessario.",
   ],
   es: [
     "Analizando {{name}}…",
@@ -77,6 +83,9 @@ const rows: Record<Exclude<InterfaceLanguage, "en">, readonly string[]> = {
     "Generando imagen de apoyo {{current}}/{{total}}…",
     "Aplicando el montaje a la línea de tiempo…",
     "Montaje final guardado",
+    "Proceso detenido. Los trabajos ya enviados aún pueden aparecer en la Biblioteca. No se iniciarán más pasos.",
+    "La línea de tiempo original está intacta.",
+    "Ya se había iniciado el guardado de la línea de tiempo. Revisa el proyecto y usa {undo} si hace falta.",
   ],
   fr: [
     "Analyse de {{name}}…",
@@ -102,6 +111,9 @@ const rows: Record<Exclude<InterfaceLanguage, "en">, readonly string[]> = {
     "Génération de l’image d’appoint {{current}}/{{total}}…",
     "Application du montage à la timeline…",
     "Montage final enregistré",
+    "Opération arrêtée. Les tâches déjà envoyées peuvent encore aboutir dans la bibliothèque. Aucune autre étape ne démarrera.",
+    "La timeline d’origine est intacte.",
+    "La sauvegarde de la timeline avait déjà commencé. Vérifiez le projet et utilisez {undo} si nécessaire.",
   ],
   de: [
     "{{name}} wird analysiert…",
@@ -127,6 +139,9 @@ const rows: Record<Exclude<InterfaceLanguage, "en">, readonly string[]> = {
     "Zusatzbild {{current}}/{{total}} wird generiert…",
     "Schnitt wird auf die Timeline angewendet…",
     "Fertiger Schnitt gespeichert",
+    "Gestoppt. Bereits gesendete Aufträge können noch in der Bibliothek erscheinen. Es starten keine weiteren Schritte.",
+    "Deine ursprüngliche Timeline ist unverändert.",
+    "Das Speichern der Timeline hatte bereits begonnen. Prüfe das Projekt und nutze bei Bedarf {undo}.",
   ],
   pt: [
     "Analisando {{name}}…",
@@ -152,6 +167,9 @@ const rows: Record<Exclude<InterfaceLanguage, "en">, readonly string[]> = {
     "Gerando imagem de apoio {{current}}/{{total}}…",
     "Aplicando a edição à linha do tempo…",
     "Edição final salva",
+    "Processo parado. Os trabalhos já enviados ainda podem aparecer na Biblioteca. Não serão iniciados mais passos.",
+    "A linha do tempo original está intacta.",
+    "A gravação da linha do tempo já tinha começado. Reveja o projeto e use {undo} se necessário.",
   ],
   nl: [
     "{{name}} analyseren…",
@@ -177,6 +195,9 @@ const rows: Record<Exclude<InterfaceLanguage, "en">, readonly string[]> = {
     "Aanvullende afbeelding {{current}}/{{total}} genereren…",
     "Montage toepassen op de tijdlijn…",
     "Voltooide montage opgeslagen",
+    "Gestopt. Eerder verzonden taken kunnen nog in je bibliotheek verschijnen. Er starten geen nieuwe stappen.",
+    "Je oorspronkelijke tijdlijn is ongewijzigd.",
+    "Het opslaan van de tijdlijn was al begonnen. Controleer je project en gebruik zo nodig {undo}.",
   ],
   da: [
     "Analyserer {{name}}…",
@@ -202,6 +223,9 @@ const rows: Record<Exclude<InterfaceLanguage, "en">, readonly string[]> = {
     "Genererer supplerende billede {{current}}/{{total}}…",
     "Anvender redigeringen på tidslinjen…",
     "Den færdige redigering er gemt",
+    "Stoppet. Allerede indsendte opgaver kan stadig dukke op i biblioteket. Der startes ikke flere trin.",
+    "Din oprindelige tidslinje er uændret.",
+    "Tidslinjen var allerede ved at blive gemt. Tjek projektet, og brug {undo} efter behov.",
   ],
   sv: [
     "Analyserar {{name}}…",
@@ -227,6 +251,9 @@ const rows: Record<Exclude<InterfaceLanguage, "en">, readonly string[]> = {
     "Genererar kompletterande bild {{current}}/{{total}}…",
     "Tillämpar redigeringen på tidslinjen…",
     "Den färdiga redigeringen har sparats",
+    "Stoppat. Redan skickade jobb kan fortfarande dyka upp i biblioteket. Inga fler steg startas.",
+    "Den ursprungliga tidslinjen är oförändrad.",
+    "Tidslinjen höll redan på att sparas. Kontrollera projektet och använd {undo} vid behov.",
   ],
   no: [
     "Analyserer {{name}}…",
@@ -252,6 +279,9 @@ const rows: Record<Exclude<InterfaceLanguage, "en">, readonly string[]> = {
     "Genererer tilleggsbilde {{current}}/{{total}}…",
     "Bruker redigeringen på tidslinjen…",
     "Den ferdige redigeringen er lagret",
+    "Stoppet. Innsendte jobber kan fortsatt dukke opp i biblioteket. Ingen flere trinn starter.",
+    "Den opprinnelige tidslinjen er uendret.",
+    "Lagringen av tidslinjen hadde allerede startet. Sjekk prosjektet og bruk {undo} om nødvendig.",
   ],
   pl: [
     "Analizowanie pliku {{name}}…",
@@ -277,6 +307,9 @@ const rows: Record<Exclude<InterfaceLanguage, "en">, readonly string[]> = {
     "Generowanie dodatkowego obrazu {{current}}/{{total}}…",
     "Wprowadzanie montażu na osi czasu…",
     "Zapisano gotowy montaż",
+    "Zatrzymano. Wysłane zadania mogą jeszcze pojawić się w bibliotece. Kolejne kroki nie zostaną uruchomione.",
+    "Pierwotna oś czasu pozostała bez zmian.",
+    "Zapisywanie osi czasu już się rozpoczęło. Sprawdź projekt i w razie potrzeby wybierz {undo}.",
   ],
   ro: [
     "Se analizează {{name}}…",
@@ -302,6 +335,9 @@ const rows: Record<Exclude<InterfaceLanguage, "en">, readonly string[]> = {
     "Se generează imaginea suplimentară {{current}}/{{total}}…",
     "Se aplică montajul pe cronologie…",
     "Montajul final a fost salvat",
+    "Proces oprit. Lucrările deja trimise pot apărea în continuare în Bibliotecă. Nu vor porni alți pași.",
+    "Cronologia inițială este intactă.",
+    "Salvarea cronologiei începuse deja. Verifică proiectul și folosește {undo} dacă este nevoie.",
   ],
   tr: [
     "{{name}} analiz ediliyor…",
@@ -327,6 +363,9 @@ const rows: Record<Exclude<InterfaceLanguage, "en">, readonly string[]> = {
     "Destekleyici görsel oluşturuluyor: {{current}}/{{total}}…",
     "Kurgu zaman çizelgesine uygulanıyor…",
     "Tamamlanan kurgu kaydedildi",
+    "Durduruldu. Gönderilen işler yine de Kitaplığınızda görünebilir. Yeni adım başlatılmayacak.",
+    "Orijinal zaman çizelgeniz değişmedi.",
+    "Zaman çizelgesi kaydedilmeye başlamıştı. Projenizi kontrol edin ve gerekirse {undo} seçeneğini kullanın.",
   ],
   uk: [
     "Аналіз файлу {{name}}…",
@@ -352,6 +391,9 @@ const rows: Record<Exclude<InterfaceLanguage, "en">, readonly string[]> = {
     "Створення додаткового зображення {{current}}/{{total}}…",
     "Застосування монтажу до часової шкали…",
     "Готовий монтаж збережено",
+    "Зупинено. Уже надіслані завдання ще можуть з’явитися в бібліотеці. Нові кроки не запускатимуться.",
+    "Початкова часова шкала не змінилася.",
+    "Збереження часової шкали вже почалося. Перевірте проєкт і за потреби виберіть «{undo}».",
   ],
   ru: [
     "Анализ файла {{name}}…",
@@ -377,6 +419,9 @@ const rows: Record<Exclude<InterfaceLanguage, "en">, readonly string[]> = {
     "Создание дополнительного изображения {{current}}/{{total}}…",
     "Применение монтажа к таймлайну…",
     "Готовый монтаж сохранён",
+    "Остановлено. Отправленные задания ещё могут появиться в библиотеке. Новые шаги не запустятся.",
+    "Исходная временная шкала не изменилась.",
+    "Сохранение временной шкалы уже началось. Проверьте проект и при необходимости выберите «{undo}».",
   ],
   cs: [
     "Analyzuje se {{name}}…",
@@ -402,6 +447,9 @@ const rows: Record<Exclude<InterfaceLanguage, "en">, readonly string[]> = {
     "Generuje se doplňkový obrázek {{current}}/{{total}}…",
     "Střih se aplikuje na časovou osu…",
     "Hotový střih byl uložen",
+    "Zastaveno. Odeslané úlohy se ještě mohou objevit v knihovně. Další kroky se nespustí.",
+    "Původní časová osa zůstala beze změn.",
+    "Ukládání časové osy už začalo. Zkontrolujte projekt a podle potřeby použijte {undo}.",
   ],
   hu: [
     "{{name}} elemzése…",
@@ -427,6 +475,9 @@ const rows: Record<Exclude<InterfaceLanguage, "en">, readonly string[]> = {
     "Kiegészítő kép generálása: {{current}}/{{total}}…",
     "A vágás alkalmazása az idővonalon…",
     "Az elkészült vágás mentve",
+    "Leállítva. A már elküldött munkák még megjelenhetnek a Könyvtárban. Nem indul több lépés.",
+    "Az eredeti idővonal változatlan.",
+    "Az idővonal mentése már elkezdődött. Ellenőrizd a projektet, és szükség esetén használd a „{undo}” lehetőséget.",
   ],
   el: [
     "Ανάλυση του αρχείου {{name}}…",
@@ -452,6 +503,9 @@ const rows: Record<Exclude<InterfaceLanguage, "en">, readonly string[]> = {
     "Δημιουργία συμπληρωματικής εικόνας {{current}}/{{total}}…",
     "Εφαρμογή του μοντάζ στη γραμμή χρόνου…",
     "Το τελικό μοντάζ αποθηκεύτηκε",
+    "Διακόπηκε. Οι εργασίες που στάλθηκαν μπορεί ακόμη να εμφανιστούν στη Βιβλιοθήκη. Δεν θα ξεκινήσουν άλλα βήματα.",
+    "Η αρχική γραμμή χρόνου παραμένει ανέπαφη.",
+    "Η αποθήκευση της γραμμής χρόνου είχε ήδη αρχίσει. Ελέγξτε το έργο και επιλέξτε «{undo}» αν χρειάζεται.",
   ],
   fi: [
     "Analysoidaan tiedostoa {{name}}…",
@@ -477,6 +531,9 @@ const rows: Record<Exclude<InterfaceLanguage, "en">, readonly string[]> = {
     "Luodaan tukikuvaa {{current}}/{{total}}…",
     "Viedään leikkaus aikajanalle…",
     "Valmis leikkaus tallennettu",
+    "Pysäytetty. Lähetetyt työt voivat vielä ilmestyä kirjastoon. Uusia vaiheita ei käynnistetä.",
+    "Alkuperäinen aikajana on ennallaan.",
+    "Aikajanan tallennus oli jo alkanut. Tarkista projekti ja valitse tarvittaessa {undo}.",
   ],
   ar: [
     "جارٍ تحليل {{name}}…",
@@ -502,6 +559,9 @@ const rows: Record<Exclude<InterfaceLanguage, "en">, readonly string[]> = {
     "جارٍ إنشاء صورة مساندة {{current}}/{{total}}…",
     "جارٍ تطبيق التعديل على المخطط الزمني…",
     "تم حفظ المونتاج النهائي",
+    "تم الإيقاف. قد تظهر نتائج المهام المرسلة سابقًا في المكتبة. لن تبدأ أي خطوات أخرى.",
+    "المخطط الزمني الأصلي لم يتغير.",
+    "كان حفظ المخطط الزمني قد بدأ بالفعل. راجع المشروع واختر «{undo}» عند الحاجة.",
   ],
   he: [
     "מתבצע ניתוח של {{name}}…",
@@ -527,6 +587,9 @@ const rows: Record<Exclude<InterfaceLanguage, "en">, readonly string[]> = {
     "נוצרת תמונה משלימה {{current}}/{{total}}…",
     "העריכה מוחלת על ציר הזמן…",
     "העריכה הסופית נשמרה",
+    "התהליך הופסק. עבודות שכבר נשלחו עדיין עשויות להופיע בספרייה. לא יתחילו שלבים נוספים.",
+    "ציר הזמן המקורי לא השתנה.",
+    "שמירת ציר הזמן כבר החלה. יש לבדוק את הפרויקט ולבחור ב״{undo}״ במידת הצורך.",
   ],
   hi: [
     "{{name}} का विश्लेषण हो रहा है…",
@@ -552,6 +615,9 @@ const rows: Record<Exclude<InterfaceLanguage, "en">, readonly string[]> = {
     "सहायक चित्र {{current}}/{{total}} बन रहा है…",
     "संपादन टाइमलाइन पर लागू हो रहा है…",
     "अंतिम संपादन सहेजा गया",
+    "रोक दिया गया। पहले भेजे गए काम के नतीजे अब भी लाइब्रेरी में दिख सकते हैं। कोई और चरण शुरू नहीं होगा।",
+    "मूल टाइमलाइन में कोई बदलाव नहीं हुआ है।",
+    "टाइमलाइन सहेजना शुरू हो चुका था। प्रोजेक्ट जाँचें और ज़रूरत पड़ने पर “{undo}” चुनें।",
   ],
   ja: [
     "{{name}} を分析中…",
@@ -577,6 +643,9 @@ const rows: Record<Exclude<InterfaceLanguage, "en">, readonly string[]> = {
     "補助画像を生成中（{{current}}/{{total}}）…",
     "編集をタイムラインに反映中…",
     "完成した編集を保存しました",
+    "停止しました。送信済みの処理結果は後からライブラリに表示される場合があります。これ以降の手順は開始しません。",
+    "元のタイムラインに変更はありません。",
+    "タイムラインの保存はすでに始まっていました。プロジェクトを確認し、必要に応じて「{undo}」を使ってください。",
   ],
   ko: [
     "{{name}} 분석 중…",
@@ -602,6 +671,9 @@ const rows: Record<Exclude<InterfaceLanguage, "en">, readonly string[]> = {
     "보조 이미지 생성 중 ({{current}}/{{total}})…",
     "편집 내용을 타임라인에 적용 중…",
     "최종 편집을 저장했습니다",
+    "중지했습니다. 이미 제출한 작업의 결과는 나중에 라이브러리에 표시될 수 있습니다. 더 이상 단계를 시작하지 않습니다.",
+    "원래 타임라인은 그대로입니다.",
+    "타임라인 저장이 이미 시작되었습니다. 프로젝트를 확인하고 필요한 경우 ‘{undo}’ 버튼을 사용하세요.",
   ],
   zh: [
     "正在分析 {{name}}…",
@@ -627,6 +699,9 @@ const rows: Record<Exclude<InterfaceLanguage, "en">, readonly string[]> = {
     "正在生成辅助图像（{{current}}/{{total}}）…",
     "正在将剪辑应用到时间线…",
     "已保存最终剪辑",
+    "已停止。已提交的任务完成后仍可能显示在素材库中。不会再启动其他步骤。",
+    "原时间线未更改。",
+    "时间线已开始保存。请检查项目，必要时使用“{undo}”。",
   ],
   vi: [
     "Đang phân tích {{name}}…",
@@ -652,6 +727,9 @@ const rows: Record<Exclude<InterfaceLanguage, "en">, readonly string[]> = {
     "Đang tạo ảnh bổ trợ {{current}}/{{total}}…",
     "Đang áp dụng bản dựng vào dòng thời gian…",
     "Đã lưu bản dựng hoàn chỉnh",
+    "Đã dừng. Kết quả của các tác vụ đã gửi vẫn có thể xuất hiện trong Thư viện. Không có bước nào khác được bắt đầu.",
+    "Dòng thời gian ban đầu vẫn nguyên vẹn.",
+    "Việc lưu dòng thời gian đã bắt đầu. Hãy kiểm tra dự án và dùng {undo} nếu cần.",
   ],
   id: [
     "Menganalisis {{name}}…",
@@ -677,6 +755,9 @@ const rows: Record<Exclude<InterfaceLanguage, "en">, readonly string[]> = {
     "Membuat gambar pendukung {{current}}/{{total}}…",
     "Menerapkan suntingan ke linimasa…",
     "Suntingan akhir tersimpan",
+    "Dihentikan. Hasil tugas yang sudah dikirim masih dapat muncul di Pustaka. Tidak ada langkah baru yang akan dimulai.",
+    "Linimasa asli tidak berubah.",
+    "Penyimpanan linimasa sudah dimulai. Periksa proyek dan gunakan {undo} jika perlu.",
   ],
   th: [
     "กำลังวิเคราะห์ {{name}}…",
@@ -702,6 +783,9 @@ const rows: Record<Exclude<InterfaceLanguage, "en">, readonly string[]> = {
     "กำลังสร้างภาพเสริม {{current}}/{{total}}…",
     "กำลังนำการตัดต่อไปใช้กับไทม์ไลน์…",
     "บันทึกงานตัดต่อที่เสร็จแล้ว",
+    "หยุดแล้ว ผลของงานที่ส่งไปแล้วอาจยังปรากฏในคลัง จะไม่เริ่มขั้นตอนอื่นอีก",
+    "ไทม์ไลน์เดิมไม่เปลี่ยนแปลง",
+    "เริ่มบันทึกไทม์ไลน์แล้ว โปรดตรวจสอบโปรเจกต์และใช้ {undo} หากจำเป็น",
   ],
 };
 
