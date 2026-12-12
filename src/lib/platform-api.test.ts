@@ -167,6 +167,27 @@ describe("platform API transport", () => {
       /^[\w-]+$/
     );
   });
+  it("compresses large writes only after negotiation, and preserves their receipt across a server rollback", async () => {
+    const workspace = createEmptyWorkspace("creator@example.com");
+    const writeId = "large-workspace-write";
+    const large = Object.assign(workspace, { fixture: "ab".repeat(90_000) });
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(Response.json({ workspace, workspaceSaveGzip: true }))
+      .mockResolvedValueOnce(Response.json({ error: "Request body is not valid JSON" }, { status: 400 }))
+      .mockResolvedValueOnce(Response.json({ workspace }))
+      .mockResolvedValueOnce(Response.json({ workspace }));
+    vi.stubGlobal("fetch", fetchMock);
+    await platformApi.workspace();
+    await platformApi.saveWorkspace(large, undefined, writeId);
+    const compressed = fetchMock.mock.calls[1][1];
+    expect(compressed.headers["Content-Type"]).toBe("application/gzip");
+    const plain = fetchMock.mock.calls[2][1].body;
+    expect(compressed.body.size).toBeLessThan(plain.length / 5);
+    expect(await new Response(compressed.body.stream().pipeThrough(new DecompressionStream("gzip"))).text()).toBe(plain);
+    expect(JSON.parse(plain)).toEqual({ workspace: large, writeId });
+    await platformApi.saveWorkspace(large, undefined, writeId);
+    expect(fetchMock.mock.calls[3][1].body).toBe(plain);
+  });
   it("does not loop saves or retry a conflict", async () => {
     const fetchMock = vi.fn().mockRejectedValue(new TypeError("offline"));
     vi.stubGlobal("fetch", fetchMock);

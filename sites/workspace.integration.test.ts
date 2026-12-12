@@ -94,6 +94,23 @@ afterAll(() => {
 });
 
 describe("real SQLite workspace separation", () => {
+  it("accepts a negotiated gzip save and recognizes the same write in ordinary JSON", async () => {
+    const owner = "large-save@example.com";
+    const { workspace, workspaceSaveGzip } = await (await request("/api/workspace", "default", "GET", undefined, owner)).json();
+    expect(workspaceSaveGzip).toBe(true);
+    const body = { workspace, writeId: "compressed-format-first-save" };
+    const put = async (bytes: Blob) => worker.fetch(new Request("https://studio.example/api/workspace", {
+      method: "PUT", headers: { Authorization: `Bearer ${owner}`, "Content-Type": "application/gzip" }, body: bytes,
+    }), env as never);
+    const gzip = (value: string) => new Response(new Blob([value]).stream().pipeThrough(new CompressionStream("gzip"))).blob();
+    const saved = await put(await gzip(JSON.stringify(body)));
+    expect(saved.status).toBe(200);
+    const revision = (await saved.json()).workspace.revision;
+    const repeated = await request("/api/workspace", "default", "PUT", body, owner);
+    expect((await repeated.json()).workspace.revision).toBe(revision);
+    expect((await put(new Blob(["damaged transfer"]))).status).toBe(400);
+    expect((await put(await gzip(" ".repeat(16_002_000)))).status).toBe(413);
+  });
   it("logs only a safe failure stage when the signed-in social importer is denied a public post", async () => {
     const remote = vi.mocked(fetch);
     const previous = remote.getMockImplementation()!;

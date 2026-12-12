@@ -3530,9 +3530,9 @@ async function createAuthoritativeEditBrief(
 }
 
 async function readBoundedBody(
-  request: Request,
+  request: Pick<Request, "headers" | "body">,
   maximumBytes: number
-): Promise<Uint8Array> {
+): Promise<Uint8Array<ArrayBuffer>> {
   const contentLength = Number(request.headers.get("content-length") || "0");
   if (contentLength > maximumBytes) {
     throw new Response(JSON.stringify({ error: "Request body is too large" }), {
@@ -3581,7 +3581,7 @@ async function readBoundedBody(
   return bytes;
 }
 
-async function parseJsonBody<T>(request: Request, maximumBytes = MAX_JSON_BODY_BYTES): Promise<T> {
+async function parseJsonBody<T>(request: Pick<Request, "headers" | "body">, maximumBytes = MAX_JSON_BODY_BYTES): Promise<T> {
   const bytes = await readBoundedBody(request, maximumBytes);
   try {
     return JSON.parse(new TextDecoder().decode(bytes)) as T;
@@ -15494,13 +15494,24 @@ async function handleApi(
       return json({
         workspace: await getWorkspace(env, user),
         capabilities: capabilities(env, user),
+        workspaceSaveGzip: true,
       });
     }
     if (request.method === "PUT") {
-      const body = await parseJsonBody<{
-        workspace?: unknown;
-        writeId?: string;
-      }>(request, MAX_WORKSPACE_BYTES + 1024);
+      const limit = MAX_WORKSPACE_BYTES + 1024;
+      let payload: Pick<Request, "headers" | "body"> = request;
+      const gzip = request.headers.get("Content-Type") === "application/gzip";
+      if (gzip) {
+        const compressed = await readBoundedBody(request, limit);
+        payload = new Response(new Blob([compressed]).stream().pipeThrough(new DecompressionStream("gzip")));
+      }
+      let body: { workspace?: unknown; writeId?: string };
+      try {
+        body = await parseJsonBody(payload, limit);
+      } catch (cause) {
+        if (gzip && !(cause instanceof Response)) return errorResponse("Invalid compressed workspace", 400);
+        throw cause;
+      }
       if (
         body.writeId !== undefined &&
         (typeof body.writeId !== "string" ||

@@ -507,6 +507,8 @@ function supportRequestJson<T>(
   );
 }
 
+let acceptsCompressedWorkspace = false;
+
 export const platformApi = {
   stylePreview: async (
     id: string,
@@ -794,27 +796,49 @@ export const platformApi = {
     });
   },
 
-  workspace: (scope?: UploadRequestScope) =>
-    requestJson<{
+  workspace: async (scope?: UploadRequestScope) => {
+    const result = await requestJson<{
       workspace: WorkspaceDocument;
       capabilities: CapabilityState;
-    }>("/api/workspace", undefined, false, scope),
+      workspaceSaveGzip?: boolean;
+    }>("/api/workspace", undefined, false, scope);
+    acceptsCompressedWorkspace = result.workspaceSaveGzip === true;
+    return result;
+  },
 
   saveWorkspace: async (
     workspace: WorkspaceDocument,
     scope?: UploadRequestScope,
     writeId: string = crypto.randomUUID()
   ) => {
+    const json = JSON.stringify({ workspace, writeId });
+    let body: BodyInit = json;
+    if (acceptsCompressedWorkspace && json.length >= 128 * 1024 && typeof CompressionStream === "function") {
+      try {
+        const source = new Blob([json]);
+        const gzip = await new Response(source.stream().pipeThrough(new CompressionStream("gzip"))).blob();
+        if (gzip.size < source.size) body = gzip;
+      } catch {
+        // A browser that cannot encode can still use the standard JSON save.
+      }
+    }
     const send = () =>
       requestJson<{ workspace: WorkspaceDocument }>(
         "/api/workspace",
-        { method: "PUT", body: JSON.stringify({ workspace, writeId }) },
+        { method: "PUT", body, ...(body instanceof Blob ? { headers: { "Content-Type": "application/gzip" } } : {}) },
         false,
         scope
       );
     try {
       return await send();
     } catch (cause) {
+      // An older backend may have been restored since the workspace was opened.
+      if (body instanceof Blob && cause instanceof PlatformApiError &&
+          cause.status === 400 && cause.message === "Request body is not valid JSON") {
+        acceptsCompressedWorkspace = false;
+        body = json;
+        return send();
+      }
       // Exactly one immediate retry for this idempotent storage write only.
       // AI/provider calls never pass through this recovery path.
       if (
