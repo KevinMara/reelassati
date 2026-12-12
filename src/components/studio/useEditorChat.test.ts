@@ -15,6 +15,7 @@ import type { CatalogOverlayPreflightOptions } from "@/lib/catalog-overlay-prefl
 const harness = vi.hoisted(() => ({
   workspace: undefined as unknown as WorkspaceDocument,
   cleanups: [] as Array<() => void>,
+  effects: [] as Array<() => void>,
   update: vi.fn(),
   captureScope: vi.fn(),
   analyzeMedia: vi.fn(),
@@ -36,6 +37,7 @@ vi.mock("react", () => ({
   ],
   useMemo: (factory: () => unknown) => factory(),
   useEffect: (effect: () => void | (() => void)) => {
+    harness.effects.push(effect);
     const cleanup = effect();
     if (cleanup) harness.cleanups.push(cleanup);
   },
@@ -99,6 +101,7 @@ const savedMessage = () =>
 beforeEach(() => {
   vi.clearAllMocks();
   harness.cleanups = [];
+  harness.effects = [];
   activeEditorProjects.clear();
   const project = {
     id: "project",
@@ -308,6 +311,128 @@ describe("saved additions and input retention", () => {
     expect(activeEditorProjects.size).toBe(0);
   });
 
+  it.each([false, true])("removes the rejected optimistic request while keeping a concurrent edit (busy=%s)", async externalBusy => {
+    const before = structuredClone(savedMessage());
+    const visible = deferred();
+    const reject = deferred();
+    const chat = useEditorChat(harness.workspace.projects[0], { onSeek: vi.fn(), externalBusy });
+    harness.update.mockImplementationOnce(async (
+      update: (w: WorkspaceDocument) => WorkspaceDocument,
+      undo: (w: WorkspaceDocument) => WorkspaceDocument
+    ) => {
+      harness.workspace = update(harness.workspace);
+      visible.resolve();
+      await reject.promise;
+      harness.workspace = undo(harness.workspace);
+      throw new Error("A newer workspace copy exists.");
+    });
+    const request = chat.send("Keep the full original draft");
+    const rejection = expect(request).rejects.toThrow("A newer workspace copy exists.");
+    await visible.promise;
+    const current = harness.workspace.projects[0];
+    expect(current.editorChat!.messages.at(-2)?.text).toBe("Keep the full original draft");
+    expect(current.editorChat!.messages.at(-1)?.status).toBe(externalBusy ? "stopped" : "planning");
+    const later = { id: "later", role: "user" as const, text: "My later edit", createdAt: before.createdAt };
+    harness.workspace = { ...harness.workspace, projects: [{ ...current, title: "New title",
+      editorChat: { ...current.editorChat!, messages: [...current.editorChat!.messages, later] } }] };
+    reject.resolve();
+    await rejection;
+    expect(harness.workspace.projects[0].title).toBe("New title");
+    expect(harness.workspace.projects[0].editorChat!.messages).toEqual([before, later]);
+    expect(harness.editorChat).not.toHaveBeenCalled();
+    expect(activeEditorProjects.size).toBe(0);
+  });
+
+  it("restores the original saved request and known zero cost when its resume save is rejected", async () => {
+    const chat = useEditorChat(harness.workspace.projects[0], { onSeek: vi.fn(), externalBusy: true });
+    await chat.send("Keep my saved addition and its request ID");
+    const before = structuredClone(harness.workspace.projects[0].editorChat!.messages);
+    const addition = before.at(-1)!;
+    expect(addition.usedCredits).toBe(0);
+    harness.update.mockImplementationOnce(async (
+      update: (w: WorkspaceDocument) => WorkspaceDocument,
+      undo: (w: WorkspaceDocument) => WorkspaceDocument
+    ) => {
+      harness.workspace = update(harness.workspace);
+      expect(harness.workspace.projects[0].editorChat!.messages.at(-1)?.status).toBe("planning");
+      harness.workspace = undo(harness.workspace);
+      throw new Error("A newer workspace copy exists.");
+    });
+    await chat.resume(addition.id);
+    expect(harness.workspace.projects[0].editorChat!.messages).toEqual(before);
+    expect(harness.editorChat).not.toHaveBeenCalled();
+    expect(activeEditorProjects.size).toBe(0);
+  });
+
+  it("holds a saved addition for explicit resume when its parent was rejected", async () => {
+    const saving = deferred();
+    const release = deferred();
+    const project = harness.workspace.projects[0];
+    const chat = useEditorChat(project, { onSeek: vi.fn() });
+    harness.update.mockImplementationOnce(async (
+      update: (w: WorkspaceDocument) => WorkspaceDocument,
+      undo: (w: WorkspaceDocument) => WorkspaceDocument
+    ) => {
+      harness.workspace = update(harness.workspace);
+      saving.resolve();
+      await release.promise;
+      harness.workspace = undo(harness.workspace);
+      throw new Error("Save rejected");
+    });
+    const failed = expect(chat.send("Apply this change")).rejects.toThrow("Save rejected");
+    await saving.promise;
+    await chat.send("Make that change shorter");
+    release.resolve();
+    await failed;
+    const messages = harness.workspace.projects[0].editorChat!.messages;
+    expect(messages.map(m => m.text)).not.toContain("Apply this change");
+    // Simulate the chat state the addition effect sees once the run ends.
+    chat.state.messages = messages;
+    harness.effects[1]();
+    await Promise.resolve();
+    expect(harness.workspace.projects[0].editorChat!.messages.at(-1)).toMatchObject({
+      text: "Your addition is saved. Resume it when you're ready.",
+      pendingAddition: true,
+      planningAttempted: false,
+      usedCredits: 0,
+    });
+    expect(harness.editorChat).not.toHaveBeenCalled();
+    expect(activeEditorProjects.size).toBe(0);
+  });
+
+  it.each(["stop", "unmount"] as const)(
+    "keeps a durable but unattempted request at zero credits after %s during its first save",
+    async cancellation => {
+      const saving = deferred();
+      const release = deferred();
+      const chat = useEditorChat(harness.workspace.projects[0], { onSeek: vi.fn() });
+      harness.update.mockImplementationOnce(async (
+        update: (w: WorkspaceDocument) => WorkspaceDocument
+      ) => {
+        harness.workspace = update(harness.workspace);
+        saving.resolve();
+        await release.promise;
+        return harness.workspace;
+      });
+      const submitted = chat.send("Keep this instruction for later");
+      await saving.promise;
+      if (cancellation === "stop") chat.stop();
+      else for (const cleanup of harness.cleanups) cleanup();
+      release.resolve();
+      expect(await submitted).toBe(true);
+      expect(harness.workspace.projects[0].editorChat!.messages.at(-1)).toMatchObject({
+        status: "stopped",
+        planningAttempted: false,
+        usedCredits: 0,
+        creditReceipts: [],
+        creditReceiptsComplete: true,
+        request: { prompt: "Keep this instruction for later" },
+      });
+      expect(harness.editorChat).not.toHaveBeenCalled();
+      expect(activeEditorProjects.size).toBe(0);
+    }
+  );
+
   it("retains every accepted addition when more than thirty are submitted", async () => {
     const chat = useEditorChat(harness.workspace.projects[0], {
       onSeek: vi.fn(),
@@ -485,9 +610,14 @@ describe("saved additions and input retention", () => {
       await resuming;
       expect(harness.editorChat).not.toHaveBeenCalled();
       expect(activeEditorProjects.size).toBe(0);
-      expect(
-        harness.workspace.projects[0].editorChat!.messages.at(-1)?.request
-      ).toMatchObject(addition.request!);
+      expect(harness.workspace.projects[0].editorChat!.messages.at(-1)).toMatchObject({
+        request: addition.request,
+        status: "stopped",
+        pendingAddition: true,
+        planningAttempted: false,
+        usedCredits: 0,
+        creditReceiptsComplete: true,
+      });
     }
   );
 

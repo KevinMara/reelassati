@@ -54,7 +54,8 @@ interface WorkspaceContextValue {
   error: string | null;
   updateWorkspace: (
     updater:
-      WorkspaceDocument | ((current: WorkspaceDocument) => WorkspaceDocument)
+      WorkspaceDocument | ((current: WorkspaceDocument) => WorkspaceDocument),
+    undoRejected?: (current: WorkspaceDocument) => WorkspaceDocument
   ) => Promise<WorkspaceDocument>;
   adoptWorkspace: (workspace: WorkspaceDocument) => void;
   refresh: () => Promise<boolean>;
@@ -88,6 +89,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const saveChannel = useRef<BroadcastChannel | null>(null);
   const currentRef = useRef(workspace);
   const saveChainRef = useRef(Promise.resolve());
+  const queuedSnapshots = useRef(new Set<{ workspace: WorkspaceDocument; epoch: number }>());
   const mutationRef = useRef(0);
   const serverRevisionRef = useRef(0);
   const saveLifecycle = useRef(new WorkspaceSaveLifecycle());
@@ -255,7 +257,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const updateWorkspace = useCallback(
     async (
       updater:
-        WorkspaceDocument | ((current: WorkspaceDocument) => WorkspaceDocument)
+        WorkspaceDocument | ((current: WorkspaceDocument) => WorkspaceDocument),
+      undoRejected?: (current: WorkspaceDocument) => WorkspaceDocument
     ) => {
       if (!readyRef.current) {
         throw new Error(
@@ -286,6 +289,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       };
       const mutation = ++mutationRef.current;
       const epoch = saveLifecycle.current.begin();
+      const snapshot = { workspace: stamped, epoch };
+      queuedSnapshots.current.add(snapshot);
       const ownsContext = () =>
         saveLifecycle.current.current(epoch) &&
         currentRef.current.profile.email.toLowerCase() === ownerEmail &&
@@ -296,6 +301,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       setError(null);
 
       const save = async () => {
+        queuedSnapshots.current.delete(snapshot);
         let pending: typeof uncertainSave.current = null;
         try {
           const captured = await scopeResult;
@@ -323,7 +329,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
             uncertainSave.current = null;
           }
           pending = {
-            workspace: { ...stamped, revision: serverRevisionRef.current },
+            workspace: { ...snapshot.workspace, revision: serverRevisionRef.current },
             scope: captured.scope,
             writeId: crypto.randomUUID(),
             epoch,
@@ -349,6 +355,14 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
           return result.workspace;
         } catch (cause) {
           if (!ownsContext()) throw cause;
+          if (undoRejected) {
+            // Later optimistic saves can already include the rejected request.
+            // Remove only its change from both the visible and queued documents.
+            for (const queued of queuedSnapshots.current)
+              if (queued.epoch === epoch) queued.workspace = undoRejected(queued.workspace);
+            currentRef.current = undoRejected(currentRef.current);
+            setWorkspace(currentRef.current);
+          }
           if (cause instanceof PlatformApiError && cause.status === 409) {
             saveConflictRef.current = true;
             setSaveConflict(true);

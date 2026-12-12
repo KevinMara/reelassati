@@ -113,6 +113,7 @@ export function useEditorChat(
   const mediaController = useRef<AbortController | null>(null);
   const attachmentController = useRef<AbortController | null>(null);
   const queuedMessages = useRef(new Set<string>());
+  const pendingPlanner = useRef<string | undefined>(undefined);
   const additions = useRef<ReelAddition[]>([]);
   const [additionRevision, setAdditionRevision] = useState(0);
   const [busy, setBusy] = useState(false);
@@ -133,41 +134,82 @@ export function useEditorChat(
     if (!message) throw new Error("The saved chat action could not be found.");
     return message;
   };
-  async function save(transform: (w: WorkspaceDocument) => WorkspaceDocument) {
+  const ownsProject = (current: WorkspaceDocument) =>
+    current.profile.email.toLowerCase() === owner &&
+    selectedBrand(owner) === brand &&
+    current.projects.some(p => p.id === project.id);
+  const stillPlanning = (messageId: string, requestId: string) => {
+    const snapshot = getWorkspaceSnapshot();
+    if (!ownsProject(snapshot)) return false;
+    const message = getProject().editorChat?.messages.find(m => m.id === messageId);
+    return message?.status === "planning" && message.request?.requestId === requestId;
+  };
+  async function save(
+    transform: (w: WorkspaceDocument) => WorkspaceDocument,
+    undoRejected?: (current: WorkspaceDocument) => WorkspaceDocument
+  ) {
     // The provider owns the only optimistic snapshot and mutation counter.
     // A returned durable response may be older than a concurrent manual edit.
     return updateWorkspace(current => {
-      if (
-        current.profile.email.toLowerCase() !== owner ||
-        selectedBrand(owner) !== brand ||
-        !current.projects.some(p => p.id === project.id)
-      )
+      if (!ownsProject(current))
         throw new Error(
           "The chat workspace changed. Reopen the intended project before continuing."
         );
       return transform(current);
-    });
+    }, undoRejected);
   }
   async function changeChat(
-    transform: (state: EditorChatState) => EditorChatState
+    transform: (state: EditorChatState) => EditorChatState,
+    initialMessageIds?: string[]
   ) {
-    return save(w => ({
-      ...w,
-      projects: w.projects.map(p =>
-        p.id === project.id
-          ? {
-              ...p,
-              editorChat: transform(
-                normalizeEditorChatState(p.editorChat) ?? DEFAULT_CHAT
-              ),
-            }
-          : p
-      ),
-    }));
+    let previous: EditorChatState | undefined;
+    let applied: EditorChatState | undefined;
+    return save(
+      w => ({
+        ...w,
+        projects: w.projects.map(p => {
+          if (p.id !== project.id) return p;
+          const before = normalizeEditorChatState(p.editorChat) ?? DEFAULT_CHAT;
+          const after = transform(before);
+          previous = p.editorChat;
+          applied = after;
+          return { ...p, editorChat: after };
+        }),
+      }),
+      initialMessageIds
+        ? current => {
+            if (!applied || !ownsProject(current)) return current;
+            const ids = new Set(initialMessageIds);
+            const before = new Map(previous?.messages.map(m => [m.id, m]));
+            const retained = new Map(applied.messages.map(m => [m.id, m]));
+            return {
+              ...current,
+              projects: current.projects.map(p => {
+                if (p.id !== project.id || !p.editorChat) return p;
+                if (p.editorChat === applied) return { ...p, editorChat: previous };
+                const messages = p.editorChat.messages.flatMap(m => {
+                  const ours = retained.get(m.id);
+                  if (!ids.has(m.id)) return [ours === m ? before.get(m.id) ?? m : m];
+                  if (!ours || m.status !== ours.status || m.text !== ours.text || m.plan !== ours.plan ||
+                    (m.creditReceipts?.length ?? 0) !== (ours.creditReceipts?.length ?? 0))
+                    return [m];
+                  const old = before.get(m.id);
+                  return old ? [old] : [];
+                });
+                // A failed append can also have evicted completed history.
+                const present = new Set(messages.map(m => m.id));
+                const evicted = [...before.values()].filter(m => !retained.has(m.id) && !present.has(m.id));
+                return { ...p, editorChat: { ...p.editorChat, messages: [...evicted, ...messages] } };
+              }),
+            };
+          }
+        : undefined
+    );
   }
   async function changeMessage(
     id: string,
-    transform: (m: EditorChatMessage) => EditorChatMessage
+    transform: (m: EditorChatMessage) => EditorChatMessage,
+    initialMessageIds?: string[]
   ) {
     return changeChat(s => ({
       ...s,
@@ -178,7 +220,7 @@ export function useEditorChat(
           ? updated
           : { ...updated, pendingAddition: undefined };
       }),
-    }));
+    }), initialMessageIds);
   }
   function appendRequestMessages(
     current: EditorChatMessage[],
@@ -251,6 +293,7 @@ export function useEditorChat(
       mountedScope.current += 1;
       mediaController.current?.abort();
       attachmentController.current?.abort();
+      pendingPlanner.current = undefined;
       queue.clear();
       pendingAdditions.splice(0);
     };
@@ -269,9 +312,8 @@ export function useEditorChat(
       message => message.id === pending?.parentId
     );
     if (
-      pending &&
-      parent &&
-      ["failed", "stopped", "partial"].includes(parent.status ?? "")
+      pending?.parentId &&
+      (!parent || ["failed", "stopped", "partial"].includes(parent.status ?? ""))
     ) {
       const ids = new Set(
         additions.current.splice(0).map(addition => `${addition.id}-reel`)
@@ -1315,6 +1357,7 @@ export function useEditorChat(
             message.role === "assistant" &&
             ["running", "planning"].includes(message.status ?? "")
         );
+      const parentId = pendingPlanner.current ?? parent?.id;
       const request: EditorChatRequest = {
         ...options,
         requestId: id,
@@ -1358,9 +1401,9 @@ export function useEditorChat(
             request,
           },
         ]),
-      }));
+      }), [id, `${id}-reel`]);
       if (mountedScope.current === scopeVersion && !stopRequested.current) {
-        additions.current.push({ id, parentId: parent?.id });
+        additions.current.push({ id, parentId });
         setAdditionRevision(value => value + 1);
       }
       return true;
@@ -1373,7 +1416,9 @@ export function useEditorChat(
     stopRequested.current = false;
     const id = existingId ?? uuid();
     const assistantId = `${id}-reel`;
+    pendingPlanner.current = assistantId;
     let requestSaved = false;
+    let planningAttempted = false;
     try {
       const settings =
         normalizeEditorChatState(getProject().editorChat) ?? DEFAULT_CHAT;
@@ -1447,8 +1492,14 @@ export function useEditorChat(
               )
             : appendRequestMessages(s.messages, started),
         };
-      });
+      }, [id, assistantId]);
+      if (!stillPlanning(assistantId, id))
+        throw new Error("The chat workspace changed. Reopen the intended project before continuing.");
       requestSaved = true;
+      signal.throwIfAborted();
+      if (mountedScope.current !== scopeVersion || stopRequested.current)
+        throw new DOMException("The edit was stopped.", "AbortError");
+      planningAttempted = true;
       const response = await platformApi.editorChat(
         request,
         receiptOptions(assistantId)
@@ -1474,9 +1525,17 @@ export function useEditorChat(
         text: stopped ? "Edit stopped. Your instructions are saved." : detail,
         status: stopped ? "stopped" : "failed",
         rateLimitRetryAt: stopped ? undefined : editorChatRetryAt(cause),
-        creditReceiptsComplete: stopped ? false : m.creditReceiptsComplete,
+        ...(planningAttempted
+          ? { creditReceiptsComplete: stopped ? false : m.creditReceiptsComplete }
+          : {
+              planningAttempted: false,
+              pendingAddition: existingId ? true : undefined,
+              usedCredits: 0,
+              creditReceiptsComplete: true,
+            }),
       })).catch(() => undefined);
     } finally {
+      if (pendingPlanner.current === assistantId) pendingPlanner.current = undefined;
       activeProjects.delete(runKey);
       if (mountedScope.current === scopeVersion) {
         setBusy(false);
@@ -1682,6 +1741,8 @@ export function useEditorChat(
       mediaController.current = new AbortController();
       setBusy(true);
       setError("");
+      let requestSaved = false;
+      let planningAttempted = false;
       try {
         // Only an explicit false marker proves this ID has never reached the
         // provider. Legacy or attempted requests must keep their exact body.
@@ -1713,10 +1774,14 @@ export function useEditorChat(
             AI_CREDIT_COSTS.editPlan,
             item.usedCredits ?? AI_CREDIT_COSTS.editPlan
           ),
-        }));
+        }), [messageId]);
+        if (!stillPlanning(messageId, request.requestId))
+          throw new Error("The chat workspace changed. Reopen the intended project before continuing.");
+        requestSaved = true;
         if (mountedScope.current !== scopeVersion || stopRequested.current)
           throw new DOMException("The edit was stopped.", "AbortError");
         mediaController.current.signal.throwIfAborted();
+        planningAttempted = true;
         const response = await platformApi.editorChat(
           request,
           receiptOptions(messageId)
@@ -1737,6 +1802,12 @@ export function useEditorChat(
             ? cause.message
             : "The saved plan is unavailable.";
         setError(stopped ? "" : detail);
+        if (!requestSaved) return;
+        if (!planningAttempted) {
+          // A stopped resume has no new receipt or retry ID to reconcile.
+          await changeMessage(messageId, () => m).catch(() => undefined);
+          return;
+        }
         await changeMessage(messageId, item => ({
           ...item,
           status: stopped ? "stopped" : "failed",
