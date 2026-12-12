@@ -1,6 +1,7 @@
 import { editorChatRetryAt, editorRateLimitRetryAt, manualEditorRetryRequest } from "../contracts/editor-errors";
 import { catalogSoundPeakSeconds } from "../contracts/edit-planning-context";
 import { editorAudioCatalog } from "../contracts/editor-audio-catalog";
+import { CAPTION_PRESETS } from "../contracts/editor-presets";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync } from "node:fs";
@@ -2950,6 +2951,8 @@ describe("foreground K3 auto-edit planning", () => {
         pictureAvailable: true,
       });
       expect(context.freeSounds[0]).toHaveProperty("peakSeconds");
+      expect(context.presetCatalog.graphicDefaults).toBeDefined();
+      expect(context.presetCatalog.captions).toEqual(CAPTION_PRESETS);
       expect(context.presetCatalog.graphics[0]).toHaveProperty("description");
       expect(context.presetCatalog.graphics[0].design).toMatchObject({
         kind: "callout",
@@ -3916,9 +3919,12 @@ describe("authenticated paid editing chat route", () => {
     const payload = providerCalls.at(-1)! as {
       messages: Array<{ content: string }>;
     };
-    expect(
-      JSON.parse(contextText(payload.messages[1].content)).project.title
-    ).toBe("Real owner project");
+    const sent = JSON.parse(contextText(payload.messages[1].content));
+    expect(sent.project.title).toBe("Real owner project");
+    expect(sent.presetCatalog.graphicDefaults).toBeDefined();
+    expect(sent.presetCatalog.captions).toEqual(CAPTION_PRESETS);
+    expect(sent).not.toHaveProperty("captionStyles");
+    expect(payload.messages[0].content).toContain("presetCatalog.captions");
     expect(payload.messages[1].content).toEqual(
       expect.arrayContaining([
         {
@@ -5821,12 +5827,12 @@ it("compiles the signed-in workshop typed cue from the measured catalog peak and
     const confirmation = project.clips.find(c => c.label === "Confirmation cue")!;
     const graphicCue = { graphicClipId: confirmation.id, edge: "start" };
     expect(action.insert).toEqual({
-      start: 10.495937,
+      start: 10.500542,
       duration: 0.911179,
       volume: 0.25,
       graphicCue,
     });
-    expect(plan.message).toContain("10.495937 s + 0.564063 s = 11.06 s");
+    expect(plan.message).toContain("10.500542 s + 0.559458 s = 11.06 s");
     expect(plan.editorialNotes).toEqual([
       { kind: "decision", text: action.reason },
     ]);
@@ -5843,14 +5849,15 @@ it("compiles the signed-in workshop typed cue from the measured catalog peak and
     const edited = applyChatCatalogAudio(project, sound, action);
     expect(edited.clips.slice(0, -1)).toEqual(project.clips);
     expect(edited.clips.at(-1)).toMatchObject({
-      start: 10.495937,
+      start: 10.500542,
       duration: 0.911179,
       inPoint: 0,
       volume: 0.25,
       graphicCue,
     });
     const peak = catalogSoundPeakSeconds(editorAudioCatalog.find(entry => entry.id === "zen-achievement")!);
-    expect(peak).toBe(0.564063);
+    // Independent 48 kHz stereo decode of Zen achievement.
+    expect(peak).toBeCloseTo(26854 / 48000, 6);
     expect(edited.clips.at(-1)!.start + peak).toBeCloseTo(confirmation.start, 6);
     expect(edited.transcript).toEqual(project.transcript);
     expect(edited.duration).toBe(project.duration);
