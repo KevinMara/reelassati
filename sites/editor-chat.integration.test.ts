@@ -3604,12 +3604,12 @@ describe("authenticated paid editing chat route", () => {
       providerStreamFailure = undefined;
     }
   });
-  it.each(["request-cost", "in-flight", "stream-rate"] as const)(
-    "sends bounded K3 requests and handles a confirmed %s refusal without consuming app credits or retrying",
+  it.each(["request-cost", "in-flight", "stream-rate", "stream-unknown"] as const)(
+    "sends bounded K3 requests and handles a %s failure without consuming app credits or retrying",
     async kind => {
       const before = balance(),
         calls = providerCalls.length;
-      const isChat = kind !== "stream-rate";
+      const isChat = kind === "request-cost" || kind === "in-flight";
       const pathname = isChat ? "/api/ai/editor-chat" : "/api/ai/edit-plan";
       const body = isChat
         ? chat("route-bounded-" + kind, {
@@ -3621,7 +3621,7 @@ describe("authenticated paid editing chat route", () => {
         : {
             ...(await planningInput()),
             effort: "max",
-            requestId: "tutorial-bounded-stream-rate",
+            requestId: "tutorial-bounded-" + kind,
           };
       const log = vi.spyOn(console, "error").mockImplementation(() => {});
       if (isChat)
@@ -3645,14 +3645,17 @@ describe("authenticated paid editing chat route", () => {
             },
           },
         };
-      else providerStreamFailure = "rate-limit";
+      else providerStreamFailure = kind === "stream-rate" ? "rate-limit" : "error";
       try {
         const response = await request(pathname, body),
           failure = await response.json();
         expect(response.status, JSON.stringify(failure)).toBe(
-          kind === "request-cost" ? 503 : 429
+          kind === "request-cost" ? 503 : kind === "stream-unknown" ? 502 : 429
         );
-        if (kind === "request-cost") {
+        if (kind === "stream-unknown") {
+          expect(failure).not.toHaveProperty("retryAfterSeconds");
+          expect(failure.code).not.toBe("provider_rate_limited");
+        } else if (kind === "request-cost") {
           expect(failure).toHaveProperty(
             "reason",
             "provider_billing_unavailable"
@@ -3671,6 +3674,20 @@ describe("authenticated paid editing chat route", () => {
             code: "provider_rate_limited",
             retryAfterSeconds: 41,
           });
+        expect(
+          sqlite
+            .prepare(
+              "SELECT status,error_code FROM ai_invocations WHERE purpose='edit-planning' ORDER BY rowid DESC LIMIT 1"
+            )
+            .get()
+        ).toMatchObject({
+          status: "failed",
+          error_code: isChat
+            ? "provider_402"
+            : kind === "stream-rate"
+              ? "provider_429"
+              : "provider_or_parse_failure",
+        });
         expect(JSON.stringify(failure)).not.toContain("private");
         expect(failure.creditReceipt).toMatchObject({
           status: "released",

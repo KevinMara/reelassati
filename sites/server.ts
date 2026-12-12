@@ -4465,6 +4465,10 @@ async function chatJson(
   } catch (cause) {
     const editOutputLimit =
       editing && runtimeFailureDiagnostic(cause).providerCheck === "output-limit";
+    // A rate limit may arrive in the stream after an HTTP 200 response.
+    // Record the same bounded code as an HTTP 429 on the invocation.
+    const streamRateLimited =
+      cause instanceof ProviderStreamFailure && cause.status === 429;
     await failAiInvocation(
       env,
       invocation,
@@ -4472,9 +4476,11 @@ async function chatJson(
         ? "analysis_request_canceled"
         : editOutputLimit
           ? "edit_plan_output_limit"
-        : cause instanceof SyntaxError
-          ? "provider_invalid_json"
-          : "provider_or_parse_failure"
+          : streamRateLimited
+            ? "provider_429"
+            : cause instanceof SyntaxError
+              ? "provider_invalid_json"
+              : "provider_or_parse_failure"
     );
     if (editOutputLimit && !analysisControl?.signal.aborted) {
       // Returning a typed failure through the reservation releases the credits
