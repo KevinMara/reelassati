@@ -1,5 +1,8 @@
 import { sharedCatalogPlanningAssets } from "@contracts/shared-media-catalog";
-import { uiLocales } from "@/lib/i18n/locales/ui";
+import {
+  autoEditDirectionInput,
+  autoEditRetryDirection,
+} from "@/lib/auto-edit-direction";
 import { excludesStockMedia } from "@contracts/editorial-stock";
 import {
   editorRunDiagnostic,
@@ -158,13 +161,7 @@ export function AutonomousEditor({
         message => message.role === "user" && message.id === `${retryActivityId}-input`
       )?.inputDetails?.[0]
     : undefined;
-  const retryLabel = retryInput?.label;
-  const retryBrief = retryLabel && (
-    retryLabel === "Describe the style and outcome" ||
-    Object.values(uiLocales).some(locale => locale["Describe the style and outcome"] === retryLabel)
-  ) && retryInput
-    ? retryInput.value === "Automatic" ? "" : retryInput.value
-    : undefined;
+  const retryBrief = autoEditRetryDirection(retryInput);
   useEffect(() => {
     if (open && retryBrief !== undefined) setStyle(retryBrief);
   }, [open, retryActivityId, retryBrief]);
@@ -426,10 +423,7 @@ export function AutonomousEditor({
       text: quoteOnly ? ui("Estimate credits") : ui("AI auto-edit"),
       createdAt: new Date().toISOString(),
       inputDetails: [
-        {
-          label: ui("Describe the style and outcome"),
-          value: style.trim() || ui("Automatic"),
-        },
+        autoEditDirectionInput(style),
         {
           label: ui("Style"),
           value: project.editStyleTemplate?.name || ui("No style"),

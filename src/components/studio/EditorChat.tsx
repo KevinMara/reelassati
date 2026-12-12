@@ -6,6 +6,7 @@ import { useEditorRetryClock } from "./useEditorRetryClock";
 import { EditorialCoverage, StyleExampleSources } from "./EditorialCoverage";
 import { editorFailureMessage } from "@contracts/editor-errors";
 import { editorChatReceipt } from "@/lib/editor-chat-receipt";
+import { displayAutoEditInput } from "@/lib/auto-edit-direction";
 import { persistedAutonomousReceipt } from "@/lib/autonomous-result-receipt";
 import {
   Tooltip,
@@ -420,7 +421,9 @@ export function EditorChat({
     }
   }
   function renderSubmittedInstructions(message: EditorChatMessage) {
-    const rows = [...(message.inputDetails ?? [])];
+    const rows = (message.inputDetails ?? []).map(detail =>
+      displayAutoEditInput(detail, ui)
+    );
     const request = message.request;
     const add = (label: string, value: string) =>
       rows.push({ label: ui(label), value });
