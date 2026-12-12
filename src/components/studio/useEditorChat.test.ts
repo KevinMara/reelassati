@@ -22,6 +22,7 @@ const harness = vi.hoisted(() => ({
   editorChat: vi.fn(),
   transcribeMedia: vi.fn(),
   provider: vi.fn(),
+  waveform: vi.fn(),
   resolveSharedCatalogAsset: vi.fn(),
   resolveCatalogEffect: vi.fn(),
   overlayPreflight: vi.fn(),
@@ -43,6 +44,9 @@ vi.mock("react", () => ({
   },
 }));
 vi.mock("@/lib/i18n/ui", () => ({ translateUi: (text: string) => text }));
+vi.mock("@/lib/timeline-media", () => ({
+  timelineWaveform: (...args: unknown[]) => harness.waveform(...args),
+}));
 vi.mock("@/lib/workspace-scope", () => ({ selectedBrand: () => "brand" }));
 vi.mock("@/providers/workspace", () => ({
   useWorkspace: () => ({
@@ -199,6 +203,59 @@ beforeEach(() => {
 afterEach(() => {
   for (const cleanup of harness.cleanups) cleanup();
   activeEditorProjects.clear();
+});
+
+describe("Reel pause removal in the saved workspace", () => {
+  function usePauseTest() {
+    const project = harness.workspace.projects[0];
+    project.clips = [{
+      id: "original", assetId: "video", track: "video", label: "Original",
+      start: 0, duration: 10, inPoint: 0, outPoint: 10, locked: false, color: "#222222",
+    }];
+    const operation = {
+      id: "pause", type: "silence", start: 4.9, end: 5.2, status: "proposed",
+      targetClipIds: ["original"], label: "Tighten pause", reason: "Transcript gap",
+      confidence: 1, intensity: "light",
+    } satisfies EditProject["proposedChanges"][number];
+    savedMessage().plan!.actions = [{
+      id: "remove-pause", kind: "edit", scope: "requested", operation,
+      label: operation.label, reason: operation.reason, requestExcerpt: "Delete 4.9–5.2",
+      status: "pending", credits: 0, dependsOn: [],
+    }];
+    const peaks = new Float32Array(600);
+    peaks[311] = 0.64;
+    harness.waveform.mockResolvedValue({ peaks, duration: 10 });
+    return { project, operation, chat: useEditorChat(project, { onSeek: vi.fn() }) };
+  }
+
+  it("preserves an audible onset despite a model claiming precise times in its excerpt", async () => {
+    const { chat } = usePauseTest();
+    await chat.resume("message");
+    expect(harness.waveform).toHaveBeenCalledOnce();
+    expect(savedMessage().plan!.actions[0].error).toMatch(/pause could not be verified/);
+    expect(harness.workspace.projects[0].duration).toBe(10);
+  });
+
+  it("honors the human's literal interval independently of the pause detector", async () => {
+    const { chat } = usePauseTest();
+    savedMessage().request = {
+      requestId: "request-0000000001", projectId: "project",
+      mode: "ask", maxCredits: 200, prompt: "Delete 4.9–5.2",
+    };
+    await chat.resume("message");
+    expect(harness.waveform).not.toHaveBeenCalled();
+    expect(harness.workspace.projects[0].duration).toBeCloseTo(9.7);
+  });
+
+  it("checks a saved removal before applying it, but never blocks rejection", async () => {
+    const { chat, project, operation } = usePauseTest();
+    project.proposedChanges = [operation];
+    await expect(chat.reviewSavedSuggestion(operation.id, true)).rejects.toThrow(/pause could not be verified/);
+    await chat.reviewSavedSuggestion(operation.id, false);
+    expect(harness.waveform).toHaveBeenCalledOnce();
+    expect(harness.workspace.projects[0].proposedChanges[0].status).toBe("rejected");
+    expect(harness.workspace.projects[0].duration).toBe(10);
+  });
 });
 
 describe("Reel cancellation while persisting an action claim", () => {

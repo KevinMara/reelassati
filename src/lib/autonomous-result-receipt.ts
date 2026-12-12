@@ -1,4 +1,5 @@
 import { editorReceiptUi } from "./i18n/locales/ui-editor-receipts";
+import { PAUSE_HELD } from "@contracts/editor-errors";
 import type { AutonomousGraphicReview } from "./autonomous-execution";
 import type { EditOperation, EditProject } from "@contracts/workspace";
 import type { EditorChatMessage } from "@contracts/editor-chat";
@@ -133,6 +134,8 @@ export function autonomousResultReceipt(
     String(review.omitted.length)
   );
   const details: string[] = [];
+  const keptPauses = Boolean(review.omittedPauses?.length);
+  if (keptPauses) details.push(ui(PAUSE_HELD));
   if (stockReview?.omitted.length)
     details.push(
       ui(
@@ -197,6 +200,7 @@ export function autonomousResultReceipt(
     ...new Set(applied.map(operation => categories[operation.type])),
   ].slice(0, 2);
   const partial =
+    keptPauses ||
     review.omitted.length > 0 ||
     Boolean(review.omittedSounds?.length) ||
     coverage?.status === "partial" ||
@@ -208,7 +212,7 @@ export function autonomousResultReceipt(
     : ui(preservedAll ? "No changes made" : "Edit saved.");
   const summary =
     !appliedCategories.length &&
-    (missingGraphicSounds.length || review.omitted.length)
+    (missingGraphicSounds.length || review.omitted.length || keptPauses)
       ? ui("No changes made")
       : partial
         ? [ui("Partial edit saved."), ...appliedCategories].join(" ")
@@ -227,7 +231,7 @@ export function autonomousResultReceipt(
       ui
     ),
     details,
-    planSummary: missingGraphicSounds.length ? "" : proposedSummary.trim(),
+    planSummary: missingGraphicSounds.length || keptPauses ? "" : proposedSummary.trim(),
   };
 }
 

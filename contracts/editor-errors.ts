@@ -56,6 +56,9 @@ export function manualEditorRetryRequest(
   };
 }
 
+export const PAUSE_HELD =
+  "Kept the original audio because the pause could not be verified.";
+
 /** Public copy is deliberately separate from provider diagnostics and receipts.
  * Also accepts persisted errors, so older conversations no longer expose internals. */
 export function editorFailureMessage(error: unknown): string {
@@ -78,6 +81,7 @@ export function editorFailureMessage(error: unknown): string {
   // Messages are sanitized when saved and again when old chat history renders.
   // Keep that projection idempotent; an edit failure is not a service outage.
   const publicMessages = [
+    PAUSE_HELD,
     "Please sign in again to continue.",
     "You need more credits to continue.",
     "Your edit changed. Please try again with the current timeline.",

@@ -16,6 +16,7 @@ import {
 } from "@contracts/editor-chat-state";
 import { applyAutonomousCaptionTreatment } from "@contracts/editorial-captions";
 import { preflightEditColorLuts } from "@/lib/catalog-color-lut-preflight";
+import { reviewPauseCuts } from "@/lib/editor-pause-cuts";
 import { preflightAutonomousCatalogMedia } from "@/lib/autonomous-catalog-preflight";
 import {
   resolveAutonomousSourceMetadata,
@@ -882,6 +883,17 @@ export function AutonomousEditor({
                 )
             ))
       );
+      // Check cached proposals and fresh plans alike, before any supporting
+      // media is acquired. An ASR gap can still contain the end of a word.
+      const pauses = await reviewPauseCuts(
+        working,
+        changesToApply,
+        runWorkspace.assets,
+        signal,
+        style.trim()
+      );
+      checkpoint();
+      changesToApply = pauses.changes;
       const currentPlanningContext = buildEditPlanningContext(working, runWorkspace.assets);
       const graphicReview = preflightAutonomousPlan(
         working,
@@ -902,6 +914,8 @@ export function AutonomousEditor({
         preservedSourceScenes(result.editorialCoverage, currentPlanningContext, changesToApply)
       );
       changesToApply = graphicReview.changes;
+      if (pauses.held.length)
+        graphicReview.omittedPauses = pauses.held.map(op => op.id);
       await preflightEditColorLuts(changesToApply, signal);
       checkpoint();
       let editorialCoverage = reviewAppliedEditorialCoverage(
@@ -921,7 +935,7 @@ export function AutonomousEditor({
       );
       // A fresh user-initiated run must not reuse a proposal that still failed
       // actual execution checks (including an older server response).
-      if (graphicReview.omitted.length || graphicReview.omittedSounds?.length)
+      if (pauses.held.length || graphicReview.omitted.length || graphicReview.omittedSounds?.length)
         planCache.clear();
       // Price the validated execution plan. An invalid draft must never be
       // presented as ready, and omitted operations must not buy unused media.
@@ -952,9 +966,9 @@ export function AutonomousEditor({
           previewStatus,
           "ready",
           undefined,
-          receiptReview.omittedSounds?.some(c => c.missingGraphic) ? undefined : result.summary,
+          pauses.held.length || receiptReview.omittedSounds?.some(c => c.missingGraphic) ? undefined : result.summary,
           previewReceipt.details,
-          result.editorialNotes,
+          pauses.held.length ? undefined : result.editorialNotes,
           editorialCoverage,
           result.styleExampleUse
         );
@@ -964,8 +978,11 @@ export function AutonomousEditor({
       // Recovery covers local validation only, not already-started media jobs
       // or partially published timelines that need their own execution ledger.
       planCache.clear();
-      const withheldCues = new Set(receiptReview.omittedSounds?.filter(c => c.missingGraphic).map(c => c.operationId));
-      if (withheldCues.size && !changesToApply.length && !preparationCategories.length) {
+      const withheld = new Set([
+        ...(receiptReview.omittedSounds ?? []).filter(c => c.missingGraphic).map(c => c.operationId),
+        ...(receiptReview.omittedPauses ?? []),
+      ]);
+      if (withheld.size && !changesToApply.length && !preparationCategories.length) {
         const receipt = autonomousResultReceipt("", [], receiptReview, ui, editorialCoverage, result.stockReview);
         await saveActivity(receipt.summary, receipt.status, [], undefined, receipt.details, undefined, editorialCoverage);
         setFinished(true);
@@ -975,7 +992,7 @@ export function AutonomousEditor({
       }
       working.proposedChanges = [
         ...working.proposedChanges.filter(c => c.status !== "proposed"),
-        ...result.changes.filter(c => !withheldCues.has(c.id)),
+        ...result.changes.filter(c => !withheld.has(c.id)),
       ];
       for (const item of result.stockMedia ?? []) {
         checkpoint();
@@ -1258,7 +1275,7 @@ export function AutonomousEditor({
         ),
         receipt.planSummary,
         receipt.details,
-        result.editorialNotes,
+        pauses.held.length ? undefined : result.editorialNotes,
         editorialCoverage,
         result.styleExampleUse
       );

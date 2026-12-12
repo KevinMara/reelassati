@@ -1,0 +1,305 @@
+import { describe, expect, it, vi } from "vitest";
+import type { Asset, EditOperation, EditProject } from "@contracts/workspace";
+import type { EditorChatAction } from "@contracts/editor-chat";
+import { editorFailureMessage, PAUSE_HELD } from "@contracts/editor-errors";
+import {
+  executeAutonomousPlan,
+  preflightAutonomousPlan,
+} from "./autonomous-execution";
+import { autonomousResultReceipt } from "./autonomous-result-receipt";
+import { editorReceiptUi } from "./i18n/locales/ui-editor-receipts";
+import {
+  checkChatPause,
+  exactRemoval,
+  reviewPauseCuts,
+} from "./editor-pause-cuts";
+
+const signal = new AbortController().signal;
+const original = {
+  id: "original",
+  kind: "video",
+  duration: 28.350708,
+  status: "ready",
+} as Asset;
+const source = {
+  id: "clip",
+  assetId: original.id,
+  track: "video" as const,
+  label: "Source",
+  color: "#222222",
+  start: 0,
+  duration: original.duration!,
+  inPoint: 0,
+  outPoint: original.duration!,
+  speed: 1,
+  locked: false,
+  muted: false,
+  volume: 1,
+};
+const project = {
+  id: "test",
+  duration: original.duration,
+  playhead: 0,
+  clips: [source],
+  proposedChanges: [],
+  transcript: [],
+  revisions: [],
+  aspectRatio: "9:16",
+} as unknown as EditProject;
+
+function cut(start: number, end: number): EditOperation {
+  return {
+    id: String(start),
+    start,
+    end,
+    type: "silence",
+    label: "Tighten pause",
+    targetClipIds: ["clip"],
+    reason: "Gap between transcript words",
+    confidence: 1,
+    intensity: "light",
+    status: "proposed",
+  };
+}
+
+function action(
+  operation: EditOperation
+): Extract<EditorChatAction, { kind: "edit" }> {
+  return {
+    id: "step",
+    label: "Cut",
+    kind: "edit",
+    scope: "requested",
+    credits: 0,
+    reason: "A pause",
+    requestExcerpt: "Remove 4.9–5.2",
+    status: "pending",
+    dependsOn: [],
+    operation,
+  };
+}
+
+const gaps = [cut(4.9, 5.2), cut(9.78, 10.08), cut(22.88, 23.28)];
+function runFive() {
+  // 8 kHz stereo envelope for the three exact Run Five intervals. Rounded
+  // bins only, no source media. Unrelated samples intentionally zeroed.
+  const peaks = new Float32Array(1697);
+  peaks.set(
+    [
+      0.093, 0.085, 0.082, 0.062, 0.049, 0.051, 0.034, 0.035, 0.033, 0.035,
+      0.04, 0.036, 0.032, 0.04, 0.035, 0.052, 0.082, 0.641, 0.831,
+    ],
+    294
+  );
+  peaks.set(
+    [
+      0.204, 0.248, 0.223, 0.242, 0.248, 0.219, 0.18, 0.142, 0.074, 0.054,
+      0.038, 0.041, 0.038, 0.038, 0.041, 0.031, 0.036, 0.039, 0.061,
+    ],
+    587
+  );
+  peaks.set(
+    [
+      0.146, 0.101, 0.089, 0.06, 0.029, 0.034, 0.034, 0.029, 0.035, 0.029,
+      0.034, 0.026, 0.037, 0.028, 0.031, 0.036, 0.036, 0.031, 0.041, 0.031,
+      0.036, 0.038, 0.042, 0.041, 0.04,
+    ],
+    1373
+  );
+  return { peaks, duration: 226144 / 8000 };
+}
+
+describe("source audio before automatic ripple removals", () => {
+  it("preserves all three Run Five joins even though none overlaps a transcript word", async () => {
+    const read = vi.fn(async () => runFive());
+    const grade: EditOperation = {
+      ...cut(0, 28.350708),
+      id: "grade",
+      type: "style",
+      parameters: { brightness: 0.02 },
+    };
+    const plan = [...gaps, grade];
+    const before = executeAutonomousPlan(project, plan, [original]);
+    expect(before.duration).toBeCloseTo(27.350708);
+    const review = await reviewPauseCuts(
+      project,
+      plan,
+      [original],
+      signal,
+      "Tighten pauses",
+      read
+    );
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(review.held).toEqual(gaps);
+    expect(review.changes).toEqual([grade]);
+    const safe = preflightAutonomousPlan(project, review.changes, [original]);
+    const after = executeAutonomousPlan(project, safe.changes, [original]);
+    expect(after.duration).toBe(project.duration);
+    expect(after.clips[0].brightness).toBe(0.02);
+    expect(after.clips[0].outPoint).toBe(original.duration);
+    const receipt = autonomousResultReceipt(
+      "Trimmed all pauses",
+      safe.changes,
+      { ...safe, omittedPauses: gaps.map(op => op.id) },
+      text => text
+    );
+    expect(receipt).toMatchObject({
+      status: "partial",
+      planSummary: "",
+      details: [PAUSE_HELD],
+    });
+    expect(receipt.summary).not.toContain("pacing");
+    expect(editorFailureMessage(PAUSE_HELD)).toBe(PAUSE_HELD);
+    expect(Object.values(editorReceiptUi)).toHaveLength(28);
+    for (const locale of Object.values(editorReceiptUi))
+      expect(locale[PAUSE_HELD]).toBeTruthy();
+  });
+
+  it("executes a quiet interior and leaves audible handles on both sides", async () => {
+    const op = cut(2, 2.4);
+    const wave = { peaks: new Float32Array(1700).fill(0.25), duration: 28.35 };
+    wave.peaks.fill(0.001, 110, 155);
+    const review = await reviewPauseCuts(
+      project,
+      [op],
+      [original],
+      signal,
+      "",
+      async () => wave
+    );
+    expect(review.held).toEqual([]);
+    const result = executeAutonomousPlan(project, review.changes, [original]);
+    expect(result.duration).toBeCloseTo(27.950708);
+    expect(result.clips[1].inPoint).toBeCloseTo(2.4);
+    wave.peaks[145] = 0.25;
+    expect(
+      (
+        await reviewPauseCuts(
+          project,
+          [op],
+          [original],
+          signal,
+          "",
+          async () => wave
+        )
+      ).held
+    ).toEqual([op]);
+  });
+
+  it("projects nonzero source offsets and speed across every affected audible track", async () => {
+    const music = { ...original, kind: "audio" as const, id: "music" };
+    const extra = {
+      ...source,
+      track: "audio" as const,
+      id: "linked",
+      assetId: music.id,
+      start: 1,
+      duration: 4,
+      speed: 2,
+      inPoint: 3,
+      outPoint: 11,
+    };
+    const op = cut(2, 2.1);
+    const check = (muted: boolean) =>
+      reviewPauseCuts(
+        { ...project, clips: [source, { ...extra, muted }] },
+        [op],
+        [original, music],
+        signal,
+        "",
+        async () => runFive()
+      );
+    expect((await check(false)).held).toEqual([op]);
+    expect((await check(true)).changes).toEqual([op]);
+  });
+
+  it("keeps unmeasurable audio, propagates Stop and does not override manual cuts", async () => {
+    const op = gaps[0];
+    const unreadable = async () => {
+      throw new Error("unavailable");
+    };
+    const res = await reviewPauseCuts(
+      project,
+      [op],
+      [original],
+      signal,
+      "",
+      unreadable
+    );
+    expect(res.held).toEqual([op]);
+    const exact = await reviewPauseCuts(
+      project,
+      [op],
+      [original],
+      signal,
+      "Cut from 4.9 to 5.2 seconds.",
+      unreadable
+    );
+    expect(exact.changes).toEqual([op]);
+    expect(exactRemoval("Taglia da 0:04,9 a 0:05,2", op)).toBe(true);
+    expect(exactRemoval("Do not cut 4.9 to 5.2", op)).toBe(false);
+    expect(exactRemoval("Remove 4.9 to 5.25", op)).toBe(false);
+    expect(exactRemoval("Remove 4.9 to 5.2 only if silent", op)).toBe(false);
+    const cancel = new AbortController();
+    await expect(
+      reviewPauseCuts(
+        project,
+        [op],
+        [original],
+        cancel.signal,
+        "",
+        async () => {
+          cancel.abort();
+          return runFive();
+        }
+      )
+    ).rejects.toMatchObject({ name: "AbortError" });
+  });
+
+  it("blocks chat and saved pause suggestions, checks the human instruction, and detects edits during decode", async () => {
+    const step = action(gaps[0]);
+    const read = async () => runFive();
+    await expect(
+      checkChatPause(project, step, [original], signal, "Tighten gaps", read)
+    ).rejects.toThrow(PAUSE_HELD);
+    await expect(
+      checkChatPause(
+        project,
+        { ...step, id: "saved-test" },
+        [original],
+        signal,
+        "",
+        read
+      )
+    ).rejects.toThrow(PAUSE_HELD);
+    await expect(
+      checkChatPause(project, step, [original], signal, "Remove 4.9–5.2", read)
+    ).resolves.toBeUndefined();
+    await expect(
+      checkChatPause(
+        project,
+        { ...step, scope: "extra" },
+        [original],
+        signal,
+        "Remove 4.9–5.2",
+        read
+      )
+    ).rejects.toThrow(PAUSE_HELD);
+    const verify = await checkChatPause(
+      project,
+      action(cut(2, 2.4)),
+      [original],
+      signal,
+      "",
+      read
+    );
+    expect(verify).toBeTypeOf("function");
+    expect(() => verify!(project, [original])).not.toThrow();
+    expect(() => verify!(project, [{ ...original, url: "changed" }])).toThrow(
+      "Your edit changed"
+    );
+    expect(() => verify!({ ...project, duration: 9 }, [original])).toThrow(
+      "Your edit changed"
+    );
+  });
+});

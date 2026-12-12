@@ -3,6 +3,7 @@ import {
   applySharedCatalogAction,
 } from "@/lib/shared-media-catalog";
 import { preflightEditColorLuts } from "@/lib/catalog-color-lut-preflight";
+import { checkChatPause } from "@/lib/editor-pause-cuts";
 import { mergeCreditReceipt } from "@contracts/credit-receipt";
 import { editorChatRetryAt, manualEditorRetryRequest } from "@contracts/editor-errors";
 import { nextReelAddition, type ReelAddition } from "@/lib/reel-additions";
@@ -582,6 +583,15 @@ export function useEditorChat(
         "story-beats",
       ].includes(action.kind)
     ) {
+      const verifyPause = action.kind === "edit" && action.operation.type === "silence"
+        ? await checkChatPause(
+            getProject(),
+            action,
+            getWorkspaceSnapshot().assets,
+            signal,
+            getMessage(messageId).request?.prompt
+          )
+        : undefined;
       if (action.kind === "edit") {
         await preflightEditColorLuts([action.operation], signal);
         signal.throwIfAborted();
@@ -589,7 +599,10 @@ export function useEditorChat(
       await finishAction(
         messageId,
         action,
-        (p, w) => applyChatAction(p, action, w.assets),
+        (p, w) => {
+          verifyPause?.(p, w.assets);
+          return applyChatAction(p, action, w.assets);
+        },
         action.kind === "seek" ? "Playhead moved" : "Timeline updated"
       );
       if (action.kind === "seek") onSeek(action.time);
@@ -1850,6 +1863,23 @@ export function useEditorChat(
     setBusy(true);
     mediaController.current = controller;
     try {
+      const suggestion = {
+        id: `saved-${expected.id}`,
+        kind: "edit",
+        operation: expected,
+        label: expected.label,
+        reason: expected.reason,
+        requestExcerpt: "Apply saved suggestion",
+        scope: "requested",
+        credits: 0,
+        dependsOn: [],
+        status: "pending",
+      } satisfies EditorChatAction;
+      const verifyPause = accept && expected.type === "silence"
+        ? await checkChatPause(
+            getProject(), suggestion, getWorkspaceSnapshot().assets, controller.signal
+          )
+        : undefined;
       if (accept) await preflightEditColorLuts([expected], controller.signal);
       controller.signal.throwIfAborted();
       if (mounted !== mountedScope.current)
@@ -1880,22 +1910,8 @@ export function useEditorChat(
                   : item
               ),
             };
-          return applyChatAction(
-            p,
-            {
-              id: `saved-${operation.id}`,
-              kind: "edit",
-              operation,
-              label: operation.label,
-              reason: operation.reason,
-              requestExcerpt: "Apply saved suggestion",
-              scope: "requested",
-              credits: 0,
-              dependsOn: [],
-              status: "pending",
-            },
-            w.assets
-          );
+          verifyPause?.(p, w.assets);
+          return applyChatAction(p, suggestion, w.assets);
         }),
       }));
     } finally {

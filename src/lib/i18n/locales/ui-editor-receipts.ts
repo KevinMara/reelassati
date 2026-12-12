@@ -1,5 +1,37 @@
 import { editorCoverageUi } from "./ui-editor-coverage";
 import { editorialStockUi } from "./ui-editorial-stock";
+import { PAUSE_HELD } from "@contracts/editor-errors";
+
+const keptPause: Record<string, string> = {
+  en: PAUSE_HELD,
+  it: "Ho mantenuto l’audio originale perché non ho potuto verificare la pausa.",
+  es: "Conservé el audio original porque no pude verificar la pausa.",
+  fr: "J’ai conservé le son d’origine car je n’ai pas pu vérifier la pause.",
+  de: "Der Originalton wurde beibehalten, weil die Pause nicht bestätigt werden konnte.",
+  pt: "Mantive o áudio original porque não consegui confirmar a pausa.",
+  nl: "De originele audio is behouden omdat de pauze niet kon worden bevestigd.",
+  pl: "Zachowano oryginalny dźwięk, ponieważ nie udało się potwierdzić przerwy.",
+  ro: "Am păstrat sunetul original deoarece nu am putut confirma pauza.",
+  tr: "Duraklama doğrulanamadığı için orijinal ses korundu.",
+  uk: "Оригінальний звук збережено, оскільки паузу не вдалося підтвердити.",
+  ru: "Исходный звук сохранён, поскольку паузу не удалось подтвердить.",
+  ar: "احتفظت بالصوت الأصلي لتعذّر التحقق من الوقفة.",
+  hi: "विराम की पुष्टि नहीं हो सकी, इसलिए मूल ऑडियो रखा गया।",
+  ja: "無音区間を確認できなかったため、元の音声を残しました。",
+  ko: "무음 구간을 확인할 수 없어 원본 오디오를 유지했습니다.",
+  zh: "无法确认停顿，已保留原始音频。",
+  vi: "Đã giữ âm thanh gốc vì không thể xác nhận khoảng ngắt.",
+  da: "Den oprindelige lyd er bevaret, fordi pausen ikke kunne bekræftes.",
+  sv: "Originalljudet behölls eftersom pausen inte kunde bekräftas.",
+  no: "Originallyden ble beholdt fordi pausen ikke kunne bekreftes.",
+  fi: "Alkuperäinen ääni säilytettiin, koska taukoa ei voitu varmistaa.",
+  cs: "Původní zvuk zůstal zachován, protože se nepodařilo ověřit pauzu.",
+  hu: "Az eredeti hang megmaradt, mert a szünetet nem sikerült igazolni.",
+  el: "Διατηρήθηκε ο αρχικός ήχος επειδή δεν επιβεβαιώθηκε η παύση.",
+  he: "השמע המקורי נשמר כי לא ניתן היה לאמת את ההפסקה.",
+  id: "Audio asli dipertahankan karena jeda tidak dapat diverifikasi.",
+  th: "เก็บเสียงต้นฉบับไว้เนื่องจากไม่สามารถยืนยันช่วงหยุดได้",
+};
 
 const usedCredits: Record<string, string> = {
   en: "Credits used",
@@ -1022,6 +1054,7 @@ export const editorReceiptUi = Object.fromEntries(
       ...editorCoverageUi[language],
       ...editorialStockUi[language],
       "Credits used": translation,
+      [PAUSE_HELD]: keptPause[language],
       [unverifiedGraphicSource.en]: unverifiedGraphicSource[language],
       "Overlay text is not readable.": graphicReceiptCopy[language][0],
       [graphicFollowupKey]: graphicReceiptCopy[language][1],
