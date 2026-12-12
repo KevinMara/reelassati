@@ -24,6 +24,7 @@ describe("video import feedback", () => {
     "translates import stages and preserves all placeholders in %s",
     async language => {
       const keys = [
+        "Paste the full HTTPS link to a public video post or an MP4, MOV or WebM file.",
         "Downloading video · {{size}}",
         "Checking video duration and playback…",
         "Saving private video · {{progress}}",

@@ -218,6 +218,36 @@ const fontCharactersText: Partial<Record<InterfaceLanguage, string>> = {
   id: "Font ini tidak mendukung semua karakter takarir. Pilih font lain.",
   th: "แบบอักษรนี้ไม่รองรับอักขระทั้งหมดในคำบรรยาย โปรดเลือกแบบอักษรอื่น",
 };
+const videoLinkHelp: Record<InterfaceLanguage, string> = {
+  en: "Paste the full HTTPS link to a public video post or an MP4, MOV or WebM file.",
+  it: "Incolla il link HTTPS completo a un video pubblico sui social o a un file MP4, MOV o WebM.",
+  es: "Pega el enlace HTTPS completo a un vídeo público en redes sociales o a un archivo MP4, MOV o WebM.",
+  fr: "Collez le lien HTTPS complet d’une publication vidéo publique ou d’un fichier MP4, MOV ou WebM.",
+  de: "Füge den vollständigen HTTPS-Link zu einem öffentlichen Videobeitrag oder einer MP4-, MOV- oder WebM-Datei ein.",
+  pt: "Cole a ligação HTTPS completa para uma publicação de vídeo pública ou um ficheiro MP4, MOV ou WebM.",
+  nl: "Plak de volledige HTTPS-link naar een openbaar videobericht of een MP4-, MOV- of WebM-bestand.",
+  pl: "Wklej pełny link HTTPS do publicznego wpisu z filmem lub pliku MP4, MOV albo WebM.",
+  ro: "Lipește linkul HTTPS complet către o postare video publică sau un fișier MP4, MOV ori WebM.",
+  tr: "Herkese açık bir video gönderisinin veya MP4, MOV ya da WebM dosyasının tam HTTPS bağlantısını yapıştırın.",
+  uk: "Вставте повне HTTPS-посилання на публічний допис із відео або файл MP4, MOV чи WebM.",
+  ru: "Вставьте полную HTTPS-ссылку на общедоступную публикацию с видео или файл MP4, MOV либо WebM.",
+  ar: "ألصق رابط HTTPS الكامل لمنشور فيديو عام أو ملف MP4 أو MOV أو WebM.",
+  hi: "किसी सार्वजनिक वीडियो पोस्ट या MP4, MOV या WebM फ़ाइल का पूरा HTTPS लिंक पेस्ट करें।",
+  ja: "公開動画の投稿または MP4、MOV、WebM ファイルの完全な HTTPS リンクを貼り付けてください。",
+  ko: "공개 동영상 게시물 또는 MP4, MOV, WebM 파일의 전체 HTTPS 링크를 붙여넣으세요.",
+  zh: "请粘贴公开视频帖子或 MP4、MOV、WebM 文件的完整 HTTPS 链接。",
+  vi: "Dán liên kết HTTPS đầy đủ đến bài đăng video công khai hoặc tệp MP4, MOV hay WebM.",
+  da: "Indsæt hele HTTPS-linket til et offentligt videoopslag eller en MP4-, MOV- eller WebM-fil.",
+  sv: "Klistra in hela HTTPS-länken till ett offentligt videoinlägg eller en MP4-, MOV- eller WebM-fil.",
+  no: "Lim inn hele HTTPS-lenken til et offentlig videoinnlegg eller en MP4-, MOV- eller WebM-fil.",
+  fi: "Liitä julkisen videojulkaisun tai MP4-, MOV- tai WebM-tiedoston koko HTTPS-linkki.",
+  cs: "Vložte celý HTTPS odkaz na veřejný příspěvek s videem nebo soubor MP4, MOV či WebM.",
+  hu: "Illeszd be a nyilvános videóbejegyzés vagy az MP4-, MOV- vagy WebM-fájl teljes HTTPS-hivatkozását.",
+  el: "Επικολλήστε τον πλήρη σύνδεσμο HTTPS για μια δημόσια ανάρτηση βίντεο ή ένα αρχείο MP4, MOV ή WebM.",
+  he: "יש להדביק את קישור ה־HTTPS המלא לפוסט וידאו ציבורי או לקובץ MP4, MOV או WebM.",
+  id: "Tempel tautan HTTPS lengkap ke postingan video publik atau file MP4, MOV, atau WebM.",
+  th: "วางลิงก์ HTTPS แบบเต็มของโพสต์วิดีโอสาธารณะหรือไฟล์ MP4, MOV หรือ WebM",
+};
 const importFeedback: Record<InterfaceLanguage, readonly [
   download: string,
   check: string,
@@ -489,6 +519,7 @@ export const editorNov1Ui = Object.fromEntries(
     const copy: Record<string, string> = Object.fromEntries(
       keys.map((key, index) => [key, values[index]])
     );
+    copy[videoLinkHelp.en] = videoLinkHelp[code as InterfaceLanguage];
     const feedback = importFeedback[code as InterfaceLanguage];
     importFeedback.en.forEach((key, index) => {
       copy[key] = feedback[index];

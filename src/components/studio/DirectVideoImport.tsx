@@ -1,12 +1,9 @@
 import { useUiText } from "@/lib/i18n/ui";
-import {
-  socialVideoSource,
-  SOCIAL_VIDEO_UNAVAILABLE,
-} from "@contracts/social-video";
+import { SOCIAL_VIDEO_UNAVAILABLE } from "@contracts/social-video";
 import { Link2, Upload, Loader2 } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import type { Asset } from "@contracts/workspace";
-import { validateDirectVideoUrl } from "@contracts/public-video";
+import { useVideoLinkValidation } from "@/hooks/useVideoLinkValidation";
 import { importDirectVideo } from "@/lib/direct-video-import";
 import {
   captureUploadRequestScope,
@@ -26,6 +23,7 @@ export function DirectVideoImport({
   const ui = useUiText();
   const inputId = useId();
   const [url, setUrl] = useState("");
+  const link = useVideoLinkValidation(url);
   const [busy, setBusy] = useState(false);
   const [detail, setDetail] = useState("");
   const controller = useRef<AbortController | null>(null);
@@ -80,7 +78,6 @@ export function DirectVideoImport({
       }
     }
   }
-  const error = socialVideoSource(url) ? null : validateDirectVideoUrl(url);
   return (
     <section
       aria-label={ui("Add media")}
@@ -111,6 +108,7 @@ export function DirectVideoImport({
           id={inputId}
           type="url"
           aria-label={ui("Video link")}
+          {...link.inputProps}
           value={url}
           onChange={event => {
             invalidate();
@@ -123,7 +121,7 @@ export function DirectVideoImport({
         <button
           type="button"
           aria-label={busy ? ui("Importing…") : ui("Import")}
-          disabled={disabled || busy || !!error}
+          disabled={disabled || busy || !link.valid}
           onClick={() => void run()}
           className="flex h-8 items-center gap-1.5 rounded-md bg-primary px-2.5 text-xs font-medium text-primary-foreground disabled:opacity-40"
         >
@@ -135,7 +133,11 @@ export function DirectVideoImport({
           </button>
         ) : null}
       </div>
-      {detail ? (
+      {link.message ? (
+        <p id={link.id} role="status" className="mt-2 text-xs text-red-500">
+          {link.message}
+        </p>
+      ) : detail ? (
         <p role="status" className="mt-2 text-xs text-foreground/70">
           {detail}
         </p>

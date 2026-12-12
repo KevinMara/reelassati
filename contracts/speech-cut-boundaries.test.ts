@@ -141,6 +141,69 @@ describe("generated captions after a spoken retake", () => {
     }));
     return { id, text, start: times[0], end: times.at(-1)!, words };
   }
+  const tutorial = () => [
+    cue("a", "Listen to the last word, leave room", [0.4, 0.78, 1.04, 1.18, 1.5, 2.46, 2.58, 2.72], 4),
+    cue("b", "for sending, drag the right handle back", [2.72, 2.98, 4, 4.12, 4.3, 4.48, 4.84, 5.18], 1),
+    cue("c", "to the marker, play the cut once", [5.18, 5.4, 5.5, 6.32, 6.5, 6.72, 6.86, 7.16], 2),
+    cue("d", "more.", [7.16, 7.56]),
+  ];
+
+  it("uses measured phrase breaks instead of flashing a stranded final word", () => {
+    const source = tutorial();
+    const before = structuredClone(source);
+    const display = waveformAlignedSpeechCaptions("clip", source);
+    expect(display.map(s => [s.text, s.start, s.end])).toEqual([
+      ["Listen to the last word,", 0.4, 1.96],
+      ["leave room for sending,", 2.46, 3.5],
+      ["drag the right handle back to the marker,", 4, 5.82],
+      ["play the cut once more.", 6.32, 7.56],
+    ]);
+    expect(display.flatMap(s => s.words)).toEqual(source.flatMap(s => s.words));
+    expect(display.map(s => s.id)).toEqual(source.map(s => s.id));
+    expect(source).toEqual(before);
+    expect(waveformAlignedSpeechCaptions("clip", display)).toEqual(display);
+  });
+
+  it("does not regroup across speakers, authored edges, missing words or an unsupported break", () => {
+    for (const change of [
+      (row: TranscriptSegment) => { row.speaker = "B"; },
+      (row: TranscriptSegment) => { row.end += 0.1; },
+      (row: TranscriptSegment) => { row.words = undefined; },
+      (row: TranscriptSegment) => { row.words![1].end = 3.99; },
+      (row: TranscriptSegment) => { row.emphasis = true; },
+    ]) {
+      const source = tutorial();
+      change(source[1]);
+      expect(waveformAlignedSpeechCaptions("clip", source)).toEqual(source);
+    }
+  });
+
+  it("uses the same breaks on reopen only if each generated row still matches its source", () => {
+    const source = tutorial();
+    const transcript = structuredClone(source).map(s => ({
+      ...s, id: "chat-caption-main-" + s.id, sourceClipId: "main",
+    }));
+    transcript[0].start = transcript[0].words![0].start = 0.52;
+    transcript[3].end = transcript[3].words![0].end = 7.77;
+    const project = {
+      clips: [{ id: "main", assetId: "video", inPoint: 0, start: 0 }],
+      sourceSpeech: [{ assetId: "video", segments: source }],
+      transcript,
+    } as EditProject;
+    const before = structuredClone(project);
+    const shown = projectDisplayCaptions(project);
+    expect(shown.map(r => r.text)).toEqual(
+      waveformAlignedSpeechCaptions("video", source).map(r => r.text)
+    );
+    expect([shown[0].start, shown.at(-1)!.end]).toEqual([0.52, 7.77]);
+    expect(project).toEqual(before);
+    const shifted = structuredClone(project);
+    shifted.transcript[1].words![1].end = 3.42;
+    expect(projectDisplayCaptions(shifted)).toEqual(shifted.transcript);
+    transcript[1].text = "for its ending, drag the right handle back";
+    expect(projectDisplayCaptions(project)).toEqual(transcript);
+  });
+
   const retake = () => [
     cue("opening", "The workshop starts", [0, 2.14, 2.52, 3.18]),
     cue(

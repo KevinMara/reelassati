@@ -274,12 +274,77 @@ function groupRetakeCaptions(
   return result;
 }
 
+// Fixed word-count chunks sometimes strand the end of a phrase in a flash
+// caption. Only change the breaks when *every* new line has timing support.
+// Keep the recognizer's actual words and the outer waveform adjustments.
+function groupMeasuredPhrases(
+  segments: TranscriptSegment[],
+  permitted: (rows: TranscriptSegment[]) => boolean
+) {
+  let result = segments;
+  for (let i = 1; i < segments.length; i++) {
+    const tail = segments[i];
+    if (
+      tail.words?.length !== 1 ||
+      tail.end - tail.start >= 0.75 ||
+      !/[.!?…。！？]$/u.test(tail.text)
+    ) continue;
+    const width = segments[i - 1].words?.length;
+    if (!width || width < 4) continue;
+    let first = i;
+    while (
+      first > 0 &&
+      segments[first - 1].words?.length === width &&
+      Math.abs(segments[first - 1].end - segments[first].start) <= 0.001
+    ) first--;
+    if (first === i || i - first > 5) continue;
+    const rows = segments.slice(first, i + 1);
+    if (rows.some(s =>
+      s.speaker !== tail.speaker ||
+      s.emphasis !== tail.emphasis ||
+      s.sourceClipId !== tail.sourceClipId ||
+      s.id?.includes("-repair-") ||
+      s.words![0].start !== s.start ||
+      s.words!.at(-1)!.end !== s.end ||
+      s.words!.map(w => w.text).join(" ") !== s.text ||
+      !normalizeTranscriptWords(s.text, s.words)
+    )) continue;
+    const words = rows.flatMap(row => row.words!);
+    if (words.some((w, j) => j > 0 && w.start < words[j - 1].end)) continue;
+    const starts = [0];
+    for (let n = 1; n < words.length; n++) {
+      if (
+        words[n].start - words[n - 1].end >= 0.25 &&
+        /[,;:.!?…—–，、。！？]$/u.test(words[n - 1].text)
+      ) starts.push(n);
+    }
+    if (starts.length !== rows.length || !permitted(rows)) continue;
+    const grouped = rows.map((row, index) => {
+      const part = words.slice(starts[index], starts[index + 1]);
+      return {
+        ...row,
+        start: part[0].start,
+        end: part.at(-1)!.end,
+        text: part.map(w => w.text).join(" "),
+        words: part,
+      };
+    });
+    if (grouped.some(row =>
+      row.words.length < 2 || row.text.length > 42 ||
+      row.end - row.start < 0.75 || row.end - row.start > 4
+    )) continue;
+    if (result === segments) result = [...segments];
+    result.splice(first, rows.length, ...grouped);
+  }
+  return result;
+}
+
 /** Present legacy, machine-generated retakes consistently in preview and export.
  * A saved row must still match its original source words and mapped interior
  * clocks. Manual edits, missing source evidence and independent timings win. */
 export function projectDisplayCaptions(project: EditProject) {
   if (!project.sourceSpeech?.length) return project.transcript;
-  return groupRetakeCaptions(project.transcript, rows => {
+  const matchesSource = (rows: TranscriptSegment[]) => {
     const clip = project.clips.find(c => c.id === rows[0].sourceClipId);
     const speech =
       clip && project.sourceSpeech?.find(s => s.assetId === clip.assetId);
@@ -309,7 +374,11 @@ export function projectDisplayCaptions(project: EditProject) {
         );
       });
     });
-  });
+  };
+  return groupMeasuredPhrases(
+    groupRetakeCaptions(project.transcript, matchesSource),
+    matchesSource
+  );
 }
 
 /** Only newly generated display captions use these corroborated edges. Keep the
@@ -320,8 +389,11 @@ export function waveformAlignedSpeechCaptions(
   waveform?: { peaks: Float32Array; duration: number }
 ): TranscriptSegment[] {
   const usedIds = new Set(sourceSegments.map(segment => segment.id));
-  const segments = groupRetakeCaptions(
-    sourceSegments.flatMap(segment => splitSpokenCorrection(segment, usedIds)),
+  const segments = groupMeasuredPhrases(
+    groupRetakeCaptions(
+      sourceSegments.flatMap(segment => splitSpokenCorrection(segment, usedIds)),
+      () => true
+    ),
     () => true
   );
   if (!waveform) return segments;

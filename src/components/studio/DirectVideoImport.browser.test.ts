@@ -1,0 +1,121 @@
+import { existsSync } from "node:fs";
+import { build } from "esbuild";
+import puppeteer, { type Browser, type Page } from "puppeteer-core";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+
+const chrome = [
+  process.env.PUPPETEER_EXECUTABLE_PATH, process.env.CHROME_PATH,
+  "C:/Program Files/Google/Chrome/Application/chrome.exe",
+  "/usr/bin/chromium", "/usr/bin/chromium-browser", "/usr/bin/google-chrome",
+  "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+].find((path): path is string => !!path && existsSync(path));
+
+describe.skipIf(!chrome)("Library and Analyzer video links", () => {
+  let browser: Browser, page: Page;
+  beforeAll(async () => {
+    const stubs = `
+      import {editorNov1Ui} from "./src/lib/i18n/locales/ui-editor-nov1";
+      import {VIDEO_ANALYSIS_SCHEMA_VERSION} from "./contracts/video-analysis";
+      export const useUiText = () => key => editorNov1Ui.it[key] || key;
+      export const useTranslation = () => ({i18n:{language:"it"}});
+      export const useWorkspace = () => ({
+        workspace:{profile:{email:"fixture@example.invalid"},assets:[],projects:[]},
+        capabilities:{analysis:true,analysisTransportVersion:"foreground-v1",
+          analysisSchemaVersion:VIDEO_ANALYSIS_SCHEMA_VERSION}
+      });
+      const fail = () => { throw Error("Unexpected request"); };
+      export const analyzeMedia = fail, transcribeMediaLocally = fail;
+      export const importDirectVideo = fail, platformApi = {}, captureUploadRequestScope = fail,
+        verifyUploadRequestScope = fail, selectedBrand = () => "fixture", PlatformApiError = Error;
+      export const AnalyzerWorkspace = () => null, StudioSelect = () => null, AiProvenanceBadge = () => null;
+      const icon = () => null;
+      export {icon as AlertCircle, icon as Check, icon as ChevronRight, icon as Film, icon as Gauge,
+        icon as Link2, icon as Loader2, icon as Search, icon as Sparkles, icon as Upload, icon as WandSparkles};
+      export default {};
+    `;
+    const result = await build({
+      stdin: {
+        resolveDir: process.cwd(), loader: "tsx",
+        contents: `
+          import {createRoot} from "react-dom/client";
+          import {MemoryRouter} from "react-router-dom";
+          import VideoAnalyzer from "./src/pages/dashboard/VideoAnalyzer";
+          import {DirectVideoImport} from "./src/components/studio/DirectVideoImport";
+          createRoot(document.querySelector("main")).render(<MemoryRouter>
+            <DirectVideoImport onUpload={()=>{}} onImported={()=>{}}/>
+            <VideoAnalyzer/>
+          </MemoryRouter>);
+        `,
+      },
+      tsconfig: "tsconfig.app.json", bundle: true, write: false, jsx: "automatic",
+      define: { "process.env.NODE_ENV": JSON.stringify("production") },
+      plugins: [{ name: "no-remote-actions", setup(builder) {
+        const replaced = new Set([
+          "react-i18next", "lucide-react", "@/providers/workspace", "@/lib/i18n/ui", "@/lib/platform-api",
+          "@/lib/posthog", "@/lib/direct-video-import", "@/lib/workspace-scope",
+          "@/lib/analyze-media", "@/lib/local-transcription", "@/components/studio/AnalyzerWorkspace",
+          "@/components/ui/studio-select", "@/components/compliance/AiProvenanceBadge",
+        ]);
+        builder.onResolve({ filter: /^(?:@\/|react-i18next|lucide-react)/ }, ({path}) =>
+          replaced.has(path) ? { path: "stub", namespace: "fixture" } : undefined);
+        builder.onLoad({ filter: /.*/, namespace: "fixture" },
+          () => ({ contents: stubs, resolveDir: process.cwd() }));
+      }}],
+    });
+    browser = await puppeteer.launch({ executablePath: chrome, headless: true, timeout: 60000,
+      args: ["--disable-background-networking", "--disable-sync",
+        ...(process.platform === "linux" && process.getuid?.() === 0 ? ["--no-sandbox"] : [])] });
+    page = await browser.newPage();
+    await page.setOfflineMode(true);
+    await page.setContent("<main></main>");
+    await page.addScriptTag({ content: result.outputFiles[0].text });
+    await page.click('[data-tour="analysis-source"] button[aria-pressed=false]');
+  }, 90000);
+  afterAll(async () => { await browser?.close(); }, 60000);
+
+  it.each([
+    ["Library", 'input[aria-label="Link video"]', 'button[aria-label="Importa"]'],
+    ["Analyzer", "#public-video-url", '[data-tour="analysis-run"]'],
+  ])("%s waits for input, explains an incomplete link and accepts both kinds", async (_, selector, button) => {
+    const status = () => page.$eval(selector, el => {
+      const field = el as HTMLInputElement;
+      return {
+        invalid: field.getAttribute("aria-invalid") === "true",
+        message: document.getElementById(field.getAttribute("aria-describedby") || "")?.textContent,
+        raw: document.body.innerText.includes("Social video pages are unsupported"),
+      };
+    });
+    const disabled = () => page.$eval(button, el => (el as HTMLButtonElement).disabled);
+    const paste = (value: string) => page.$eval(selector, (el, text) => {
+      const input = el as HTMLInputElement;
+      input.focus();
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, text);
+      input.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertFromPaste" }));
+    }, value);
+    await page.focus(selector);
+    await page.keyboard.sendCharacter("https://www.youtube.com/watch?v=");
+    expect(await disabled()).toBe(true);
+    expect(await status()).toMatchObject({ invalid: false, raw: false });
+    await page.keyboard.press("Tab");
+    expect(await status()).toMatchObject({ invalid: true, message: expect.stringMatching(/^Incolla il link HTTPS completo/), raw: false });
+    await page.focus(selector);
+    await page.keyboard.type("J");
+    expect((await status()).invalid).toBe(false);
+    await page.keyboard.press("Enter");
+    expect((await status()).invalid).toBe(true);
+    await paste("https://www.youtube.com/watch?v=JOhiWY7XmoY");
+    expect(await disabled()).toBe(false);
+    expect((await status()).invalid).toBe(false);
+    await paste("https://www.tiktok.com/@cabinet/video/");
+    expect(await status()).toMatchObject({ invalid: true, raw: false });
+    await paste("https://www.tiktok.com/@cabinet/video/7644628485444586782");
+    expect(await disabled()).toBe(false);
+    await paste("https://cdn.test.org/clip.webm");
+    expect(await disabled()).toBe(false);
+    expect((await status()).invalid).toBe(false);
+    await paste("");
+    await page.keyboard.press("Tab");
+    expect(await disabled()).toBe(true);
+    expect((await status()).invalid).toBe(false);
+  }, 30000);
+});

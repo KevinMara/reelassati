@@ -27,11 +27,13 @@ export function TranscriptCutPanel(props: TranscriptCutPanelProps) {
       props.project.revisionIndex,
       props.project.clips,
       props.project.transcript,
+      props.project.sourceSpeech,
       props.project.trackSettings,
       props.assets.map(asset => [
         asset.id,
         asset.status,
         asset.kind,
+        asset.contentType,
         asset.duration,
         asset.url,
       ]),
@@ -60,16 +62,15 @@ function TranscriptCutPanelBody({
     () => getTranscriptCutWords(project, assets),
     [project, assets]
   );
-  const groups = useMemo(
-    () =>
-      project.transcript
-        .map(segment => ({
-          id: segment.id,
-          words: words.filter(word => word.segmentId === segment.id),
-        }))
-        .filter(group => group.words.length),
-    [project.transcript, words]
-  );
+  const groups = useMemo(() => {
+    const bySegment = new Map<string, typeof words>();
+    for (const word of words) {
+      const group = bySegment.get(word.segmentId) ?? [];
+      group.push(word);
+      bySegment.set(word.segmentId, group);
+    }
+    return Array.from(bySegment, ([id, words]) => ({ id, words }));
+  }, [words]);
   const selectedKeys = new Set(selected.map(transcriptWordSelectionKey));
   let removedDuration = 0;
   let validationError = "";

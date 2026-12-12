@@ -88,6 +88,7 @@ import {
   resolveEditorPresetOperation,
 } from "../contracts/editor-preset-catalog";
 import { plannerPresetPayload } from "./planner-preset-payload";
+import { plannerReviewPayload } from "./planner-review-payload";
 import { PresetContentError } from "../contracts/graphic-design-evidence";
 import { normalizeTransitionPresets } from "../contracts/transition-presets";
 import { LOCAL_SILENCE_CHECK, LOCAL_SPEECH_MODEL } from "../contracts/local-speech-model";
@@ -7091,8 +7092,12 @@ async function handleAi(
         : {}),
       captionStyle: input.project.captionStyle,
       captionAppearance: input.project.captionAppearance,
-      sourceReviews: factualSourceReviews,
-      libraryMedia: planningContext.libraryMedia,
+      ...(requestedModel === DEFAULT_ANALYSIS_MODEL
+        ? plannerReviewPayload(factualSourceReviews, planningContext.libraryMedia)
+        : {
+            sourceReviews: factualSourceReviews,
+            libraryMedia: planningContext.libraryMedia,
+          }),
       mediaExcerpts: planningContext.mediaExcerpts,
       storyEvidence: buildStoryBeatEvidence({
         ...input.project,

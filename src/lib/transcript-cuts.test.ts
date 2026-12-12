@@ -92,6 +92,223 @@ const project = (): EditProject => ({
   ],
 });
 
+describe("word cuts from stored source speech", () => {
+  function sourceOnly() {
+    const input = project();
+    input.clips = [clip("speech")];
+    input.transcript = [];
+    input.sourceSpeech = [
+      {
+        assetId: "video",
+        segments: [
+          {
+            id: "take",
+            start: 9.5,
+            end: 27,
+            text: "partial first second last partial",
+            words: [
+              { text: "partial", start: 9.5, end: 10.1 },
+              { text: "first", start: 11, end: 12 },
+              { text: "second", start: 14, end: 15 },
+              { text: "last", start: 22, end: 24 },
+              { text: "partial", start: 25.9, end: 27 },
+            ],
+          },
+        ],
+      },
+    ];
+    return input;
+  }
+
+  it("cuts only complete words at the retained speed and keeps captions off through reuse and undo", () => {
+    const input = sourceOnly();
+    const original = structuredClone(input);
+    input.revisions = [
+      {
+        id: "before",
+        label: "Before word cut",
+        createdAt: "now",
+        clips: original.clips,
+        transcript: [],
+        duration: input.duration,
+      },
+    ];
+    const words = getTranscriptCutWords(input, assets);
+    expect(words.map(w => [w.text, w.start, w.end])).toEqual([
+      ["first", 0.5, 1],
+      ["second", 2, 2.5],
+      ["last", 6, 7],
+    ]);
+    const next = cutTranscriptWords(input, assets, [words[1]]);
+    expect(next.clips.map(c => [c.inPoint, c.outPoint])).toEqual([
+      [10, 14],
+      [15, 26],
+    ]);
+    expect(next.transcript).toEqual([]);
+    expect(next.sourceSpeech).toEqual(original.sourceSpeech);
+    const remaining = getTranscriptCutWords(next, assets);
+    expect(remaining.map(w => [w.text, w.start])).toEqual([
+      ["first", 0.5],
+      ["last", 5.5],
+    ]);
+    expect(() => cutTranscriptWords(next, assets, [words[1]])).toThrow(
+      /source timing/
+    );
+    const again = cutTranscriptWords(next, assets, [remaining[1]]);
+    expect(getTranscriptCutWords(again, assets).map(w => w.text)).toEqual([
+      "first",
+    ]);
+    const restored = restoreEditorRevision(again, 0);
+    expect(restored.transcript).toEqual([]);
+    expect(getTranscriptCutWords(restored, assets)).toEqual(words);
+  });
+
+  it("distinguishes repeated occurrences and respects source excerpts", () => {
+    const input = sourceOnly();
+    input.sourceSpeech![0].range = { start: 13, end: 20 };
+    input.duration = 16;
+    input.clips.push(clip("repeat", { start: 8 }));
+    const words = getTranscriptCutWords(input, assets);
+    expect(words.map(w => [w.sourceClipId, w.start, w.sourceStart])).toEqual([
+      ["speech", 2, 14],
+      ["repeat", 10, 14],
+    ]);
+    expect(words[0].segmentId).not.toBe(words[1].segmentId);
+    const next = cutTranscriptWords(input, assets, [words[1]]);
+    expect(next.clips[0]).toEqual(input.clips[0]);
+    expect(getTranscriptCutWords(next, assets)).toEqual([words[0]]);
+  });
+
+  it("respects corrected and static caption text without duplicating adjusted word clocks", () => {
+    const input = sourceOnly();
+    input.transcript = [
+      {
+        id: "fixed",
+        sourceClipId: "speech",
+        start: 0.5,
+        end: 1,
+        text: "Revised",
+        words: [{ text: "Revised", start: 0.5, end: 1 }],
+      },
+      {
+        id: "static",
+        sourceClipId: "speech",
+        start: 2,
+        end: 2.5,
+        text: "Handwritten",
+      },
+      {
+        id: "aligned",
+        sourceClipId: "speech",
+        start: 6.1,
+        end: 7,
+        text: "Last.",
+        words: [{ text: "Last.", start: 6.1, end: 7 }],
+      },
+    ];
+    const words = getTranscriptCutWords(input, assets);
+    expect(words.map(w => [w.segmentId, w.text, w.start])).toEqual([
+      ["fixed", "Revised", 0.5],
+      ["aligned", "Last.", 6.1],
+    ]);
+    const next = cutTranscriptWords(input, assets, [words[0]]);
+    expect(next.transcript.map(c => c.text)).toEqual(["Handwritten", "Last."]);
+    expect(next.sourceSpeech).toEqual(input.sourceSpeech);
+  });
+
+  it("blocks accidental deletion from a second audible, uncaptioned source", () => {
+    const input = project();
+    const available = [...assets, { ...assets[0], id: "other" }];
+    input.clips[1].assetId = "other";
+    input.sourceSpeech = [
+      {
+        assetId: "other",
+        segments: [
+          {
+            id: "other-cue",
+            start: 1.8,
+            end: 2.7,
+            text: "only ten days",
+            words: [
+              { text: "only", start: 1.8, end: 2.1 },
+              { text: "ten", start: 2.1, end: 2.3 },
+              { text: "days", start: 2.3, end: 2.7 },
+            ],
+          },
+        ],
+      },
+    ];
+    const selected = { segmentId: "cue", wordIndex: 1 };
+    const other = getTranscriptCutWords(input, available).filter(
+      w => w.sourceClipId === "music"
+    );
+    expect(other.map(w => w.text)).toEqual(["only", "ten", "days"]);
+    expect(() => cutTranscriptWords(input, available, [selected])).toThrow(
+      /overlapping words/
+    );
+    expect(
+      buildTranscriptCutPlan(input, available, [selected, ...other]).intervals
+    ).toEqual([{ start: 1.8, end: 2.7 }]);
+    input.clips[1].muted = true;
+    expect(
+      buildTranscriptCutPlan(input, available, [selected]).intervals
+    ).toEqual([{ start: 2, end: 2.5 }]);
+    input.clips[1].muted = false;
+    input.clips[1].audioMix = { pan: 0, gainKeys: [{ at: 0, gain: 0 }] };
+    expect(getTranscriptCutWords(input, available)).toHaveLength(4);
+  });
+
+  it("guards audible trim fragments and source words behind an untimed caption", () => {
+    const input = sourceOnly();
+    input.clips.push(clip("voice", { assetId: "another", track: "audio" }));
+    const available = [...assets, { ...assets[0], id: "another" }];
+    input.transcript = [
+      {
+        id: "title",
+        text: "Authored",
+        sourceClipId: "speech",
+        start: 2,
+        end: 3,
+      },
+      {
+        id: "voice",
+        text: "intro next",
+        sourceClipId: "voice",
+        start: 0,
+        end: 3,
+        words: [
+          { text: "intro", start: 0, end: 0.2 },
+          { text: "next", start: 2, end: 2.5 },
+        ],
+      },
+    ];
+    const words = getTranscriptCutWords(input, available);
+    expect(words.map(w => w.text)).toEqual(["intro", "first", "next", "last"]);
+    for (const wordIndex of [0, 1]) {
+      expect(() =>
+        cutTranscriptWords(input, available, [
+          { segmentId: "voice", wordIndex },
+        ])
+      ).toThrow(/overlapping words/);
+    }
+  });
+
+  it("excludes malformed, unmeasured, muted and missing source media", () => {
+    const input = sourceOnly();
+    expect(getTranscriptCutWords(input, [])).toEqual([]);
+    expect(
+      getTranscriptCutWords(input, [{ ...assets[0], status: "failed" }])
+    ).toEqual([]);
+    input.clips[0].muted = true;
+    expect(getTranscriptCutWords(input, assets)).toEqual([]);
+    input.clips[0].muted = false;
+    input.sourceSpeech![0].segments[0].text = "a corrected source";
+    expect(getTranscriptCutWords(input, assets)).toEqual([]);
+    input.sourceSpeech![0].segments[0].words = undefined;
+    expect(getTranscriptCutWords(input, assets)).toEqual([]);
+  });
+});
+
 describe("real transcript word cuts", () => {
   it("uses measured word boundaries and the trimmed/speed-adjusted source clock", () => {
     const words = getTranscriptCutWords(project(), assets);

@@ -8,6 +8,7 @@ import {
 import {
   mapTranscriptTime,
   normalizeTranscriptWords,
+  spokenText,
 } from "@contracts/transcript-timing";
 import {
   buildStoryBeatEvidence,
@@ -68,7 +69,7 @@ function validSourceClip(clip: TimelineClip | undefined, assets: Asset[]) {
     asset &&
     (["video", "audio"].includes(asset.kind) ||
       (asset.kind === "export" &&
-        asset.contentType.toLowerCase().startsWith("video/"))) &&
+        asset.contentType?.toLowerCase().startsWith("video/"))) &&
     asset.status === "ready" &&
     asset.url &&
     Number.isFinite(asset.duration) &&
@@ -106,6 +107,16 @@ export function getTranscriptCutWords(
   project: EditProject,
   assets: Asset[]
 ): TranscriptCutWord[] {
+  return transcriptCutWords(project, assets, []);
+}
+
+type SpeechSpan = { start: number; end: number };
+
+function transcriptCutWords(
+  project: EditProject,
+  assets: Asset[],
+  protectedSpans: SpeechSpan[]
+): TranscriptCutWord[] {
   if (!Number.isFinite(project.duration) || project.duration <= 0) return [];
   const effective = new Map(
     effectiveTimelineClips(project).map(clip => [clip.id, clip])
@@ -126,7 +137,14 @@ export function getTranscriptCutWords(
       )
       .map(clip => clip.id)
   );
-  return project.transcript.flatMap(segment => {
+  const authored = new Map<string, SpeechSpan[]>();
+  const captions = project.transcript.flatMap(segment => {
+    const owner = captionOwner(project, segment);
+    if (owner) {
+      const ranges = authored.get(owner.id) ?? [];
+      ranges.push(segment);
+      authored.set(owner.id, ranges);
+    }
     if (
       duplicateCueIds.has(segment.id) ||
       ![segment.start, segment.end].every(Number.isFinite) ||
@@ -135,7 +153,6 @@ export function getTranscriptCutWords(
       segment.end > project.duration + EPSILON
     )
       return [];
-    const owner = captionOwner(project, segment);
     const audibleOwner = owner && effective.get(owner.id);
     if (
       !owner ||
@@ -180,6 +197,103 @@ export function getTranscriptCutWords(
       ];
     });
   });
+  if (!project.sourceSpeech?.length) return captions;
+
+  // Source speech belongs to a recording, whereas a cut belongs to one
+  // occurrence of it. These selection IDs never become captions or revisions.
+  const available: TranscriptCutWord[] = [...captions];
+  const captionIds = new Set(project.transcript.map(row => row.id));
+  for (const clip of effective.values()) {
+    if (duplicateClipIds.has(clip.id) || !validSourceClip(clip, assets))
+      continue;
+    const source = project.sourceSpeech.find(s => s.assetId === clip.assetId);
+    if (!source) continue;
+    const speed = clip.speed ?? 1;
+    const projectEnd = Math.min(project.duration, clip.start + clip.duration);
+    const ranges = authored.get(clip.id) ?? [];
+    const existing = captions.filter(w => w.sourceClipId === clip.id);
+    for (const [index, segment] of source.segments.entries()) {
+      if (
+        !Number.isFinite(segment.start) ||
+        !Number.isFinite(segment.end) ||
+        segment.end <= clip.inPoint ||
+        segment.start >= clip.outPoint
+      )
+        continue;
+      const measured = normalizeTranscriptWords(segment.text, segment.words);
+      if (!measured) continue;
+      const segmentId = JSON.stringify([
+        "speech",
+        clip.id,
+        clip.assetId,
+        clip.start,
+        clip.inPoint,
+        clip.outPoint,
+        speed,
+        index,
+        segment.id,
+        segment.start,
+        segment.end,
+      ]);
+      for (const [wordIndex, word] of measured.entries()) {
+        if (
+          word.start < segment.start - EPSILON ||
+          word.end > segment.end + EPSILON ||
+          (source.range &&
+            !(
+              word.start >= source.range.start - EPSILON &&
+              word.end <= source.range.end + EPSILON
+            ))
+        )
+          continue;
+        const from = clip.start + (word.start - clip.inPoint) / speed;
+        const to = clip.start + (word.end - clip.inPoint) / speed;
+        const start = Math.max(clip.start, from);
+        const end = Math.min(projectEnd, to);
+        if (
+          end <= start + EPSILON ||
+          !intervalIsAudible(project, clip, start, end)
+        )
+          continue;
+        const overlaps = (span: SpeechSpan) =>
+          span.start < end - EPSILON && span.end > start + EPSILON;
+        // Never put stale ASR wording back over a corrected or untimed
+        // caption. A timed caption may have waveform-adjusted outer edges.
+        if (
+          existing.some(
+            w =>
+              overlaps(w) &&
+              ((Math.abs(w.start - start) < EPSILON &&
+                Math.abs(w.end - end) < EPSILON) ||
+                spokenText(w.text) === spokenText(word.text))
+          )
+        )
+          continue;
+        // A trim fragment or a word obscured by an authored row isn't a
+        // selectable full word. A ripple from another track must still spare it.
+        if (
+          from < start - EPSILON ||
+          to > end + EPSILON ||
+          ranges.some(overlaps) ||
+          captionIds.has(segmentId)
+        ) {
+          protectedSpans.push({ start, end });
+          continue;
+        }
+        available.push({
+          segmentId,
+          wordIndex,
+          text: word.text,
+          start,
+          end,
+          sourceClipId: clip.id,
+          sourceStart: word.start,
+          sourceEnd: word.end,
+        });
+      }
+    }
+  }
+  return available.sort((a, b) => a.start - b.start);
 }
 
 /** Validate every selected token against the current project before making one
@@ -195,8 +309,9 @@ export function buildTranscriptCutPlan(
     selections.length > 5000
   )
     throw new Error("Select between one and 5,000 measured words to cut.");
+  const protectedSpans: SpeechSpan[] = [];
   const available = new Map(
-    getTranscriptCutWords(project, assets).map(word => [
+    transcriptCutWords(project, assets, protectedSpans).map(word => [
       transcriptWordSelectionKey(word),
       word,
     ])
@@ -231,9 +346,13 @@ export function buildTranscriptCutPlan(
   // Measured speech may overlap across words or speakers. A ripple cut affects
   // all tracks, so each unselected word must keep its measured range.
   let intervalIndex = 0;
-  const spoken = [...available.values()].sort((a, b) => a.start - b.start);
+  const spoken = [
+    ...protectedSpans,
+    ...[...available.values()].filter(
+      word => !words.has(transcriptWordSelectionKey(word))
+    ),
+  ].sort((a, b) => a.start - b.start);
   for (const word of spoken) {
-    if (words.has(transcriptWordSelectionKey(word))) continue;
     while (
       intervalIndex < intervals.length &&
       intervals[intervalIndex].end <= word.start + EPSILON

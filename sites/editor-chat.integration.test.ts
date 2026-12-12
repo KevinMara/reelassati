@@ -1124,6 +1124,24 @@ describe("foreground K3 auto-edit planning", () => {
         outPoint: 21,
       });
       expect(providerCalls.length - calls).toBe(2);
+      // Initial request and cut correction both carry the same complete evidence.
+      for (const payload of providerCalls.slice(calls)) {
+        expect(payload.model).toBe("moonshotai/kimi-k3");
+        const messages = payload.messages as Array<{ content: unknown }>;
+        const { project } = JSON.parse(contextText(messages[1].content));
+        expect(project.sourceReviews[0].observations).toEqual(
+          body.project.sourceReviews[0].observations
+        );
+        expect(project.sourceReviews[0]).not.toHaveProperty("moments");
+        expect(project.libraryMedia.find((a: { assetId: string }) =>
+          a.assetId === "source"
+        )).toMatchObject({ sourceReviewIndex: 0 });
+        expect(project.reviewGuide).toContain("zero-based");
+        expect(project.mediaExcerpts[1]).toMatchObject({
+          id: "excerpt:source:1",
+          visualEvidence: "The speaker demonstrates the gesture at 17–21 seconds.",
+        });
+      }
       expect(before - balance()).toBe(5);
     } finally {
       providerOutputFactory = undefined;

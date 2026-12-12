@@ -46,7 +46,7 @@ import {
   verifyUploadRequestScope,
   PlatformApiError,
 } from "@/lib/platform-api";
-import { validateVideoImportUrl } from "@contracts/public-video";
+import { useVideoLinkValidation } from "@/hooks/useVideoLinkValidation";
 import { importDirectVideo } from "@/lib/direct-video-import";
 import { selectedBrand } from "@/lib/workspace-scope";
 import type { UploadRequestScope } from "@/lib/platform-api";
@@ -197,12 +197,11 @@ export default function VideoAnalyzer() {
     () => workspace.assets.filter(asset => asset.kind === "video"),
     [workspace.assets]
   );
-  const urlError =
-    sourceMode === "url" ? validateVideoImportUrl(publicUrl) : null;
+  const link = useVideoLinkValidation(publicUrl);
   const sourceReady =
     sourceMode === "upload"
       ? Boolean(file || sourceAsset)
-      : Boolean(sourceAsset || !urlError);
+      : Boolean(sourceAsset || link.valid);
   const analysisReady =
     capabilities.analysis &&
     capabilities.analysisTransportVersion === "foreground-v1" &&
@@ -920,6 +919,7 @@ export default function VideoAnalyzer() {
                 type="url"
                 inputMode="url"
                 value={publicUrl}
+                {...link.inputProps}
                 onChange={event => {
                   setPublicUrl(event.target.value);
                   setSourceAsset(null);
@@ -930,13 +930,13 @@ export default function VideoAnalyzer() {
               />
             </div>
             <p
+              id={link.id}
+              role="status"
               className={`mt-2 text-xs ${
-                publicUrl && urlError ? "text-red-500" : "text-foreground/70"
+                link.message ? "text-red-500" : "text-foreground/70"
               }`}
             >
-              {publicUrl && urlError
-                ? urlError
-                : ui("Paste a video or social link")}
+              {link.message || ui("Paste a video or social link")}
             </p>
           </div>
         )}
