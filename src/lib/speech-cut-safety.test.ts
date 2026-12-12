@@ -364,7 +364,9 @@ describe("automatic trims beside measured speech", () => {
         "Words are close together. This cut may clip a syllable.",
         "Preview cut on source audio",
       ] as const)
-        expect(locale[key]).toBeTruthy();
+        expect(locale).toEqual(
+          expect.objectContaining({ [key]: expect.stringMatching(/\S/) })
+        );
   });
 });
 
