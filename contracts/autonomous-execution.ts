@@ -161,6 +161,7 @@ export interface AutonomousGraphicReview {
   changes: EditOperation[];
   /** Client-side source audio checks may withhold proposed pause removals. */
   omittedPauses?: string[];
+  omittedSpeechTrims?: string[];
   omitted: AutonomousGraphicDecision[];
   warnings: AutonomousGraphicDecision[];
   preservedRoleBadges?: string[];

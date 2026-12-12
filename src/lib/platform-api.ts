@@ -1319,6 +1319,7 @@ export const platformApi = {
       captionStyling?: boolean;
       contentReview?: boolean;
       graphicRequest?: string;
+      measuredLabelChanges?: import("@contracts/picture-beats").MeasuredLabelChange[];
       transitionPlanning?: true;
     },
     options?: UploadRequestOptions

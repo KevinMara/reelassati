@@ -66,6 +66,12 @@ const peakFrames = new Map<string, readonly [number, number?]>([
 type SoundPeaks = { peakSeconds: number; nearPeakSeconds?: number };
 const frameTime = (frame: number) => Math.round((frame / 48000) * 1e6) / 1e6;
 
+export function hasMeasuredSoundPeak(entry: EditorAudioCatalogEntry) {
+  const frames = peakFrames.get(entry.sha256);
+  return entry.type === "sfx" && entry.license === "CC0-1.0" &&
+    frames !== undefined && frameTime(frames[0]) < entry.duration;
+}
+
 export function catalogSoundPeaks(entry: EditorAudioCatalogEntry): SoundPeaks {
   const measured = entry.type === "sfx" && entry.license === "CC0-1.0"
     ? peakFrames.get(entry.sha256)

@@ -248,6 +248,36 @@ const videoLinkHelp: Record<InterfaceLanguage, string> = {
   id: "Tempel tautan HTTPS lengkap ke postingan video publik atau file MP4, MOV, atau WebM.",
   th: "วางลิงก์ HTTPS แบบเต็มของโพสต์วิดีโอสาธารณะหรือไฟล์ MP4, MOV หรือ WebM",
 };
+const originalVideo: Record<InterfaceLanguage, readonly [string, string]> = {
+  en: ["Upload original video", "Choose a playable MP4, MOV or WebM file up to 120 seconds and 256 MB."],
+  it: ["Carica il video originale", "Scegli un file MP4, MOV o WebM riproducibile di massimo 120 secondi e 256 MB."],
+  es: ["Subir el vídeo original", "Elige un archivo MP4, MOV o WebM reproducible de hasta 120 segundos y 256 MB."],
+  fr: ["Importer la vidéo originale", "Choisissez un fichier MP4, MOV ou WebM lisible de 120 secondes et 256 Mo maximum."],
+  de: ["Originalvideo hochladen", "Wähle eine abspielbare MP4-, MOV- oder WebM-Datei mit höchstens 120 Sekunden und 256 MB."],
+  pt: ["Carregar o vídeo original", "Escolha um ficheiro MP4, MOV ou WebM reproduzível com um máximo de 120 segundos e 256 MB."],
+  nl: ["Originele video uploaden", "Kies een afspeelbaar MP4-, MOV- of WebM-bestand van maximaal 120 seconden en 256 MB."],
+  pl: ["Prześlij oryginalny film", "Wybierz odtwarzalny plik MP4, MOV lub WebM o długości do 120 sekund i rozmiarze do 256 MB."],
+  ro: ["Încarcă videoclipul original", "Alege un fișier MP4, MOV sau WebM care poate fi redat, de cel mult 120 de secunde și 256 MB."],
+  tr: ["Orijinal videoyu yükle", "En fazla 120 saniye ve 256 MB olan, oynatılabilir bir MP4, MOV veya WebM dosyası seçin."],
+  uk: ["Завантажити оригінал відео", "Виберіть придатний для відтворення файл MP4, MOV або WebM тривалістю до 120 секунд і розміром до 256 МБ."],
+  ru: ["Загрузить оригинал видео", "Выберите воспроизводимый файл MP4, MOV или WebM длительностью до 120 секунд и размером до 256 МБ."],
+  ar: ["رفع الفيديو الأصلي", "اختر ملف MP4 أو MOV أو WebM قابلاً للتشغيل لا تتجاوز مدته 120 ثانية وحجمه 256 ميغابايت."],
+  hi: ["मूल वीडियो अपलोड करें", "चलने योग्य MP4, MOV या WebM फ़ाइल चुनें जिसकी अवधि 120 सेकंड और आकार 256 MB से अधिक न हो।"],
+  ja: ["元の動画をアップロード", "再生可能な MP4、MOV、WebM ファイルを選択してください。上限は 120 秒、256 MB です。"],
+  ko: ["원본 동영상 업로드", "길이가 120초 이하이고 크기가 256MB 이하인 재생 가능한 MP4, MOV 또는 WebM 파일을 선택하세요."],
+  zh: ["上传原始视频", "请选择可播放的 MP4、MOV 或 WebM 文件，时长不超过 120 秒，大小不超过 256 MB。"],
+  vi: ["Tải video gốc lên", "Chọn tệp MP4, MOV hoặc WebM có thể phát, dài tối đa 120 giây và không quá 256 MB."],
+  da: ["Upload originalvideoen", "Vælg en MP4-, MOV- eller WebM-fil, der kan afspilles, på højst 120 sekunder og 256 MB."],
+  sv: ["Ladda upp originalvideon", "Välj en spelbar MP4-, MOV- eller WebM-fil på högst 120 sekunder och 256 MB."],
+  no: ["Last opp originalvideoen", "Velg en spillbar MP4-, MOV- eller WebM-fil på maksimalt 120 sekunder og 256 MB."],
+  fi: ["Lataa alkuperäinen video", "Valitse toistettava MP4-, MOV- tai WebM-tiedosto, jonka kesto on enintään 120 sekuntia ja koko enintään 256 Mt."],
+  cs: ["Nahrát původní video", "Vyberte přehratelný soubor MP4, MOV nebo WebM o délce nejvýše 120 sekund a velikosti do 256 MB."],
+  hu: ["Eredeti videó feltöltése", "Válassz lejátszható MP4-, MOV- vagy WebM-fájlt, amely legfeljebb 120 másodperces és 256 MB méretű."],
+  el: ["Μεταφόρτωση αρχικού βίντεο", "Επιλέξτε αρχείο MP4, MOV ή WebM που αναπαράγεται, με διάρκεια έως 120 δευτερόλεπτα και μέγεθος έως 256 MB."],
+  he: ["העלאת הסרטון המקורי", "יש לבחור קובץ MP4, MOV או WebM שניתן לנגן, באורך עד 120 שניות ובגודל עד 256 MB."],
+  id: ["Unggah video asli", "Pilih file MP4, MOV, atau WebM yang dapat diputar, berdurasi maksimal 120 detik dan berukuran maksimal 256 MB."],
+  th: ["อัปโหลดวิดีโอต้นฉบับ", "เลือกไฟล์ MP4, MOV หรือ WebM ที่เล่นได้ ความยาวไม่เกิน 120 วินาทีและขนาดไม่เกิน 256 MB"],
+};
 const importFeedback: Record<InterfaceLanguage, readonly [
   download: string,
   check: string,
@@ -511,6 +541,37 @@ const importFeedback: Record<InterfaceLanguage, readonly [
   ],
 };
 
+const sameSourceCaptions: Record<InterfaceLanguage, string> = {
+  en: "Captions from the same recording",
+  it: "Sottotitoli della stessa registrazione",
+  es: "Subtítulos de la misma grabación",
+  fr: "Sous-titres du même enregistrement",
+  de: "Untertitel aus derselben Aufnahme",
+  pt: "Legendas da mesma gravação",
+  nl: "Ondertitels van dezelfde opname",
+  pl: "Napisy z tego samego nagrania",
+  ro: "Subtitrări din aceeași înregistrare",
+  tr: "Aynı kaydın altyazıları",
+  uk: "Субтитри з того самого запису",
+  ru: "Субтитры из той же записи",
+  ar: "ترجمة من التسجيل نفسه",
+  hi: "इसी रिकॉर्डिंग के सबटाइटल",
+  ja: "同じ録画の字幕",
+  ko: "같은 녹화본의 자막",
+  zh: "同一录像的字幕",
+  vi: "Phụ đề từ cùng bản ghi",
+  da: "Undertekster fra samme optagelse",
+  sv: "Undertexter från samma inspelning",
+  no: "Undertekster fra samme opptak",
+  fi: "Saman tallenteen tekstitykset",
+  cs: "Titulky ze stejného záznamu",
+  hu: "Feliratok ugyanabból a felvételből",
+  el: "Υπότιτλοι από την ίδια εγγραφή",
+  he: "כתוביות מאותה הקלטה",
+  id: "Subtitel dari rekaman yang sama",
+  th: "คำบรรยายจากวิดีโอเดียวกัน",
+};
+
 export const editorNov1Ui = Object.fromEntries(
   Object.entries(rows).map(([code, row]) => {
     const values = row.split("|");
@@ -520,6 +581,10 @@ export const editorNov1Ui = Object.fromEntries(
       keys.map((key, index) => [key, values[index]])
     );
     copy[videoLinkHelp.en] = videoLinkHelp[code as InterfaceLanguage];
+    copy[sameSourceCaptions.en] = sameSourceCaptions[code as InterfaceLanguage];
+    originalVideo.en.forEach((key, index) => {
+      copy[key] = originalVideo[code as InterfaceLanguage][index];
+    });
     const feedback = importFeedback[code as InterfaceLanguage];
     importFeedback.en.forEach((key, index) => {
       copy[key] = feedback[index];

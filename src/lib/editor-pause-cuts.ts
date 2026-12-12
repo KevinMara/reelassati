@@ -1,6 +1,7 @@
 import type { Asset, EditOperation, EditProject } from "@contracts/workspace";
 import type { EditorChatAction } from "@contracts/editor-chat";
-import { PAUSE_HELD } from "@contracts/editor-errors";
+import { PAUSE_HELD, SPEECH_TRIM_HELD } from "@contracts/editor-errors";
+import { SPEECH_HANDLE, speechTrimEdges } from "./speech-cut-safety";
 import type { TimelineWaveform } from "./timeline-media";
 import { projectChatRippleEdit } from "./editor-chat-ripple";
 import { timelineFingerprint } from "./autonomous-live-publish";
@@ -23,6 +24,14 @@ const removal = new RegExp(
     String.raw`\s*(?=$|[.!?;\n](?!\d))`,
   "giu"
 );
+const retention = new RegExp(
+  String.raw`(?:^|[.!?;\n])\s*(?:please\s+|per favore\s+)?(?:keep|retain|trim to|tieni|mantieni|conserva)\s+(?:(?:exactly|from|esattamente|da)\s+)*` +
+    clock +
+    String.raw`\s*(?:[-–—]|to|through|a)\s*` +
+    clock +
+    String.raw`\s*(?=$|[.!?;\n](?!\d))`,
+  "giu"
+);
 
 function seconds(value: string) {
   return value
@@ -31,18 +40,47 @@ function seconds(value: string) {
     .reduce((n, part) => n * 60 + Number(part), 0);
 }
 
-export function exactRemoval(prompt: string, operation: EditOperation) {
-  if (prompt.startsWith("ANALYZER OPTIMIZATION BRIEF")) return false;
-  return Array.from(prompt.matchAll(removal)).some(
+function exactRange(
+  prompt: string,
+  pattern: RegExp,
+  operation: Pick<EditOperation, "start" | "end">
+) {
+  if (prompt.trimStart().startsWith("ANALYZER OPTIMIZATION BRIEF"))
+    return false;
+  return Array.from(prompt.matchAll(pattern)).some(
     ([, start, end]) =>
       Math.abs(seconds(start) - operation.start) < 0.0005 &&
       Math.abs(seconds(end) - operation.end) < 0.0005
   );
 }
 
+export function exactRemoval(prompt: string, operation: EditOperation) {
+  return exactRange(prompt, removal, operation);
+}
+
+function deliberateTrim(
+  prompt: string,
+  { clip, retained }: ReturnType<typeof speechTrimEdges>[number]
+) {
+  if (exactRange(prompt, retention, retained)) return true;
+  const end = clip.start + clip.duration;
+  // A request to remove one side never authorizes shortening the other.
+  return (
+    (Math.abs(retained.start - clip.start) < 1e-6 &&
+      exactRange(prompt, removal, { start: retained.end, end })) ||
+    (Math.abs(retained.end - end) < 1e-6 &&
+      exactRange(prompt, removal, { start: clip.start, end: retained.start }))
+  );
+}
+
 // Keep the release and the next onset. An ASR gap alone can contain both.
 // Match the conservative quiet level already used by speech-cut-boundaries.
-function quiet(wave: TimelineWaveform, from: number, to: number) {
+function uniformLevel(
+  wave: TimelineWaveform,
+  from: number,
+  to: number,
+  level: "quiet" | "audible"
+) {
   const step = wave.duration / wave.peaks.length;
   if (
     !Number.isFinite(step) ||
@@ -56,7 +94,11 @@ function quiet(wave: TimelineWaveform, from: number, to: number) {
   if (first >= last) return false;
   for (let bin = first; bin < last; bin++) {
     const peak = wave.peaks[bin];
-    if (!(peak >= 0 && peak <= 0.008)) return false;
+    if (
+      !(peak >= 0 && peak <= 1) ||
+      (level === "quiet" ? peak > 0.008 : peak < 0.024)
+    )
+      return false;
   }
   return true;
 }
@@ -72,8 +114,41 @@ export async function reviewPauseCuts(
   read: ReadWave = loadWave
 ) {
   const waves = new Map<string, TimelineWaveform | undefined>();
+  const waveform = async (asset: Asset) => {
+    if (!waves.has(asset.id)) {
+      try {
+        waves.set(asset.id, await read(asset, signal));
+      } catch {
+        waves.set(asset.id, undefined);
+      }
+      signal.throwIfAborted();
+    }
+    return waves.get(asset.id);
+  };
   const held: EditOperation[] = [];
   for (const op of operations) {
+    if (op.type === "trim") {
+      signal.throwIfAborted();
+      for (const edge of speechTrimEdges(project, op)) {
+        if (deliberateTrim(prompt, edge)) continue;
+        const asset = assets.find(item => item.id === edge.clip.assetId);
+        if (asset?.kind === "image") continue;
+        const wave = asset && (await waveform(asset));
+        const from = Math.max(edge.clip.inPoint, edge.at - SPEECH_HANDLE);
+        const to = Math.min(edge.clip.outPoint, edge.at + SPEECH_HANDLE);
+        // Adjacent words require a verified quiet join. For an isolated word,
+        // only sustained positive evidence across the cut warrants a hold.
+        if (
+          edge.crowded
+            ? !wave || !uniformLevel(wave, from, to, "quiet")
+            : wave && uniformLevel(wave, from, to, "audible")
+        ) {
+          held.push(op);
+          break;
+        }
+      }
+      continue;
+    }
     if (op.type !== "silence" || exactRemoval(prompt, op)) continue;
     signal.throwIfAborted();
     // A ripple removes material on every unlocked track, not just its named clip.
@@ -95,22 +170,15 @@ export async function reviewPauseCuts(
         held.push(op);
         break;
       }
-      if (!waves.has(asset.id)) {
-        try {
-          waves.set(asset.id, await read(asset, signal));
-        } catch {
-          waves.set(asset.id, undefined);
-        }
-        signal.throwIfAborted();
-      }
-      const wave = waves.get(asset.id);
+      const wave = await waveform(asset);
       const speed = clip.speed ?? 1;
       const from =
-        clip.inPoint + Math.max(0, op.start - clip.start - 0.06) * speed;
+        clip.inPoint +
+        Math.max(0, op.start - clip.start - SPEECH_HANDLE) * speed;
       const to =
         clip.inPoint +
-        Math.min(clip.duration, op.end - clip.start + 0.06) * speed;
-      if (!wave || !quiet(wave, from, to)) {
+        Math.min(clip.duration, op.end - clip.start + SPEECH_HANDLE) * speed;
+      if (!wave || !uniformLevel(wave, from, to, "quiet")) {
         held.push(op);
         break;
       }
@@ -131,13 +199,16 @@ export async function checkChatPause(
 ) {
   const op = action.operation;
   if (
-    op.type !== "silence" ||
-    (action.scope === "requested" && exactRemoval(prompt, op))
+    (op.type !== "silence" && op.type !== "trim") ||
+    (op.type === "silence" &&
+      action.scope === "requested" &&
+      exactRemoval(prompt, op))
   )
     return;
   const identity = (p: EditProject, items: Asset[]) =>
     JSON.stringify([
       timelineFingerprint(p),
+      p.sourceSpeech,
       projectChatRippleEdit(p, action),
       p.clips.map(c => {
         const a = items.find(item => item.id === c.assetId);
@@ -150,10 +221,11 @@ export async function checkChatPause(
     [projectChatRippleEdit(project, action)],
     assets,
     signal,
-    "",
+    op.type === "trim" && action.scope === "requested" ? prompt : "",
     read
   );
-  if (review.held.length) throw new Error(PAUSE_HELD);
+  if (review.held.length)
+    throw new Error(op.type === "trim" ? SPEECH_TRIM_HELD : PAUSE_HELD);
   return (current: EditProject, media: Asset[]) => {
     signal.throwIfAborted();
     if (identity(current, media) !== key)

@@ -47,7 +47,8 @@ import {
   PlatformApiError,
 } from "@/lib/platform-api";
 import { useVideoLinkValidation } from "@/hooks/useVideoLinkValidation";
-import { importDirectVideo } from "@/lib/direct-video-import";
+import { importDirectVideo, UnavailableSocialPost } from "@/lib/direct-video-import";
+import { SocialOriginalUpload } from "@/components/studio/SocialOriginalUpload";
 import { selectedBrand } from "@/lib/workspace-scope";
 import type { UploadRequestScope } from "@/lib/platform-api";
 import { analyzerSourceSpeech, findAnalyzerSourceSpeech } from "@contracts/analyzer-speech";
@@ -116,6 +117,11 @@ export default function VideoAnalyzer() {
   const [file, setFile] = useState<File | null>(null);
   const [sourceAsset, setSourceAsset] = useState<Asset | null>(null);
   const [publicUrl, setPublicUrl] = useState("");
+  const [unavailable, setUnavailable] = useState<{
+    post: UnavailableSocialPost;
+    owner: string;
+    brand: string;
+  }>();
   const [platform, setPlatform] = useState<Platform>("tiktok");
   const [focus, setFocus] = useState("");
   const [uploadProgress, setUploadProgress] = useState(0);
@@ -133,6 +139,9 @@ export default function VideoAnalyzer() {
   const analyzedScope = useRef<UploadRequestScope | null>(null);
   const owner = workspace.profile.email.toLowerCase();
   const brand = selectedBrand(owner);
+  const recoverable = unavailable?.owner === owner && unavailable.brand === brand
+    ? unavailable.post
+    : undefined;
   const [search] = useSearchParams();
   const requestedAsset = search.get("asset");
   const openedSource = useRef("");
@@ -144,6 +153,7 @@ export default function VideoAnalyzer() {
     if (!asset) return;
     openedSource.current = key;
     setSourceMode("upload");
+    setUnavailable(undefined);
     setFile(null);
     setSourceAsset(asset);
   }, [requestedAsset, loading, owner, brand, workspace.assets]);
@@ -230,8 +240,10 @@ export default function VideoAnalyzer() {
     });
   };
 
-  const handleAnalyze = async (estimateOnly = false) => {
+  const handleAnalyze = async (estimateOnly = false, original?: File) => {
     if (!sourceReady || !analysisReady || analyzing) return;
+    if (original && (!recoverable || !capabilities.uploads || sourceMode !== "url"))
+      return;
     const id = ++generation.current;
     controller.current?.abort();
     const abort = new AbortController();
@@ -240,6 +252,7 @@ export default function VideoAnalyzer() {
     setError(null);
     setNotice(null);
     setAnalysisStage(ui("Preparing source…"));
+    if (!original) setUnavailable(undefined);
     setResult(null);
     setQueued(false);
     try {
@@ -257,6 +270,10 @@ export default function VideoAnalyzer() {
           asset = await importDirectVideo(publicUrl, {
             signal: abort.signal,
             scope,
+            original,
+            onProgress: stage => {
+              if (id === generation.current) setAnalysisStage(stage);
+            },
           });
         else if (file)
           asset = await platformApi.uploadAsset(
@@ -277,7 +294,14 @@ export default function VideoAnalyzer() {
       await saveUploadedAsset(readyAsset, scope);
       if (id !== generation.current || abort.signal.aborted) return;
       setSourceAsset(readyAsset);
-      if (estimateOnly) {
+      setUnavailable(undefined);
+      if (original) {
+        setSourceMode("upload");
+        setPublicUrl("");
+        setFile(null);
+      }
+      // Supplying a file never resumes a previous request for paid analysis.
+      if (estimateOnly || original) {
         setNotice(
           ui("Analyze video · {{credits}} credits", {
             credits: timedCreditCost(
@@ -364,10 +388,14 @@ export default function VideoAnalyzer() {
         };
       });
     } catch (cause) {
-      if (id === generation.current && !abort.signal.aborted)
-        setError(
-          cause instanceof Error ? cause : "The video could not be analyzed."
-        );
+      if (id === generation.current && !abort.signal.aborted) {
+        if (cause instanceof UnavailableSocialPost)
+          setUnavailable({ post: cause, owner, brand });
+        else
+          setError(
+            cause instanceof Error ? cause : "The video could not be analyzed."
+          );
+      }
     } finally {
       if (id === generation.current) {
         setAnalyzing(false);
@@ -750,6 +778,7 @@ export default function VideoAnalyzer() {
               type="button"
               onClick={() => {
                 if (sourceMode !== "upload") {
+                  setUnavailable(undefined);
                   setSourceMode("upload");
                   setSourceAsset(null);
                   invalidateSourceAuthorization();
@@ -922,6 +951,7 @@ export default function VideoAnalyzer() {
                 {...link.inputProps}
                 onChange={event => {
                   setPublicUrl(event.target.value);
+                  setUnavailable(undefined);
                   setSourceAsset(null);
                   invalidateSourceAuthorization();
                 }}
@@ -938,6 +968,13 @@ export default function VideoAnalyzer() {
             >
               {link.message || ui("Paste a video or social link")}
             </p>
+            {recoverable && (
+              <SocialOriginalUpload
+                provider={recoverable.provider}
+                disabled={!capabilities.uploads || analyzing || !analysisReady}
+                onChoose={file => void handleAnalyze(true, file)}
+              />
+            )}
           </div>
         )}
 

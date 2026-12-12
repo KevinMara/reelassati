@@ -56,6 +56,7 @@ export function socialVideoSource(
       ["youtube.com", "m.youtube.com"].includes(host) &&
       (/^\/(?:shorts|embed)\/[\w-]{11}\/?$/.test(url.pathname) ||
         (url.pathname === "/watch" &&
+          url.searchParams.getAll("v").length === 1 &&
           /^[\w-]{11}$/.test(url.searchParams.get("v") ?? "")))
     )
       provider = "youtube";

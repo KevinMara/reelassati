@@ -355,7 +355,7 @@ function checkSize(asset: Asset, maximum: number) {
     throw new Error("This source exceeds the timeline preview size limit.");
 }
 
-async function boundedSource(
+export async function boundedSource(
   asset: Asset,
   signal: AbortSignal,
   maximum: number = TIMELINE_MEDIA_LIMITS.audioBytes

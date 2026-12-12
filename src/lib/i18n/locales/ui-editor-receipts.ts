@@ -1,6 +1,149 @@
 import { editorCoverageUi } from "./ui-editor-coverage";
 import { editorialStockUi } from "./ui-editorial-stock";
-import { PAUSE_HELD } from "@contracts/editor-errors";
+import { PAUSE_HELD, SPEECH_TRIM_HELD } from "@contracts/editor-errors";
+
+const speechCutCopy: Record<string, [string, string, string]> = {
+  en: [
+    SPEECH_TRIM_HELD,
+    "Words are close together. This cut may clip a syllable.",
+    "Preview cut on source audio",
+  ],
+  it: [
+    "Ho evitato un taglio che poteva troncare il parlato. Seleziona le parole nella trascrizione o indica un intervallo esatto.",
+    "Le parole sono molto vicine. Il taglio potrebbe troncare una sillaba.",
+    "Ascolta il taglio sull’audio originale",
+  ],
+  es: [
+    "Omití un recorte que podía cortar el habla. Selecciona palabras en la transcripción o indica un intervalo exacto.",
+    "Las palabras están muy juntas. El corte podría truncar una sílaba.",
+    "Escuchar el corte en el audio original",
+  ],
+  fr: [
+    "J’ai évité une coupe qui risquait de tronquer la parole. Sélectionnez les mots dans la transcription ou précisez un intervalle exact.",
+    "Les mots se suivent de près. Cette coupe risque de tronquer une syllabe.",
+    "Écouter la coupe sur le son d’origine",
+  ],
+  de: [
+    "Ein Schnitt hätte die Sprache abschneiden können und wurde ausgelassen. Wähle Wörter im Transkript oder gib einen genauen Zeitraum an.",
+    "Die Wörter folgen dicht aufeinander. Der Schnitt könnte eine Silbe abschneiden.",
+    "Schnitt im Originalton anhören",
+  ],
+  pt: [
+    "Evitei um corte que poderia interromper a fala. Selecione palavras na transcrição ou indique um intervalo exato.",
+    "As palavras estão muito próximas. O corte pode truncar uma sílaba.",
+    "Ouvir o corte no áudio original",
+  ],
+  nl: [
+    "Een inkorting is overgeslagen omdat die de spraak kon afkappen. Kies woorden in het transcript of geef een exact tijdvak op.",
+    "De woorden volgen elkaar snel op. Deze knip kan een lettergreep afkappen.",
+    "Knip in de oorspronkelijke audio beluisteren",
+  ],
+  pl: [
+    "Pominięto cięcie, które mogło urwać wypowiedź. Wybierz słowa w transkrypcji lub podaj dokładny przedział czasu.",
+    "Słowa następują tuż po sobie. Cięcie może urwać sylabę.",
+    "Odsłuchaj cięcie w oryginalnym nagraniu",
+  ],
+  ro: [
+    "Am omis o tăiere care putea întrerupe vorbirea. Selectează cuvinte în transcriere sau indică un interval exact.",
+    "Cuvintele sunt foarte apropiate. Tăierea ar putea întrerupe o silabă.",
+    "Ascultă tăierea în înregistrarea originală",
+  ],
+  tr: [
+    "Konuşmayı yarıda kesebilecek bir kırpma atlandı. Metinden sözcükleri seçin veya tam zaman aralığını belirtin.",
+    "Sözcükler birbirine çok yakın. Bu kesim bir heceyi yarıda bırakabilir.",
+    "Kesimi orijinal seste dinle",
+  ],
+  uk: [
+    "Пропущено обрізання, що могло обірвати мовлення. Виберіть слова в розшифровці або вкажіть точний інтервал часу.",
+    "Слова йдуть одне за одним без паузи. Розріз може обірвати склад.",
+    "Прослухати склейку в оригінальному аудіо",
+  ],
+  ru: [
+    "Пропущена обрезка, которая могла прервать речь. Выберите слова в расшифровке или укажите точный интервал времени.",
+    "Слова идут почти без паузы. Разрез может оборвать слог.",
+    "Прослушать склейку в исходной записи",
+  ],
+  ar: [
+    "تجاوزت قصًا قد يقطع الكلام. حدّد الكلمات في النص المفرّغ أو عيّن نطاقًا زمنيًا دقيقًا.",
+    "الكلمات متقاربة. قد يقطع القص جزءًا من مقطع لفظي.",
+    "استمع إلى القص في الصوت الأصلي",
+  ],
+  hi: [
+    "बोलते समय आवाज़ कटने का खतरा था, इसलिए ट्रिम नहीं किया। ट्रांसक्रिप्ट में शब्द चुनें या सटीक समय सीमा दें।",
+    "शब्दों के बीच बहुत कम अंतर है। इस कट से शब्द का अंश कट सकता है।",
+    "मूल ऑडियो में कट सुनें",
+  ],
+  ja: [
+    "音声が途中で切れるおそれがあるためトリミングを見送りました。文字起こしで単語を選ぶか、正確な時間範囲を指定してください。",
+    "単語の間隔が短いため、音節の途中で切れるおそれがあります。",
+    "元の音声でカットを試聴",
+  ],
+  ko: [
+    "말이 중간에 잘릴 수 있어 자르기를 건너뛰었습니다. 대본에서 단어를 선택하거나 정확한 시간 범위를 지정하세요.",
+    "단어 사이의 간격이 좁아 음절이 잘릴 수 있습니다.",
+    "원본 오디오로 편집 결과 듣기",
+  ],
+  zh: [
+    "已跳过可能截断语音的裁剪。请在转录文本中选择字词或指定准确的时间范围。",
+    "词语之间的间隔很短，剪切可能截断音节。",
+    "用原始音频试听剪切效果",
+  ],
+  vi: [
+    "Đã bỏ qua một lần cắt có thể làm ngắt lời nói. Chọn từ trong bản chép lời hoặc chỉ định khoảng thời gian chính xác.",
+    "Các từ quá gần nhau. Thao tác cắt có thể làm mất một phần âm tiết.",
+    "Nghe thử đoạn cắt trên âm thanh gốc",
+  ],
+  da: [
+    "En beskæring blev sprunget over, da den kunne afbryde talen. Vælg ord i transskriptionen, eller angiv et præcist tidsrum.",
+    "Ordene ligger tæt. Klippet kan afbryde en stavelse.",
+    "Hør klippet i den originale lyd",
+  ],
+  sv: [
+    "En trimning hoppades över eftersom den kunde klippa av talet. Välj ord i transkriptionen eller ange ett exakt tidsintervall.",
+    "Orden ligger nära varandra. Klippet kan kapa en stavelse.",
+    "Lyssna på klippet i originalljudet",
+  ],
+  no: [
+    "En trimming ble hoppet over fordi den kunne kutte talen. Velg ord i transkripsjonen eller angi et nøyaktig tidsrom.",
+    "Ordene ligger tett. Klippet kan kutte av en stavelse.",
+    "Hør klippet i originallyden",
+  ],
+  fi: [
+    "Puhetta mahdollisesti katkaiseva leikkaus ohitettiin. Valitse sanat litteroinnista tai anna tarkka aikaväli.",
+    "Sanat ovat lähellä toisiaan. Leikkaus voi katkaista tavun.",
+    "Kuuntele leikkaus alkuperäisestä äänestä",
+  ],
+  cs: [
+    "Střih mohl přerušit řeč, proto byl vynechán. Vyberte slova v přepisu nebo zadejte přesný časový úsek.",
+    "Slova následují těsně po sobě. Střih může přerušit slabiku.",
+    "Poslechnout střih v původním zvuku",
+  ],
+  hu: [
+    "Egy vágás megszakíthatta volna a beszédet, ezért kimaradt. Jelölj ki szavakat az átiratban, vagy adj meg pontos időtartományt.",
+    "A szavak közel vannak egymáshoz. A vágás félbeszakíthat egy szótagot.",
+    "Vágás meghallgatása az eredeti hangban",
+  ],
+  el: [
+    "Παραλείφθηκε περικοπή που θα μπορούσε να διακόψει την ομιλία. Επιλέξτε λέξεις στην απομαγνητοφώνηση ή ορίστε ακριβές χρονικό διάστημα.",
+    "Οι λέξεις είναι πολύ κοντά. Η κοπή μπορεί να διακόψει μια συλλαβή.",
+    "Ακούστε την κοπή στον αρχικό ήχο",
+  ],
+  he: [
+    "דילגתי על חיתוך שעלול לקטוע את הדיבור. אפשר לבחור מילים בתמלול או לציין טווח זמן מדויק.",
+    "המילים קרובות זו לזו. החיתוך עלול לקטוע הברה.",
+    "האזנה לחיתוך בשמע המקורי",
+  ],
+  id: [
+    "Pemangkasan dilewati karena dapat memotong ucapan. Pilih kata di transkrip atau tentukan rentang waktu yang tepat.",
+    "Jarak antarkata sangat dekat. Pemotongan ini dapat memutus suku kata.",
+    "Dengarkan potongan pada audio asli",
+  ],
+  th: [
+    "ข้ามการตัดที่อาจทำให้คำพูดขาดหาย เลือกคำในข้อความถอดเสียงหรือระบุช่วงเวลาที่แน่นอน",
+    "คำอยู่ใกล้กันมาก การตัดนี้อาจทำให้เสียงขาดกลางพยางค์",
+    "ฟังตัวอย่างรอยตัดจากเสียงต้นฉบับ",
+  ],
+};
 
 const keptPause: Record<string, string> = {
   en: PAUSE_HELD,
@@ -1055,6 +1198,9 @@ export const editorReceiptUi = Object.fromEntries(
       ...editorialStockUi[language],
       "Credits used": translation,
       [PAUSE_HELD]: keptPause[language],
+      [SPEECH_TRIM_HELD]: speechCutCopy[language][0],
+      [speechCutCopy.en[1]]: speechCutCopy[language][1],
+      [speechCutCopy.en[2]]: speechCutCopy[language][2],
       [unverifiedGraphicSource.en]: unverifiedGraphicSource[language],
       "Overlay text is not readable.": graphicReceiptCopy[language][0],
       [graphicFollowupKey]: graphicReceiptCopy[language][1],

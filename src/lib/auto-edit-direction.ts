@@ -93,6 +93,8 @@ export function displayAutoEditInput(
   detail: Detail,
   ui: (key: string) => string
 ) {
+  if (detail.label === "Captions from the same recording")
+    return { label: ui(detail.label), value: detail.value };
   if (detail.label === "Auto-edit duration") {
     return {
       label: ui("Edit duration"),

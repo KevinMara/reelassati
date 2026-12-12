@@ -10,24 +10,46 @@ const chrome = [
   "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
 ].find((path): path is string => !!path && existsSync(path));
 
+// Two yellow 32×32 frames at 2 fps, VP9. The real browser must decode the file.
+const video = "GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJChYECGFOAZwEAAAAAAAHNEU2bdLpNu4tTq4QVSalmU6yBoU27i1OrhBZUrmtTrIHGTbuMU6uEElTDZ1OsggETTbuMU6uEHFO7a1OsggG37AEAAAAAAABZAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVSalmoCrXsYMPQkBNgIRMYXZmV0GETGF2ZkSJiECPQAAAAAAAFlSua8iuAQAAAAAAAD/XgQFzxYgAAAAAAAAAAZyBACK1nIN1bmSIgQCGhVZfVlA5g4EBI+ODhB3NZQDgkLCBILqBIJqBAlWwhFW5gQESVMNn1HNz0WPAi2PFiAAAAAAAAAABZ8icRaOHRU5DT0RFUkSHj0xhdmMgbGlidnB4LXZwOWfIoUWjiERVUkFUSU9ORIeTMDA6MDA6MDEuMDAwMDAwMDAwAB9DtnXG54EAo6yBAACAgkmDQgAB8AH2ADgkHBhKAAAwYAAAEN//+7rfP/////UiN////0gAAKOTgQH0AIYAQJKcAFAAAAMgAABDQBxTu2uRu4+zgQC3iveBAfGCAWzwgQM=";
+
 describe.skipIf(!chrome)("Library and Analyzer video links", () => {
   let browser: Browser, page: Page;
   beforeAll(async () => {
     const stubs = `
       import {editorNov1Ui} from "./src/lib/i18n/locales/ui-editor-nov1";
       import {VIDEO_ANALYSIS_SCHEMA_VERSION} from "./contracts/video-analysis";
+      import {createElement} from "react";
+      const ws={profile:{email:"fixture@example.invalid"},assets:[],projects:[],activity:[]};
+      const scope={ownerEmail:ws.profile.email,ownerId:"local",brandId:"fixture"};
+      window.probe={saved:[],requests:0,uploads:0,analysis:0};
+      crypto.randomUUID ??= () => "local-event";
       export const useUiText = () => key => editorNov1Ui.it[key] || key;
+      export const translateUi = useUiText(), getUiLocale = () => "it";
       export const useTranslation = () => ({i18n:{language:"it"}});
       export const useWorkspace = () => ({
-        workspace:{profile:{email:"fixture@example.invalid"},assets:[],projects:[]},
-        capabilities:{analysis:true,analysisTransportVersion:"foreground-v1",
+        workspace:ws,updateWorkspace:async update=>{
+          Object.assign(ws,update(ws));
+          window.probe.saved.push(ws.assets[0]);
+        },
+        capabilities:{analysis:true,uploads:true,analysisTransportVersion:"foreground-v1",
           analysisSchemaVersion:VIDEO_ANALYSIS_SCHEMA_VERSION}
       });
       const fail = () => { throw Error("Unexpected request"); };
-      export const analyzeMedia = fail, transcribeMediaLocally = fail;
-      export const importDirectVideo = fail, platformApi = {}, captureUploadRequestScope = fail,
-        verifyUploadRequestScope = fail, selectedBrand = () => "fixture", PlatformApiError = Error;
-      export const AnalyzerWorkspace = () => null, StudioSelect = () => null, AiProvenanceBadge = () => null;
+      export const analyzeMedia = () => {window.probe.analysis++;fail()}, transcribeMediaLocally = fail;
+      export const captureUploadRequestScope = async () => scope, selectedBrand = () => "fixture",
+        verifyUploadRequestScope = async current => { if(current!==scope) fail() }, PlatformApiError = Error;
+      export const platformApi = {
+        fetchSocialVideo:async()=>{window.probe.requests++;return new Response(null,{status:422})},
+        uploadAsset:async(file,kind,progress,_,options)=>{
+          await verifyUploadRequestScope(options.scope);
+          window.probe.uploads++;progress(100);
+          return {id:crypto.randomUUID(),name:file.name,size:file.size,kind,status:"ready",
+            contentType:file.type,url:URL.createObjectURL(file)};
+        }
+      };
+      export const AnalyzerWorkspace = () => null, StudioSelect = props => createElement("select",props),
+        AiProvenanceBadge = () => null;
       const icon = () => null;
       export {icon as AlertCircle, icon as Check, icon as ChevronRight, icon as Film, icon as Gauge,
         icon as Link2, icon as Loader2, icon as Search, icon as Sparkles, icon as Upload, icon as WandSparkles};
@@ -42,7 +64,7 @@ describe.skipIf(!chrome)("Library and Analyzer video links", () => {
           import VideoAnalyzer from "./src/pages/dashboard/VideoAnalyzer";
           import {DirectVideoImport} from "./src/components/studio/DirectVideoImport";
           createRoot(document.querySelector("main")).render(<MemoryRouter>
-            <DirectVideoImport onUpload={()=>{}} onImported={()=>{}}/>
+            <DirectVideoImport onUpload={()=>{}} onImported={asset=>window.probe.saved.push(asset)}/>
             <VideoAnalyzer/>
           </MemoryRouter>);
         `,
@@ -52,11 +74,11 @@ describe.skipIf(!chrome)("Library and Analyzer video links", () => {
       plugins: [{ name: "no-remote-actions", setup(builder) {
         const replaced = new Set([
           "react-i18next", "lucide-react", "@/providers/workspace", "@/lib/i18n/ui", "@/lib/platform-api",
-          "@/lib/posthog", "@/lib/direct-video-import", "@/lib/workspace-scope",
+          "@/lib/posthog", "./i18n/ui", "./platform-api", "@/lib/workspace-scope",
           "@/lib/analyze-media", "@/lib/local-transcription", "@/components/studio/AnalyzerWorkspace",
           "@/components/ui/studio-select", "@/components/compliance/AiProvenanceBadge",
         ]);
-        builder.onResolve({ filter: /^(?:@\/|react-i18next|lucide-react)/ }, ({path}) =>
+        builder.onResolve({ filter: /^(?:@\/|\.\/|react-i18next|lucide-react)/ }, ({path}) =>
           replaced.has(path) ? { path: "stub", namespace: "fixture" } : undefined);
         builder.onLoad({ filter: /.*/, namespace: "fixture" },
           () => ({ contents: stubs, resolveDir: process.cwd() }));
@@ -118,4 +140,67 @@ describe.skipIf(!chrome)("Library and Analyzer video links", () => {
     expect(await disabled()).toBe(true);
     expect((await status()).invalid).toBe(false);
   }, 30000);
+
+  const youtube = "https://www.youtube.com/watch?v=JOhiWY7XmoY";
+  const tiktok = "https://www.tiktok.com/@cabinet/video/7644628485444586782";
+  it.each([
+    ["Library", "YouTube", youtube],
+    ["Library", "TikTok", tiktok],
+    ["Analyzer", "TikTok", tiktok],
+    ["Analyzer", "YouTube", youtube],
+  ])("%s accepts an original for %s without another lookup or analysis", async (surface, platform, url) => {
+    const library = surface === "Library";
+    const field = library ? 'input[aria-label="Link video"]' : "#public-video-url";
+    const action = library ? 'button[aria-label="Importa"]' : '[data-tour="analysis-run"]';
+    if (!library && !(await page.$(field)))
+      await page.click('[data-tour="analysis-source"] button[aria-pressed=false]');
+    const counts = () => page.evaluate("window.probe") as Promise<{
+      requests: number; uploads: number; analysis: number;
+    }>;
+    const before = await counts();
+    await page.focus(field);
+    await page.keyboard.sendCharacter(url + (url.includes("?") ? "&" : "?") + "tracking=private");
+    await page.click(action);
+    const button = 'button[aria-describedby]';
+    await page.waitForSelector(button);
+    expect(await page.$eval(button, e => e.textContent)).toBe("Carica il video originale");
+    expect(await page.$eval(button, e => e.parentElement?.textContent)).toContain(platform);
+    const [chooser] = await Promise.all([page.waitForFileChooser(), page.click(button)]);
+    await chooser.cancel();
+    expect((await counts()).uploads).toBe(before.uploads);
+    const choose = (encoded: string) => page.$eval('input[accept*=".webm"]', (el, data) => {
+      const input = el as HTMLInputElement;
+      const transfer = new DataTransfer();
+      const bytes = Uint8Array.from(atob(data), c => c.charCodeAt(0));
+      transfer.items.add(new File([bytes], "My original.webm", { type: "video/webm" }));
+      input.files = transfer.files;
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+    }, encoded);
+    await choose(btoa("<html>login required</html>"));
+    await page.waitForFunction(() => document.body.innerText.includes("Scegli un file MP4"));
+    expect((await counts()).uploads).toBe(before.uploads);
+    await choose(video);
+    await page.waitForSelector(button, { hidden: true });
+    expect(await counts()).toMatchObject({
+      requests: before.requests + 1, uploads: before.uploads + 1, analysis: 0,
+    });
+    const saved = await page.evaluate("window.probe.saved.at(-1)");
+    expect(saved).toMatchObject({ name: "My original.webm", duration: 1, width: 32, height: 32 });
+    expect(JSON.stringify(saved)).not.toContain("private");
+    if (library)
+      expect(await page.$eval(field, el => (el as HTMLInputElement).value)).toBe("");
+    else
+      expect(await page.evaluate(() => document.body.innerText)).toContain("My original.webm");
+  }, 45000);
+
+  it("removes the original upload option when the post changes", async () => {
+    const field = 'input[aria-label="Link video"]';
+    await page.focus(field);
+    await page.keyboard.sendCharacter(youtube);
+    await page.click('button[aria-label="Importa"]');
+    await page.waitForSelector('button[aria-describedby]');
+    await page.focus(field);
+    await page.keyboard.press("Backspace");
+    expect(await page.$('button[aria-describedby]')).toBeNull();
+  });
 });

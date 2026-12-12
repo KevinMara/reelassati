@@ -1,5 +1,5 @@
 import { useUiText } from "@/lib/i18n/ui";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { Asset, EditProject } from "@contracts/workspace";
 import {
   buildTranscriptCutPlan,
@@ -7,6 +7,7 @@ import {
   transcriptWordSelectionKey,
   type TranscriptWordSelection,
 } from "@/lib/transcript-cuts";
+import { playSpeechCutPreview, speechCutPreview } from "@/lib/speech-cut-preview";
 
 interface TranscriptCutPanelProps {
   project: EditProject;
@@ -58,6 +59,9 @@ function TranscriptCutPanelBody({
   const [selected, setSelected] = useState<TranscriptWordSelection[]>([]);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
+  const [listening, setListening] = useState(false);
+  const playback = useRef<AbortController | null>(null);
+  useEffect(() => () => playback.current?.abort(), [busy]);
   const words = useMemo(
     () => getTranscriptCutWords(project, assets),
     [project, assets]
@@ -73,14 +77,15 @@ function TranscriptCutPanelBody({
   }, [words]);
   const selectedKeys = new Set(selected.map(transcriptWordSelectionKey));
   let removedDuration = 0;
+  let adjacentSpeech = false;
+  let preview: ReturnType<typeof speechCutPreview>;
   let validationError = "";
   if (selected.length) {
     try {
-      removedDuration = buildTranscriptCutPlan(
-        project,
-        assets,
-        selected
-      ).removedDuration;
+      const plan = buildTranscriptCutPlan(project, assets, selected);
+      removedDuration = plan.removedDuration;
+      adjacentSpeech = plan.adjacentSpeech;
+      preview = speechCutPreview(project, assets, plan);
     } catch (error) {
       validationError =
         error instanceof Error
@@ -89,8 +94,29 @@ function TranscriptCutPanelBody({
     }
   }
   const disabled = busy || pending;
+  const listen = async () => {
+    if (playback.current) {
+      playback.current.abort();
+      return;
+    }
+    if (!preview || disabled) return;
+    const control = new AbortController();
+    playback.current = control;
+    setListening(true);
+    setError("");
+    try {
+      await playSpeechCutPreview(preview, control.signal);
+    } catch {
+      if (!control.signal.aborted)
+        setError("Reel couldn't read the audio. Please try again.");
+    } finally {
+      playback.current = null;
+      setListening(false);
+    }
+  };
   const perform = async (action: () => void | Promise<unknown>) => {
     if (disabled) return;
+    playback.current?.abort();
     setPending(true);
     setError("");
     try {
@@ -157,6 +183,7 @@ function TranscriptCutPanelBody({
                       title={`${word.start.toFixed(3)}–${word.end.toFixed(3)} s`}
                       onKeyDown={event => event.stopPropagation()}
                       onClick={() => {
+                        playback.current?.abort();
                         setSelected(current =>
                           active
                             ? current.filter(
@@ -183,12 +210,18 @@ function TranscriptCutPanelBody({
               </div>
             ))}
           </div>
+          {adjacentSpeech && (
+            <p role="status" className="rounded-lg border border-border p-3 text-xs">
+              {ui("Words are close together. This cut may clip a syllable.")}
+            </p>
+          )}
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               disabled={disabled || !selected.length}
               onKeyDown={event => event.stopPropagation()}
               onClick={() => {
+                playback.current?.abort();
                 setSelected([]);
                 setError("");
               }}
@@ -204,6 +237,17 @@ function TranscriptCutPanelBody({
                 ? ui(selected.length === 1 ? "{{count}} word selected{{suffix}}" : "{{count}} words selected{{suffix}}", { count: selected.length, suffix: validationError ? "" : ui(" · {{duration}} s removed", { duration: removedDuration.toFixed(3) }) })
                 : ui("Select words to cut")}
             </span>
+            {preview && (
+              <button
+                type="button"
+                disabled={disabled}
+                onKeyDown={event => event.stopPropagation()}
+                onClick={() => void listen()}
+                className="rounded-lg border border-border px-3 py-1.5 text-xs disabled:opacity-40"
+              >
+                {listening ? ui("Stop") : ui("Preview cut on source audio")}
+              </button>
+            )}
             <button
               type="button"
               disabled={

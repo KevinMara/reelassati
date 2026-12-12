@@ -20,6 +20,8 @@ import {
   retainEditorChatMessages,
 } from "@contracts/editor-chat-state";
 import { applyAutonomousCaptionTreatment } from "@contracts/editorial-captions";
+import { measureLabelChanges } from "@/lib/measure-label-changes";
+import { sameRecordingCaptions, withSelectedCaptions } from "@/lib/reuse-source-captions";
 import { preflightEditColorLuts } from "@/lib/catalog-color-lut-preflight";
 import { reviewPauseCuts } from "@/lib/editor-pause-cuts";
 import { preflightAutonomousCatalogMedia } from "@/lib/autonomous-catalog-preflight";
@@ -250,6 +252,9 @@ export function AutonomousEditor({
     "presets" | "options" | null
   >(null);
   const [captions, setCaptions] = useState(true);
+  const [captionChoice, setCaptionChoice] = useState("");
+  const captionSources = open && captions ? sameRecordingCaptions(project, workspace.projects) : [];
+  const chosenCaptions = captionSources.find(c => c.id === captionChoice);
   const [stockOverride, setStockOverride] = useState<boolean>();
   // Restore once when opening a specific failed request. Workspace refreshes
   // while the form is open must not overwrite edits made before resubmission.
@@ -259,6 +264,9 @@ export function AutonomousEditor({
     setRestoredRetry(retryKey);
     if (retryKey && retryBrief !== undefined) {
       const retry = autoEditRetryOptions(retryInputs);
+      const oldName = retryInputs?.find(d => d.label === "Captions from the same recording")?.value;
+      const matches = oldName ? sameRecordingCaptions(project, workspace.projects).filter(c => c.title === oldName) : [];
+      setCaptionChoice(matches.length === 1 ? matches[0].id : "");
       setStyle(retryBrief);
       if (retry.ending !== undefined) setAutomaticDuration(retry.ending);
       if (retry.captions !== undefined) setCaptions(retry.captions);
@@ -307,6 +315,9 @@ export function AutonomousEditor({
       cache.clear();
     };
   }, [referenceOwner, referenceBrand, project.id, planCache]);
+  useEffect(() => {
+    if (!open) setCaptionChoice("");
+  }, [open]);
   const sources = workspace.assets.filter(
     a =>
       project.clips.some(c => c.assetId === a.id) &&
@@ -349,6 +360,7 @@ export function AutonomousEditor({
     maximumDuration,
     automaticDuration,
     captions,
+    captionSource: chosenCaptions ? JSON.stringify(chosenCaptions) : "",
     useStyleCanvas,
     media: "plan-directed",
   };
@@ -426,6 +438,11 @@ export function AutonomousEditor({
         },
         signal
       );
+      if (chosenCaptions) {
+        const latest = current.projects.find(p => p.id === chosenCaptions.id);
+        if (!latest || JSON.stringify(sameRecordingCaptions(project, [latest])[0]) !== cacheOptions.captionSource)
+          throw new Error(ui("Your edit changed. Please try again with the current timeline."));
+      }
     };
     const progress = (stage: string) => {
       if (!signal.aborted && mounted.current) setStatus(stage);
@@ -452,6 +469,7 @@ export function AutonomousEditor({
           value: (useStyleCanvas && styleCanvasOption) || projectCanvasOption,
         },
         { label: ui("Reference"), value: referenceBrief || ui("None") },
+        ...(chosenCaptions ? [{ label: "Captions from the same recording", value: chosenCaptions.title }] : []),
         ...autoEditOptionInputs({
           duration: durationTarget,
           ending: automaticDuration,
@@ -639,7 +657,7 @@ export function AutonomousEditor({
           sources: sources.map(source =>
             runWorkspace.assets.find(asset => asset.id === source.id)!
           ),
-          captions,
+          captions: captions && !chosenCaptions,
           speechTiming: true,
           reviewLanguage: getUiLocale(),
           context: JSON.stringify([
@@ -754,7 +772,9 @@ export function AutonomousEditor({
             );
           },
         });
-        working = prepared.working;
+        working = chosenCaptions
+          ? withSelectedCaptions(prepared.working, chosenCaptions, createUuid)
+          : prepared.working;
         for (const { example, asset } of pendingStyleExamples) {
           checkpoint();
           diagnosticStage = "style-review";
@@ -828,9 +848,13 @@ export function AutonomousEditor({
         diagnosticStage = "planning";
         setStatus(ui("Building the cut, pacing, captions, and visual treatment…"));
         setStage(ui("Edit plan"));
+        const measuredLabelChanges = style.trim() ? [] :
+          await measureLabelChanges(working, runWorkspace.assets, signal);
+        checkpoint();
         result = await platformApi.generateEditPlan(
           {
             project: working,
+            ...(measuredLabelChanges.length ? { measuredLabelChanges } : {}),
             command: `AUTONOMOUS COMPLETE EDIT. Style: ${style.trim() || AUTOMATIC_EDIT_DIRECTION}. Reference style evidence: ${referenceBrief || "No reference supplied"}. ${durationDirection} Brand: ${workspace.brandKit.name}; voice: ${workspace.brandKit.voice}; audience: ${workspace.brandKit.audience}. Review observations in project.sourceReviews use SOURCE timestamps; map them through each clip inPoint/start/speed before editing. Use project.sourceReviews for the recorded footage evidence and project.libraryMedia for eligible Library sources. Build the story form that fits this footage and brief; deliver its opening promise and meaningful ending without forcing an advertising structure. Remove only evidenced dead space, preserve speech meaning and all locked clips. ${captions ? "Use existing/transcribed words for captions; never fabricate spoken dialogue." : "Do not add captions."} Use editable graphic operations for motivated text, callouts, counters, arrows and highlights. Keep them clear of faces and existing source captions. Do not duplicate burned-in captions. Reuse appropriate library media. Choose supporting images and video shots from the story and actual coverage gaps, subject to every explicit user restriction. Use broll operations with parameters.prompt and parameters.mediaKind. Each generated image is 1K and each generated video is 5 seconds; fit the requested insert to its usable length. Prefer relevant licensed stock or owned footage when it achieves the intended picture. The user brief controls generation permission. If it excludes paid or generated media, use existing media and editable graphics only. Never treat these general editing instructions as overriding that restriction. Mark a generated shot parameters.optional=true only if the core story remains complete without it; required coverage is optional=false. This distinction informs the estimate, never a media quota. Do not add decorative filler just to spend credits. No new voiceover or unpriced generation. For audio, duck existing music under speech. Include executable parameters for every operation.`,
             model,
             stock: stockMedia,
@@ -918,8 +942,10 @@ export function AutonomousEditor({
         preservedSourceScenes(result.editorialCoverage, currentPlanningContext, changesToApply)
       );
       changesToApply = graphicReview.changes;
-      if (pauses.held.length)
-        graphicReview.omittedPauses = pauses.held.map(op => op.id);
+      if (pauses.held.length) {
+        graphicReview.omittedPauses = pauses.held.filter(op => op.type === "silence").map(op => op.id);
+        graphicReview.omittedSpeechTrims = pauses.held.filter(op => op.type === "trim").map(op => op.id);
+      }
       await preflightEditColorLuts(changesToApply, signal);
       checkpoint();
       let editorialCoverage = reviewAppliedEditorialCoverage(
@@ -985,6 +1011,7 @@ export function AutonomousEditor({
       const withheld = new Set([
         ...(receiptReview.omittedSounds ?? []).filter(c => c.missingGraphic).map(c => c.operationId),
         ...(receiptReview.omittedPauses ?? []),
+        ...(receiptReview.omittedSpeechTrims ?? []),
       ]);
       if (withheld.size && !changesToApply.length && !preparationCategories.length) {
         const receipt = autonomousResultReceipt("", [], receiptReview, ui, editorialCoverage, result.stockReview);
@@ -1689,6 +1716,21 @@ export function AutonomousEditor({
                           />
                           {ui("Transcribe and caption footage")}
                         </label>
+                        {captionSources.length > 0 && (
+                          <label className="mt-2 block text-xs text-foreground/80">
+                            {ui("Captions from the same recording")}
+                            <select className="mt-1 block w-full min-w-0 rounded-lg border border-border bg-background px-2 py-2 text-sm text-foreground"
+                              disabled={busy}
+                              value={chosenCaptions?.id ?? ""}
+                              onChange={event => setCaptionChoice(event.target.value)}>
+                              <option value="">{ui("Automatic")}</option>
+                              {captionSources.map(c => <option key={c.id} value={c.id}>{c.title}</option>)}
+                            </select>
+                            {chosenCaptions && <span className="mt-1 block break-words" dir="auto">
+                              {chosenCaptions.lines[0].text}
+                            </span>}
+                          </label>
+                        )}
                         <label className="mt-3 flex items-center gap-2 text-sm">
                           <input
                             disabled={busy}

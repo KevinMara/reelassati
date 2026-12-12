@@ -4,7 +4,12 @@ import { Link2, Upload, Loader2 } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import type { Asset } from "@contracts/workspace";
 import { useVideoLinkValidation } from "@/hooks/useVideoLinkValidation";
-import { importDirectVideo } from "@/lib/direct-video-import";
+import {
+  importDirectVideo,
+  INVALID_VIDEO_ORIGINAL,
+  UnavailableSocialPost,
+} from "@/lib/direct-video-import";
+import { SocialOriginalUpload } from "./SocialOriginalUpload";
 import {
   captureUploadRequestScope,
   verifyUploadRequestScope,
@@ -26,6 +31,7 @@ export function DirectVideoImport({
   const link = useVideoLinkValidation(url);
   const [busy, setBusy] = useState(false);
   const [detail, setDetail] = useState("");
+  const [unavailable, setUnavailable] = useState<UnavailableSocialPost>();
   const controller = useRef<AbortController | null>(null);
   const generation = useRef(0);
   useEffect(
@@ -42,18 +48,21 @@ export function DirectVideoImport({
     setBusy(false);
     setDetail("");
   }
-  async function run() {
+  async function run(original?: File) {
+    if (busy || disabled || (original && !unavailable)) return;
     const id = ++generation.current;
     controller.current?.abort();
     const abort = new AbortController();
     controller.current = abort;
     setBusy(true);
     setDetail("");
+    if (!original) setUnavailable(undefined);
     try {
       const scope = await captureUploadRequestScope();
       const asset = await importDirectVideo(url, {
         signal: abort.signal,
         scope,
+        original,
         onProgress: value => {
           if (generation.current === id) setDetail(value);
         },
@@ -66,11 +75,23 @@ export function DirectVideoImport({
       await onImported(asset, scope);
       if (generation.current === id) {
         setUrl("");
+        setUnavailable(undefined);
         setDetail(ui("Video saved to Library."));
       }
-    } catch {
-      if (generation.current === id && !abort.signal.aborted)
-        setDetail(ui(SOCIAL_VIDEO_UNAVAILABLE));
+    } catch (error) {
+      if (generation.current !== id || abort.signal.aborted) return;
+      if (error instanceof UnavailableSocialPost) {
+        setUnavailable(error);
+        setDetail("");
+      } else {
+        const message =
+          error instanceof Error && error.message === INVALID_VIDEO_ORIGINAL
+            ? INVALID_VIDEO_ORIGINAL
+            : original
+              ? "Reel is unavailable right now. Please try again."
+              : SOCIAL_VIDEO_UNAVAILABLE;
+        setDetail(ui(message));
+      }
     } finally {
       if (generation.current === id) {
         setBusy(false);
@@ -112,6 +133,7 @@ export function DirectVideoImport({
           value={url}
           onChange={event => {
             invalidate();
+            setUnavailable(undefined);
             setUrl(event.target.value);
           }}
           placeholder={ui("Paste a video or social link")}
@@ -133,6 +155,13 @@ export function DirectVideoImport({
           </button>
         ) : null}
       </div>
+      {unavailable && (
+        <SocialOriginalUpload
+          provider={unavailable.provider}
+          disabled={disabled || busy}
+          onChoose={file => void run(file)}
+        />
+      )}
       {link.message ? (
         <p id={link.id} role="status" className="mt-2 text-xs text-red-500">
           {link.message}

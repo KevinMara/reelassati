@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { fetchDirectVideo, importDirectVideo, probePlayableVideo } from "./direct-video-import";
+import {
+  fetchDirectVideo, importDirectVideo, INVALID_VIDEO_ORIGINAL, probePlayableVideo, UnavailableSocialPost,
+} from "./direct-video-import";
 import { PUBLIC_VIDEO_MAX_BYTES } from "@contracts/public-video";
 import { INTERFACE_LANGUAGE_CODES } from "@contracts/interface-language";
 import * as platform from "./platform-api";
@@ -25,6 +27,8 @@ describe("video import feedback", () => {
     async language => {
       const keys = [
         "Paste the full HTTPS link to a public video post or an MP4, MOV or WebM file.",
+        "Upload original video",
+        INVALID_VIDEO_ORIGINAL,
         "Downloading video · {{size}}",
         "Checking video duration and playback…",
         "Saving private video · {{progress}}",
@@ -72,6 +76,66 @@ describe("video import feedback", () => {
       "Verifica della durata e della riproduzione del video…",
       "Salvataggio del video privato · 37%",
     ]);
+  });
+});
+describe("user original for an unavailable public page", () => {
+  const post = "https://www.youtube.com/watch?v=JOhiWY7XmoY&tracking=private";
+  const scope = { ownerId: "test", ownerEmail: "test@example.com", brandId: "default" };
+  const original = new File([mp4], "My source.mp4", { type: "video/mp4" });
+
+  it("only offers recovery on a social resolver 422, never a session or direct-file failure", async () => {
+    const resolve = vi.spyOn(platformApi, "fetchSocialVideo");
+    for (const status of [401, 403, 429, 500]) {
+      resolve.mockResolvedValueOnce(new Response(null, { status }));
+      await expect(fetchDirectVideo(post)).rejects.not.toBeInstanceOf(UnavailableSocialPost);
+    }
+    resolve.mockResolvedValueOnce(new Response(null, { status: 422 }));
+    await expect(fetchDirectVideo(post)).rejects.toMatchObject({ provider: "youtube" });
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(null, { status: 422 })));
+    await expect(fetchDirectVideo("https://cdn.test.org/a.mp4")).rejects.not.toBeInstanceOf(UnavailableSocialPost);
+  });
+
+  it("uses only the chosen original, retains its name and never stores the post URL", async () => {
+    fakeVideo();
+    const resolve = vi.spyOn(platformApi, "fetchSocialVideo");
+    const verify = vi.spyOn(platform, "verifyUploadRequestScope").mockResolvedValue(undefined);
+    const upload = vi.spyOn(platformApi, "uploadAsset").mockImplementation(async file => ({
+      id: "local", name: file.name, size: file.size, kind: "video",
+      contentType: file.type, url: "/private-asset", status: "ready",
+      createdAt: "2026-12-12T00:00:00Z",
+    }));
+    const asset = await importDirectVideo(post, { scope, original });
+    expect(asset).toMatchObject({ name: original.name, duration: 8.125, width: 720, height: 1280 });
+    expect(JSON.stringify(asset)).not.toMatch(/youtube|JOhiWY7XmoY|tracking/);
+    expect(resolve).not.toHaveBeenCalled();
+    expect(upload).toHaveBeenCalledOnce();
+    expect(upload.mock.calls[0][0]).toBe(original);
+    expect(verify).toHaveBeenCalledTimes(2);
+  });
+
+  it("stops a cancelled or out-of-scope original before uploading", async () => {
+    fakeVideo();
+    const upload = vi.spyOn(platformApi, "uploadAsset");
+    const controller = new AbortController();
+    vi.spyOn(platform, "verifyUploadRequestScope")
+      .mockImplementationOnce(async () => controller.abort())
+      .mockRejectedValueOnce(new Error("Workspace changed"));
+    await expect(importDirectVideo(post, { original, scope, signal: controller.signal }))
+      .rejects.toMatchObject({ name: "AbortError" });
+    await expect(importDirectVideo(post, { original, scope })).rejects.toThrow("Workspace changed");
+    expect(upload).not.toHaveBeenCalled();
+  });
+
+  it("refuses a mismatched URL, invalid bytes, overlong and oversized originals", async () => {
+    fakeVideo({ duration: 121 });
+    const upload = vi.spyOn(platformApi, "uploadAsset");
+    const tooLarge = new File([mp4], "oversized.mp4");
+    Object.defineProperty(tooLarge, "size", { value: PUBLIC_VIDEO_MAX_BYTES + 1 });
+    for (const file of [original, tooLarge, new File(["<html>"], "page.mp4")]) {
+      await expect(importDirectVideo(post, { scope, original: file })).rejects.toThrow(INVALID_VIDEO_ORIGINAL);
+    }
+    await expect(importDirectVideo("https://cdn.test.org/a.mp4", { scope, original })).rejects.toThrow();
+    expect(upload).not.toHaveBeenCalled();
   });
 });
 describe("bounded browser video ingestion", () => {

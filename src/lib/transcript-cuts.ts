@@ -16,6 +16,7 @@ import {
 } from "@contracts/story-beats";
 import type { Asset, EditProject, TimelineClip } from "@contracts/workspace";
 import { rippleRemove } from "./edit-timeline";
+import { SPEECH_HANDLE } from "./speech-cut-safety";
 
 export interface TranscriptWordSelection {
   segmentId: string;
@@ -34,6 +35,7 @@ export interface TranscriptCutPlan {
   intervals: Array<{ start: number; end: number }>;
   wordCount: number;
   removedDuration: number;
+  adjacentSpeech: boolean;
 }
 
 const EPSILON = 0.000001;
@@ -346,6 +348,7 @@ export function buildTranscriptCutPlan(
   // Measured speech may overlap across words or speakers. A ripple cut affects
   // all tracks, so each unselected word must keep its measured range.
   let intervalIndex = 0;
+  let adjacentSpeech = false;
   const spoken = [
     ...protectedSpans,
     ...[...available.values()].filter(
@@ -361,6 +364,12 @@ export function buildTranscriptCutPlan(
     const interval = intervals[intervalIndex];
     if (interval && interval.start < word.end - EPSILON)
       throw new Error("Select all overlapping words to cut them together.");
+    const previous = intervals[intervalIndex - 1];
+    if (
+      (previous && word.start - previous.end < SPEECH_HANDLE) ||
+      (interval && interval.start - word.end < SPEECH_HANDLE)
+    )
+      adjacentSpeech = true;
   }
   const earliest = intervals[0].start;
   const affected = project.clips.filter(
@@ -377,6 +386,7 @@ export function buildTranscriptCutPlan(
   return {
     words: [...words.values()],
     intervals,
+    adjacentSpeech,
     wordCount: words.size,
     removedDuration: intervals.reduce(
       (sum, interval) => sum + interval.end - interval.start,

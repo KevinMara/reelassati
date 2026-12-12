@@ -1,4 +1,5 @@
 import { ModelJsonError, parseModelObject } from "./model-json";
+import { alignPictureBeats, pictureBeats } from "../contracts/picture-beats";
 import { compileDeclaredScaleMotion, isGraphicLinkedSound } from "../contracts/edit-effect-evidence";
 import {
   cutRepairScope,
@@ -6949,6 +6950,7 @@ async function handleAi(
       captionStyling?: boolean;
       contentReview?: boolean;
       graphicRequest?: string;
+      measuredLabelChanges?: unknown;
       transitionPlanning?: boolean;
     }>(request);
     if (
@@ -7070,8 +7072,15 @@ async function handleAi(
     // transitionPresets below already contains the full built-in and personal
     // catalog. Do not repeat every design description in each model request.
     const { transitions: _builtIn, personalTransitions: _personal, ...designCatalog } = presetCatalog;
+    const measuredReveals = input.contentReview === true && input.graphicRequest === "" &&
+        !input.localOnly && !input.selectedClipIds?.length &&
+        input.range?.start === 0 && input.range.end === duration &&
+        Array.isArray(input.measuredLabelChanges) && input.measuredLabelChanges.length
+      ? pictureBeats(project, input.measuredLabelChanges)
+      : [];
     const projectContext = {
       title: input.project.title,
+      ...(measuredReveals.length ? { measuredReveals } : {}),
       duration,
       platform: input.project.platform,
       aspectRatio: input.project.aspectRatio,
@@ -7134,6 +7143,7 @@ async function handleAi(
       (!input.range || (input.range.start <= 0 && input.range.end >= duration));
     const captionDirection = [
       autonomousCaptionDirection(project, captionStyling),
+      measuredReveals.length ? "measuredReveals.at gives the decoded timeline second of an observed text change. If a short effect genuinely marks that reveal, name the exact visible phrase in its reason. Align the SFX peak to the reveal, not a persistent graphic or the approximate scene edge. Do not add a sound solely because a timestamp exists." : "",
       input.contentReview === true ? EDITORIAL_COVERAGE_DIRECTION : "",
       input.stock === true ? EDITORIAL_STOCK_SEARCH_DIRECTION : "",
     ]
@@ -7412,6 +7422,7 @@ async function handleAi(
             graphicSources,
             true
           );
+          changes = alignPictureBeats(changes, measuredReveals, duration, raw);
           if (retainOriginalIndexes) originalCompiledChanges = changes;
           const checkedStock = reviewEditorialStockOperations(
             changes,

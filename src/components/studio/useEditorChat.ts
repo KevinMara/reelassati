@@ -583,7 +583,7 @@ export function useEditorChat(
         "story-beats",
       ].includes(action.kind)
     ) {
-      const verifyPause = action.kind === "edit" && action.operation.type === "silence"
+      const verifyPause = action.kind === "edit" && (action.operation.type === "silence" || action.operation.type === "trim")
         ? await checkChatPause(
             getProject(),
             action,
@@ -1875,7 +1875,7 @@ export function useEditorChat(
         dependsOn: [],
         status: "pending",
       } satisfies EditorChatAction;
-      const verifyPause = accept && expected.type === "silence"
+      const verifyPause = accept && (expected.type === "silence" || expected.type === "trim")
         ? await checkChatPause(
             getProject(), suggestion, getWorkspaceSnapshot().assets, controller.signal
           )

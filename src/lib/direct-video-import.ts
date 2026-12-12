@@ -3,6 +3,7 @@ import { getUiLocale, translateUi } from "./i18n/ui";
 import {
   socialVideoSource,
   SOCIAL_VIDEO_UNAVAILABLE,
+  type SocialVideoProvider,
 } from "@contracts/social-video";
 import {
   directVideoType,
@@ -18,6 +19,20 @@ import {
   verifyUploadRequestScope,
   type UploadRequestScope,
 } from "./platform-api";
+
+/** Only the social resolver's unavailable response offers the original-file
+ * route. Authentication, cancellation and upload failures are separate. */
+export class UnavailableSocialPost extends Error {
+  readonly provider: SocialVideoProvider;
+
+  constructor(provider: SocialVideoProvider) {
+    super(SOCIAL_VIDEO_UNAVAILABLE);
+    this.provider = provider;
+  }
+}
+
+export const INVALID_VIDEO_ORIGINAL =
+  "Choose a playable MP4, MOV or WebM file up to 120 seconds and 256 MB.";
 
 /** Inspect a locally owned blob; loadeddata proves a decodable picture, not just a declared MIME. */
 export async function probePlayableVideo(
@@ -129,6 +144,8 @@ export async function fetchDirectVideo(
     (!social && response.url && response.url !== url.href)
   ) {
     await response.body?.cancel();
+    if (social && response.status === 422)
+      throw new UnavailableSocialPost(social.provider);
     throw new Error(SOCIAL_VIDEO_UNAVAILABLE);
   }
   const length = Number(response.headers.get("content-length"));
@@ -201,23 +218,48 @@ export function privateVideoSaveProgress(percent: number) {
   });
 }
 
+async function checkOriginal(file: File, signal?: AbortSignal) {
+  signal?.throwIfAborted();
+  try {
+    if (!file.size || file.size > PUBLIC_VIDEO_MAX_BYTES) throw new Error();
+    const type = directVideoType(
+      new Uint8Array(await file.slice(0, 4096).arrayBuffer())
+    );
+    if (!type) throw new Error();
+    const original = file.type === type
+      ? file
+      : new File([file], file.name, { type, lastModified: file.lastModified });
+    const metadata = await probePlayableVideo(original, signal);
+    return { file: original, ...metadata };
+  } catch (cause) {
+    signal?.throwIfAborted();
+    throw new Error(INVALID_VIDEO_ORIGINAL, { cause });
+  }
+}
+
 export async function importDirectVideo(
   value: string,
   options: {
     signal?: AbortSignal;
     scope?: UploadRequestScope;
     onProgress?: (detail: string) => void;
+    original?: File;
   } = {}
 ): Promise<Asset> {
   const scope = options.scope ?? (await captureUploadRequestScope());
-  const media = await fetchDirectVideo(
-    value,
-    options.signal,
-    options.onProgress,
-    scope
-  );
+  // The page stays in the input only. Never fetch the URL again, or attach
+  // it to the private asset, when the user explicitly supplies the file.
+  const original = options.original;
+  if (original && !socialVideoSource(value))
+    throw new Error(SOCIAL_VIDEO_UNAVAILABLE);
+  if (original)
+    options.onProgress?.(translateUi("Checking video duration and playback…"));
+  const local = original ? await checkOriginal(original, options.signal) : undefined;
+  const media = local ??
+    (await fetchDirectVideo(value, options.signal, options.onProgress, scope));
   options.signal?.throwIfAborted();
   await verifyUploadRequestScope(scope);
+  options.signal?.throwIfAborted();
   const asset = await platformApi.uploadAsset(
     media.file,
     "video",
@@ -227,5 +269,10 @@ export async function importDirectVideo(
   );
   options.signal?.throwIfAborted();
   await verifyUploadRequestScope(scope);
-  return { ...asset, duration: media.duration };
+  options.signal?.throwIfAborted();
+  return {
+    ...asset,
+    duration: media.duration,
+    ...(local ? { width: local.width, height: local.height } : {}),
+  };
 }
