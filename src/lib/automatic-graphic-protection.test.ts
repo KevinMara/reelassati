@@ -677,6 +677,34 @@ describe("source-aware automatic graphic placement", () => {
     expect(p).toEqual(before);
   });
 
+  it("checks the caption shown in preview and export when a phrase break exposes a gap", () => {
+    const p = project();
+    p.captionAppearance = { position: "bottom", margin: 10, size: 6 };
+    const segments = [
+      { id: "a", start: 0, end: 3, text: "First step, then try", words: [
+        { text: "First", start: 0, end: 0.4 },
+        { text: "step,", start: 0.4, end: 1 },
+        { text: "then", start: 2, end: 2.5 },
+        { text: "try", start: 2.5, end: 3 },
+      ] },
+      { id: "b", start: 3, end: 3.4, text: "again.", words: [
+        { text: "again.", start: 3, end: 3.4 },
+      ] },
+    ];
+    p.sourceSpeech = [{ assetId: asset.id, segments }] as EditProject["sourceSpeech"];
+    p.transcript = segments.map(s => ({
+      ...s, sourceClipId: source.id, id: "chat-caption-footage-" + s.id,
+    }));
+    const placement = graphic({
+      start: 1.1, duration: 0.8, outPoint: 0.8,
+      graphic: normalizeGraphic({ ...graphic().graphic, y: 86 })!,
+    });
+    expect(reasons(p, placement)).not.toContain("competing-text");
+    expect(reasons(p, { ...placement, start: 2.1 })).toContain("competing-text");
+    p.transcript[1].id = "authored";
+    expect(reasons(p, placement)).toContain("competing-text");
+  });
+
   it("protects the actual editable caption layout and its changing position", () => {
     const p = project();
     p.transcript = [{ id: "caption", start: 1, end: 4, text: "Short title" }];

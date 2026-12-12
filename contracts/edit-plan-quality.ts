@@ -215,6 +215,37 @@ function isSavedNativeCreate(
 }
 
 const layoutIssues = new Set(["source-overlap", "competing-text"]);
+
+/** A selected style can bind several simultaneous cards to one horizontal
+ * row. Require the actual archived geometry, not a label or palette match. */
+function savedCalloutRows(project: EditProject, changes: EditOperation[]) {
+  const template = project.editStyleTemplate;
+  if (!template) return [];
+  const examples = template.examples?.length
+    ? template.examples.filter(example => example.feedback !== "exclude")
+    : [template];
+  const rows = new Map<string, EditOperation[]>();
+  for (const op of changes) {
+    const binding = op.parameters?.styleSource;
+    const graphic = op.parameters?.graphic;
+    if (op.type !== "graphic" || op.parameters?.graphicMode !== "create" ||
+        !binding || binding.palette || graphic?.kind !== "callout" || graphic.native) continue;
+    const layer = /^layer-(\d+)$/.exec(binding.layerId);
+    const example = examples.find(item => item.id === binding.exampleId);
+    const source = layer && example?.blueprint?.clips[Number(layer[1])];
+    if (!source || source.hidden || source.graphic?.kind !== "callout" || source.graphic.native ||
+        source.graphic.x !== graphic.x || source.graphic.y !== graphic.y ||
+        !Number.isFinite(source.start) || !(source.duration > 0) ||
+        graphic.motion?.some(pose => pose.x !== graphic.x)) continue;
+    const key = JSON.stringify([binding.exampleId, source.start, source.duration,
+      graphic.y, op.start, op.end, op.targetClipIds]);
+    const row = rows.get(key) ?? [];
+    row.push(op);
+    rows.set(key, row);
+  }
+  return [...rows.values()].filter(row => row.length > 1 &&
+    new Set(row.map(op => op.parameters!.graphic!.x)).size === row.length);
+}
 const copyIssues = new Set(["repeated-source-text", "unsupported-source-copy"]);
 const captionTokens = (text: string) => (text.normalize("NFKC").toLowerCase()
   .match(/[\p{L}\p{M}]+|\p{N}+(?:[.,]\p{N}+)*/gu) ?? []).join(" ");
@@ -319,6 +350,54 @@ export function finalizeEditPlanGraphics(
     feedback ??= editPlanGraphicFeedback(project, changes, assets, review, checkpoint, request, savedSources);
     return feedback.rejected.find(item => item.operationId === id);
   };
+  // Commit a placement only after the whole proposed composition passes.
+  // Keep the original operation order and every previously accepted edit.
+  const tryPlacement = (candidates: EditOperation[]) => {
+    const tentative = new Map(accepted);
+    for (const op of candidates) tentative.set(op.id, op);
+    // The server restores unresolved layers for its correction pass. Do not
+    // place a row through a still-pending marker just because it was rejected.
+    const withPeers = candidates.length > 1 && rejected.size > candidates.length;
+    const attempt = changes.flatMap(op => tentative.get(op.id) ?? (withPeers ? op : []));
+    try {
+      const checked = reviewEditPlanGraphics(project, attempt, assets, request, checkpoint, savedSources);
+      if (checked.omitted.some(item => tentative.has(item.operationId))) return false;
+    } catch (error) {
+      checkpoint();
+      // Only a new render-safe frame failure rejects this candidate. Keep
+      // source, execution and cancellation failures on their normal path.
+      if (error instanceof EditPlanValidationError && error.reason === "audit_graphic_readability")
+        return false;
+      throw error;
+    }
+    for (const op of candidates) {
+      accepted.set(op.id, op);
+      rejected.delete(op.id);
+      repairedOperationIds.push(op.id);
+    }
+    return true;
+  };
+  if (delegated && rejected.size > 1) {
+    for (const row of savedCalloutRows(project, changes)) {
+      if (!row.every(op => rejected.get(op.id)?.issues.every(issue => layoutIssues.has(issue.reason))))
+        continue;
+      const sourceY = row[0].parameters!.graphic!.y;
+      const xs = row.map(op => op.parameters!.graphic!.x);
+      const spaces = sceneFor(row[0].id)?.layoutCandidates ?? [];
+      const centers = spaces.filter(r => r.x <= Math.min(...xs) && r.x + r.width >= Math.max(...xs))
+        .map(r => r.y + r.height / 2);
+      const closest = (a: number, b: number) => Math.abs(a - sourceY) - Math.abs(b - sourceY);
+      const ys = [...new Set([...centers.sort(closest), ...[15, 30, 50, 70, 85].sort(closest)])];
+      const oppositeHalf = (y: number) => Number((y - 50) * (sourceY - 50) < 0);
+      ys.sort((a, b) => oppositeHalf(a) - oppositeHalf(b));
+      for (const y of ys) {
+        checkpoint();
+        if (y === sourceY) continue;
+        const moved = row.map((op, i) => repositionGraphic(op, xs[i], y));
+        if (moved.every((op): op is EditOperation => !!op) && tryPlacement(moved)) break;
+      }
+    }
+  }
   for (const operation of changes) {
     const decision = rejected.get(operation.id);
     const graphic = normalizeGraphic(operation.parameters?.graphic);
@@ -372,40 +451,7 @@ export function finalizeEditPlanGraphics(
       const sameAnchor = position.x === graphic.x && position.y === graphic.y;
       const candidate = sameAnchor ? source : repositionGraphic(source, position.x, position.y);
       if (!candidate || candidate === operation) continue;
-      const attempt = changes.flatMap(item =>
-        item.id === operation.id
-          ? [candidate]
-          : accepted.has(item.id)
-            ? [accepted.get(item.id)!]
-            : []
-      );
-      let checked: AutonomousGraphicReview;
-      try {
-        checked = reviewEditPlanGraphics(
-          project,
-          attempt,
-          assets,
-          request,
-          checkpoint,
-          savedSources
-        );
-      } catch (error) {
-        checkpoint();
-        // A new placement can fail the render-safe frame check. Only that
-        // candidate is rejected; source, execution and cancellation failures
-        // keep their normal failure path.
-        if (
-          error instanceof EditPlanValidationError &&
-          error.reason === "audit_graphic_readability"
-        )
-          continue;
-        throw error;
-      }
-      if (checked.omitted.length) continue;
-      accepted.set(operation.id, candidate);
-      rejected.delete(operation.id);
-      repairedOperationIds.push(operation.id);
-      break;
+      if (tryPlacement([candidate])) break;
     }
   }
   let result = changes.flatMap(item =>

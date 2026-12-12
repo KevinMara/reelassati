@@ -24,6 +24,7 @@ import {
 import { captionMotion, captionRuns } from "./caption-runs";
 import { captionMotionFrame } from "./caption-motion";
 import { normalizeTranscriptWords } from "./transcript-timing";
+import { projectDisplayCaptions } from "./speech-cut-boundaries";
 import { graphicReadabilityProblems, roleBadgeContrastWarning } from "./graphic-readability";
 import {
   nativeGraphicTemplate,
@@ -830,6 +831,7 @@ export function automaticGraphicProblems(
           "Automatic graphic copy was not found in the source's timed text or speech evidence.",
       });
   }
+  const displayCaptions = projectDisplayCaptions(project);
   let visibleTime = 0;
   for (let index = 0; index < times.length; index++) {
     if (index % 120 === 0) checkpoint();
@@ -963,7 +965,7 @@ export function automaticGraphicProblems(
       project.captionStyle,
       project.captionAppearance
     );
-    const captions = project.transcript.filter(
+    const captions = displayCaptions.filter(
       segment =>
         segment.start <= time && segment.end > time && segment.text.trim()
     );

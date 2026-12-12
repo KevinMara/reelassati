@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Asset, EditOperation, EditProject } from "./workspace";
 import { normalizeGraphic } from "./motion-graphics";
+import { captureEditStyle } from "./edit-style-template";
 import { GRAPHIC_PRESETS } from "./editor-presets";
 import { instantiateGraphicPreset } from "./graphic-design-evidence";
 import { requestedEditorialCueCopy } from "./editorial-cue-labels";
@@ -140,6 +141,79 @@ const checkpoint = () => undefined;
 const compile = (raw: unknown) => raw as EditOperation[];
 
 describe("bounded graphic quality correction", () => {
+  it("keeps a delegated saved row together through marker review without admitting colliding layers", () => {
+    const footage = { ...asset, width: 960, height: 540, duration: 12 };
+    const labels = ["Listen", "Drag", "Play back"];
+    const cards = labels.map((text, i) => {
+      const x = 25 + i * 25, delay = i * 0.015;
+      const motion = [
+        ...(delay ? [{ at: 0, scale: 0.7, opacity: 0, easing: "hold" }] : []),
+        { at: delay, scale: 0.7, opacity: 0, easing: "ease-out" },
+        { at: delay + 0.035, scale: 1, opacity: 1, easing: "hold" },
+        { at: 0.95, scale: 1, opacity: 1, easing: "ease-in" },
+        { at: 1, scale: 0.9, opacity: 0 },
+      ].map(pose => ({ ...pose, x, y: 88, rotation: 0 }));
+      return normalizeGraphic({ kind: "callout", text, x, y: 88, size: 5, animation: "none",
+        padding: 1, cornerRadius: 3, color: "#FFFFFF", background: "#14141A", motion })!;
+    });
+    const layers = [
+      normalizeGraphic({ kind: "ellipse", x: 25, y: 88, width: 22, height: 12, size: 7,
+        animation: "none", motion: [25, 50, 75].map((x, i) =>
+          ({ at: i / 2, x, y: 88, rotation: 0, scale: 1, opacity: 1 })) })!,
+      normalizeGraphic({ kind: "line", x: 50, y: 88, width: 50, height: 0.4, size: 7, animation: "none" })!,
+      ...cards,
+    ];
+    const changes = layers.map((graphic, i) => ({
+      ...operation("layer-" + i, "graphic", {
+        graphicMode: "create", graphic, styleSource: { exampleId: "steps", layerId: "layer-" + i },
+      }),
+      start: 0.08, end: 11.4,
+    }));
+    const blueprint = {
+      version: 1 as const, aspectRatio: "9:16" as const, duration: 28.35, transcript: [],
+      clips: layers.map((graphic, index) => ({
+        ...project.clips[0], id: "original-" + index, track: "overlay" as const, assetId: undefined,
+        start: 10.1, duration: 10.9, outPoint: 10.9, graphic: { ...graphic, text: "" },
+      })),
+    };
+    const tutorial: EditProject = {
+      ...project, duration: 12, aspectRatio: "9:16",
+      clips: [{ ...project.clips[0], duration: 12, outPoint: 12, fit: "contain" }],
+      editStyleTemplate: { id: "steps", source: "edit", name: "Progress",
+        profile: captureEditStyle(project), blueprint },
+      transcript: [{ id: "spoken", text: "Drag the right handle back to the marker", start: 3.86, end: 5.82 }],
+      captionStyle: "classic", captionAppearance: { position: "top", maxCharacters: 30, margin: 12 },
+      sourceSpeech: [{ assetId: "source", segments: labels.map((text, i) =>
+        ({ id: String(i), text, start: 1 + 4 * i, end: 2 + 4 * i })) }],
+      sourceReviews: [{ ...project.sourceReviews![0], visualProtection: {
+        version: 1, sourceDuration: 12, coverage: "complete", reviewedRanges: [{ start: 0, end: 12 }],
+        regions: [{ id: "demo", start: 0, end: 12, confidence: 1, kind: "text",
+          rect: { x: 0, y: 0, width: 1, height: 1 } }],
+      } }],
+    };
+    const originals = structuredClone(changes);
+    const result = finalizeEditPlanGraphics(tutorial, changes, [footage], "", checkpoint);
+    expect(changes).toEqual(originals);
+    expect(result.changes.map(op => op.id)).toEqual(["layer-2", "layer-3", "layer-4"]);
+    expect(result.qualityReview.repairedOperationIds).toEqual(result.changes.map(op => op.id));
+    const y = result.changes[0].parameters!.graphic!.y;
+    expect(y).toBeLessThan(85);
+    result.changes.forEach((op, i) => {
+      expect(op).toEqual({ ...changes[i + 2], parameters: {
+        ...changes[i + 2].parameters, graphic: {
+          ...cards[i], y, motion: cards[i].motion!.map(pose => ({ ...pose, y })),
+        },
+      } });
+    });
+    // The correction request puts both unresolved operations back. The row
+    // must clear their actual motion as well as captions and source content.
+    const restored = [...changes.slice(0, 2), ...result.changes];
+    const check = reviewEditPlanGraphics(tutorial, restored, [footage], "", checkpoint);
+    expect(check.omitted.map(item => item.operationId)).toEqual(["layer-0", "layer-1"]);
+    const fixed = finalizeEditPlanGraphics(tutorial, changes, [footage], "Do not move the graphic.", checkpoint);
+    expect(fixed.qualityReview.repairedOperationIds).toEqual([]);
+  }, 60000);
+
   it.each(["motion-fbec20bd16cb", "motion-d7adadd8f400"])(
     "warns on the exact imported %s badge, and only corrects its separate ink with permission",
     id => {
