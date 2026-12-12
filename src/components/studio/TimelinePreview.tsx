@@ -11,6 +11,7 @@ import { LutPreview } from "./LutPreview";
 import { visualFrame } from "@contracts/clip-visual";
 import { graphicSelectionBounds } from "@contracts/graphic-selection";
 import { CaptionLayer } from "./CaptionLayer";
+import { projectDisplayCaptions } from "@contracts/speech-cut-boundaries";
 import { compareTimelineLayers } from "@/lib/timeline-lanes";
 import {
   useEffect,
@@ -479,6 +480,7 @@ export function TimelinePreview({
     return () => observer.disconnect();
   }, [aspect, onCanvasFit]);
   useEffect(() => () => stopGesture.current?.(), []);
+  const captions = useMemo(() => projectDisplayCaptions(project), [project]);
   const effectiveClips = useMemo(
     () => effectiveTimelineClips(project),
     [project]
@@ -810,13 +812,13 @@ export function TimelinePreview({
             </p>
           )}
           {/* Scope caption units here so media can lay out before the canvas is measured. */}
-          {project.transcript.length > 0 && (
+          {captions.length > 0 && (
             <div
               className="pointer-events-none absolute inset-0 z-20 [&_button]:pointer-events-auto"
               style={{ containerType: "inline-size" }}
             >
               <CaptionLayer
-                segments={project.transcript}
+                segments={captions}
                 presetId={project.captionStyle}
                 appearance={project.captionAppearance}
                 frameRate={project.frameRate}

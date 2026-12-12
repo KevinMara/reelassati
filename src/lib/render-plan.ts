@@ -8,6 +8,7 @@ import {
 import type { CubeLut } from "@contracts/color-lut";
 import { visualCompositeFilters } from "./visual-rendering";
 import { captionAssStyle, captionAssEvents } from "./caption-rendering";
+import { projectDisplayCaptions } from "@contracts/speech-cut-boundaries";
 import { compareTimelineLayers } from "@/lib/timeline-lanes";
 import type { Asset, EditProject, TimelineClip } from "@contracts/workspace";
 import { normalizeGraphic } from "@contracts/motion-graphics";
@@ -213,7 +214,7 @@ export function buildRenderPlan(
       audio.push(`a${index}`);
     }
   });
-  const captions = project.transcript.filter(
+  const captions = projectDisplayCaptions(project).filter(
     s => s.text.trim() && s.end > s.start && s.start < duration
   );
   const graphics = graphicAssEvents(effectiveClips, width, height, duration);

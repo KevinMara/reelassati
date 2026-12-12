@@ -1,4 +1,4 @@
-import { normalizeTranscriptWords } from "./transcript-timing";
+import { normalizeTranscriptWords, spokenText } from "./transcript-timing";
 import type { EditProject, TranscriptSegment, TranscriptWord } from "./workspace";
 
 /** Source-clock observations for the edges of an existing transcribed word. */
@@ -169,6 +169,149 @@ function splitSpokenCorrection(
   });
 }
 
+// A restart can leave the corrected answer at the end of one generated row,
+// then strand the opening words of the next sentence at the end of another.
+// Only rebalance a repeated lead after a measured, explicit correction. Keep
+// both outer cue edges and every word clock, including waveform adjustments.
+function groupRetakeCaptions(
+  segments: TranscriptSegment[],
+  permitted: (rows: TranscriptSegment[]) => boolean
+) {
+  let result = segments;
+  for (let i = 2; i < segments.length - 3; i++) {
+    const [opening, original, correction] = segments.slice(i - 2, i + 1);
+    if (
+      !correction.id?.startsWith(original.id + "-repair-") ||
+      !correctionLead.test(correction.text.normalize("NFKC").toLowerCase())
+    )
+      continue;
+    const lead = normalizeTranscriptWords(opening.text, opening.words);
+    const firstTake = normalizeTranscriptWords(original.text, original.words);
+    if (
+      !lead ||
+      lead.length < 2 ||
+      !firstTake ||
+      !spokenText(firstTake[0].text)
+    )
+      continue;
+
+    // Allow a single reset phrase between the correction and the retake.
+    for (const j of [i + 1, i + 2]) {
+      const rows = segments.slice(j, j + 3);
+      if (
+        rows.length !== 3 ||
+        rows[0].start < correction.end ||
+        rows[0].start - correction.end > 5
+      )
+        continue;
+      const [repeat, detail] = rows;
+      if (
+        segments.slice(i - 2, j + 3).some(s => s.speaker !== opening.speaker) ||
+        rows.some(
+          s =>
+            s.sourceClipId !== repeat.sourceClipId ||
+            s.emphasis !== repeat.emphasis
+        )
+      )
+        continue;
+      const [a, b, c] = rows.map(s =>
+        normalizeTranscriptWords(s.text, s.words)
+      );
+      if (
+        !a ||
+        !b ||
+        !c ||
+        a.length !== lead.length + 1 ||
+        !lead.every((w, index) => w.text === a[index].text) ||
+        !spokenText(a.at(-1)!.text) ||
+        spokenText(a.at(-1)!.text) === spokenText(firstTake[0].text)
+      )
+        continue;
+      const groups = [a, b, c];
+      if (
+        rows.some(
+          (s, k) =>
+            groups[k].map(w => w.text).join(" ") !== s.text ||
+            groups[k][0].start !== s.start ||
+            groups[k].at(-1)!.end !== s.end ||
+            (k > 0 && Math.abs(rows[k - 1].end - s.start) > 0.001) ||
+            groups[k].some((w, n) => n > 0 && w.start < groups[k][n - 1].end)
+        )
+      )
+        continue;
+      const boundary = b.findIndex(
+        (w, index) =>
+          index > 0 &&
+          w.start - b[index - 1].end >= 0.35 &&
+          /[,;:.!?…—–]$/u.test(b[index - 1].text)
+      );
+      if (
+        boundary < 1 ||
+        b.length - boundary > 2 ||
+        /[,;:.!?…—–]$/u.test(detail.text) ||
+        !permitted(rows)
+      )
+        continue;
+      const words = [
+        a.slice(0, -1),
+        [a.at(-1)!, ...b.slice(0, boundary)],
+        [...b.slice(boundary), ...c],
+      ];
+      const changed = words.map((group, k) => ({
+        ...rows[k],
+        text: group.map(w => w.text).join(" "),
+        start: group[0].start,
+        end: group.at(-1)!.end,
+        words: group,
+      }));
+      if (changed.some(s => s.text.length > 32 || s.end - s.start < 0.5))
+        continue;
+      if (result === segments) result = [...segments];
+      result.splice(j, 3, ...changed);
+      break;
+    }
+  }
+  return result;
+}
+
+/** Present legacy, machine-generated retakes consistently in preview and export.
+ * A saved row must still match its original source words and mapped interior
+ * clocks. Manual edits, missing source evidence and independent timings win. */
+export function projectDisplayCaptions(project: EditProject) {
+  if (!project.sourceSpeech?.length) return project.transcript;
+  return groupRetakeCaptions(project.transcript, rows => {
+    const clip = project.clips.find(c => c.id === rows[0].sourceClipId);
+    const speech =
+      clip && project.sourceSpeech?.find(s => s.assetId === clip.assetId);
+    if (!clip || !speech) return false;
+    const sourceTime = (time: number) =>
+      clip.inPoint + (time - clip.start) * (clip.speed ?? 1);
+    return rows.every((row, i) => {
+      if (!row.id?.startsWith("chat-caption-")) return false;
+      const origins = speech.segments.filter(s => row.id.endsWith("-" + s.id));
+      const [origin] = origins;
+      if (
+        origins.length !== 1 ||
+        origin.text !== row.text ||
+        origin.words?.length !== row.words!.length
+      )
+        return false;
+      return row.words!.every((word, k) => {
+        const source = origin.words![k];
+        // The first onset and last release can have waveform support. Neither
+        // exterior edge is changed when moving the two internal breaks.
+        return (
+          word.text === source.text &&
+          ((i === 0 && k === 0) ||
+            Math.abs(sourceTime(word.start) - source.start) <= 0.001) &&
+          ((i === rows.length - 1 && k === row.words!.length - 1) ||
+            Math.abs(sourceTime(word.end) - source.end) <= 0.001)
+        );
+      });
+    });
+  });
+}
+
 /** Only newly generated display captions use these corroborated edges. Keep the
  * source transcript and any independently timed caption intact. */
 export function waveformAlignedSpeechCaptions(
@@ -177,8 +320,9 @@ export function waveformAlignedSpeechCaptions(
   waveform?: { peaks: Float32Array; duration: number }
 ): TranscriptSegment[] {
   const usedIds = new Set(sourceSegments.map(segment => segment.id));
-  const segments = sourceSegments.flatMap(segment =>
-    splitSpokenCorrection(segment, usedIds)
+  const segments = groupRetakeCaptions(
+    sourceSegments.flatMap(segment => splitSpokenCorrection(segment, usedIds)),
+    () => true
   );
   if (!waveform) return segments;
   const measured = segments.map(segment =>
