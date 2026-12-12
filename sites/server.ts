@@ -691,7 +691,8 @@ const PROVENANCE_ENTITY_TYPES = new Set([
   "publication",
 ]);
 
-let schemaInitialization: Promise<void> | undefined;
+// In-flight D1 work belongs to the request that started it. Share only success.
+const initializedSchemas = new WeakSet<D1Database>();
 
 const GENERATED_ASSET_VERIFICATION_CACHE_TTL_MS = 5 * 60 * 1000;
 const GENERATED_ASSET_VERIFICATION_CACHE_LIMIT = 256;
@@ -899,9 +900,10 @@ function capabilities(
   };
 }
 
-async function initializeSchema(env: SitesEnvironment): Promise<void> {
-  if (!schemaInitialization) {
-    schemaInitialization = env.DB.batch([
+async function initializeSchema(env: SitesEnvironment, attempt?: ApiAttempt): Promise<void> {
+  if (!initializedSchemas.has(env.DB)) {
+    if (attempt) attempt.stage = "schema";
+    const results = await env.DB.batch([
       env.DB.prepare(`
           CREATE TABLE IF NOT EXISTS workspace_state (
             owner_email TEXT PRIMARY KEY NOT NULL,
@@ -1185,139 +1187,72 @@ async function initializeSchema(env: SitesEnvironment): Promise<void> {
             last_error TEXT
           )
         `),
-    ])
-      .then(async () => {
-        await env.DB.prepare(
-          `CREATE TABLE IF NOT EXISTS brand_workspaces (id TEXT PRIMARY KEY NOT NULL, owner_email TEXT NOT NULL, name TEXT NOT NULL, created_at TEXT NOT NULL)`
-        ).run();
-        await env.DB.prepare(
-          "CREATE INDEX IF NOT EXISTS brands_owner_idx ON brand_workspaces(owner_email)"
-        ).run();
-        for (const table of ["assets", "generation_jobs"]) {
-          const fields = await env.DB.prepare(
-            `PRAGMA table_info(${table})`
-          ).all<{ name: string }>();
-          if (!fields.results.some(field => field.name === "brand_id"))
-            await env.DB.prepare(
-              `ALTER TABLE ${table} ADD COLUMN brand_id TEXT NOT NULL DEFAULT 'default'`
-            ).run();
-          await env.DB.prepare(
-            `CREATE INDEX IF NOT EXISTS ${table}_brand_created_idx ON ${table}(owner_email, brand_id, created_at)`
-          ).run();
-        }
-        const columns = await env.DB.prepare(
-          "PRAGMA table_info(workspace_state)"
-        ).all<{ name: string }>();
-        if (!columns.results.some(column => column.name === "revision")) {
-          await env.DB.prepare(
-            "ALTER TABLE workspace_state ADD COLUMN revision INTEGER NOT NULL DEFAULT 0"
-          ).run();
-        }
-        for (const name of ["last_write_id", "last_write_hash"]) {
-          if (!columns.results.some(column => column.name === name)) {
-            await env.DB.prepare(
-              `ALTER TABLE workspace_state ADD COLUMN ${name} TEXT`
-            ).run();
-          }
-        }
-        const jobColumns = await env.DB.prepare(
-          "PRAGMA table_info(generation_jobs)"
-        ).all<{ name: string }>();
-        if (
-          !jobColumns.results.some(column => column.name === "finalizing_at")
-        ) {
-          await env.DB.prepare(
-            "ALTER TABLE generation_jobs ADD COLUMN finalizing_at TEXT"
-          ).run();
-        }
-        const publishingColumns = await env.DB.prepare(
-          "PRAGMA table_info(publishing_intents)"
-        ).all<{ name: string }>();
-        if (
-          !publishingColumns.results.some(
-            column => column.name === "submitting_at"
-          )
-        ) {
-          await env.DB.prepare(
-            "ALTER TABLE publishing_intents ADD COLUMN submitting_at TEXT"
-          ).run();
-        }
-        if (
-          !publishingColumns.results.some(
-            column => column.name === "provider_request"
-          )
-        ) {
-          await env.DB.prepare(
-            "ALTER TABLE publishing_intents ADD COLUMN provider_request TEXT"
-          ).run();
-        }
-        const provenanceColumns = await env.DB.prepare(
-          "PRAGMA table_info(ai_provenance_records)"
-        ).all<{ name: string }>();
-        if (
-          !provenanceColumns.results.some(
-            column => column.name === "signing_key_id"
-          )
-        ) {
-          await env.DB.prepare(
-            "ALTER TABLE ai_provenance_records ADD COLUMN signing_key_id TEXT NOT NULL DEFAULT 'legacy-v1'"
-          ).run();
-        }
-        const operatorColumns = await env.DB.prepare(
-          "PRAGMA table_info(operator_compliance)"
-        ).all<{ name: string }>();
-        if (
-          !operatorColumns.results.some(
-            column => column.name === "first_eu_availability_date"
-          )
-        ) {
-          await env.DB.prepare(
-            "ALTER TABLE operator_compliance ADD COLUMN first_eu_availability_date TEXT"
-          ).run();
-        }
-        const referralColumns = await env.DB.prepare(
-          "PRAGMA table_info(referral_claims)"
-        ).all<{ name: string }>();
-        const referralColumnNames = new Set(
-          referralColumns.results.map(column => column.name)
-        );
-        if (!referralColumnNames.has("status")) {
-          await env.DB.prepare(
-            "ALTER TABLE referral_claims ADD COLUMN status TEXT NOT NULL DEFAULT 'pending'"
-          ).run();
-        }
-        if (!referralColumnNames.has("qualified_at")) {
-          await env.DB.prepare(
-            "ALTER TABLE referral_claims ADD COLUMN qualified_at TEXT"
-          ).run();
-        }
-        if (!referralColumnNames.has("payment_event_id")) {
-          await env.DB.prepare(
-            "ALTER TABLE referral_claims ADD COLUMN payment_event_id TEXT"
-          ).run();
-        }
-        if (!referralColumnNames.has("plan_id")) {
-          await env.DB.prepare(
-            "ALTER TABLE referral_claims ADD COLUMN plan_id TEXT"
-          ).run();
-        }
-        await env.DB.prepare(
-          `
-            UPDATE referral_claims
-            SET credits_awarded = 0, value_cents = 0
-            WHERE status = 'pending'
-          `
-        ).run();
-        await env.DB.prepare(
-          "CREATE UNIQUE INDEX IF NOT EXISTS referral_claims_payment_event_id_unique ON referral_claims (payment_event_id)"
-        ).run();
-      })
-      .catch(cause => {
-        schemaInitialization = undefined;
-        throw cause;
-      });
+    ]);
+    if (results.some(result => result.success === false))
+      throw new Error("D1_ERROR: workspace schema batch incomplete");
+    if (attempt) attempt.stage = "schema-migration";
+    await migrateWorkspaceSchema(env.DB);
+    initializedSchemas.add(env.DB);
   }
-  return schemaInitialization;
+}
+
+// Only source-controlled table, column and type literals enter migration SQL.
+// Concurrent cold requests can both see a missing column before either ALTER.
+const schemaAdditions = {
+  assets: { brand_id: "TEXT NOT NULL DEFAULT 'default'" },
+  generation_jobs: {
+    brand_id: "TEXT NOT NULL DEFAULT 'default'",
+    finalizing_at: "TEXT",
+  },
+  workspace_state: {
+    revision: "INTEGER NOT NULL DEFAULT 0",
+    last_write_id: "TEXT",
+    last_write_hash: "TEXT",
+  },
+  publishing_intents: { submitting_at: "TEXT", provider_request: "TEXT" },
+  ai_provenance_records: { signing_key_id: "TEXT NOT NULL DEFAULT 'legacy-v1'" },
+  operator_compliance: { first_eu_availability_date: "TEXT" },
+  referral_claims: {
+    status: "TEXT NOT NULL DEFAULT 'pending'",
+    qualified_at: "TEXT",
+    payment_event_id: "TEXT",
+    plan_id: "TEXT",
+  },
+};
+
+async function migrateWorkspaceSchema(db: D1Database) {
+  const run = async (sql: string) => {
+    if ((await db.prepare(sql).run()).success === false)
+      throw new Error("D1_ERROR: workspace schema migration incomplete");
+  };
+  await run("CREATE TABLE IF NOT EXISTS brand_workspaces (id TEXT PRIMARY KEY NOT NULL, owner_email TEXT NOT NULL, name TEXT NOT NULL, created_at TEXT NOT NULL)");
+  await run("CREATE INDEX IF NOT EXISTS brands_owner_idx ON brand_workspaces(owner_email)");
+  for (const [table, additions] of Object.entries(schemaAdditions)) {
+    const readColumns = async () => {
+      const result = await db.prepare(`PRAGMA table_info(${table})`).all<{ name: string }>();
+      if (result.success === false)
+        throw new Error("D1_ERROR: workspace schema check incomplete");
+      return new Set(result.results.map(column => column.name));
+    };
+    let columns = await readColumns();
+    for (const [name, type] of Object.entries(additions)) {
+      if (columns.has(name)) continue;
+      try {
+        await run(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);
+      } catch (error) {
+        // Never swallow other migration failures or trust an error string alone.
+        if (!(error instanceof Error) ||
+            !new RegExp(`duplicate column name:\\s*${name}\\b`, "i").test(error.message))
+          throw error;
+        columns = await readColumns();
+        if (!columns.has(name)) throw error;
+      }
+    }
+    if (table === "assets" || table === "generation_jobs")
+      await run(`CREATE INDEX IF NOT EXISTS ${table}_brand_created_idx ON ${table}(owner_email, brand_id, created_at)`);
+  }
+  await run("UPDATE referral_claims SET credits_awarded = 0, value_cents = 0 WHERE status = 'pending'");
+  await run("CREATE UNIQUE INDEX IF NOT EXISTS referral_claims_payment_event_id_unique ON referral_claims (payment_event_id)");
 }
 
 function bytesToHex(bytes: Uint8Array): string {
@@ -14901,11 +14836,30 @@ async function stylePreviewWorker(
   }
 }
 
+type ApiAttempt = {
+  stage:
+    | "dispatch"
+    | "authentication"
+    | "schema"
+    | "schema-migration"
+    | "media"
+    | "brand-selection"
+    | "brands"
+    | "billing-schema"
+    | "billing-reconciliation"
+    | "billing"
+    | "workspace-read"
+    | "workspace-write"
+    | "handler";
+  ownerEmail?: string;
+};
+
 async function handleApi(
   request: Request,
   env: SitesEnvironment,
   url: URL,
-  analysisControl?: AnalysisControl
+  analysisControl?: AnalysisControl,
+  attempt: ApiAttempt = { stage: "dispatch" }
 ): Promise<Response> {
   if (url.pathname === "/api/health") {
     return json({
@@ -14982,7 +14936,8 @@ async function handleApi(
   }
 
   if (url.pathname.startsWith("/api/media/")) {
-    await initializeSchema(env);
+    await initializeSchema(env, attempt);
+    attempt.stage = "media";
     return handleSignedMedia(request, env, url);
   }
 
@@ -14995,12 +14950,16 @@ async function handleApi(
     return errorResponse("Sign in to access this workspace", 401);
   }
 
+  attempt.stage = "authentication";
   const user = await getUser(request, env);
   if (!user) {
     return errorResponse("Sign in to access this workspace", 401);
   }
 
-  await initializeSchema(env);
+  await initializeSchema(env, attempt);
+  // Only an authenticated request with a usable incident table may write an event.
+  attempt.ownerEmail = user.email;
+  attempt.stage = "brand-selection";
   const requestedBrand = request.headers.get("x-reelassati-brand") || "default";
   if (requestedBrand !== "default") {
     const brand = await env.DB.prepare(
@@ -15011,6 +14970,7 @@ async function handleApi(
     if (!brand) return errorResponse("Brand workspace not found", 404);
     user.brandId = requestedBrand;
   }
+  attempt.stage = "handler";
   if (url.pathname === "/api/transcripts/local" && request.method === "POST") {
     const input = await parseJsonBody<{
       assetId?: string;
@@ -15175,7 +15135,12 @@ async function handleApi(
     }
     return errorResponse("Stock operation not found", 404);
   }
-  if (url.pathname === "/api/brands") return handleBrands(request, env, user);
+  if (url.pathname === "/api/brands") {
+    attempt.stage = "billing-schema";
+    await initializeBillingSchema(env);
+    attempt.stage = "brands";
+    return handleBrands(request, env, user);
+  }
   if (
     url.pathname === "/api/catalog/admin/review-sounds" &&
     request.method === "POST"
@@ -15477,9 +15442,12 @@ async function handleApi(
 
   if (url.pathname.startsWith("/api/billing/")) {
     if (url.pathname === "/api/billing/summary" && request.method === "GET") {
+      attempt.stage = "billing-schema";
       await initializeBillingSchema(env);
+      attempt.stage = "billing-reconciliation";
       await reconcileAnalyzerCredits(env.DB, user.email);
     }
+    attempt.stage = "billing";
     return handleBillingApi(request, env, user, url);
   }
 
@@ -15506,6 +15474,7 @@ async function handleApi(
 
   if (url.pathname === "/api/workspace") {
     if (request.method === "GET") {
+      attempt.stage = "workspace-read";
       return json({
         workspace: await getWorkspace(env, user),
         capabilities: capabilities(env, user),
@@ -15513,6 +15482,7 @@ async function handleApi(
       });
     }
     if (request.method === "PUT") {
+      attempt.stage = "workspace-write";
       const limit = MAX_WORKSPACE_BYTES + 1024;
       let payload: Pick<Request, "headers" | "body"> = request;
       const gzip = request.headers.get("Content-Type") === "application/gzip";
@@ -15740,8 +15710,9 @@ export default {
           request
         );
       }
+      const attempt: ApiAttempt = { stage: "dispatch" };
       try {
-        const operation = handleApi(request, env, url);
+        const operation = handleApi(request, env, url, undefined, attempt);
         if (
           request.method === "POST" &&
           ["/api/billing/checkout", "/api/billing/topup-checkout"].includes(
@@ -15760,29 +15731,27 @@ export default {
       } catch (cause) {
         if (cause instanceof Response) return apiResponse(cause, request);
         const reference = crypto.randomUUID();
-        const user = await getUser(request, env);
-        console.error("Unhandled REELassati request failure", {
-          reference,
-          method: request.method,
-          path: url.pathname,
-          errorType: cause instanceof Error ? cause.name : typeof cause,
-        });
-        if (user && env.DB) {
-          await initializeSchema(env)
-            .then(() =>
-              recordComplianceEvent(env, {
-                ownerEmail: user.email,
-                eventType: "incident.unhandled-request",
-                entityType: "request",
-                entityId: reference,
-                details: {
-                  method: request.method,
-                  path: url.pathname,
-                  errorType: cause instanceof Error ? cause.name : typeof cause,
-                },
-              })
-            )
-            .catch(() => undefined);
+        const { category, errorType } = runtimeFailureDiagnostic(cause);
+        const details = {
+          stage: attempt.stage,
+          category,
+          errorType,
+          method: ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"].includes(request.method)
+            ? request.method
+            : "OTHER",
+          path: ["/api/workspace", "/api/brands", "/api/billing/summary"].includes(url.pathname)
+            ? url.pathname
+            : "/api/other",
+        };
+        console.error("Unhandled REELassati request failure", { reference, ...details });
+        if (attempt.ownerEmail && initializedSchemas.has(env.DB)) {
+          await recordComplianceEvent(env, {
+            ownerEmail: attempt.ownerEmail,
+            eventType: "incident.unhandled-request",
+            entityType: "request",
+            entityId: reference,
+            details,
+          }).catch(() => undefined);
         }
         return apiResponse(
           json(

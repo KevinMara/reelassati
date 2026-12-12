@@ -114,7 +114,8 @@ type StripePriceConfiguration = {
   topUps: Partial<Record<CreditTopUpId, string>>;
 };
 
-let billingSchemaInitialization: Promise<unknown> | undefined;
+// Keep a completed marker per binding, never another request's pending D1 I/O.
+const initializedBillingSchemas = new WeakSet<D1Database>();
 
 function cleanString(value: unknown, fallback = ""): string {
   return typeof value === "string" && value.trim() ? value.trim() : fallback;
@@ -148,8 +149,8 @@ function validEmail(value: string): boolean {
 export async function initializeBillingSchema(
   env: BillingEnvironment
 ): Promise<void> {
-  if (!billingSchemaInitialization) {
-    billingSchemaInitialization = env.DB.batch([
+  if (!initializedBillingSchemas.has(env.DB)) {
+    const results = await env.DB.batch([
       env.DB.prepare(`
         CREATE TABLE IF NOT EXISTS credit_accounts (
           owner_email TEXT PRIMARY KEY NOT NULL,
@@ -216,12 +217,11 @@ export async function initializeBillingSchema(
         lease_until INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY (owner_email, kind)
       )`),
-    ]).catch(cause => {
-      billingSchemaInitialization = undefined;
-      throw cause;
-    });
+    ]);
+    if (results.some(result => result.success === false))
+      throw new Error("D1_ERROR: billing schema batch incomplete");
+    initializedBillingSchemas.add(env.DB);
   }
-  await billingSchemaInitialization;
 }
 
 function parsePriceConfiguration(
