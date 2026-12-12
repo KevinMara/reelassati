@@ -4,6 +4,8 @@ import { INTERFACE_LANGUAGE_CODES } from "@contracts/interface-language";
 import { uiLocales } from "@/lib/i18n/locales/ui";
 import {
   autoEditDirectionInput,
+  autoEditOptionInputs,
+  autoEditRetryOptions,
   autoEditRetryDirection,
   displayAutoEditInput,
 } from "./auto-edit-direction";
@@ -69,5 +71,117 @@ describe("Auto-edit direction in saved activity and retry", () => {
     expect(autoEditRetryDirection()).toBeUndefined();
     expect(autoEditRetryDirection(detail)).toBeUndefined();
     expect(displayAutoEditInput(detail, ui("fr"))).toBe(detail);
+  });
+});
+
+describe("Reopen the failed Auto-edit with the submitted scope", () => {
+  const request = autoEditDirectionInput("");
+  const off = {
+    ending: false,
+    captions: false,
+    stock: false,
+    duration: { mode: "none" as const },
+  };
+  it.each(INTERFACE_LANGUAGE_CODES)(
+    "restores legacy %s options even when the editor language has changed",
+    language => {
+      const t = ui(language);
+      const toggles = [
+        {
+          label: t("Detect ending from content automatically"),
+          value: t("On"),
+        },
+        { label: t("Transcribe and caption footage"), value: t("Off") },
+        { label: t("Stock media"), value: t("Off") },
+      ];
+      const duration = {
+        label: t("Edit duration"),
+        value: t("No target duration"),
+      };
+      const old = {
+        label: t("Describe the style and outcome"),
+        value: t("Automatic"),
+      };
+      expect(autoEditRetryOptions([old, duration, ...toggles])).toEqual({
+        ...off,
+        ending: true,
+      });
+      expect(
+        autoEditRetryOptions([
+          request,
+          ...toggles,
+          { ...duration, value: "2.25–9 s" },
+        ])
+      ).toEqual({
+        ...off,
+        ending: true,
+        duration: { mode: "range", minimumSeconds: 2.25, maximumSeconds: 9 },
+      });
+      const display = autoEditOptionInputs({ ...off, ending: true }).map(d =>
+        displayAutoEditInput(d, t)
+      );
+      expect(display).toEqual([duration, ...toggles]);
+    }
+  );
+  it("round trips all combinations after serializing and normalizing the workspace", () => {
+    for (let i = 0; i < 16; i++) {
+      const options = {
+        stock: !!(i & 1),
+        captions: !!(i & 2),
+        ending: !!(i & 4),
+        duration:
+          i & 8
+            ? {
+                mode: "range" as const,
+                minimumSeconds: 0.1,
+                maximumSeconds: 14.5,
+              }
+            : off.duration,
+      };
+      const persisted = normalizeEditorChatState(
+        JSON.parse(
+          JSON.stringify({
+            messages: [
+              {
+                id: "failed-run-input",
+                role: "user",
+                text: "Montaggio automatico",
+                createdAt: "2026-12-12T07:35:06.250Z",
+                inputDetails: [
+                  request,
+                  { label: "Style", value: "test" },
+                  ...autoEditOptionInputs(options),
+                ],
+              },
+            ],
+          })
+        )
+      )!;
+      expect(autoEditRetryOptions(persisted.messages[0].inputDetails)).toEqual(
+        options
+      );
+    }
+  });
+  it("ignores unrelated messages, invalid thresholds and unrecognized option values", () => {
+    expect(
+      autoEditRetryOptions([
+        { label: "Style", value: "Automatic" },
+        ...autoEditOptionInputs(off),
+      ])
+    ).toEqual({});
+    expect(
+      autoEditRetryOptions([
+        request,
+        { label: "Auto-edit duration", value: "5–2 s" },
+        { label: "Stock media", value: "?" },
+      ])
+    ).toEqual({});
+    expect(
+      autoEditRetryOptions([
+        request,
+        { label: "Auto-edit duration", value: "2–Infinity s" },
+        { label: "Auto-edit captions", value: "?" },
+      ])
+    ).toEqual({});
   });
 });

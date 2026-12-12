@@ -1,7 +1,9 @@
 import { sharedCatalogPlanningAssets } from "@contracts/shared-media-catalog";
 import {
   autoEditDirectionInput,
+  autoEditOptionInputs,
   autoEditRetryDirection,
+  autoEditRetryOptions,
 } from "@/lib/auto-edit-direction";
 import { excludesStockMedia } from "@contracts/editorial-stock";
 import {
@@ -156,15 +158,12 @@ export function AutonomousEditor({
       new URLSearchParams(window.location.search).get("style") ??
       ""
   );
-  const retryInput = retryActivityId
+  const retryInputs = retryActivityId
     ? project.editorChat?.messages.find(
         message => message.role === "user" && message.id === `${retryActivityId}-input`
-      )?.inputDetails?.[0]
+      )?.inputDetails
     : undefined;
-  const retryBrief = autoEditRetryDirection(retryInput);
-  useEffect(() => {
-    if (open && retryBrief !== undefined) setStyle(retryBrief);
-  }, [open, retryActivityId, retryBrief]);
+  const retryBrief = autoEditRetryDirection(retryInputs?.[0]);
   const [referenceBrief, setReferenceBrief] = useState(
     project.editStyleTemplate ? "" : (project.referenceStyleBrief ?? "")
   );
@@ -251,6 +250,25 @@ export function AutonomousEditor({
   >(null);
   const [captions, setCaptions] = useState(true);
   const [stockOverride, setStockOverride] = useState<boolean>();
+  // Restore once when opening a specific failed request. Workspace refreshes
+  // while the form is open must not overwrite edits made before resubmission.
+  const retryKey = open && retryBrief !== undefined ? retryActivityId : undefined;
+  const [restoredRetry, setRestoredRetry] = useState<string>();
+  if (restoredRetry !== retryKey) {
+    setRestoredRetry(retryKey);
+    if (retryKey && retryBrief !== undefined) {
+      const retry = autoEditRetryOptions(retryInputs);
+      setStyle(retryBrief);
+      if (retry.ending !== undefined) setAutomaticDuration(retry.ending);
+      if (retry.captions !== undefined) setCaptions(retry.captions);
+      if (retry.stock !== undefined) setStockOverride(retry.stock);
+      if (retry.duration) setDurationMode(retry.duration.mode);
+      if (retry.duration?.mode === "range") {
+        setMinimumDuration(String(retry.duration.minimumSeconds));
+        setMaximumDuration(String(retry.duration.maximumSeconds));
+      }
+    }
+  }
   const stockMedia = stockOverride ?? !excludesStockMedia(style);
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState("");
@@ -433,22 +451,12 @@ export function AutonomousEditor({
           value: (useStyleCanvas && styleCanvasOption) || projectCanvasOption,
         },
         { label: ui("Reference"), value: referenceBrief || ui("None") },
-        {
-          label: ui("Edit duration"),
-          value:
-            durationMode === "range"
-              ? `${minimumDuration}–${maximumDuration} s`
-              : ui("No target duration"),
-        },
-        {
-          label: ui("Detect ending from content automatically"),
-          value: ui(automaticDuration ? "On" : "Off"),
-        },
-        {
-          label: ui("Transcribe and caption footage"),
-          value: ui(captions ? "On" : "Off"),
-        },
-        { label: ui("Stock media"), value: ui(stockMedia ? "On" : "Off") },
+        ...autoEditOptionInputs({
+          duration: durationTarget,
+          ending: automaticDuration,
+          captions,
+          stock: stockMedia,
+        }),
         {
           label: ui("Footage"),
           value: sources.map(source => source.name).join("\n"),

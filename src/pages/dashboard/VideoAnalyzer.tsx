@@ -234,7 +234,7 @@ export default function VideoAnalyzer() {
     setAnalyzing(true);
     setError(null);
     setNotice(null);
-    setAnalysisStage("Preparing source…");
+    setAnalysisStage(ui("Preparing source…"));
     setResult(null);
     setQueued(false);
     try {
