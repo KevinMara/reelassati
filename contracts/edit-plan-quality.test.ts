@@ -187,6 +187,7 @@ describe("bounded graphic quality correction", () => {
         ({ id: String(i), text, start: 1 + 4 * i, end: 2 + 4 * i })) }],
       sourceReviews: [{ ...project.sourceReviews![0], visualProtection: {
         version: 1, sourceDuration: 12, coverage: "complete", reviewedRanges: [{ start: 0, end: 12 }],
+        observedText: [],
         regions: [{ id: "demo", start: 0, end: 12, confidence: 1, kind: "text",
           rect: { x: 0, y: 0, width: 1, height: 1 } }],
       } }],
