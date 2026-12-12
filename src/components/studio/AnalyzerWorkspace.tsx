@@ -5,6 +5,7 @@ import { ArrowRight, Download, Sparkles, Upload } from "lucide-react";
 import { Link, useNavigate } from "react-router-dom";
 import {
   buildAnalyzerOptimization,
+  measureAnalyzerSourceAudio,
   parseAudienceResponse,
   type AudienceResponse,
   type AnalyzerOptimization,
@@ -30,6 +31,8 @@ export function AnalyzerWorkspace({
   result,
   platform,
   onCreateProject,
+  initialSourceAudio,
+  onSaveSourceAudio,
   sourceSpeech,
   onTranscribe,
   initialAudience,
@@ -42,6 +45,8 @@ export function AnalyzerWorkspace({
     optimization: AnalyzerOptimization,
     speech?: SourceSpeech,
   ) => Promise<string | undefined>;
+  initialSourceAudio?: AnalyzerSourceAudio;
+  onSaveSourceAudio: (audio: AnalyzerSourceAudio, signal: AbortSignal) => Promise<void>;
   sourceSpeech?: SourceSpeech;
   onTranscribe: (signal: AbortSignal, progress: (stage: string) => void) => Promise<void>;
   initialAudience?: AudienceResponse;
@@ -52,7 +57,9 @@ export function AnalyzerWorkspace({
   const [audience, setAudience] = useState<AudienceResponse | undefined>(
     initialAudience
   );
-  const [sourceAudio, setSourceAudio] = useState<AnalyzerSourceAudio>();
+  const [sourceAudio, setSourceAudio] = useState(initialSourceAudio);
+  const [audioStatus, setAudioStatus] = useState<"measuring" | "unavailable" | "unsaved">();
+  const audioRequest = useRef<AbortController | null>(null);
   const [source, setSource] = useState("");
   const [period, setPeriod] = useState("");
   const [views, setViews] = useState("");
@@ -63,13 +70,39 @@ export function AnalyzerWorkspace({
   const speechController = useRef<AbortController | null>(null);
   const [speechProgress, setSpeechProgress] = useState("");
   const [speechError, setSpeechError] = useState("");
+  const pendingEvidence = audioStatus === "measuring" || Boolean(speechProgress);
   useEffect(
     () => () => {
+      audioRequest.current?.abort();
       speechController.current?.abort();
       speechController.current = null;
     },
     []
   );
+  async function measureSourceAudio() {
+    if (audioRequest.current || sourceAudio) return;
+    const request = new AbortController();
+    audioRequest.current = request;
+    setAudioStatus("measuring");
+    let saving = false;
+    try {
+      const { timelineWaveform } = await import("@/lib/timeline-media");
+      const { duration, peaks } = await timelineWaveform(asset, request.signal);
+      request.signal.throwIfAborted();
+      const measurement = measureAnalyzerSourceAudio(asset.id, duration, peaks);
+      saving = true;
+      await onSaveSourceAudio(measurement, request.signal);
+      request.signal.throwIfAborted();
+      setSourceAudio(measurement);
+      setAudioStatus(undefined);
+      setProjectId("");
+    } catch {
+      if (!request.signal.aborted)
+        setAudioStatus(saving ? "unsaved" : "unavailable");
+    } finally {
+      if (audioRequest.current === request) audioRequest.current = null;
+    }
+  }
   useEffect(() => setProjectId(""), [sourceSpeech?.provenance?.recordId]);
   async function recognizeSpeech() {
     if (speechController.current) return;
@@ -117,7 +150,8 @@ export function AnalyzerWorkspace({
         asset={asset}
         result={result}
         audience={audience}
-        onMeasureSourceAudio={setSourceAudio}
+        sourceAudio={audioStatus ?? sourceAudio}
+        onMeasureSourceAudio={() => void measureSourceAudio()}
       />
       <details className="rounded-2xl border border-border bg-surface p-5 text-sm">
         <summary className="cursor-pointer font-semibold">
@@ -346,7 +380,7 @@ export function AnalyzerWorkspace({
           </div>
           <button
             type="button"
-            disabled={busy || Boolean(speechProgress)}
+            disabled={busy || pendingEvidence}
             onClick={async () => {
               setBusy(true);
               try {
@@ -393,6 +427,7 @@ export function AnalyzerWorkspace({
             <div className="flex flex-wrap gap-3">
               <button
                 type="button"
+                disabled={pendingEvidence}
                 onClick={() =>
                   downloadText(
                     "reelassati-optimization.txt",
@@ -406,6 +441,7 @@ export function AnalyzerWorkspace({
               </button>
               <button
                 type="button"
+                disabled={pendingEvidence}
                 onClick={() =>
                   downloadText(
                     "reelassati-analysis.json",
@@ -454,7 +490,7 @@ export function AnalyzerWorkspace({
               ) : (
                 <button
                   type="button"
-                  disabled={busy || Boolean(speechProgress)}
+                  disabled={busy || pendingEvidence}
                   onClick={async () => {
                     setBusy(true);
                     try {

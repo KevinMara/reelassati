@@ -59,6 +59,7 @@ export type SavedAnalyzerReport = {
   createdAt: string;
   creditsUsed?: number;
   audience?: AudienceResponse;
+  sourceAudio?: AnalyzerSourceAudio;
   sourceSpeech?: SourceSpeech;
   result: {
     schemaVersion: typeof VIDEO_ANALYSIS_SCHEMA_VERSION;
@@ -82,6 +83,8 @@ export type SavedAnalyzerReport = {
     provenance: ContentProvenance;
   };
 };
+
+const MAX_SAVED_ANALYZER_REPORT = 250_000;
 
 /** Workspace snapshots are notes, never server-authoritative evidence for
  * charges or permission to run a provider. Retain every valid paid review:
@@ -107,7 +110,7 @@ export function normalizeSavedAnalyzerReports(
       !Array.isArray(candidate.result.retention) ||
       !Array.isArray(candidate.result.changes) ||
       !candidate.result.provenance ||
-      JSON.stringify(candidate).length > 250_000
+      JSON.stringify(candidate).length > MAX_SAVED_ANALYZER_REPORT
     )
       return [];
     const insights = normalizeVideoInsights(
@@ -144,6 +147,7 @@ export function normalizeSavedAnalyzerReports(
           candidate.creditsUsed >= 0
             ? candidate.creditsUsed
             : undefined,
+        sourceAudio: normalizeAnalyzerSourceAudio(candidate.sourceAudio, candidate.assetId),
         sourceSpeech: analyzerSourceSpeech(candidate.sourceSpeech, candidate.assetId, candidate.duration),
         audience: normalizeAudienceResponse(
           candidate.audience,
@@ -179,8 +183,25 @@ export function checkpointAnalyzerReport(
   reports: SavedAnalyzerReport[] | undefined,
   report: SavedAnalyzerReport
 ): SavedAnalyzerReport[] {
-  const validated = normalizeSavedAnalyzerReports([report]);
-  if (!validated.length)
+  // A fresh provider review does not replace independent observations of the
+  // same source. Keep these out of the provider's review and its provenance.
+  const previous = reports?.find(
+    saved =>
+      saved.assetId === report.assetId &&
+      saved.platform === report.platform &&
+      Math.abs(saved.duration - report.duration) <= 0.25
+  );
+  const validated = normalizeSavedAnalyzerReports([
+    {
+      ...report,
+      sourceAudio: report.sourceAudio ?? previous?.sourceAudio,
+      sourceSpeech: report.sourceSpeech ?? previous?.sourceSpeech,
+    },
+  ]);
+  if (
+    !validated.length ||
+    JSON.stringify(validated[0]).length > MAX_SAVED_ANALYZER_REPORT
+  )
     throw new Error("The completed video review could not be saved.");
   return normalizeSavedAnalyzerReports([
     ...validated,
@@ -189,6 +210,37 @@ export function checkpointAnalyzerReport(
         saved.assetId !== report.assetId || saved.platform !== report.platform
     ),
   ]);
+}
+
+/** Merge only the completed local operation into the latest workspace copy.
+ * The other measurement may have finished while this one was running. */
+export function attachAnalyzerSourceEvidence(
+  reports: SavedAnalyzerReport[] | undefined,
+  target: SavedAnalyzerReport,
+  evidence:
+    { sourceAudio: AnalyzerSourceAudio } | { sourceSpeech: SourceSpeech }
+) {
+  const index =
+    reports?.findIndex(
+      report =>
+        report.assetId === target.assetId &&
+        report.platform === target.platform &&
+        report.duration === target.duration &&
+        report.createdAt === target.createdAt &&
+        report.result.provenance.recordId === target.result.provenance.recordId
+    ) ?? -1;
+  if (!reports || index < 0)
+    throw new Error("The analyzed source is no longer in this workspace.");
+  const [updated] = normalizeSavedAnalyzerReports([
+    { ...reports[index], ...evidence },
+  ]);
+  if (
+    !updated ||
+    JSON.stringify(updated).length > MAX_SAVED_ANALYZER_REPORT ||
+    ("sourceAudio" in evidence ? !updated.sourceAudio : !updated.sourceSpeech)
+  )
+    throw new Error("Save failed");
+  return reports.map((report, i) => (i === index ? updated : report));
 }
 
 /** An oversized import must fail before the workspace mutation, never evict
@@ -426,6 +478,55 @@ export type AnalyzerSourceAudio = {
   quietIntervals: { start: number; end: number }[];
 };
 
+// Decoded audio can have a different length from the picture track. Keep the
+// original clock and only the bounded numerical summary, never waveform bins.
+export function normalizeAnalyzerSourceAudio(
+  audio: AnalyzerSourceAudio | undefined,
+  assetId: string
+): AnalyzerSourceAudio | undefined {
+  if (
+    !audio ||
+    audio.assetId !== assetId ||
+    !Number.isFinite(audio.duration) ||
+    audio.duration <= 0 ||
+    !Number.isFinite(audio.peak) ||
+    audio.peak < 0 ||
+    audio.peak > 1 ||
+    audio.quietBelowDbfs !== QUIET_AUDIO_DBFS ||
+    !Number.isSafeInteger(audio.quietIntervalCount) ||
+    audio.quietIntervalCount < 0 ||
+    audio.quietIntervalCount * MIN_QUIET_AUDIO_SECONDS >
+      audio.duration + 1e-6 ||
+    !Array.isArray(audio.quietIntervals) ||
+    audio.quietIntervals.length !==
+      Math.min(audio.quietIntervalCount, MAX_QUIET_AUDIO_RANGES)
+  )
+    return;
+  const quietIntervals: AnalyzerSourceAudio["quietIntervals"] = [];
+  let previousEnd = 0;
+  for (const interval of audio.quietIntervals) {
+    if (
+      !interval ||
+      !Number.isFinite(interval.start) ||
+      !Number.isFinite(interval.end) ||
+      interval.start < previousEnd ||
+      interval.end > audio.duration ||
+      interval.end - interval.start < MIN_QUIET_AUDIO_SECONDS - 1e-6
+    )
+      return;
+    quietIntervals.push({ start: interval.start, end: interval.end });
+    previousEnd = interval.end;
+  }
+  return {
+    assetId,
+    duration: audio.duration,
+    peak: audio.peak,
+    quietBelowDbfs: QUIET_AUDIO_DBFS,
+    quietIntervalCount: audio.quietIntervalCount,
+    quietIntervals,
+  };
+}
+
 /** Use peak bins so a short transient or an audible stereo channel breaks a quiet interval. */
 export function measureAnalyzerSourceAudio(
   assetId: string,
@@ -498,9 +599,7 @@ export function buildAnalyzerOptimization(input: {
     throw new Error("Audience measurements belong to a different source.");
   const clock = (start: number, end: number) =>
     `${start.toFixed(2)}–${end.toFixed(2)}s`;
-  const sourceAudio = input.sourceAudio?.assetId === input.assetId
-    ? input.sourceAudio
-    : undefined;
+  const sourceAudio = normalizeAnalyzerSourceAudio(input.sourceAudio, input.assetId);
   const measuredAudio = sourceAudio && {
     decodedSeconds: Number(sourceAudio.duration.toFixed(3)),
     peakDbfs: sourceAudio.peak > 0

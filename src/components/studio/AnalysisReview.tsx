@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useId, useMemo, useRef, useState, type CSSProperties } from "react";
 import { useTranslation } from "react-i18next";
 import {
   Activity,
@@ -20,7 +20,6 @@ import {
 import type { Asset } from "@contracts/workspace";
 import {
   buildStorySections,
-  measureAnalyzerSourceAudio,
   STORY_ROLE_LABELS,
   responseForInterval,
   type AnalyzerSourceAudio,
@@ -131,12 +130,14 @@ export function AnalysisReview({
   asset,
   result,
   audience,
+  sourceAudio,
   onMeasureSourceAudio,
 }: {
   asset: Asset;
   result: Result;
   audience?: AudienceResponse;
-  onMeasureSourceAudio?: (audio: AnalyzerSourceAudio) => void;
+  sourceAudio?: AnalyzerSourceAudio | "measuring" | "unavailable" | "unsaved";
+  onMeasureSourceAudio?: () => void;
 }) {
   const { t: ui } = useTranslation("ui");
   const roleName = (role: VideoRole) =>
@@ -144,29 +145,6 @@ export function AnalysisReview({
   const chartId = useId().replace(/:/g, "");
   const video = useRef<HTMLVideoElement>(null);
   const pendingSeek = useRef<number | null>(null);
-  const audioRequest = useRef<AbortController | null>(null);
-  const [sourceAudio, setSourceAudio] = useState<
-    AnalyzerSourceAudio | "measuring" | "unavailable" | null
-  >(null);
-  useEffect(() => () => audioRequest.current?.abort(), []);
-  async function measureSourceAudio() {
-    if (audioRequest.current) return;
-    const request = new AbortController();
-    audioRequest.current = request;
-    setSourceAudio("measuring");
-    try {
-      const { timelineWaveform } = await import("@/lib/timeline-media");
-      const { duration, peaks } = await timelineWaveform(asset, request.signal);
-      request.signal.throwIfAborted();
-      const measurement = measureAnalyzerSourceAudio(asset.id, duration, peaks);
-      setSourceAudio(measurement);
-      onMeasureSourceAudio?.(measurement);
-    } catch {
-      if (!request.signal.aborted) setSourceAudio("unavailable");
-    } finally {
-      if (audioRequest.current === request) audioRequest.current = null;
-    }
-  }
   const [time, setTime] = useState(0);
   const [playing, setPlaying] = useState(false);
   const [muted, setMuted] = useState(false);
@@ -430,7 +408,7 @@ export function AnalysisReview({
           <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
             <button
               type="button"
-              onClick={() => void measureSourceAudio()}
+              onClick={onMeasureSourceAudio}
               disabled={sourceAudio === "measuring" || measuredAudio}
               className="rounded border border-border px-2 py-1 text-start disabled:opacity-60"
             >
@@ -438,6 +416,7 @@ export function AnalysisReview({
             </button>
             <span role="status" className="text-muted-foreground">
               {sourceAudio === "unavailable" && ui("Waveform unavailable")}
+              {sourceAudio === "unsaved" && ui("Save failed")}
               {measuredAudio &&
                 `${ui("Source audio peak {{level}} dBFS", { level: audioPeak })} · ${mediaTime(sourceAudio.duration)}`}
             </span>

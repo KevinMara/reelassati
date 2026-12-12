@@ -2,10 +2,13 @@ import { useUiText } from "@/lib/i18n/ui";
 import { AnalyzerWorkspace } from "@/components/studio/AnalyzerWorkspace";
 import { videoReviewFailureMessage } from "@contracts/video-analysis-errors";
 import {
-  normalizeSavedAnalyzerReports,
+  checkpointAnalyzerReport,
+  attachAnalyzerSourceEvidence,
+  normalizeAnalyzerSourceAudio,
   attachReportAudience,
   type AudienceResponse,
   type AnalyzerOptimization,
+  type AnalyzerSourceAudio,
   type SavedAnalyzerReport,
 } from "@contracts/analyzer-report";
 import {
@@ -333,26 +336,21 @@ export default function VideoAnalyzer() {
           );
         return {
           ...current,
-          analyzerReports: normalizeSavedAnalyzerReports([
+          analyzerReports: checkpointAnalyzerReport(
+            current.analyzerReports,
             {
               assetId: readyAsset.id,
               duration: readyAsset.duration!,
               platform,
               createdAt: new Date().toISOString(),
               creditsUsed,
-              sourceSpeech: current.analyzerReports?.find(report =>
-                report.assetId === readyAsset.id && report.platform === platform
-              )?.sourceSpeech,
               result: {
                 ...analysis,
+                insights: analysis.insights ?? [],
                 schemaVersion: VIDEO_ANALYSIS_SCHEMA_VERSION,
               },
-            },
-            ...(current.analyzerReports || []).filter(
-              report =>
-                report.assetId !== readyAsset.id || report.platform !== platform
-            ),
-          ]),
+            }
+          ),
           activity: [
             createEvent(
               "generation",
@@ -538,6 +536,54 @@ export default function VideoAnalyzer() {
     [reportAsset, workspace.projects, matchingReport?.sourceSpeech]
   );
 
+  const saveLocalEvidence = async (
+    evidence:
+      { sourceAudio: AnalyzerSourceAudio } | { sourceSpeech: SourceSpeech },
+    signal: AbortSignal
+  ) => {
+    signal.throwIfAborted();
+    const scope = analyzedScope.current;
+    const source = reportAsset;
+    const id = generation.current;
+    if (
+      !scope ||
+      !source ||
+      !matchingReport ||
+      scope.ownerEmail !== owner ||
+      scope.brandId !== brand ||
+      matchingReport.result.provenance.recordId !== result?.provenance.recordId
+    )
+      throw new Error(
+        ui("The analyzed source is no longer in this workspace.")
+      );
+    await verifyUploadRequestScope(scope);
+    await updateWorkspace(current => {
+      signal.throwIfAborted();
+      if (
+        id !== generation.current ||
+        current.profile.email.toLowerCase() !== scope.ownerEmail ||
+        selectedBrand(scope.ownerEmail) !== scope.brandId ||
+        !current.assets.some(
+          asset =>
+            asset.id === source.id &&
+            asset.status === "ready" &&
+            asset.duration === source.duration
+        )
+      )
+        throw new Error(
+          ui("The analyzed source is no longer in this workspace.")
+        );
+      return {
+        ...current,
+        analyzerReports: attachAnalyzerSourceEvidence(
+          current.analyzerReports,
+          matchingReport,
+          evidence
+        ),
+      };
+    });
+  };
+
   const transcribeSource = async (
     signal: AbortSignal,
     progress: (stage: string) => void
@@ -574,44 +620,9 @@ export default function VideoAnalyzer() {
       throw new Error(
         ui("Speech timings could not be verified for this source.")
       );
-    await verifyUploadRequestScope(scope);
-    await updateWorkspace(current => {
-      signal.throwIfAborted();
-      if (
-        id !== generation.current ||
-        current.profile.email.toLowerCase() !== scope.ownerEmail ||
-        selectedBrand(scope.ownerEmail) !== scope.brandId ||
-        !current.assets.some(
-          asset =>
-            asset.id === source.id &&
-            asset.status === "ready" &&
-            asset.duration === source.duration
-        )
-      )
-        throw new Error(
-          ui("The analyzed source is no longer in this workspace.")
-        );
-      const reports = normalizeSavedAnalyzerReports(
-        current.analyzerReports?.map(report =>
-          report.assetId === source.id && report.platform === platform
-            ? { ...report, sourceSpeech: speech }
-            : report
-        )
-      );
-      if (
-        !reports.some(
-          report =>
-            report.assetId === source.id &&
-            report.platform === platform &&
-            report.sourceSpeech?.provenance?.recordId ===
-              speech.provenance!.recordId
-        )
-      )
-        throw new Error(
-          ui("The transcript could not be saved with this analysis.")
-        );
-      return { ...current, analyzerReports: reports };
-    });
+    if (id !== generation.current || scope !== analyzedScope.current)
+      throw new Error(ui("The analyzed source is no longer in this workspace."));
+    await saveLocalEvidence({ sourceSpeech: speech }, signal);
   };
   const createAnalyzedProject = async (optimization?: AnalyzerOptimization, speech?: SourceSpeech) => {
     if (!analyzedAsset?.duration || !analyzedScope.current || creatingProject)
@@ -1077,8 +1088,12 @@ export default function VideoAnalyzer() {
           >
             {reportAsset && (
               <AnalyzerWorkspace
-                key={JSON.stringify([owner, brand, reportAsset.id, platform])}
+                key={JSON.stringify([owner, brand, reportAsset.id, platform, result.provenance.recordId])}
                 asset={reportAsset}
+                initialSourceAudio={normalizeAnalyzerSourceAudio(matchingReport?.sourceAudio, reportAsset.id)}
+                onSaveSourceAudio={(sourceAudio, signal) =>
+                  saveLocalEvidence({ sourceAudio }, signal)
+                }
                 sourceSpeech={sourceSpeech}
                 onTranscribe={transcribeSource}
                 result={result}

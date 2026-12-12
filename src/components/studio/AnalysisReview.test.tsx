@@ -4,6 +4,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { createInstance } from "i18next";
 import { I18nextProvider } from "react-i18next";
 import type { Asset } from "@contracts/workspace";
+import { measureAnalyzerSourceAudio } from "@contracts/analyzer-report";
 import {
   VIDEO_ANALYSIS_SCHEMA_VERSION,
   type VideoInsight,
@@ -52,16 +53,35 @@ const insight: VideoInsight = {
   rationale:
     "Competing ideas raise processing demands even when the promise attracts attention.",
 };
-const render = (result: Parameters<typeof AnalysisReview>[0]["result"]) =>
+const render = (
+  result: Parameters<typeof AnalysisReview>[0]["result"],
+  sourceAudio?: Parameters<typeof AnalysisReview>[0]["sourceAudio"]
+) =>
   renderToStaticMarkup(
     createElement(
       I18nextProvider,
       { i18n: language },
-      createElement(AnalysisReview, { asset, result })
+      createElement(AnalysisReview, { asset, result, sourceAudio })
     )
   );
 
 describe("versioned video evidence presentation", () => {
+  it("shows a restored waveform without a new measurement and distinguishes an unsaved attempt", () => {
+    const report = {
+      schemaVersion: VIDEO_ANALYSIS_SCHEMA_VERSION,
+      insights: [insight],
+    };
+    const peaks = new Float32Array(40).fill(0.88);
+    peaks.fill(0, 5, 15);
+    const markup = render(
+      report,
+      measureAnalyzerSourceAudio(asset.id, 4, peaks)
+    );
+    expect(markup).toContain("Source audio peak -1.1 dBFS");
+    expect(markup).toContain("0.50–1.50 s");
+    expect(render(report)).not.toContain("Source audio peak");
+    expect(render(report, "unsaved")).toContain("Save failed");
+  });
   it("does not turn legacy attention notes into overall scores or Other sections", () => {
     const markup = render({
       retention: [

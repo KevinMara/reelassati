@@ -7,6 +7,8 @@ import {
   responseForInterval,
   normalizeAudienceResponse,
   normalizeSavedAnalyzerReports,
+  checkpointAnalyzerReport,
+  attachAnalyzerSourceEvidence,
   attachReportAudience,
   measureAnalyzerSourceAudio,
   requiresAnalysisQuoteReview,
@@ -232,6 +234,128 @@ describe("source-clock story sections and optimization", () => {
       model: "onnx-community/whisper-base_timestamped",
     } as SourceSpeech["provenance"],
   };
+  const savedReview: SavedAnalyzerReport = {
+    assetId: input.assetId,
+    duration: input.duration,
+    platform: input.platform,
+    createdAt: "2026-12-12T10:00:00Z",
+    creditsUsed: 10,
+    result: {
+      schemaVersion: "video-analysis-v2",
+      summary: input.summary,
+      insights: rows,
+      hook: { score: 70, note: "Opening" },
+      pacing: { score: 70, note: "Pacing" },
+      retention: [],
+      changes: [],
+      provenance: { recordId: "review-a" } as never,
+    },
+  };
+  const measured = measureAnalyzerSourceAudio(
+    input.assetId,
+    5.98,
+    new Float32Array(60).fill(0.88)
+  );
+  it.each([true, false])(
+    "reopens measured audio and speech and hands both to Optimize (measure first %s)",
+    measureFirst => {
+      const evidence = [
+        { sourceAudio: measured },
+        { sourceSpeech: localSpeech },
+      ];
+      const other = { ...savedReview, platform: "instagram" };
+      let reports = [savedReview, other];
+      for (const patch of measureFirst ? evidence : evidence.reverse()) {
+        reports = attachAnalyzerSourceEvidence(reports, savedReview, patch);
+        reports = normalizeSavedAnalyzerReports(
+          JSON.parse(JSON.stringify(reports))
+        );
+      }
+      const [reopened] = reports;
+      expect(reopened).toMatchObject({
+        sourceAudio: measured,
+        sourceSpeech: localSpeech,
+        creditsUsed: 10,
+      });
+      expect(reports[1].sourceAudio).toBeUndefined();
+      expect(reports[1].sourceSpeech).toBeUndefined();
+      const { brief } = buildAnalyzerOptimization({
+        ...input,
+        sourceAudio: reopened.sourceAudio,
+        sourceSpeech: reopened.sourceSpeech,
+      });
+      expect(brief).toContain('"peakDbfs":-1.1');
+      expect(brief).toContain('"decodedSeconds":5.98');
+      expect(brief).toContain('"quietIntervalCount":0');
+      expect(brief).toContain('[[0.4,0.81,"Hello"]]');
+      expect(brief).toContain("Audio was not verified.");
+      expect(brief).toContain("synchronize its clock");
+    }
+  );
+  it("preserves local evidence when replacing a review for the same source and platform", () => {
+    const observed = {
+      ...savedReview,
+      sourceAudio: measured,
+      sourceSpeech: localSpeech,
+    };
+    const later = { ...savedReview, createdAt: "2026-12-12T11:00:00Z" };
+    const reports = checkpointAnalyzerReport([observed], later);
+    expect(reports[0]).toMatchObject({
+      sourceAudio: measured,
+      sourceSpeech: localSpeech,
+      createdAt: later.createdAt,
+    });
+    expect(() =>
+      attachAnalyzerSourceEvidence(reports, observed, { sourceAudio: measured })
+    ).toThrow();
+    expect(
+      checkpointAnalyzerReport([observed], { ...later, assetId: "other" })[0]
+        .sourceAudio
+    ).toBeUndefined();
+  });
+  it("drops malformed audio and rejects invalid or oversized writes without losing the review", () => {
+    for (const patch of [
+      { assetId: "other" },
+      { peak: Number.NaN },
+      { peak: -1 },
+      { duration: 0 },
+      { quietBelowDbfs: -5 },
+      { quietIntervalCount: -1 },
+      { quietIntervalCount: 1, quietIntervals: [{ start: 5, end: 7 }] },
+      {
+        quietIntervalCount: 2,
+        quietIntervals: [
+          { start: 0, end: 1 },
+          { start: 0.5, end: 2 },
+        ],
+      },
+    ]) {
+      const sourceAudio = { ...measured, ...patch };
+      expect(
+        normalizeSavedAnalyzerReports([{ ...savedReview, sourceAudio }])[0]
+          .sourceAudio
+      ).toBeUndefined();
+      expect(
+        buildAnalyzerOptimization({ ...input, sourceAudio }).brief
+      ).not.toContain("MEASURED SOURCE AUDIO");
+      expect(() =>
+        attachAnalyzerSourceEvidence([savedReview], savedReview, {
+          sourceAudio,
+        })
+      ).toThrow();
+    }
+    const nearLimit = {
+      ...savedReview,
+      padding: "x".repeat(249970 - JSON.stringify(savedReview).length),
+    };
+    expect(normalizeSavedAnalyzerReports([nearLimit])).toHaveLength(1);
+    expect(() =>
+      attachAnalyzerSourceEvidence([nearLimit], savedReview, {
+        sourceAudio: measured,
+      })
+    ).toThrow();
+    expect(nearLimit.sourceAudio).toBeUndefined();
+  });
   it("reopens a registered silent source as a completed zero-word result", () => {
     const silent: SourceSpeech = {
       ...localSpeech, segments: [],
