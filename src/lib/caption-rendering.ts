@@ -8,6 +8,7 @@ import { assTime, escapeAss } from "./graphic-ass";
 import { captionRuns, captionMotion } from "@contracts/caption-runs";
 import { normalizeTranscriptWords } from "@contracts/transcript-timing";
 import { captionMotionFrame } from "@contracts/caption-motion";
+import { hasCaptionRtl } from "@contracts/caption-bidi";
 import {
   editorFont,
   editorFontCssFamily,
@@ -64,7 +65,9 @@ export function captionAssStyle(
       : p.position === "top"
         ? 8
         : 2;
-  return `Style: Caption,${face?.family ?? "DejaVu Sans"},${((width * p.size * fontHeight) / 100).toFixed(2)},${assColor(p.color)},${assColor(p.color)},${assColor(border)},${assColor(border)},${face ? (face.bold ? -1 : 0) : p.bold ? -1 : 0},${face?.italic ? -1 : 0},0,0,100,100,0,0,${p.background ? 3 : 1},${((width * p.outline) / 100).toFixed(2)},0,${alignment},${Math.round(width * 0.08)},${Math.round(width * 0.08)},${Math.round((height * p.margin) / 100)},1`;
+  const fields = `${face?.family ?? "DejaVu Sans"},${((width * p.size * fontHeight) / 100).toFixed(2)},${assColor(p.color)},${assColor(p.color)},${assColor(border)},${assColor(border)},${face ? (face.bold ? -1 : 0) : p.bold ? -1 : 0},${face?.italic ? -1 : 0},0,0,100,100,0,0,${p.background ? 3 : 1},${((width * p.outline) / 100).toFixed(2)},0,${alignment},${Math.round(width * 0.08)},${Math.round(width * 0.08)},${Math.round((height * p.margin) / 100)}`;
+  // Encoding -1 enables automatic paragraph direction and whole-text shaping in libass.
+  return `Style: Caption,${fields},1\nStyle: CaptionBidi,${fields},-1`;
 }
 
 export function captionAssEvents(
@@ -98,6 +101,7 @@ export function captionAssEvents(
   const fps = options.frameRate ?? 30;
   return visibleSegments
     .flatMap(s => {
+      const style = hasCaptionRtl(s.text) ? "CaptionBidi" : "Caption";
       const start = Math.max(0, s.start),
         end = Math.min(duration, s.end);
       const words =
@@ -168,9 +172,9 @@ export function captionAssEvents(
               const text = escapeAss(unit.text);
               const glow =
                 unit.glow > 0
-                  ? `Dialogue: 99999,${assTime(a)},${assTime(b)},Caption,,0,0,0,,{${tags}\\c${assColor(preset.activeColor)}&\\3c${assColor(preset.activeColor)}&\\bord${((unit.glow * width) / 200).toFixed(2)}\\blur${((unit.glow * width) / 100).toFixed(2)}}${text}\n`
+                  ? `Dialogue: 99999,${assTime(a)},${assTime(b)},${style},,0,0,0,,{${tags}\\c${assColor(preset.activeColor)}&\\3c${assColor(preset.activeColor)}&\\bord${((unit.glow * width) / 200).toFixed(2)}\\blur${((unit.glow * width) / 100).toFixed(2)}}${text}\n`
                   : "";
-              return `${glow}Dialogue: 100000,${assTime(a)},${assTime(b)},Caption,,0,0,0,,{${tags}\\c${assColor(unit.color)}&\\blur${((unit.blur * width) / 100).toFixed(2)}}${text}`;
+              return `${glow}Dialogue: 100000,${assTime(a)},${assTime(b)},${style},,0,0,0,,{${tags}\\c${assColor(unit.color)}&\\blur${((unit.blur * width) / 100).toFixed(2)}}${text}`;
             })
             .join("\n");
         }
@@ -193,7 +197,7 @@ export function captionAssEvents(
             ? `\\pos(${(options.width / 2).toFixed(2)},${(options.height * (preset.position === "top" ? preset.margin / 100 : 1 - preset.margin / 100) + (motion.y * options.width) / 100).toFixed(2)})`
             : "";
         return text
-          ? `Dialogue: 100000,${assTime(a)},${assTime(b)},Caption,,0,0,0,,{\\fscx${scale}\\fscy${scale}\\alpha&H${alpha}&${position}}${text}`
+          ? `Dialogue: 100000,${assTime(a)},${assTime(b)},${style},,0,0,0,,{\\fscx${scale}\\fscy${scale}\\alpha&H${alpha}&${position}}${text}`
           : "";
       });
       return preset.animation === "motion"

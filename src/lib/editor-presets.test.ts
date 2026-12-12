@@ -64,6 +64,25 @@ describe("caption presets", () => {
     expect(wide.length).toBeGreaterThan(2);
     expect(wide.every(line => captionLineWidth(line, bold) <= 76)).toBe(true);
   });
+  it("wraps an oversized token only between complete graphemes", () => {
+    const preset = {
+      ...getCaptionPreset("classic"),
+      maxCharacters: 13,
+      uppercase: false,
+    };
+    for (const glyph of ["e\u0300", "ن\u064e", "👩‍💻", "🇮🇹"]) {
+      const text = glyph.repeat(19);
+      const lines = captionLines(text, preset).split("\n");
+      expect(lines.length).toBeGreaterThan(1);
+      expect(lines.join("")).toBe(text);
+      expect(lines.every(line => line && !line.replaceAll(glyph, ""))).toBe(
+        true
+      );
+      expect(lines.every(line => captionLineWidth(line, preset) <= 76)).toBe(
+        true
+      );
+    }
+  });
   it("keeps a short final word with its neighbor in preview and export", () => {
     const preset = getCaptionPreset("classic-top");
     const cue = {

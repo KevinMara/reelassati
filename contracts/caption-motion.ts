@@ -6,6 +6,7 @@ import {
 } from "./editor-presets";
 import { normalizeTranscriptWords, spokenText } from "./transcript-timing";
 import type { TranscriptSegment } from "./workspace";
+import { hasCaptionRtl, captionBidiPositions } from "./caption-bidi";
 
 export interface CaptionMotionUnit {
   text: string;
@@ -26,10 +27,9 @@ export interface CaptionMotionFrame {
   anchor: "left" | "center" | "right";
   verticalAnchor: "top" | "center" | "bottom";
 }
+const segmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 const graphemes = (text: string) =>
-  [
-    ...new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(text),
-  ].map(g => g.segment);
+  [...segmenter.segment(text)].map(g => g.segment);
 const clamp = (v: number) => Math.max(0, Math.min(1, v));
 function ease(
   p: number,
@@ -101,11 +101,7 @@ export function captionMotionFrame(
       /[\p{Script=Arabic}\p{Script=Syriac}]/u.test(line)
         ? "word"
         : settings.unit;
-    const rtl =
-      /^[^\p{L}]*[\p{Script=Arabic}\p{Script=Hebrew}\p{Script=Syriac}]/u.test(
-        line
-      );
-    const lineWidth = captionLineWidth(line, preset);
+    const bidi = hasCaptionRtl(line);
     const chars = graphemes(line).map(char => {
       const length = spokenText(char).length;
       if (length)
@@ -125,22 +121,33 @@ export function captionMotionFrame(
     else
       for (const char of chars) {
         const last = groups.at(-1);
-        if (unit === "word" && last && last[0].wordIndex === char.wordIndex)
+        // A space can separate opposite directions. Its visual position
+        // belongs to the line, not necessarily to the preceding word.
+        if (
+          unit === "word" &&
+          last &&
+          last[0].wordIndex === char.wordIndex &&
+          (!bidi || Boolean(last[0].text.trim()) === Boolean(char.text.trim()))
+        )
           last.push(char);
         else groups.push([char]);
       }
-    let cursor =
+    const parts = groups.map(group => group.map(c => c.text).join(""));
+    const widths = parts.map(text => captionLineWidth(text, preset));
+    const lineWidth = widths.reduce((total, width) => total + width, 0);
+    const origin =
       settings.anchor === "left"
         ? 0
         : settings.anchor === "right"
           ? -lineWidth
           : -lineWidth / 2;
-    if (rtl) cursor += lineWidth;
-    for (const group of groups) {
-      const shown = group.map(c => c.text).join("");
-      const width = captionLineWidth(shown, preset);
-      const initialX = rtl ? cursor - width : cursor;
-      cursor += rtl ? -width : width;
+    const layout = bidi ? captionBidiPositions(line, parts, widths) : undefined;
+    let cursor = 0;
+    for (const [index, group] of groups.entries()) {
+      const shown = parts[index];
+      const width = widths[index];
+      const initialX = origin + (layout?.[index].x ?? cursor);
+      cursor += width;
       if (!shown.trim()) continue;
       const word = words[group[0].wordIndex];
       const lastWord = unit === "line" ? words[group.at(-1)!.wordIndex] : word;
@@ -198,7 +205,7 @@ export function captionMotionFrame(
         blur: settings.blur * Math.max(0, 1 - progress) ** 2,
         glow: settings.glow * (settings.recipe === "sweep" ? light : 1),
         color: mixColor(preset.color, preset.activeColor, light),
-        direction: rtl ? "rtl" : "ltr",
+        direction: layout?.[index].direction ?? "ltr",
       });
     }
   });

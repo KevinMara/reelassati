@@ -151,6 +151,68 @@ describe("editable caption compositions", () => {
     expect(units.every(u => u.direction === "rtl")).toBe(true);
   });
 
+  it.each([
+    ["اليوم Studio Cut 12 انتهى", ["انتهى", "Studio", "Cut", "12", "اليوم"]],
+    ["Versione فريق عمل ora", ["Versione", "عمل", "فريق", "ora"]],
+    ["היום Studio Cut 12 נגמר", ["נגמר", "Studio", "Cut", "12", "היום"]],
+  ] as const)(
+    "positions mixed-script words without reversing their speech clocks in %s",
+    (text, visual) => {
+      const words = text.split(" ").map((word, i) => ({
+        text: word,
+        start: i * 0.3,
+        end: (i + 1) * 0.3,
+      }));
+      const mixed = { ...cue, text, words };
+      const appearance = {
+        size: 4.5,
+        maxCharacters: 28,
+        uppercase: false,
+        motion: { unit: "word" as const },
+      };
+      const preset = getCaptionPreset("motion-rise", appearance);
+      const at = (time: number) =>
+        captionMotionFrame(mixed, preset, time)!.units;
+      const units = at(1.9);
+      expect(units.map(u => u.text)).toEqual(words.map(w => w.text));
+      expect([...units].sort((a, b) => a.x - b.x).map(u => u.text)).toEqual(
+        visual
+      );
+      expect(units.map(u => u.direction)).toEqual(
+        words.map(w => (/^[A-Za-z0-9]/u.test(w.text) ? "ltr" : "rtl"))
+      );
+      expect(at(0.2).map(u => u.opacity > 0)).toEqual(
+        words.map((_, i) => i === 0)
+      );
+      const line = captionMotionFrame(
+        mixed,
+        getCaptionPreset("motion-rise", {
+          ...appearance,
+          motion: { unit: "line" },
+        }),
+        1.9
+      )!.units;
+      expect(line).toMatchObject([{ text, direction: units[0].direction }]);
+      const events = captionAssEvents([mixed], "motion-rise", 2, appearance, {
+        width: 720,
+        height: 1280,
+      });
+      expect(events.split("\n").every(e => e.includes(",CaptionBidi,"))).toBe(
+        true
+      );
+      expect(captionAssStyle("classic", 720, 1280)).toMatch(
+        /^Style: CaptionBidi,.*,-1$/m
+      );
+      const still = captionAssEvents([mixed, cue], "classic", 2, {
+        ...appearance,
+        animation: "none",
+      });
+      expect(still).toMatch(/,CaptionBidi,/);
+      expect(still).toContain(text);
+      expect(still).toMatch(/,Caption,/);
+    }
+  );
+
   it("starts partial recipe changes from their defaults while preserving explicit custom values", () => {
     expect(
       getCaptionPreset("motion-rise", { motion: { recipe: "focus" } }).motion

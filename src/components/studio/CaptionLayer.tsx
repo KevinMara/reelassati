@@ -32,10 +32,12 @@ export function CaptionLayer({
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     let current = true;
-    setFailed("");
     void loadEditorFont(fontId)
       .then(() => {
-        if (current) setLoaded(fontId);
+        if (current) {
+          setFailed("");
+          setLoaded(fontId);
+        }
       })
       .catch(() => {
         if (current) setFailed(fontId);
@@ -84,7 +86,10 @@ export function CaptionLayer({
           <button
             type="button"
             className="rounded-lg border border-border px-3 py-2"
-            onClick={() => setAttempt(n => n + 1)}
+            onClick={() => {
+              setFailed("");
+              setAttempt(n => n + 1);
+            }}
           >
             {ui("Retry font")}
           </button>
@@ -128,13 +133,13 @@ export function CaptionLayer({
               {frame.units.map((unit, i) => (
                 <span
                   key={i}
+                  dir={unit.direction}
                   style={{
                     ...captionTextCss(p),
                     position: "absolute",
                     left: `calc(${frame.anchor === "left" ? 0 : frame.anchor === "right" ? 100 : 50}% + ${unit.x}cqw)`,
                     top: `${unit.y}cqw`,
                     color: unit.color,
-                    direction: unit.direction,
                     transform: `translateY(-50%) scale(${unit.scale})`,
                     transformOrigin: "left center",
                     opacity: unit.opacity,
@@ -155,6 +160,7 @@ export function CaptionLayer({
         return (
           <span
             key={segment.id}
+            dir="auto"
             style={{
               ...captionTextCss(p),
               transform: `translateY(${motion.y}cqw) scale(${motion.scale})`,

@@ -479,6 +479,10 @@ export function captionLineWidth(text: string, preset: CaptionPreset): number {
   );
 }
 
+const captionCharacters = new Intl.Segmenter(undefined, {
+  granularity: "grapheme",
+});
+
 /** Explicit line breaks are shared by CSS preview and ASS export. No timing is invented. */
 export function captionLines(
   text: string,
@@ -506,9 +510,9 @@ export function captionLines(
           result.push(line);
           line = "";
         }
-        // Split long tokens by Unicode code point rather than breaking surrogate pairs.
+        // Keep accents, joiners and emoji attached to their base character.
         let part = "";
-        for (const point of Array.from(word)) {
+        for (const { segment: point } of captionCharacters.segment(word)) {
           if (part && !fits(part + point)) {
             if (line) {
               result.push(line);
