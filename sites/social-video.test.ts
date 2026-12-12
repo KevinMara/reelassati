@@ -48,6 +48,14 @@ describe("public social video imports", () => {
       page,
       target,
     ]);
+    for (const [, init] of fetcher.mock.calls.slice(0, 2)) {
+      expect(init.redirect).toBe("manual");
+      expect(Object.fromEntries(new Headers(init.headers))).toEqual({
+        accept: "text/html",
+        "user-agent": "REELassati/1.0 (https://www.reelassati.app/)",
+      });
+    }
+    expect(fetcher.mock.calls[2][1].headers).toBeUndefined();
     for (const url of [`https://m.facebook.com/watch/?v=${id}`, old])
       expect(socialVideoSource(url)?.provider).toBe("facebook");
     for (const url of [
@@ -103,6 +111,19 @@ describe("public social video imports", () => {
     await expect(fetchSocialVideo("https://www.facebook.com" + path, new AbortController().signal, fetcher))
       .rejects.toMatchObject({ stage: "source-url" });
     expect(fetcher).not.toHaveBeenCalled();
+  });
+  it.each([
+    "https://www.instagram.com/reel/ABC123/",
+    "https://www.youtube.com/watch?v=JOhiWY7XmoY",
+    "https://www.tiktok.com/@creator/video/123",
+    "https://x.com/creator/status/123",
+  ])("leaves non-Facebook post headers unchanged for %s", async source => {
+    const fetcher = vi.fn().mockResolvedValue(new Response(null, { status: 403 }));
+    await expect(fetchSocialVideo(source, new AbortController().signal, fetcher))
+      .rejects.toMatchObject({ stage: "post-status", httpStatus: 403 });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(Object.fromEntries(new Headers(fetcher.mock.calls[0][1].headers)))
+      .toEqual({ accept: "text/html" });
   });
   it("stops a Facebook post redirect to a different video and reports no private source details", async () => {
     const url = "https://www.facebook.com/owner/videos/111/";

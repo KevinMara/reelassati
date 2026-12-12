@@ -124,6 +124,13 @@ describe("real SQLite workspace separation", () => {
       const response = await request("/api/imports/social-video", "default", "POST", {
         url: "https://www.facebook.com/sample/videos/654321/?token=private",
       });
+      const posts = remote.mock.calls.filter(([url]) => String(url).startsWith("https://www.facebook.com/"));
+      expect(posts).toHaveLength(1);
+      expect(posts[0][0]).toBe("https://www.facebook.com/sample/videos/654321/");
+      expect(Object.fromEntries(new Headers(posts[0][1]?.headers))).toEqual({
+        accept: "text/html",
+        "user-agent": "REELassati/1.0 (https://www.reelassati.app/)",
+      });
       expect(response.status).toBe(422);
       expect(await response.text()).toContain("This video isn't available right now");
       expect(warn.mock.calls).toContainEqual(["REELassati public social import failed", {

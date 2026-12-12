@@ -8,6 +8,10 @@ import {
 import { PUBLIC_VIDEO_MAX_BYTES } from "../contracts/public-video";
 import { publicPlayerUrls } from "./public-player-sources";
 
+// Workers may send no User-Agent. Identify the app on public Facebook pages
+// without forwarding the editor's browser, session or account headers.
+const FACEBOOK_PAGE_USER_AGENT = "REELassati/1.0 (https://www.reelassati.app/)";
+
 const CDN: Record<SocialVideoProvider, string[]> = {
   instagram: ["cdninstagram.com", "fbcdn.net"],
   facebook: ["fbcdn.net"],
@@ -363,7 +367,9 @@ async function publicPostHtml(
     const response = await fetcher(pageUrl, {
       redirect: "manual",
       signal,
-      headers: { Accept: "text/html" },
+      headers: provider === "facebook"
+        ? { Accept: "text/html", "User-Agent": FACEBOOK_PAGE_USER_AGENT }
+        : { Accept: "text/html" },
     }).catch(() => {
       throw fetchFailure(signal, "post-request");
     });
