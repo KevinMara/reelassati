@@ -1,4 +1,5 @@
 import {
+  facebookVideoHost,
   facebookVideoId,
   socialVideoSource,
   SOCIAL_VIDEO_UNAVAILABLE,
@@ -265,6 +266,9 @@ type FailureStage =
   | "post-redirect"
   | "post-redirect-location"
   | "post-redirect-origin"
+  | "post-redirect-browser"
+  | "post-redirect-host"
+  | "post-redirect-video-route"
   | "post-redirect-route"
   | "post-redirect-video"
   | "post-access-gate"
@@ -381,8 +385,19 @@ async function publicPostHtml(
       }
       if (/\/(?:accounts\/)?login(?:\.php)?(?:\/|$)/i.test(next.pathname))
         throw new SocialVideoError("post-login", response.status);
-      if (socialVideoSource(next.href)?.provider !== provider)
+      if (socialVideoSource(next.href)?.provider !== provider) {
+        // Classify rejected first-party destinations without logging URLs or
+        // following a browser interstitial, unsupported host or ambiguous ID.
+        if (provider === "facebook") {
+          if (/^\/unsupportedbrowser(?:\/|$)/i.test(next.pathname))
+            throw new SocialVideoError("post-redirect-browser", response.status);
+          if (!facebookVideoHost(next.hostname))
+            throw new SocialVideoError("post-redirect-host", response.status);
+          if (/^\/(?:watch|video\.php|reel|[^/]+\/videos)(?:\/|$)/.test(next.pathname))
+            throw new SocialVideoError("post-redirect-video-route", response.status);
+        }
         throw new SocialVideoError(provider === "facebook" ? "post-redirect-route" : "post-redirect", response.status);
+      }
       const nextId = playerPostId(next, provider);
       if (requestedId && nextId !== requestedId)
         throw new SocialVideoError("post-redirect-video", response.status);

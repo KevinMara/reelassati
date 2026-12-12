@@ -1,14 +1,27 @@
 export type SocialVideoProvider =
   "instagram" | "tiktok" | "facebook" | "youtube" | "x";
 
+export function facebookVideoHost(host: string) {
+  return ["facebook.com", "www.facebook.com", "m.facebook.com"].includes(host);
+}
+
 export function facebookVideoId(url: URL): string | undefined {
-  if (!["facebook.com", "www.facebook.com", "m.facebook.com"].includes(url.hostname))
-    return;
-  const pathId = /^\/(?:reel|[^/]+\/videos)\/(\d+)\/?$/.exec(url.pathname)?.[1];
-  if (pathId) return pathId;
-  if (!/^\/(?:watch\/?|video\.php)$/.test(url.pathname)) return;
+  if (!facebookVideoHost(url.hostname)) return;
   const ids = url.searchParams.getAll("v");
-  return ids.length === 1 && /^\d+$/.test(ids[0]) ? ids[0] : undefined;
+  if (ids.length > 1) return;
+  if (/^\/(?:watch(?:\/live)?\/?|video\.php)$/.test(url.pathname))
+    return ids.length === 1 && /^\d+$/.test(ids[0]) ? ids[0] : undefined;
+
+  // Shared posts can insert a single title slug before the numeric video ID.
+  // A second numeric segment or conflicting query would make the ID ambiguous.
+  const post = /^\/([\w.-]+)\/videos\/(?:([\w-]{1,200})\/)?(\d+)\/?$/.exec(url.pathname);
+  if (post) {
+    if (/^(?:login(?:\.php)?|checkpoint|consent|recover|two_step_verification|unsupportedbrowser)$/i.test(post[1]))
+      return;
+    if (post[2] && !/[a-z]/i.test(post[2])) return;
+  }
+  const pathId = post?.[3] ?? /^\/reel\/(\d+)\/?$/.exec(url.pathname)?.[1];
+  return ids.length === 0 || ids[0] === pathId ? pathId : undefined;
 }
 
 /** Only known public post routes; not profiles, arbitrary hosts or login pages. */

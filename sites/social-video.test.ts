@@ -57,6 +57,53 @@ describe("public social video imports", () => {
     ])
       expect(socialVideoSource(url)).toBeUndefined();
   });
+  it.each([
+    "/DLIFLC/videos/korean-school-language-day-2021mp4/239852467899480/",
+    "/watch/live/?v=239852467899480",
+  ])("accepts a published Facebook video route as input and same-video redirect (%s)", async path => {
+    const url = "https://www.facebook.com" + path;
+    const original = "https://www.facebook.com/DLIFLC/videos/239852467899480/";
+    const media = "https://video.xx.fbcdn.net/language-day.mp4";
+    const shared = url + (url.includes("?") ? "&" : "?") + "ref=watch_permalink#share";
+    expect(socialVideoSource(shared)).toEqual({ provider: "facebook", url });
+    const html = '<meta property="og:url" content="' + url + '">' +
+      '<meta property="og:video" content="' + media + '">';
+    for (const source of [shared, original]) {
+      const fetcher = vi.fn(async (value: string | URL | Request) => {
+        if (value === original)
+          return new Response(null, { status: 302, headers: { location: path } });
+        if (value === url) return new Response(html);
+        if (value === media)
+          return new Response("movie", { headers: { "content-type": "video/mp4" } });
+        throw new Error("Unexpected request");
+      });
+      const response = await fetchSocialVideo(source, new AbortController().signal, fetcher);
+      expect(await response.text()).toBe("movie");
+      expect(fetcher.mock.calls.map(([value]) => value)).toEqual(
+        source === original ? [original, url, media] : [url, media]
+      );
+    }
+  });
+  it.each([
+    "/login/videos/slug/111/",
+    "/checkpoint/videos/slug/111/",
+    "/unsupportedbrowser/videos/slug/111/",
+    "/owner/videos/more/than-one/111/",
+    "/owner/videos/bad%2Fslug/111/",
+    "/owner/videos/111/222/",
+    "/owner/videos/slug/111/?v=222",
+    "/owner/videos/slug/111/?v=111&v=111",
+    "/watch/live/",
+    "/watch/live/?v=111&v=222",
+    "/watch/live/?v=111&v=111",
+    "/watch/live/?v=invalid",
+    "/watch/livestream/?v=111",
+  ])("rejects ambiguous or unrelated Facebook page inputs before fetching (%s)", async path => {
+    const fetcher = vi.fn();
+    await expect(fetchSocialVideo("https://www.facebook.com" + path, new AbortController().signal, fetcher))
+      .rejects.toMatchObject({ stage: "source-url" });
+    expect(fetcher).not.toHaveBeenCalled();
+  });
   it("stops a Facebook post redirect to a different video and reports no private source details", async () => {
     const url = "https://www.facebook.com/owner/videos/111/";
     const fetcher = vi
@@ -82,6 +129,12 @@ describe("public social video imports", () => {
     ["/privacy/consent/?next=private", "post-access-gate"],
     ["https://www.facebook.com/checkpoint/", "post-access-gate"],
     ["/login.php?next=private", "post-login"],
+    ["/unsupportedbrowser/?next=private", "post-redirect-browser"],
+    ["https://other.facebook.com/reel/111/", "post-redirect-host"],
+    ["/watch/live/?v=111&v=111", "post-redirect-video-route"],
+    ["/owner/videos/private-title/222/", "post-redirect-video"],
+    ["/watch/live/?v=222", "post-redirect-video"],
+    ["/owner/videos/private-title/111/?v=222", "post-redirect-video-route"],
     ["/unrecognized-public-route/?value=private", "post-redirect-route"],
     ["https://example.org/login?next=private", "post-redirect-origin"],
   ] as const)("classifies a blocked Facebook redirect without logging its location or following it (%s)", async (location, stage) => {
@@ -283,7 +336,8 @@ describe("public social video imports", () => {
         }),
       })}</script>`;
     const run = (html: string) => {
-      const fetcher = vi.fn(async (url: string) => {
+      const fetcher = vi.fn(async (input: string | URL | Request) => {
+        const url = input instanceof Request ? input.url : String(input);
         if (url.endsWith("/embed/")) return new Response(html);
         if (url === publicPage) return new Response("<title>Instagram</title>");
         if (url === media) return new Response("movie", { headers: { "content-type": "video/mp4" } });
