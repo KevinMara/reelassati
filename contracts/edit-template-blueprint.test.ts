@@ -9,7 +9,11 @@ import {
   captureEditStyle,
   normalizeEditStyleTemplate,
   editTemplateDirection,
+  resolveEditStyleOperations,
+  resolvedStyleLayerSource,
+  styleExampleUse,
 } from "./edit-style-template";
+import { savedGraphicSources } from "./saved-graphic-sources";
 import type { EditOperation, EditProject } from "./workspace";
 import { normalizeVisual, visualFrame } from "./clip-visual";
 import { executeAutonomousPlan } from "./autonomous-execution";
@@ -113,6 +117,47 @@ describe("exact editing template archive", () => {
     });
     expect(direction).toContain("exact design values");
   });
+  it.each(["hidden", "solo", "past-end"])(
+    "keeps a %s graphic in the archive but out of design selection, copying and attribution",
+    condition => {
+      const source = structuredClone(project);
+      const draft = source.clips[1];
+      draft.graphic!.native = { id: "motion-8fe360f467f8", values: {}, enter: 0.25, exit: 0.25 };
+      source.clips.push({ ...project.clips[1], id: "visible", lane: 2 });
+      if (condition === "hidden") draft.hidden = true;
+      if (condition === "past-end") draft.start = source.duration;
+      if (condition === "solo") source.trackSettings = [
+        { kind: "video", number: 1, soloPicture: true },
+        { kind: "text", number: 2, soloPicture: true },
+      ];
+      const blueprint = captureEditBlueprint(source);
+      const profile = captureEditStyle(source);
+      const one = { id: "one", name: "One", source: "edit" as const, profile, blueprint };
+      const other = { ...one, id: "two", blueprint: captureEditBlueprint(project) };
+      const template = { ...one, id: "saved", examples: [one, other] };
+      const pick = (index: number) => ({
+        type: "graphic", parameters: {
+          templateExampleId: one.id, templateClipId: "layer-" + index, graphic: { text: "New" },
+        },
+      });
+      expect(profile.graphicsPerMinute).toBe(6);
+      expect(blueprintDesign(blueprint).layers.map(l => l.templateClipId)).toEqual(["layer-0", "layer-2"]);
+      expect(editTemplateDirection(template)).not.toContain(draft.graphic!.native.id);
+      expect(savedGraphicSources(template).filter(c => c.exampleId === one.id).map(c => c.layerId))
+        .toEqual(["layer-2"]);
+      expect(() => resolveEditStyleOperations([pick(2), pick(1)], template))
+        .toThrow(expect.objectContaining({ reason: "reference_unavailable", operationIndex: 1 }));
+      expect(resolvedStyleLayerSource(pick(1), template)).toBeUndefined();
+      expect(resolvedStyleLayerSource(pick(2), template)?.layerId).toBe("layer-2");
+      expect(resolveEditStyleOperations([pick(2)], template)).toMatchObject([
+        { parameters: { graphic: { text: "New", cornerRadius: 1.2 } } },
+      ]);
+      const reused = { type: "graphic", parameters: { graphic: draft.graphic } } as EditOperation;
+      expect(styleExampleUse(template, [reused])?.map(e => e.operations.length)).toEqual([0, 0]);
+      expect(blueprint).toEqual(captureEditBlueprint(source));
+      expect(blueprint.clips[1].graphic?.native).toEqual(draft.graphic!.native);
+    }
+  );
   it("resolves graphic layers exactly while accepting only new content", () => {
     const result = resolveBlueprintOperations(
       [

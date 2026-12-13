@@ -1,6 +1,8 @@
 import type { EditProject, TimelineClip } from "./workspace";
 import { nativeGraphicTemplate } from "./native-graphics";
 import { exportFrameRates, type ExportFrameRate } from "./export-settings";
+import { effectiveTimelineClips } from "./timeline-mixer";
+import { EditPlanValidationError } from "./edit-plan-validation";
 
 /** Immutable native edit archive. Asset IDs refer to the owner's Library, never URLs. */
 export type EditTemplateBlueprint = Pick<
@@ -172,6 +174,24 @@ function visualDesign(clip: TimelineClip) {
   }
   return design;
 }
+/** Keep the original layer numbers even when a graphic is absent from the
+ * rendered example. Hidden video can still carry audio, so this check applies
+ * only to graphic layers. The editable archive remains complete. */
+export function savedDesignLayers(blueprint: Omit<EditTemplateBlueprint, "version">) {
+  const settings = blueprint.trackSettings;
+  const clips = Array.isArray(settings) && settings.some(row => row?.soloPicture)
+    ? effectiveTimelineClips({
+        ...projectFromEditBlueprint({ ...blueprint, version: 1 }, "", ""),
+        trackSettings: settings.filter(Boolean),
+      })
+    : blueprint.clips;
+  return clips.map(clip =>
+    clip.graphic && (clip.hidden || clip.start >= blueprint.duration || clip.duration <= 0)
+      ? undefined
+      : clip
+  );
+}
+
 /** Only design data enters the model. Source dialogue, facts, names and asset identifiers stay in the archive. */
 export function blueprintDesign(blueprint: EditTemplateBlueprint) {
   return {
@@ -181,7 +201,7 @@ export function blueprintDesign(blueprint: EditTemplateBlueprint) {
     captionStyle: blueprint.captionStyle,
     captionAppearance: blueprint.captionAppearance,
     trackSettings: blueprint.trackSettings,
-    layers: blueprint.clips.map((clip, i) => ({
+    layers: savedDesignLayers(blueprint).flatMap((clip, i) => !clip ? [] : [{
       templateClipId: `layer-${i}`,
       track: clip.track,
       lane: clip.lane,
@@ -199,20 +219,28 @@ export function blueprintDesign(blueprint: EditTemplateBlueprint) {
       ...Object.fromEntries(
         lookKeys.filter(k => clip[k] !== undefined).map(k => [k, clip[k]])
       ),
-    })),
+    }]),
   };
 }
 /** Resolve the model's layer reference before normal operation validation. No source words/assets are copied. */
 export function resolveBlueprintOperations(
   changes: unknown,
-  blueprint?: EditTemplateBlueprint
+  blueprint?: EditTemplateBlueprint,
+  operationOffset = 0
 ): unknown {
   if (!blueprint || !Array.isArray(changes)) return changes;
-  return changes.map(value => {
+  const layers = savedDesignLayers(blueprint);
+  return changes.map((value, index) => {
     const op = object(value),
       params = object(op.parameters);
     const match = /^layer-(\d+)$/.exec(String(params.templateClipId));
-    const clip = match ? blueprint.clips[Number(match[1])] : undefined;
+    const clip = match ? layers[Number(match[1])] : undefined;
+    if (!clip && match && blueprint.clips[Number(match[1])]?.graphic)
+      throw new EditPlanValidationError(
+        "reference_unavailable",
+        "The selected graphic is not visible in the saved style.",
+        operationOffset + index
+      );
     if (!clip) return value;
     if (op.type === "graphic" && clip.graphic) {
       const content = object(params.graphic);

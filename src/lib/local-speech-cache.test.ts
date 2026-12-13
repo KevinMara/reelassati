@@ -140,6 +140,31 @@ describe("borrowed source speech and local recognition revisions", () => {
         await speechForAddedMedia(source, draft, [donor()], recognize)
       ).toBe(old);
   });
+  it("uses the current Italian reading in new edits without rechecking or reverting to the English revision", async () => {
+    const insert = fresh();
+    const earlier = {
+      ...record("Passiamo da 20.25 minuti."),
+      localRecognition: { language: "it", revision: stamp.revision },
+    };
+    const checked = {
+      ...record("Passiamo da 20 a 25 minuti."),
+      localRecognition: { language: "italian", revision: "italian-range-v1" },
+    };
+    const sources = [donor(earlier), donor(checked)];
+    for (const duration of [24, 28.35]) {
+      for (const order of [sources, [...sources].reverse()]) {
+        expect(await speechForAddedMedia({ ...source, duration }, draft, order, insert)).toBe(checked);
+      }
+    }
+    const reviewed = {
+      ...earlier,
+      provenance: { ...earlier.provenance!, humanReview: { status: "reviewed" as const } },
+    };
+    expect(await speechForAddedMedia(source, draft, [donor(reviewed), ...sources], insert)).toBe(reviewed);
+    expect(await speechForAddedMedia(source, draft, [donor(earlier)], insert)).toBe(earlier);
+    expect(await speechForAddedMedia(source, draft, [donor(earlier), donor(current)], insert)).toBe(earlier);
+    expect(insert).not.toHaveBeenCalled();
+  });
   it("never absorbs owner, abort or uncached failures", async () => {
     for (const error of [
       new Error("owner changed"),

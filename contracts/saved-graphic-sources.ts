@@ -1,6 +1,7 @@
 import { requestedEditorialCueLabels } from "./editorial-cue-labels";
 import type { AutonomousGraphicDecision } from "./autonomous-execution";
 import type { EditStyleTemplate } from "./edit-style-template";
+import { savedDesignLayers } from "./edit-template-blueprint";
 import { normalizeGraphic, type MotionGraphic } from "./motion-graphics";
 import { nativeGraphicTemplate } from "./native-graphics";
 import type { EditOperation } from "./workspace";
@@ -67,9 +68,10 @@ export function savedGraphicSources(
     ? template.examples.filter(example => example.feedback !== "exclude")
     : [template];
   return examples.flatMap(example =>
-    (example.blueprint?.clips ?? []).flatMap((clip, index) => {
+    (example.blueprint ? savedDesignLayers(example.blueprint) : []).flatMap((clip, index) => {
+      if (!clip?.graphic) return [];
       const graphic = normalizeGraphic(clip.graphic);
-      if (!graphic || !clip.graphic) return [];
+      if (!graphic) return [];
       const design = nativeGraphicTemplate(graphic.native?.id)?.design;
       return [
         {

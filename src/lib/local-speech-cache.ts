@@ -4,12 +4,13 @@ import {
 } from "@contracts/local-speech-model";
 import { savedSourceSpeech, type SourceSpeech } from "@contracts/source-speech";
 import type { Asset, EditProject } from "@contracts/workspace";
+import { isItalianSpeech, ITALIAN_RANGE } from "./local-speech-range";
 
 /** Source or decoder unavailable before registration. Abort, ownership,
  * registration and workspace errors must still reach the caller. */
 export class LocalSpeechUnavailable extends Error {}
 
-function priorLocalPass(row: SourceSpeech) {
+function priorLocalPass(row: SourceSpeech, revision: string) {
   const p = row.provenance;
   return (
     p?.provider === "Local browser" &&
@@ -17,7 +18,7 @@ function priorLocalPass(row: SourceSpeech) {
     p.operation === "transcription" &&
     p.origin === "ai-assisted" &&
     (!p.humanReview || p.humanReview.status === "not-reviewed") &&
-    row.localRecognition?.revision !== LOCAL_WORD_RECOGNITION.revision
+    row.localRecognition?.revision !== revision
   );
 }
 
@@ -30,35 +31,40 @@ export function sourceSpeechCache(
   projects: readonly EditProject[] = []
 ) {
   const saved = savedSourceSpeech(project, asset.id, projects);
+  const language = saved?.localRecognition?.language;
+  const italian = isItalianSpeech(language ?? "");
+  const policy = italian ? ITALIAN_RANGE : LOCAL_WORD_RECOGNITION;
   if (
     !saved ||
     project.sourceSpeech?.includes(saved) ||
-    !priorLocalPass(saved) ||
+    !priorLocalPass(saved, policy.revision) ||
     project.transcript.length ||
     asset.status !== "ready" ||
     !asset.duration ||
     asset.duration <= 0 ||
-    asset.duration > LOCAL_WORD_RECOGNITION.maxSeconds
+    asset.duration > policy.maxSeconds
   )
     return { saved, refresh: false };
 
   const current = savedSourceSpeech(
     project,
     asset.id,
-    projects.filter(item =>
-      item.sourceSpeech?.some(
-        row =>
-          row.assetId === asset.id &&
-          !row.range &&
-          row.localRecognition?.revision === LOCAL_WORD_RECOGNITION.revision
-      )
-    )
+    projects.map(item => ({
+      ...item,
+      sourceSpeech: item.sourceSpeech?.filter(row =>
+        row.assetId === asset.id &&
+        !row.range &&
+        row.localRecognition?.revision === policy.revision &&
+        isItalianSpeech(row.localRecognition.language) === italian
+      ),
+    }))
   );
   if (current) return { saved: current, refresh: false };
+  // Only fresh input gets the extra Italian recognition windows.
+  if (italian) return { saved, refresh: false };
 
   // Early recordings have no detected-language field. Only a complete
   // word-timed transcript with a potential interior split merits a retry.
-  const language = saved.localRecognition?.language;
   if (
     (language && !/^(en|english)$/i.test(language)) ||
     saved.segments.some(

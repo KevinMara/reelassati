@@ -2,6 +2,7 @@ import {
   normalizeEditBlueprint,
   blueprintDesign,
   resolveBlueprintOperations,
+  savedDesignLayers,
   type EditTemplateBlueprint,
 } from "./edit-template-blueprint";
 import type { EditOperation, EditProject } from "./workspace";
@@ -390,7 +391,7 @@ export function captureEditStyle(project: EditProject): EditStyleProfile {
     .filter(d => d >= 0.1 && d <= 180)
     .sort((a, b) => a - b);
   const typical = median(durations, 4),
-    graphics = project.clips.filter(c => c.graphic && !c.hidden);
+    graphics = savedDesignLayers(project).flatMap(c => c?.graphic ? [c] : []);
   const moving = picture.filter(
     c =>
       c.visual?.keyframes?.length ||
@@ -636,7 +637,7 @@ export function resolveEditStyleOperations(
             example => example.id === params.templateExampleId
           )?.blueprint
         : safe.blueprint;
-    return (resolveBlueprintOperations([value], blueprint) as unknown[])[0];
+    return (resolveBlueprintOperations([value], blueprint, index) as unknown[])[0];
   });
 }
 
@@ -668,7 +669,7 @@ export function resolvedStyleLayerSource(
   const index = /^layer-(\d+)$/.exec(params.templateClipId);
   const clip =
     index && Array.isArray(example?.blueprint?.clips)
-      ? example.blueprint.clips[Number(index[1])]
+      ? savedDesignLayers(example.blueprint)[Number(index[1])]
       : undefined;
   if (
     !clip ||
@@ -722,7 +723,7 @@ export function styleExampleUse(
       ? [explicit]
       : nativeId
         ? examples.filter(e =>
-            e.blueprint?.clips.some(c => c.graphic?.native?.id === nativeId)
+            e.blueprint && savedDesignLayers(e.blueprint).some(c => c?.graphic?.native?.id === nativeId)
           )
         : [];
     if (candidates.length === 1) {
