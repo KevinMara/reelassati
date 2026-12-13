@@ -20,10 +20,12 @@ export function DirectVideoImport({
   disabled = false,
   onImported,
   onUpload,
+  onInsertSaved,
 }: {
   disabled?: boolean;
   onImported: (asset: Asset, scope: UploadRequestScope) => Promise<void> | void;
   onUpload?: () => void;
+  onInsertSaved?: (asset: Asset) => void;
 }) {
   const ui = useUiText();
   const inputId = useId();
@@ -160,6 +162,16 @@ export function DirectVideoImport({
           provider={unavailable.provider}
           disabled={disabled || busy}
           onChoose={file => void run(file)}
+          saved={onInsertSaved && {
+            label: ui("Add to timeline"),
+            onUse: asset => {
+              if (disabled || busy) return;
+              invalidate();
+              setUnavailable(undefined);
+              setUrl("");
+              onInsertSaved(asset);
+            },
+          }}
         />
       )}
       {link.message ? (

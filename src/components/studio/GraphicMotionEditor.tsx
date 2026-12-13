@@ -1,7 +1,10 @@
 import { useUiText } from "@/lib/i18n/ui";
 import { CompactSelect } from "@/components/ui/compact-select";
 import {
-  graphicFrame,
+  insertedGraphicKey,
+  type GraphicPreviewClock,
+} from "@/lib/graphic-preview";
+import {
   graphicEasingProgress,
   type GraphicEasing,
   normalizeGraphic,
@@ -13,30 +16,28 @@ import {
 
 export function GraphicMotionEditor({
   graphic,
-  duration,
+  clock,
   position,
   onPosition,
+  onSourceChange,
   onChange,
 }: {
   graphic: MotionGraphic;
-  duration: number;
+  clock: GraphicPreviewClock;
   position: number;
   onPosition: (value: number) => void;
+  onSourceChange?: (enabled: boolean) => void;
   onChange: (graphic: MotionGraphic) => void;
 }) {
   const ui = useUiText();
   const points = graphic.motion ?? [];
-  const selected = points.find(p => Math.abs(p.at - position) < 0.00001);
+  const at = clock.sourcePosition(position);
+  const selected = points.find(p => Math.abs(p.at - at) < 0.00001);
   const next = selected && points.find(point => point.at > selected.at);
   const curve = Array.from({ length: 33 }, (_, index) => {
     const progress = index / 32;
     return `${index ? "L" : "M"}${progress * 72},${28 - graphicEasingProgress(progress, selected?.easing) * 24}`;
   }).join(" ");
-  const frame = graphicFrame(
-    { ...graphic, animation: "none" },
-    position * Math.max(1 / 30, duration - 1 / 30),
-    duration
-  );
   function save(points: GraphicKeyframe[]) {
     onChange(normalizeGraphic({ ...graphic, motion: points })!);
   }
@@ -50,7 +51,7 @@ export function GraphicMotionEditor({
             type="button"
             onClick={() => {
               onChange(choreographGraphic(graphic, p.id));
-              onPosition(0.18);
+              onPosition(clock.localPosition(0.18));
             }}
             className="rounded-lg border border-border px-2 py-2 text-left text-xs hover:border-primary/60"
           >
@@ -58,8 +59,18 @@ export function GraphicMotionEditor({
           </button>
         ))}
       </div>
+      {onSourceChange && (
+        <label className="flex items-center gap-2 text-xs">
+          <input
+            type="checkbox"
+            checked={!clock.clipped}
+            onChange={event => onSourceChange(event.target.checked)}
+          />
+          {ui("Source time")}
+        </label>
+      )}
       <label className="block text-xs">
-        {ui("Preview ·")} {(position * duration).toFixed(1)}s
+        {ui("Preview ·")} {(position * clock.span).toFixed(2)}s
         <input
           aria-label={ui("Graphic preview time")}
           type="range"
@@ -77,34 +88,29 @@ export function GraphicMotionEditor({
         )}
       </p>
       <div className="flex flex-wrap gap-2">
-        {points.map(point => (
-          <button
-            key={point.at}
-            type="button"
-            aria-pressed={selected === point}
-            onClick={() => onPosition(point.at)}
-            className={`rounded border px-2 py-1 text-xs ${selected === point ? "border-primary bg-primary/10" : "border-border"}`}
-          >
-            {(point.at * duration).toFixed(1)}s
-          </button>
-        ))}
+        {points
+          .filter(point => clock.includes(point.at))
+          .map(point => (
+            <button
+              key={point.at}
+              type="button"
+              aria-pressed={selected === point}
+              onClick={() => onPosition(clock.localPosition(point.at))}
+              className={`rounded border px-2 py-1 text-xs ${selected === point ? "border-primary bg-primary/10" : "border-border"}`}
+            >
+              {clock.localTime(point.at).toFixed(2)}s
+            </button>
+          ))}
       </div>
       <button
         type="button"
         disabled={Boolean(selected) || points.length >= 120}
         className="rounded border border-primary/30 px-2 py-1 text-xs text-primary disabled:opacity-40"
         onClick={() => {
-          const point = {
-            at: position,
-            x: frame.x,
-            y: frame.y,
-            scale: frame.scale,
-            rotation: frame.rotation,
-            opacity: frame.opacity,
-          };
+          const point = insertedGraphicKey(graphic, clock, position);
           // Preserve the initial pose when the first keyframe is inserted later in the clip.
           save(
-            !points.length && position > 0
+            !points.length && point.at > 0
               ? [
                   {
                     at: 0,
@@ -126,13 +132,13 @@ export function GraphicMotionEditor({
           <div className="grid grid-cols-2 gap-2">
             {(
               [
-                ["x", ui("Horizontal %"), 0, 100, 1],
-                ["y", ui("Vertical %"), 0, 100, 1],
-                ["scale", ui("Scale"), 0.1, 4, 0.1],
-                ["rotation", ui("Rotation °"), -720, 720, 1],
-                ["opacity", ui("Opacity"), 0, 1, 0.05],
+                ["x", ui("Horizontal %"), 0, 100],
+                ["y", ui("Vertical %"), 0, 100],
+                ["scale", ui("Scale"), 0.1, 4],
+                ["rotation", ui("Rotation °"), -720, 720],
+                ["opacity", ui("Opacity"), 0, 1],
               ] as const
-            ).map(([key, label, min, max, step]) => (
+            ).map(([key, label, min, max]) => (
               <label key={key} className="text-xs">
                 {label}
                 <input
@@ -140,7 +146,7 @@ export function GraphicMotionEditor({
                   type="number"
                   min={min}
                   max={max}
-                  step={step}
+                  step="any"
                   value={selected[key] ?? 1}
                   className="mt-1 w-full rounded border border-border bg-background p-2"
                   onChange={e =>
@@ -176,7 +182,10 @@ export function GraphicMotionEditor({
                     { value: "linear", label: ui("Steady speed") },
                     { value: "ease-in", label: ui("Start slowly") },
                     { value: "ease-out", label: ui("Land softly") },
-                    { value: "ease-in-out", label: ui("Smooth start and finish") },
+                    {
+                      value: "ease-in-out",
+                      label: ui("Smooth start and finish"),
+                    },
                     { value: "hold", label: ui("Hold, then jump") },
                   ]}
                 />
@@ -201,7 +210,8 @@ export function GraphicMotionEditor({
                   />
                 </svg>
                 <span>
-                  {ui("Applies until")} {(next.at * duration).toFixed(1)}
+                  {ui("Applies until")}{" "}
+                  {Math.min(clock.span, clock.localTime(next.at)).toFixed(2)}
                   {ui("s. Scrub the preview to see the motion.")}
                 </span>
               </div>

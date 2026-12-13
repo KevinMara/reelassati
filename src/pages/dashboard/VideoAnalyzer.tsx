@@ -973,6 +973,20 @@ export default function VideoAnalyzer() {
                 provider={recoverable.provider}
                 disabled={!capabilities.uploads || analyzing || !analysisReady}
                 onChoose={file => void handleAnalyze(true, file)}
+                saved={{
+                  label: ui("Use as starting point"),
+                  onUse: asset => {
+                    if (analyzing || !analysisReady || !capabilities.uploads) return;
+                    // This is a new selection, not consent to retry the analysis.
+                    invalidateSourceAuthorization();
+                    setUnavailable(undefined);
+                    setPublicUrl("");
+                    setSourceMode("upload");
+                    setUploadProgress(0);
+                    setFile(null);
+                    setSourceAsset(asset);
+                  },
+                }}
               />
             )}
           </div>

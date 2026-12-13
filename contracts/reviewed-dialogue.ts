@@ -19,7 +19,12 @@ export function dialogueRecording(project: EditProject) {
     clip.volume === 0 || !timelineTrackGain(project, clip) ||
     clip.transitionHandle || clip.start !== 0 || clip.inPoint !== 0 ||
     (clip.speed ?? 1) !== 1 || !(clip.duration > 0) ||
-    clips.some(c => c.track === "audio" && !c.muted && c.volume !== 0)
+    !Number.isFinite(clip.duration) || !Number.isFinite(clip.outPoint) ||
+    Math.abs(clip.outPoint - clip.duration) > 0.000001 ||
+    clips.some(c =>
+      (c.track === "audio" || (c.track === "overlay" && c.assetId && !c.graphic)) &&
+      !c.muted && c.volume !== 0 && timelineTrackGain(project, c) > 0
+    )
   ) return;
   return { assetId: clip.assetId, duration: clip.duration };
 }

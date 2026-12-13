@@ -1,6 +1,7 @@
 import { ModelJsonError, parseModelObject } from "./model-json";
 import { alignPictureBeats, pictureBeats } from "../contracts/picture-beats";
 import { reviewedDialogueForPlan, REVIEWED_DIALOGUE_GUIDANCE } from "../contracts/reviewed-dialogue";
+import { delegatesEditChoices } from "../contracts/automatic-direction";
 import { demonstrationInset } from "../contracts/demonstration-inset";
 import { compileDeclaredScaleMotion, isGraphicLinkedSound } from "../contracts/edit-effect-evidence";
 import {
@@ -7087,9 +7088,11 @@ async function handleAi(
     // transitionPresets below already contains the full built-in and personal
     // catalog. Do not repeat every design description in each model request.
     const { transitions: _builtIn, personalTransitions: _personal, ...designCatalog } = presetCatalog;
-    const measuredReveals = input.contentReview === true && input.graphicRequest === "" &&
-        !input.localOnly && !input.selectedClipIds?.length &&
-        input.range?.start === 0 && input.range.end === duration &&
+    const automaticPictureChoices =
+      input.contentReview === true && delegatesEditChoices(input.graphicRequest) &&
+      !input.localOnly && !input.selectedClipIds?.length &&
+      input.range?.start === 0 && input.range.end === duration;
+    const measuredReveals = automaticPictureChoices &&
         Array.isArray(input.measuredLabelChanges) && input.measuredLabelChanges.length
       ? pictureBeats(project, input.measuredLabelChanges)
       : [];
@@ -8091,10 +8094,7 @@ async function handleAi(
             summary = `Prepared ${changes.length} changes. Native cues use these canvas anchors from the top left: ${repairedTitles.join("; ")}.`;
           editorialNotes = [];
         }
-        const blankBuild = input.contentReview === true && input.graphicRequest === "" &&
-          !input.localOnly && !input.selectedClipIds?.length &&
-          input.range?.start === 0 && input.range.end === duration;
-        if (blankBuild && !preservedScenes.length) {
+        if (automaticPictureChoices && !preservedScenes.length) {
           const focus = !project.editStyleTemplate
             ? changes.find(c => c.type === "graphic" && c.parameters?.graphic?.kind === "highlight")
             : undefined;

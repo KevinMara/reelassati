@@ -21,6 +21,7 @@ import {
   verifyUploadRequestScope,
 } from "@/lib/platform-api";
 import { selectedBrand } from "@/lib/workspace-scope";
+import { StudioSelect } from "@/components/ui/studio-select";
 import {
   Dialog,
   DialogContent,
@@ -251,7 +252,8 @@ function SourcePicker({ onOpenShort }: { onOpenShort: OpenShort }) {
       <div className="flex flex-wrap items-end gap-3">
         <label className="min-w-40 flex-1 text-sm">
           {ui("Source video")}
-          <select
+          <StudioSelect
+            aria-label={ui("Source video")}
             className={field}
             value={sourceId}
             disabled={uploading}
@@ -266,7 +268,7 @@ function SourcePicker({ onOpenShort }: { onOpenShort: OpenShort }) {
                 {a.name}
               </option>
             ))}
-          </select>
+          </StudioSelect>
         </label>
         <button
           type="button"

@@ -12,6 +12,7 @@ import { MotionGraphicLayer } from "./MotionGraphicLayer";
 import { NativeGraphicComposer } from "./NativeGraphicComposer";
 import { GraphicMotionEditor } from "./GraphicMotionEditor";
 import { graphicShapeDimensions } from "@contracts/graphic-layout";
+import { graphicPreviewClock, type GraphicSource } from "@/lib/graphic-preview";
 import type { TimelineClip } from "@contracts/workspace";
 import {
   isSpatialGraphic,
@@ -24,6 +25,7 @@ export function GraphicComposer({
   saveTarget,
   busy = false,
   duration = 3,
+  source,
   aspectRatio = "9:16",
 }: {
   initial?: MotionGraphic;
@@ -33,6 +35,7 @@ export function GraphicComposer({
   saveTarget?: string;
   busy?: boolean;
   duration?: number;
+  source?: GraphicSource;
   aspectRatio?: "9:16" | "16:9" | "1:1";
 }) {
   const ui = useUiText();
@@ -63,37 +66,48 @@ export function GraphicComposer({
   );
   const [requestedSeconds, setSeconds] = useState(duration);
   const seconds = initial ? duration : requestedSeconds;
+  const [showSource, setShowSource] = useState(false);
+  const visible = graphicPreviewClock(seconds, source);
+  const full = graphicPreviewClock(visible.clip.graphicDuration);
+  const clock = showSource && visible.clipped && !g.native ? full : visible;
   const [previewPosition, setPreviewPosition] = useState(0.5);
   const [playing, setPlaying] = useState(false);
+  const scrub = (position: number) => {
+    setPlaying(false);
+    setPreviewPosition(position);
+  };
+  const playbackDuration = clock.clip.duration;
   useEffect(() => {
     if (!playing) return;
     let frame = 0;
     const start = performance.now();
     const tick = (now: number) => {
       setPreviewPosition(
-        (((now - start) / 1000) % Math.max(0.1, seconds)) /
-          Math.max(0.1, seconds)
+        Math.min(
+          1,
+          (((now - start) / 1000) % Math.max(0.1, playbackDuration)) /
+            Math.max(1 / 30, playbackDuration - 1 / 30)
+        )
       );
       frame = requestAnimationFrame(tick);
     };
     frame = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(frame);
-  }, [playing, seconds]);
+  }, [playing, playbackDuration]);
   const [saving, setSaving] = useState(false),
     [error, setError] = useState("");
   const patch = (key: keyof MotionGraphic, value: string | number) =>
     setG(normalizeGraphic({ ...g, [key]: value })!);
   const field =
     "w-full rounded-lg border border-border bg-background p-2 text-sm";
-  const shapeDimensions = graphicShapeDimensions(g, 9 / 16);
+  const [width, height] = aspectRatio.split(":").map(Number);
+  const shapeDimensions = graphicShapeDimensions(g, height / width);
   const clip: TimelineClip = {
     id: "preview",
     track: "overlay",
     label: "Graphic preview",
     start: 0,
-    duration: seconds,
-    inPoint: 0,
-    outPoint: seconds,
+    ...clock.clip,
     locked: false,
     color: g.background,
     graphic: g,
@@ -108,10 +122,11 @@ export function GraphicComposer({
         saveTarget={saveTarget}
         initial={Boolean(initial)}
         seconds={seconds}
+        clock={visible}
         onDuration={setSeconds}
         busy={busy}
         position={previewPosition}
-        onPosition={setPreviewPosition}
+        onPosition={scrub}
         playing={playing}
         onPlaying={() => setPlaying(v => !v)}
       />
@@ -143,13 +158,14 @@ export function GraphicComposer({
         )}
       </p>
       <div
-        className="relative aspect-video overflow-hidden rounded-lg bg-black"
-        style={{ containerType: "inline-size" }}
+        className="relative mx-auto overflow-hidden rounded-lg bg-black"
+        style={{
+          containerType: "inline-size",
+          aspectRatio: aspectRatio.replace(":", "/"),
+          width: aspectRatio === "9:16" ? "56.25%" : "100%",
+        }}
       >
-        <MotionGraphicLayer
-          clip={clip}
-          time={previewPosition * Math.max(1 / 30, seconds - 1 / 30)}
-        />
+        <MotionGraphicLayer clip={clip} time={previewPosition * clock.span} />
       </div>
       <button
         type="button"
@@ -262,7 +278,7 @@ export function GraphicComposer({
                 <input
                   className={field}
                   type="number"
-                  step={0.1}
+                  step="any"
                   min={min}
                   max={max}
                   value={shapeDimensions[key]}
@@ -432,9 +448,20 @@ export function GraphicComposer({
       </label>
       <GraphicMotionEditor
         graphic={g}
-        duration={seconds}
+        clock={clock}
         position={previewPosition}
-        onPosition={setPreviewPosition}
+        onPosition={scrub}
+        onSourceChange={
+          visible.clipped
+            ? enabled => {
+                const next = enabled ? full : visible;
+                scrub(
+                  next.localPosition(clock.sourcePosition(previewPosition))
+                );
+                setShowSource(enabled);
+              }
+            : undefined
+        }
         onChange={setG}
       />
       {!initial && (

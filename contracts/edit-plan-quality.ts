@@ -1,3 +1,4 @@
+import { delegatesEditChoices } from "./automatic-direction";
 import { planningCueRoles, unboundGraphicDecisions, type SavedGraphicSource } from "./saved-graphic-sources";
 import { projectedSourceRegions } from "./graphic-planning-space";
 import type { Asset, EditOperation, EditProject } from "./workspace";
@@ -173,7 +174,7 @@ export function reviewEditPlanGraphics(
 }
 
 export function allowsAutomaticGraphicPlacement(request: string): boolean {
-  if (!request.trim()) return true;
+  if (delegatesEditChoices(request)) return true;
   // A copy or style request alone does not relinquish a specific placement.
   const direction = request.replace(
     /"[^"]*"|“[^”]*”|«[^»]*»|‘[^‘\n]*?’(?![\p{L}\p{N}])|(?<![\p{L}\p{N}])'[^\n]*?'(?![\p{L}\p{N}])/gu,

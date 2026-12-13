@@ -345,8 +345,9 @@ export function EditorMediaLibrary({
       {origin === "stock" && <StockLibrary onInsert={insert} onApplyLook={onApplyLook} />}
       <DirectVideoImport
         key={`${owner}:${brand}:${folderId}`}
-        disabled={busy || !capabilities.uploads}
+        disabled={busy || Boolean(inserting) || !capabilities.uploads}
         onUpload={() => input.current?.click()}
+        onInsertSaved={asset => void insert(asset)}
         onImported={async (asset, scope) => {
           await updateWorkspace(w => {
             if (

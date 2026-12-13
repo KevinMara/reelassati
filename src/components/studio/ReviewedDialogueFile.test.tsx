@@ -67,6 +67,15 @@ describe("reviewed dialogue for auto-edit", () => {
     ]) expect(dialogueRecording({ ...project, ...overwrite } as EditProject)).toBeUndefined();
   });
 
+  it("uses the source clock and excludes competing audible footage even on an overlay", () => {
+    const dub = { ...source, id: "c2", track: "overlay" as const, assetId: "second" };
+    expect(dialogueRecording({ ...project, clips: [source, dub] })).toBeUndefined();
+    expect(dialogueRecording({ ...project, clips: [source, { ...dub, hidden: true }] })).toBeUndefined();
+    expect(dialogueRecording({ ...project, clips: [source, { ...dub, muted: true }] })?.assetId).toBe("video-1");
+    expect(dialogueRecording({ ...project, clips: [{ ...source, outPoint: 1 }] })).toBeUndefined();
+    expect(dialogueRecording({ ...project, clips: [{ ...source, duration: Infinity }] })).toBeUndefined();
+  });
+
   it("shows a readable, cancellable preview and the import failure state", () => {
     const preview = (value: typeof reference | undefined) => renderToStaticMarkup(
       <ReviewedDialogueFile disabled={false} dialogue={{
@@ -83,6 +92,8 @@ describe("reviewed dialogue for auto-edit", () => {
     for (const code of INTERFACE_LANGUAGE_CODES) {
       for (const key of [
         "Reviewed dialogue (SRT/VTT)",
+        "This edit used a dialogue file.",
+        "Continue without the file",
         "Reel uses the words for this edit only. No captions are added.",
         "Choose a valid SRT or VTT for this video with up to 12,000 characters.",
       ]) {

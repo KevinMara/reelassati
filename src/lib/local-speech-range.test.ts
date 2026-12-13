@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { transcribeWithSpeechConsensus } from "./local-speech-consensus";
+import type { VerifyPhrase } from "./local-speech-range";
 import { localSpeechSegments, type LocalSpeechOutput } from "./local-speech-segments";
 
 type Chunk = NonNullable<LocalSpeechOutput["chunks"]>[number];
@@ -115,6 +116,74 @@ describe("Italian repeated-range recognition", () => {
     }
   });
 
+  describe("earlier fused counts in a series", () => {
+    function series(radius = 0) {
+      const t = radius ? center - radius : 0;
+      const before = [
+        chunk(" Scegli", 5 - t, 5.3 - t),
+        chunk(" da", 5.3 - t, 5.5 - t),
+        chunk(radius ? " una" : " un", 5.5 - t, 5.7 - t),
+        chunk(radius ? " cinque" : " acinque,", 5.7 - t, 6.5 - t),
+        chunk(" poi", 6.7 - t, 7 - t),
+      ];
+      const words = pass(radius).chunks;
+      if (radius) for (const w of words) w.text = w.text.replace(".", "");
+      return [...before, ...words];
+    }
+    function check(
+      mutate: (rows: Chunk[], radius: number) => void = () => {},
+      confirm: VerifyPhrase = async () => " da 1 a 5"
+    ) {
+      const views = [0, 8, 10].map(radius => {
+        const words = series(radius);
+        mutate(words, radius);
+        return transcript(words);
+      });
+      const get = vi.fn().mockResolvedValueOnce(views[0])
+        .mockResolvedValueOnce(views[1]).mockResolvedValueOnce(views[2]);
+      const verify = vi.fn(confirm);
+      return transcribeWithSpeechConsensus(original, "it", get, () => "", verify)
+        .then(result => ({ result, verify, views }));
+    }
+    it("keeps the original units and accepts only a different local context", async () => {
+      const { result, verify, views } = await check();
+      expect(verify).toHaveBeenCalledOnce();
+      const [crop, context] = verify.mock.calls[0];
+      expect(crop.byteOffset / (4 * rate)).toBeCloseTo(5.28);
+      expect(crop.length / rate).toBeCloseTo(1.38);
+      expect(context).toContain("da 7 a 12");
+      expect(context).not.toContain("1 a 5");
+      expect(result.text).toBe(views[0].text.replace("un acinque", "1 a 5").replace("7.12", "7 a 12"));
+      expect(result.chunks!.slice(2, 4)).toEqual([
+        chunk(" 1", 5.5, 5.7), chunk(" a 5,", 5.7, 6.5),
+      ]);
+      expect(views[0].chunks[3].text).toBe(" acinque,");
+    });
+    it.each([
+      [0, 3, " acquisto,"], [0, 3, " acinque"], [0, 0, " Parti"],
+      [8, 2, " un"], [8, 3, " tre"], [10, 4, " dopo"],
+      [10, 1, " per"], [8, 13, " alle"],
+    ] as const)("rejects an article, different reading or context (%s %s %s)", async (radius, i, replacement) => {
+      const { result, verify } = await check((words, at) => {
+        if (at === radius) words[i].text = replacement;
+      });
+      expect(verify).not.toHaveBeenCalled();
+      expect(result.text).not.toContain("1 a 5");
+    });
+    it("keeps the independent later range when crop clocks or confirmation fail", async () => {
+      const badClock = await check((words, radius) => {
+        if (radius === 10) words[3].timestamp[1] = 4;
+      });
+      expect(badClock.verify).not.toHaveBeenCalled();
+      for (const verify of [
+        async () => "da una cinque", async () => "da 1 a 6",
+        async () => { throw new Error("local model unavailable"); },
+      ]) {
+        const { result, views } = await check(undefined, verify);
+        expect(result.text).toBe(views[0].text.replace("7.12", "7 a 12"));
+      }
+    });
+  });
   it("retains the first result on optional failure and surfaces an initial failure", async () => {
     const first = pass();
     const get = vi.fn().mockResolvedValueOnce(first).mockRejectedValue(new Error("not available"));

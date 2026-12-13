@@ -12,7 +12,7 @@ type Reading = {
   end: number;
 };
 
-export const ITALIAN_RANGE = { revision: "italian-range-v1", maxSeconds: 30 } as const;
+export const ITALIAN_RANGE = { revision: "italian-range-v2", maxSeconds: 30 } as const;
 const rate = LOCAL_SPEECH_MODEL.sampleRate;
 const textOf = (words: Chunk[]) => words.map(w => w.text).join("");
 const word = (w?: Chunk) => w?.text.trim().toLowerCase().replace(/[,;:.!?]$/, "");
@@ -20,12 +20,15 @@ const aligned = (a: number, b: number) => Math.abs(a - b) <= 0.020001;
 
 // The preceding range must also have numeric endpoints. Place names and
 // directions ("da Roma a ...") are not numerical corroboration.
-const counts = new Set([
-  "uno", "una", "due", "tre", "quattro", "cinque", "sei", "sette", "otto",
+const units = [
+  "uno", "due", "tre", "quattro", "cinque", "sei", "sette", "otto",
   "nove", "dieci", "undici", "dodici", "tredici", "quattordici", "quindici",
-  "sedici", "diciassette", "diciotto", "diciannove", "venti", "trenta",
-  "quaranta", "cinquanta", "sessanta", "settanta", "ottanta", "novanta",
-]);
+  "sedici", "diciassette", "diciotto", "diciannove",
+];
+const tens = ["venti", "trenta", "quaranta", "cinquanta", "sessanta", "settanta", "ottanta", "novanta"];
+const counts = new Map<string, number>([["una", 1]]);
+units.forEach((value, i) => counts.set(value, i + 1));
+tens.forEach((value, i) => counts.set(value, 20 + i * 10));
 const count = (w: Chunk) => {
   const value = word(w);
   return value && (counts.has(value) || /^[1-9]\d?$/.test(value));
@@ -81,9 +84,87 @@ function readConnector(output: LocalSpeechOutput, reading: Reading, offset: numb
         b !== c || d !== e || !(a >= 0 && a < b && b < d && d < f) ||
         !aligned(a + offset, reading.start) || !aligned(b + offset, reading.join) ||
         !aligned(f + offset, reading.end)) return [];
-    return [Math.round(d * rate) + Math.round(offset * rate)];
+    return [{ boundary: Math.round(d * rate) + Math.round(offset * rate), index: i, words, offset }];
   });
   return matches.length === 1 ? matches[0] : undefined;
+}
+
+type RangeWindow = NonNullable<ReturnType<typeof readConnector>>;
+export type VerifyPhrase = (samples: Float32Array, context: string) => Promise<string>;
+
+/** In flowing Italian the final vowel of a numeral can coincide with the
+ * connector. Only consider a shifted word boundary when two independent
+ * windows contain the same two count words at the original clocks. */
+function shiftedPair(source: Chunk[], at: number, view: RangeWindow) {
+  const { words, offset, index } = view;
+  const left = word(source[at]);
+  const right = word(source[at + 1]);
+  if (!left || !right?.startsWith("a")) return;
+  const matches = words.flatMap((first, i) => {
+    if (i < 2 || i + 2 >= index || word(words[i - 1]) !== "da" ||
+        word(words[i - 2]) !== word(words[index - 2]) ||
+        word(words[i + 2]) !== word(source[at + 2])) return [];
+    const second = words[i + 1];
+    const a = word(first);
+    const b = word(second);
+    // At the new boundary Italian "acq" loses the doubled /k/.
+    if (!a || !b || left + "a" !== a ||
+        right.slice(1).replace(/^cq/, "q") !== b) return [];
+    const low = counts.get(a), high = counts.get(b);
+    if (!low || !high || low >= high) return [];
+    const [x, y] = first.timestamp;
+    const [z, end] = second.timestamp;
+    if (x === null || y === null || y !== z || end === null || !(x < y && y < end) ||
+        !aligned(offset + x, source[at].timestamp[0]!) ||
+        !aligned(offset + y, source[at].timestamp[1]!) ||
+        !aligned(offset + end, source[at + 1].timestamp[1]!)) return [];
+    return [{ low, high }];
+  });
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
+async function confirmEarlierRange(
+  audio: Float32Array, chunks: Chunk[], reading: Reading,
+  windows: RangeWindow[], verify: VerifyPhrase
+) {
+  const positions = chunks.flatMap((first, i) => {
+    if (i < 2 || i + 2 >= reading.index - 2 ||
+        word(chunks[i - 1]) !== "da" ||
+        word(chunks[i - 2]) !== word(chunks[reading.index - 2])) return [];
+    const last = chunks[i + 1];
+    // Reject a continuing noun phrase, a real article or a non-numeric term.
+    const punctuation = /([,;.?!])$/.exec(last.text)?.[1];
+    const [x, y] = first.timestamp;
+    const [z, end] = last.timestamp;
+    const from = chunks[i - 1].timestamp[0];
+    const next = chunks[i + 2].timestamp[0];
+    if (!punctuation || from === null || next === null || x === null ||
+        y === null || y !== z || end === null || !(from < x && x < y && y < end) ||
+        next - end < 0.1 || next - from > 3) return [];
+    const [one, two] = windows.map(view => shiftedPair(chunks, i, view));
+    if (!one || !two || one.low !== two.low || one.high !== two.high ||
+        one.high >= Number(reading.first)) return [];
+    return [{ i, from, next, punctuation, ...one }];
+  });
+  if (positions.length !== 1) return;
+  const { i, from, next, punctuation, low, high } = positions[0];
+  const { words, index } = windows[0];
+  // Supply a different measured range as local language context. Never
+  // include either proposed number or markup in the decoder prefix.
+  const context = textOf(words.slice(Math.max(0, index - 5), index + 4));
+  if (!/^ [\p{L}0-9 ]{1,100}$/u.test(context) ||
+      context.trim().toLowerCase().split(/\s+/).some(t =>
+        [low, high].includes(counts.get(t) ?? Number(t)))) return;
+  const clip = audio.subarray(
+    Math.max(0, Math.round((from - 0.02) * rate)),
+    Math.round((next - 0.04) * rate)
+  );
+  const actual = await verify(clip, context);
+  if (actual.trim() !== `da ${low} a ${high}`) return;
+  // Prompted attention can leak into timestamps. Preserve both original
+  // intervals. The connector and upper number remain a single cut unit.
+  chunks[i] = { ...chunks[i], text: " " + low };
+  chunks[i + 1] = { ...chunks[i + 1], text: " a " + high + punctuation };
 }
 
 export const isItalianSpeech = (language: string) => /^(it|italian)$/i.test(language);
@@ -93,7 +174,8 @@ export const isItalianSpeech = (language: string) => /^(it|italian)$/i.test(lang
  * connector, with the original digits and repeated context intact. */
 export async function refineItalianRange(
   audio: Float32Array,
-  recognize: (samples: Float32Array) => Promise<LocalSpeechOutput>
+  recognize: (samples: Float32Array) => Promise<LocalSpeechOutput>,
+  verifyPhrase?: VerifyPhrase
 ): Promise<LocalSpeechOutput> {
   const baseline = await recognize(audio);
   const words = baseline.chunks;
@@ -104,20 +186,21 @@ export async function refineItalianRange(
   const center = Math.round(reading.start * rate);
   if (center < 10 * rate || center + 10 * rate > audio.length ||
       reading.end > reading.start + 8) return baseline;
-  let boundary: number | undefined;
+  const windows: RangeWindow[] = [];
   for (const seconds of [8, 10]) {
     const start = center - seconds * rate;
     try {
       const result = await recognize(audio.subarray(start, center + seconds * rate));
       const split = readConnector(result, reading, start / rate);
-      if (split === undefined || (boundary !== undefined && split !== boundary))
+      if (!split || (windows.length && split.boundary !== windows[0].boundary))
         return baseline;
-      boundary = split;
+      windows.push(split);
     } catch {
       return baseline;
     }
   }
-  if (boundary === undefined || boundary / rate - reading.join < 0.04 ||
+  const boundary = windows[0].boundary;
+  if (boundary / rate - reading.join < 0.04 ||
       reading.end - boundary / rate < 0.04) return baseline;
   const chunks = words.slice();
   const original = words[reading.index + 1];
@@ -125,5 +208,12 @@ export async function refineItalianRange(
     { text: " a", timestamp: [reading.join, boundary / rate] },
     { text: " " + original.text.slice(1), timestamp: [boundary / rate, reading.end] }
   );
+  if (verifyPhrase) {
+    try {
+      await confirmEarlierRange(audio, chunks, reading, windows, verifyPhrase);
+    } catch {
+      // A context read is optional. Keep the two-window result.
+    }
+  }
   return { text: textOf(chunks), chunks };
 }

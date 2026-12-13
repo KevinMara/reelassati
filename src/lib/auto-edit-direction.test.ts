@@ -162,6 +162,25 @@ describe("Reopen the failed Auto-edit with the submitted scope", () => {
       );
     }
   });
+  it("records the need for reviewed words without retaining the file or its contents", () => {
+    const inputs = [
+      autoEditDirectionInput(""),
+      ...autoEditOptionInputs({ ...off, reviewedDialogue: true }),
+    ];
+    const saved = normalizeEditorChatState({
+      messages: [{
+        id: "retry-input", role: "user", text: "AI auto-edit",
+        createdAt: "2026-12-13T10:00:00.000Z", inputDetails: inputs,
+      }],
+    })!.messages[0].inputDetails;
+    expect(autoEditRetryOptions(saved)).toMatchObject({ reviewedDialogue: true });
+    const row = saved!.find(d => d.label === "Reviewed dialogue (SRT/VTT)")!;
+    expect(row.value).toBe("On");
+    expect(displayAutoEditInput(row, ui("it"))).toEqual({ label: ui("it")(row.label), value: ui("it")("On") });
+    expect(autoEditRetryOptions([inputs[0], { ...row, value: "private.srt" }])).toEqual({});
+    expect(autoEditRetryOptions([row])).toEqual({});
+  });
+
   it("ignores unrelated messages, invalid thresholds and unrecognized option values", () => {
     expect(
       autoEditRetryOptions([

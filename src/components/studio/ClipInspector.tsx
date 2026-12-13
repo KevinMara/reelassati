@@ -640,6 +640,7 @@ export function ClipInspector({
                 saveTarget={JSON.stringify([graphicSaveScope, draft.id])}
                 initial={draft.graphic}
                 duration={draft.duration}
+                source={draft}
                 aspectRatio={aspectRatio}
                 busy={draft.locked}
                 onSave={onGraphic}

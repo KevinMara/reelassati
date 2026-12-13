@@ -8,6 +8,7 @@ import {
 } from "@contracts/motion-graphics";
 import { MotionGraphicLayer } from "@/components/studio/MotionGraphicLayer";
 import { GraphicMotionEditor } from "@/components/studio/GraphicMotionEditor";
+import { graphicPreviewClock } from "@/lib/graphic-preview";
 import { graphicShapeDimensions } from "@contracts/graphic-layout";
 import { useUiText } from "@/lib/i18n/ui";
 import {
@@ -57,6 +58,7 @@ export function GraphicStyleFields({
     return () => cancelAnimationFrame(frame);
   }, [playing, value.graphic.native, value.graphicDuration]);
   const graphic = value.graphic;
+  const clock = graphicPreviewClock(value.graphicDuration);
   const shapeDimensions = graphicShapeDimensions(graphic, 9 / 16);
   const patch = (patch: Partial<MotionGraphic>) =>
     onChange({
@@ -101,7 +103,7 @@ export function GraphicStyleFields({
             color: graphic.background,
             graphic,
           }}
-          time={position * Math.max(0, value.graphicDuration - 1 / 30)}
+          time={position * clock.span}
         />
       </div>
       <div className="grid grid-cols-2 gap-4">
@@ -286,7 +288,7 @@ export function GraphicStyleFields({
       <StyleSection title={ui("Motion path")}>
         <GraphicMotionEditor
           graphic={graphic}
-          duration={value.graphicDuration}
+          clock={clock}
           position={position}
           onPosition={setPosition}
           onChange={graphic => onChange({ ...value, graphic })}

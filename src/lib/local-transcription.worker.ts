@@ -57,7 +57,26 @@ self.onmessage = async (
         });
         return Array.isArray(result) ? result[0] : result;
       },
-      token => transcriber.tokenizer.decode([token])
+      token => transcriber.tokenizer.decode([token]),
+      async (audio, context) => {
+        // This is a separate, text-only confirmation on a short source crop.
+        // Never register the prompt, its attention positions or its timestamps.
+        const prefix = transcriber.tokenizer.encode(
+          "<|startofprev|>" + context +
+          "<|startoftranscript|><|it|><|transcribe|><|notimestamps|>",
+          { add_special_tokens: false }
+        );
+        const result = await transcriber(audio, {
+          chunk_length_s: 30,
+          stride_length_s: 5,
+          return_timestamps: "word",
+          task: "transcribe",
+          language: "it",
+          ...{ decoder_input_ids: prefix },
+        });
+        const text = (Array.isArray(result) ? result[0] : result).text;
+        return text.startsWith(context + " ") ? text.slice(context.length) : "";
+      }
     );
     self.postMessage({ type: "result", output, language });
   } catch (error) {

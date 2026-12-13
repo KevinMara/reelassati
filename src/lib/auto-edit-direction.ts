@@ -17,9 +17,11 @@ const optionLabels = {
   captions: "Transcribe and caption footage",
   stock: "Stock media",
 } as const;
+const dialogueLabel = "Reviewed dialogue (SRT/VTT)";
 const keys = ["ending", "captions", "stock"] as const;
 type Options = Record<(typeof keys)[number], boolean> & {
   duration: EditDurationTarget;
+  reviewedDialogue?: boolean;
 };
 
 export function autoEditOptionInputs(options: Options): Detail[] {
@@ -34,6 +36,8 @@ export function autoEditOptionInputs(options: Options): Detail[] {
       label: `Auto-edit ${key}`,
       value: options[key] ? "On" : "Off",
     })),
+    // Keep only the presence of a reference. Never persist its words or filename.
+    ...(options.reviewedDialogue ? [{ label: dialogueLabel, value: "On" }] : []),
   ];
 }
 
@@ -43,6 +47,10 @@ export function autoEditRetryOptions(details?: Detail[]): Partial<Options> {
   if (!details || autoEditRetryDirection(details[0]) === undefined) return {};
   const result: Partial<Options> = {};
   for (const { label, value } of details.slice(1)) {
+    if (label === dialogueLabel && value === "On") {
+      result.reviewedDialogue = true;
+      continue;
+    }
     const duration = label === "Auto-edit duration";
     const legacy = Object.values(uiLocales).filter(
       t => (t["Edit duration"] ?? "Edit duration") === label
@@ -93,6 +101,8 @@ export function displayAutoEditInput(
   detail: Detail,
   ui: (key: string) => string
 ) {
+  if (detail.label === dialogueLabel && detail.value === "On")
+    return { label: ui(dialogueLabel), value: ui("On") };
   if (detail.label === "Captions from the same recording")
     return { label: ui(detail.label), value: detail.value };
   if (detail.label === "Auto-edit duration") {

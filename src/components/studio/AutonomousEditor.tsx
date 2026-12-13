@@ -1,3 +1,4 @@
+import { delegatesEditChoices } from "@contracts/automatic-direction";
 import { sharedCatalogPlanningAssets } from "@contracts/shared-media-catalog";
 import {
   autoEditDirectionInput,
@@ -256,7 +257,9 @@ export function AutonomousEditor({
   const [captionPreference, setCaptions] = useState(true);
   const dialogue = useReviewedDialogue(project, runKey, open);
   const reviewedDialogue = dialogue.choice?.reference;
-  const dialogueBlocked = Boolean(dialogue.choice && !reviewedDialogue);
+  const [dialogueReminder, setDialogueReminder] = useState(false);
+  const missingDialogue = dialogueReminder && !dialogue.choice;
+  const dialogueBlocked = missingDialogue || Boolean(dialogue.choice && !reviewedDialogue);
   const captions = captionPreference && !dialogue.choice;
   const [captionChoice, setCaptionChoice] = useState("");
   const captionSources = open && captions ? sameRecordingCaptions(project, workspace.projects) : [];
@@ -268,8 +271,10 @@ export function AutonomousEditor({
   const [restoredRetry, setRestoredRetry] = useState<string>();
   if (restoredRetry !== retryKey) {
     setRestoredRetry(retryKey);
+    setDialogueReminder(false);
     if (retryKey && retryBrief !== undefined) {
       const retry = autoEditRetryOptions(retryInputs);
+      if (retry.reviewedDialogue) setDialogueReminder(true);
       const oldName = retryInputs?.find(d => d.label === "Captions from the same recording")?.value;
       const matches = oldName ? sameRecordingCaptions(project, workspace.projects).filter(c => c.title === oldName) : [];
       setCaptionChoice(matches.length === 1 ? matches[0].id : "");
@@ -482,6 +487,7 @@ export function AutonomousEditor({
           duration: durationTarget,
           ending: automaticDuration,
           captions,
+          reviewedDialogue: Boolean(reviewedDialogue),
           stock: stockMedia,
         }),
         {
@@ -856,9 +862,12 @@ export function AutonomousEditor({
         diagnosticStage = "planning";
         setStatus(ui("Building the cut, pacing, captions, and visual treatment…"));
         setStage(ui("Edit plan"));
+        // A broad direction still needs picture evidence. Keep the original
+        // text for planner instructions, budget rules, activity and retries.
+        const automaticChoices = delegatesEditChoices(style);
         const [measuredLabelChanges, shotLight] = await Promise.all([
-          style.trim() ? [] : measureLabelChanges(working, runWorkspace.assets, signal),
-          style.trim() || referenceBrief ? "" : measureShotLight(working, runWorkspace.assets, signal),
+          automaticChoices ? measureLabelChanges(working, runWorkspace.assets, signal) : [],
+          automaticChoices && !referenceBrief ? measureShotLight(working, runWorkspace.assets, signal) : "",
         ]);
         checkpoint();
         result = await platformApi.generateEditPlan(
@@ -1733,13 +1742,16 @@ export function AutonomousEditor({
                         {captionSources.length > 0 && (
                           <label className="mt-2 block text-xs text-foreground/80">
                             {ui("Captions from the same recording")}
-                            <select className="mt-1 block w-full min-w-0 rounded-lg border border-border bg-background px-2 py-2 text-sm text-foreground"
+                            <StudioSelect
+                              aria-label={ui("Captions from the same recording")}
+                              className="mt-1 w-full min-w-0 rounded-lg border border-border bg-background px-2 text-sm text-foreground"
                               disabled={busy}
                               value={chosenCaptions?.id ?? ""}
-                              onChange={event => setCaptionChoice(event.target.value)}>
+                              onChange={event => setCaptionChoice(event.target.value)}
+                            >
                               <option value="">{ui("Automatic")}</option>
                               {captionSources.map(c => <option key={c.id} value={c.id}>{c.title}</option>)}
-                            </select>
+                            </StudioSelect>
                             {chosenCaptions && <span className="mt-1 block break-words" dir="auto">
                               {chosenCaptions.lines[0].text}
                             </span>}
@@ -1760,7 +1772,16 @@ export function AutonomousEditor({
                 </div>
               </div>
               <div className="space-y-2">
-                {dialogue.choice && optionsPanel !== "options" && (
+                {missingDialogue && (
+                  <div className="flex flex-wrap items-center gap-2 text-sm" role="status">
+                    <span>{ui("This edit used a dialogue file.")}</span>
+                    <button type="button" className="underline" disabled={busy}
+                      onClick={() => setDialogueReminder(false)}>
+                      {ui("Continue without the file")}
+                    </button>
+                  </div>
+                )}
+                {(dialogue.choice || (missingDialogue && capabilities.reviewedDialogueVersion === "text-v1")) && optionsPanel !== "options" && (
                   <ReviewedDialogueFile dialogue={dialogue} disabled={busy} />
                 )}
                 {oversizedField && (

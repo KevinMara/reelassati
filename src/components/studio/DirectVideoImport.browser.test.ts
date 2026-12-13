@@ -20,9 +20,17 @@ describe.skipIf(!chrome)("Library and Analyzer video links", () => {
       import {editorNov1Ui} from "./src/lib/i18n/locales/ui-editor-nov1";
       import {VIDEO_ANALYSIS_SCHEMA_VERSION} from "./contracts/video-analysis";
       import {createElement} from "react";
-      const ws={profile:{email:"fixture@example.invalid"},assets:[],projects:[],activity:[]};
+      const source=(id,duration,patch={})=>({id,duration,name:"Imported video.webm",kind:"video",
+        status:"ready",url:"https://fixture.invalid/api/media/"+id, ...patch});
+      const ws={profile:{email:"fixture@example.invalid"},assets:[
+        source("film",89.9),source("speaker",55.5),source("pending",100,{status:"processing"}),
+        source("offsite",100,{url:"https://outside.invalid/api/media/offsite"}),
+        source("different",100,{url:"https://fixture.invalid/api/assets/other"}),
+        source("audio",30,{kind:"audio"}),
+      ],projects:[],activity:[]};
       const scope={ownerEmail:ws.profile.email,ownerId:"local",brandId:"fixture"};
-      window.probe={saved:[],requests:0,uploads:0,analysis:0};
+      window.probe={saved:[],timeline:[],requests:0,uploads:0,analysis:0};
+      export const platformApiUrl=path=>"https://fixture.invalid"+path;
       crypto.randomUUID ??= () => "local-event";
       export const useUiText = () => key => editorNov1Ui.it[key] || key;
       export const translateUi = useUiText(), getUiLocale = () => "it";
@@ -64,7 +72,8 @@ describe.skipIf(!chrome)("Library and Analyzer video links", () => {
           import VideoAnalyzer from "./src/pages/dashboard/VideoAnalyzer";
           import {DirectVideoImport} from "./src/components/studio/DirectVideoImport";
           createRoot(document.querySelector("main")).render(<MemoryRouter>
-            <DirectVideoImport onUpload={()=>{}} onImported={asset=>window.probe.saved.push(asset)}/>
+            <DirectVideoImport onUpload={()=>{}} onImported={asset=>window.probe.saved.push(asset)}
+              onInsertSaved={asset=>window.probe.timeline.push(asset.id)}/>
             <VideoAnalyzer/>
           </MemoryRouter>);
         `,
@@ -74,7 +83,7 @@ describe.skipIf(!chrome)("Library and Analyzer video links", () => {
       plugins: [{ name: "no-remote-actions", setup(builder) {
         const replaced = new Set([
           "react-i18next", "lucide-react", "@/providers/workspace", "@/lib/i18n/ui", "@/lib/platform-api",
-          "@/lib/posthog", "./i18n/ui", "./platform-api", "@/lib/workspace-scope",
+          "@/lib/posthog", "./i18n/ui", "./platform-api", "@/lib/workspace-scope", "@/lib/runtime",
           "@/lib/analyze-media", "@/lib/local-transcription", "@/components/studio/AnalyzerWorkspace",
           "@/components/ui/studio-select", "@/components/compliance/AiProvenanceBadge",
         ]);
@@ -144,6 +153,43 @@ describe.skipIf(!chrome)("Library and Analyzer video links", () => {
   const youtube = "https://www.youtube.com/watch?v=JOhiWY7XmoY";
   const tiktok = "https://www.tiktok.com/@cabinet/video/7644628485444586782";
   it.each([
+    ["Library", youtube, "film"],
+    ["Library", tiktok, "speaker"],
+    ["Analyzer", youtube, "film"],
+    ["Analyzer", tiktok, "speaker"],
+  ])("%s lets the owner choose %s from Library without inferring a match", async (surface, url, selected) => {
+    const library = surface === "Library";
+    const field = library ? 'input[aria-label="Link video"]' : "#public-video-url";
+    const action = library ? 'button[aria-label="Importa"]' : '[data-tour="analysis-run"]';
+    const picker = 'select[aria-label="Or select a saved video"]';
+    if (!library && !(await page.$(field)))
+      await page.click('[data-tour="analysis-source"] button[aria-pressed=false]');
+    const snapshot = () => page.evaluate("window.probe") as Promise<{
+      requests: number; uploads: number; analysis: number; timeline: string[]; saved: unknown[];
+    }>;
+    const before = await snapshot();
+    await page.focus(field);
+    await page.keyboard.sendCharacter(url);
+    await page.click(action);
+    await page.waitForSelector('button[aria-describedby]');
+    expect(await page.$eval(picker, el => Array.from((el as HTMLSelectElement).options)
+      .map(o => o.value))).toEqual(["", "film", "speaker"]);
+    expect(await page.$("video[preload=none]")).toBeNull();
+    await page.select(picker, selected);
+    const preview = "video[preload=none]";
+    await page.waitForSelector(preview);
+    expect(await page.$eval(preview, e => (e as HTMLVideoElement).src)).toBe("https://fixture.invalid/api/media/" + selected);
+    const expected = { ...before, requests: before.requests + 1 };
+    expect(await snapshot()).toEqual(expected);
+    await page.$eval(preview, e => (e.nextElementSibling as HTMLButtonElement).click());
+    await page.waitForSelector(picker, { hidden: true });
+    expect(await snapshot()).toEqual({
+      ...expected, timeline: library ? [...before.timeline, selected] : before.timeline,
+    });
+    if (library) expect(await page.$eval(field, e => (e as HTMLInputElement).value)).toBe("");
+    else expect(await page.$eval("#existing-video", e => (e as HTMLSelectElement).value)).toBe(selected);
+  }, 30000);
+  it.each([
     ["Library", "YouTube", youtube],
     ["Library", "TikTok", tiktok],
     ["Analyzer", "TikTok", tiktok],
@@ -199,8 +245,11 @@ describe.skipIf(!chrome)("Library and Analyzer video links", () => {
     await page.keyboard.sendCharacter(youtube);
     await page.click('button[aria-label="Importa"]');
     await page.waitForSelector('button[aria-describedby]');
+    await page.select('select[aria-label="Or select a saved video"]', "film");
+    await page.waitForSelector("video[preload=none]");
     await page.focus(field);
     await page.keyboard.press("Backspace");
     expect(await page.$('button[aria-describedby]')).toBeNull();
+    expect(await page.$("video[preload=none]")).toBeNull();
   });
 });

@@ -2114,6 +2114,47 @@ describe("foreground K3 auto-edit planning", () => {
       graphicRequest: string;
     };
 
+  it.each([
+    { requestText: "Fai tu!", reveal: true, end: 30 },
+    { requestText: "Make it professional", reveal: true, end: 30 },
+    { requestText: "Make it professional. Keep the existing timing.", reveal: false, end: 30 },
+    { requestText: "Fai tu!", reveal: false, end: 10 },
+  ])("keeps the original direction and measures a delegated whole edit ($requestText, $end)", async ({requestText, reveal, end}) => {
+    const original = nextOutput, calls = providerCalls.length, before = balance();
+    const body = await graphicInput();
+    const view = body.project.sourceReviews![0].visualProtection!;
+    view.regions = [{
+      id: "state", kind: "text", start: 0, end: 30, confidence: 0.96,
+      rect: { x: 0.15, y: 0.2, width: 0.25, height: 0.05 },
+    }];
+    view.observedText = ["Saving", "Saved"].map((text, i) => ({
+      id: "step" + i, regionId: "state", text,
+      confidence: 0.96, start: i * 15, end: i * 15 + 15,
+    }));
+    nextOutput = {
+      summary: "Balance audio",
+      changes: [{ type: "audio", start: 0, end, targetClipIds: ["clip"], parameters: { volume: 0.8 } }],
+    };
+    try {
+      const response = await request("/api/ai/edit-plan", {
+        ...body, command: requestText, graphicRequest: requestText,
+        range: { start: 0, end }, contentReview: true, catalogMedia: false,
+        measuredLabelChanges: [{ clipId: "clip", textId: "step1", sourceTime: 15.18 }],
+      });
+      const result = await response.json();
+      expect(response.status, JSON.stringify(result.validation)).toBe(200);
+      const sent = qualityInput(providerCalls[calls]);
+      expect(sent.command).toBe(requestText);
+      expect(sent.project.measuredReveals).toEqual(reveal
+        ? [{ clipId: "clip", text: "Saved", at: 15.18 }]
+        : undefined);
+      // The audio-only draft can trigger the ordinary editorial correction pass.
+      expect(providerCalls.length - calls).toBeLessThanOrEqual(2);
+      expect(balance()).toBe(before - 5);
+    } finally {
+      nextOutput = original;
+    }
+  });
   it("corrects rejected graphics once before signing, preserves accepted IDs, charges one quote and binds the final plan", async () => {
     const before = balance(),
       calls = providerCalls.length;

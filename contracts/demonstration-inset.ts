@@ -7,7 +7,7 @@ import type { pictureBeats } from "./picture-beats";
  * Keep the whole demonstration in view. Magnify one small changing field in
  * the unused letterbox using the source pixels, never a transcription. The
  * duplicate is a silent, removable layer with the same clock as its parent.
- * Only for blank, full Build. A focus replaces an empty outline whose
+ * Only for delegated, full Build. A focus replaces an empty outline whose
  * source coordinates landed in the letterbox instead of on a named detail.
  */
 export function demonstrationInset(

@@ -148,7 +148,7 @@ describe("borrowed source speech and local recognition revisions", () => {
     };
     const checked = {
       ...record("Passiamo da 20 a 25 minuti."),
-      localRecognition: { language: "italian", revision: "italian-range-v1" },
+      localRecognition: { language: "italian", revision: "italian-range-v2" },
     };
     const sources = [donor(earlier), donor(checked)];
     for (const duration of [24, 28.35]) {

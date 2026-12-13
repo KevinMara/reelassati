@@ -14,6 +14,7 @@ import { MotionGraphicLayer } from "./MotionGraphicLayer";
 import { useUiText } from "@/lib/i18n/ui";
 import { ColorPicker } from "@/components/ui/color-picker";
 import { NativeGraphicRenderer } from "@/lib/native-graphic-renderer";
+import { graphicPreviewClock, type GraphicPreviewClock } from "@/lib/graphic-preview";
 import { useWorkspace } from "@/providers/workspace";
 import {
   improveNativeRoleBadgeContrast,
@@ -42,6 +43,7 @@ export function NativeGraphicComposer({
   initial,
   saveTarget,
   seconds,
+  clock = graphicPreviewClock(seconds),
   onDuration,
   busy,
   position,
@@ -57,6 +59,7 @@ export function NativeGraphicComposer({
   initial: boolean;
   saveTarget?: string;
   seconds: number;
+  clock?: GraphicPreviewClock;
   onDuration: (n: number) => void;
   busy: boolean;
   position: number;
@@ -122,8 +125,8 @@ export function NativeGraphicComposer({
       const [w, h] = aspectRatio.split(":").map(Number);
       await renderer.render(
         graphic,
-        seconds / 2,
-        seconds,
+        clock.sourceTime(0.5),
+        clock.clip.graphicDuration,
         320,
         Math.round((320 * h) / w)
       );
@@ -175,15 +178,12 @@ export function NativeGraphicComposer({
             track: "overlay",
             label: template.name,
             start: 0,
-            duration: seconds,
-            inPoint: 0,
-            outPoint: seconds,
-            graphicDuration: seconds,
+            ...clock.clip,
             locked: false,
             color: graphic.color,
             graphic,
           }}
-          time={position * Math.max(1 / 30, seconds - 1 / 30)}
+          time={position * clock.span}
         />
       </div>
       <button

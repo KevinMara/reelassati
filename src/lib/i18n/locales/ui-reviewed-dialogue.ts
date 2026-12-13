@@ -31,6 +31,40 @@ const rows: Record<InterfaceLanguage, [string, string, string]> = {
   th: ["บทพูดที่ตรวจแล้ว (SRT/VTT)", "Reel ใช้ข้อความในการตัดต่อครั้งนี้เท่านั้นโดยไม่เพิ่มคำบรรยาย", "เลือกไฟล์ SRT หรือ VTT ที่ถูกต้องสำหรับวิดีโอนี้ โดยมีข้อความไม่เกิน 12,000 ตัวอักษร"],
 };
 
+const retry: Record<InterfaceLanguage, [string, string]> = {
+  en: ["This edit used a dialogue file.", "Continue without the file"],
+  it: ["Questo montaggio usava un file di dialogo.", "Continua senza il file"],
+  es: ["Esta edición usó un archivo de diálogo.", "Continuar sin el archivo"],
+  fr: ["Ce montage utilisait un fichier de dialogue.", "Continuer sans le fichier"],
+  de: ["Dieser Schnitt verwendete eine Dialogdatei.", "Ohne Datei fortfahren"],
+  pt: ["Esta edição usou um arquivo de diálogo.", "Continuar sem o arquivo"],
+  nl: ["Deze montage gebruikte een dialoogbestand.", "Doorgaan zonder bestand"],
+  pl: ["W tym montażu użyto pliku dialogów.", "Kontynuuj bez pliku"],
+  ro: ["Acest montaj a folosit un fișier de dialog.", "Continuă fără fișier"],
+  tr: ["Bu düzenlemede bir diyalog dosyası kullanıldı.", "Dosya olmadan devam et"],
+  uk: ["У цьому монтажі використано файл діалогу.", "Продовжити без файлу"],
+  ru: ["В этом монтаже использовался файл диалога.", "Продолжить без файла"],
+  ar: ["استُخدم ملف حوار في هذا التعديل.", "المتابعة من دون الملف"],
+  hi: ["इस संपादन में संवाद की फ़ाइल का उपयोग हुआ था।", "फ़ाइल के बिना जारी रखें"],
+  ja: ["この編集ではセリフのファイルを使用しました。", "ファイルなしで続ける"],
+  ko: ["이 편집에는 대화 파일이 사용되었습니다.", "파일 없이 계속"],
+  zh: ["此次剪辑使用了对白文件。", "不使用文件，继续操作"],
+  vi: ["Bản dựng này đã dùng tệp lời thoại.", "Tiếp tục mà không dùng tệp"],
+  da: ["Denne redigering brugte en dialogfil.", "Fortsæt uden filen"],
+  sv: ["Den här redigeringen använde en dialogfil.", "Fortsätt utan filen"],
+  no: ["Denne redigeringen brukte en dialogfil.", "Fortsett uten filen"],
+  fi: ["Tässä muokkauksessa käytettiin dialogitiedostoa.", "Jatka ilman tiedostoa"],
+  cs: ["Při tomto střihu byl použit soubor s dialogy.", "Pokračovat bez souboru"],
+  hu: ["A vágás párbeszédfájlt használt.", "Folytatás a fájl nélkül"],
+  el: ["Αυτή η επεξεργασία χρησιμοποίησε αρχείο διαλόγου.", "Συνέχεια χωρίς το αρχείο"],
+  he: ["בעריכה הזו נעשה שימוש בקובץ דיאלוג.", "המשך ללא הקובץ"],
+  id: ["Pengeditan ini menggunakan berkas dialog.", "Lanjutkan tanpa berkas"],
+  th: ["การตัดต่อนี้ใช้ไฟล์บทสนทนา", "ดำเนินการต่อโดยไม่ใช้ไฟล์"],
+};
+
 export function reviewedDialogueUi(code: InterfaceLanguage) {
-  return Object.fromEntries(rows.en.map((key, index) => [key, rows[code][index]]));
+  return Object.fromEntries([
+    ...rows.en.map((key, index) => [key, rows[code][index]]),
+    ...retry.en.map((key, index) => [key, retry[code][index]]),
+  ]);
 }
