@@ -60,8 +60,10 @@ export function sourceSpeechCache(
     }))
   );
   if (current) return { saved: current, refresh: false };
-  // Only fresh input gets the extra Italian recognition windows.
-  if (italian) return { saved, refresh: false };
+  // A new edit may borrow an obsolete local Italian pass even after a
+  // recognition upgrade. Re-read the audio once, only for this new edit.
+  // Leave the donor and all manually reviewed or project-owned words alone.
+  if (italian) return { saved, refresh: true };
 
   // Early recordings have no detected-language field. Only a complete
   // word-timed transcript with a potential interior split merits a retry.
@@ -84,15 +86,18 @@ export function sourceSpeechCache(
 
 export async function refreshBorrowedSpeech<
   T extends Pick<SourceSpeech, "segments" | "localRecognition">,
->(recognize: () => Promise<T>) {
+>(recognize: () => Promise<T>, previous?: SourceSpeech) {
   try {
     const fresh = await recognize();
-    if (
-      fresh.segments.length &&
-      fresh.localRecognition?.revision === LOCAL_WORD_RECOGNITION.revision &&
-      /^(en|english)$/i.test(fresh.localRecognition.language)
-    )
+    const stamp = fresh.localRecognition;
+    if (!stamp || !fresh.segments.some(s => s.text.trim() && s.end > s.start)) return;
+    if (isItalianSpeech(previous?.localRecognition?.language ?? "")) {
+      if (stamp.revision === ITALIAN_RANGE.revision && isItalianSpeech(stamp.language))
+        return fresh;
+    } else if (stamp.revision === LOCAL_WORD_RECOGNITION.revision &&
+               /^(en|english)$/i.test(stamp.language)) {
       return fresh;
+    }
   } catch (error) {
     if (!(error instanceof LocalSpeechUnavailable)) throw error;
   }

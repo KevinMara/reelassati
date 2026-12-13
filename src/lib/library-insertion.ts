@@ -31,7 +31,7 @@ export async function speechForAddedMedia(
       record.provenance?.model === LOCAL_SILENCE_CHECK
     );
   if (cached && !refresh) return cached;
-  const result = cached ? await refreshBorrowedSpeech(recognize) : await recognize();
+  const result = cached ? await refreshBorrowedSpeech(recognize, cached) : await recognize();
   if (!result) return cached;
   const { segments, provenance, localRecognition } = result;
   return { assetId: asset.id, segments, provenance, ...(localRecognition && { localRecognition }) };

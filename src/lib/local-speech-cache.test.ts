@@ -11,6 +11,7 @@ import {
   prepareAutonomousSources,
 } from "./autonomous-preparation";
 import { LocalSpeechUnavailable } from "./local-speech-cache";
+import { ITALIAN_RANGE } from "./local-speech-range";
 
 const source = {
   id: "asset",
@@ -108,7 +109,7 @@ describe("borrowed source speech and local recognition revisions", () => {
     for (const entry of [
       reviewed,
       { ...old, provenance: undefined },
-      { ...old, localRecognition: { revision: "older", language: "it" } },
+      { ...old, localRecognition: { revision: "older", language: "fr" } },
       { ...old, provenance: { ...old.provenance!, provider: "other" } },
       record("Questa è una registrazione delle parole."),
     ]) {
@@ -148,7 +149,7 @@ describe("borrowed source speech and local recognition revisions", () => {
     };
     const checked = {
       ...record("Passiamo da 20 a 25 minuti."),
-      localRecognition: { language: "italian", revision: "italian-range-v2" },
+      localRecognition: { language: "italian", revision: ITALIAN_RANGE.revision },
     };
     const sources = [donor(earlier), donor(checked)];
     for (const duration of [24, 28.35]) {
@@ -161,9 +162,33 @@ describe("borrowed source speech and local recognition revisions", () => {
       provenance: { ...earlier.provenance!, humanReview: { status: "reviewed" as const } },
     };
     expect(await speechForAddedMedia(source, draft, [donor(reviewed), ...sources], insert)).toBe(reviewed);
-    expect(await speechForAddedMedia(source, draft, [donor(earlier)], insert)).toBe(earlier);
-    expect(await speechForAddedMedia(source, draft, [donor(earlier), donor(current)], insert)).toBe(earlier);
     expect(insert).not.toHaveBeenCalled();
+    // A fallback detector in a different language cannot replace the donor.
+    expect(await speechForAddedMedia(source, draft, [donor(earlier)], insert)).toBe(earlier);
+    expect(insert).toHaveBeenCalledOnce();
+  });
+  it("refreshes a stale Italian clock on insertion without overwriting existing project words or accepting the wrong revision", async () => {
+    const earlier = {
+      ...record("Ha un amica a Torino."),
+      localRecognition: { language: "it", revision: "italian-range-v2" },
+    };
+    const rechecked = {
+      ...record("Ha un’amica a Torino."),
+      localRecognition: { language: "italian", revision: ITALIAN_RANGE.revision },
+    };
+    const lookup = vi.fn(async () => rechecked);
+    const original = donor(earlier);
+    const snapshot = structuredClone(original);
+    const clip = { ...source, duration: 28.35 };
+    expect(await speechForAddedMedia(clip, draft, [original], lookup)).toEqual(rechecked);
+    expect(original).toEqual(snapshot);
+    expect(await speechForAddedMedia(clip, original, [], lookup)).toBeUndefined();
+    expect(await speechForAddedMedia(clip, { ...draft, transcript: old.segments }, [original], lookup)).toBe(earlier);
+    expect(await speechForAddedMedia({ ...clip, duration: 35 }, draft, [original], lookup)).toBe(earlier);
+    expect(await speechForAddedMedia(clip, draft, [original, donor(rechecked)], lookup)).toBe(rechecked);
+    expect(lookup).toHaveBeenCalledOnce();
+    for (const result of [earlier, current, { ...rechecked, segments: [] }])
+      expect(await speechForAddedMedia(clip, draft, [original], async () => result)).toBe(earlier);
   });
   it("never absorbs owner, abort or uncached failures", async () => {
     for (const error of [

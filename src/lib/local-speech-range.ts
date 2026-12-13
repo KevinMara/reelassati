@@ -12,7 +12,7 @@ type Reading = {
   end: number;
 };
 
-export const ITALIAN_RANGE = { revision: "italian-range-v2", maxSeconds: 30 } as const;
+export const ITALIAN_RANGE = { revision: "italian-speech-v3", maxSeconds: 30 } as const;
 const rate = LOCAL_SPEECH_MODEL.sampleRate;
 const textOf = (words: Chunk[]) => words.map(w => w.text).join("");
 const word = (w?: Chunk) => w?.text.trim().toLowerCase().replace(/[,;:.!?]$/, "");

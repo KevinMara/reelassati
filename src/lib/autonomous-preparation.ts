@@ -434,7 +434,7 @@ export async function prepareAutonomousSources(input: {
       const result: Transcript =
         input.cache.transcripts.get(key) ??
         (refresh && input.captions
-          ? await refreshBorrowedSpeech(() => input.transcribe(asset))
+          ? await refreshBorrowedSpeech(() => input.transcribe(asset), savedSpeech)
           : undefined) ??
         (savedTiming
           ? { ...structuredClone(savedTiming), transcript: "" }

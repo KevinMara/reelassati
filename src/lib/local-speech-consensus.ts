@@ -1,6 +1,7 @@
 import { LOCAL_SPEECH_MODEL, LOCAL_WORD_RECOGNITION } from "@contracts/local-speech-model";
 import type { LocalSpeechOutput } from "./local-speech-segments";
 import { isItalianSpeech, refineItalianRange, type VerifyPhrase } from "./local-speech-range";
+import { recognizeItalianWords } from "./local-speech-italian";
 
 type Chunk = NonNullable<LocalSpeechOutput["chunks"]>[number];
 type NearTie = { word: string; alternative: string };
@@ -129,7 +130,14 @@ export async function transcribeWithSpeechConsensus(
   decode: (token: number) => string,
   verifyPhrase?: VerifyPhrase
 ): Promise<LocalSpeechOutput> {
-  if (isItalianSpeech(language)) return refineItalianRange(audio, recognize, verifyPhrase);
+  if (isItalianSpeech(language))
+    return refineItalianRange(
+      audio,
+      samples => samples === audio
+        ? recognizeItalianWords(audio, recognize, decode, slowed)
+        : recognize(samples),
+      verifyPhrase
+    );
   if (
     !/^(en|english)$/i.test(language) ||
     audio.length > LOCAL_WORD_RECOGNITION.maxSeconds * LOCAL_SPEECH_MODEL.sampleRate
