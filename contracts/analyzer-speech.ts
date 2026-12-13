@@ -1,7 +1,37 @@
 import { parseLocalTranscriptSegments } from "./local-transcript";
-import { LOCAL_SILENCE_CHECK } from "./local-speech-model";
+import {
+  LOCAL_SILENCE_CHECK,
+  LOCAL_SPEECH_MODEL,
+  LOCAL_WORD_RECOGNITION,
+} from "./local-speech-model";
 import type { SourceSpeech } from "./source-speech";
 import type { Asset, EditProject } from "./workspace";
+
+// Language tokens in the pinned Whisper generation config. Keep the stamp
+// separate from signed provenance and never pass through extra properties.
+const whisperLanguages = new Set(
+  "af am ar as az ba be bg bn bo br bs ca cs cy da de el en es et eu fa fi fo fr gl gu ha haw he hi hr ht hu hy id is it ja jw ka kk km kn ko la lb ln lo lt lv mg mi mk ml mn mr ms mt my ne nl nn no oc pa pl ps pt ro ru sa sd si sk sl sn so sq sr su sv sw ta te tg th tk tl tr tt uk ur uz vi yi yo zh".split(" ")
+);
+
+export function sourceRecognitionStamp(
+  source: Pick<SourceSpeech, "localRecognition" | "provenance" | "range">
+): Pick<SourceSpeech, "localRecognition"> {
+  const { localRecognition: stamp, provenance } = source;
+  if (
+    !stamp || Array.isArray(stamp) || source.range !== undefined ||
+    provenance?.operation !== "transcription" ||
+    provenance.provider !== "Local browser" ||
+    provenance.origin !== "ai-assisted" ||
+    provenance.model !== LOCAL_SPEECH_MODEL.id ||
+    typeof provenance.recordId !== "string" || !provenance.recordId.trim()
+  ) return {};
+  const { language, revision } = stamp;
+  if (!whisperLanguages.has(language)) return {};
+  const known = language === "it"
+    ? ["italian-range-v1", "italian-range-v2", "italian-speech-v3"].includes(revision)
+    : revision === LOCAL_WORD_RECOGNITION.revision;
+  return known ? { localRecognition: { language, revision } } : {};
+}
 
 /** Only an all-channel measurement of the complete source establishes silence.
  * An empty recognition result can still contain music or other sound. */
@@ -27,6 +57,7 @@ export function analyzerSourceSpeech(
 ): SourceSpeech | undefined {
   if (
     !source ||
+    source.range !== undefined ||
     source.assetId !== assetId ||
     source.provenance?.operation !== "transcription" ||
     source.provenance.provider !== "Local browser" ||
@@ -42,7 +73,12 @@ export function analyzerSourceSpeech(
       source.provenance.model === LOCAL_SILENCE_CHECK &&
       (source.provenance.origin !== "standard-edit" || segments.length)
     ) return;
-    return { assetId, segments, provenance: source.provenance };
+    return {
+      assetId,
+      segments,
+      provenance: source.provenance,
+      ...sourceRecognitionStamp(source),
+    };
   } catch {
     return;
   }

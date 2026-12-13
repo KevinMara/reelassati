@@ -14,7 +14,7 @@ import {
   requiresAnalysisQuoteReview,
   type SavedAnalyzerReport,
 } from "./analyzer-report";
-import { findAnalyzerSourceSpeech } from "./analyzer-speech";
+import { findAnalyzerSourceSpeech, sourceRecognitionStamp } from "./analyzer-speech";
 import { LOCAL_SILENCE_CHECK } from "./local-speech-model";
 import type { SourceSpeech } from "./source-speech";
 import type { EditProject } from "./workspace";
@@ -497,6 +497,43 @@ describe("source-clock story sections and optimization", () => {
     expect(bounded.length).toBeLessThanOrEqual(12000);
     expect(bounded).toContain("All 400 word timings are attached");
     expect(bounded).toContain(nearLimit.summary);
+  });
+  it("retains only known full-source recognition tags across report and clipping handoffs", () => {
+    const asset = { id: metadata.assetId, duration: 6, status: "ready" as const };
+    const stamp = { language: "it", revision: "italian-speech-v3" };
+    const source: SourceSpeech = {
+      ...localSpeech,
+      provenance: { ...localSpeech.provenance!, origin: "ai-assisted" },
+      localRecognition: stamp,
+    };
+    const withExtra = { ...source, localRecognition: { ...stamp, prompt: "discard" } };
+    expect(sourceRecognitionStamp(withExtra)).toEqual({ localRecognition: stamp });
+    const [report] = normalizeSavedAnalyzerReports([
+      JSON.parse(JSON.stringify({ ...savedReview, sourceSpeech: withExtra })),
+    ]);
+    expect(report.sourceSpeech).toEqual(source);
+    expect(findAnalyzerSourceSpeech(asset, [], report.sourceSpeech)).toEqual(source);
+    expect(sourceRecognitionStamp({
+      ...source, localRecognition: { language: "fr", revision: "word-split-v1" },
+    })).toEqual({ localRecognition: { language: "fr", revision: "word-split-v1" } });
+    for (const localRecognition of [
+      undefined,
+      { ...stamp, language: "en" },
+      { ...stamp, language: "it\n" },
+      { language: "xx", revision: "word-split-v1" },
+      { ...stamp, revision: "italian-speech-v999" },
+      { ...stamp, revision: "x".repeat(9000) },
+    ]) {
+      const row = { ...source, localRecognition };
+      expect(sourceRecognitionStamp(row)).toEqual({});
+      expect(findAnalyzerSourceSpeech(asset, [], row)).not.toHaveProperty("localRecognition");
+    }
+    const partial = { ...source, range: { start: 0, end: 2 } };
+    expect(sourceRecognitionStamp(partial)).toEqual({});
+    expect(findAnalyzerSourceSpeech(asset, [], partial)).toBeUndefined();
+    expect(sourceRecognitionStamp({
+      ...source, provenance: { ...source.provenance!, model: LOCAL_SILENCE_CHECK },
+    })).toEqual({});
   });
   it("only reuses validated source-clock speech for a connected ready asset", () => {
     const asset = {

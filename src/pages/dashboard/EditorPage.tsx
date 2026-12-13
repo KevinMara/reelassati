@@ -11,10 +11,8 @@ import { ColorPanel } from "@/components/studio/ColorPanel";
 import { useUiText } from "@/lib/i18n/ui";
 import { isPrimaryFootage } from "@contracts/timeline-layers";
 import { insertMotionKit } from "@/lib/motion-kits";
-import {
-  findSavedAutonomousReview,
-  savedSourceSpeech,
-} from "@/lib/autonomous-preparation";
+import { findSavedAutonomousReview } from "@/lib/autonomous-preparation";
+import { refreshBorrowedSpeech, sourceSpeechCache } from "@/lib/local-speech-cache";
 import {
   normalizeReview,
   normalizeSourceObservations,
@@ -2091,19 +2089,19 @@ export default function EditorPage() {
       const scope = await captureUploadRequestScope();
       controller.signal.throwIfAborted();
       // Preserve a previously completed manual transcription with no words.
-      const cached =
-        savedSourceSpeech(project, previewAsset.id, workspace.projects) ??
-        project.sourceSpeech?.find(s => s.assetId === previewAsset.id);
-      const result =
-        cached ??
-        (await transcribeMediaLocally(
-          previewAsset,
-          undefined,
-          project.id,
-          undefined,
-          controller.signal,
-          scope
-        ));
+      const { saved: prior, refresh } = sourceSpeechCache(project, previewAsset, workspace.projects);
+      const cached = prior ?? project.sourceSpeech?.find(s => s.assetId === previewAsset.id);
+      const recognize = () => transcribeMediaLocally(
+        previewAsset,
+        undefined,
+        project.id,
+        undefined,
+        controller.signal,
+        scope
+      );
+      const result = cached
+        ? (refresh ? await refreshBorrowedSpeech(recognize, cached) : undefined) ?? cached
+        : await recognize();
       await verifyUploadRequestScope(scope);
       controller.signal.throwIfAborted();
       const mapped = mapChatTranscript(
@@ -2125,6 +2123,8 @@ export default function EditorPage() {
             assetId: previewAsset.id,
             segments: result.segments,
             provenance: result.provenance,
+            ...(result.localRecognition && { localRecognition: result.localRecognition }),
+            ...("range" in result && result.range && { range: result.range }),
           },
         ],
       }));

@@ -1,9 +1,12 @@
 import { editAttribution, editSourceAssetIds } from "@contracts/media-attribution";
+import { projectDisplayCaptions } from "@contracts/speech-cut-boundaries";
+import { useAuth } from "@/hooks/useAuth";
 import { useUiText } from "@/lib/i18n/ui";
 import posthog from "@/lib/posthog";
 import { useEffect, useId, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { Download, Loader2, CheckCircle2 } from "lucide-react";
+import { ExportDownload } from "./ExportDownload";
 import {
   Dialog,
   DialogContent,
@@ -46,6 +49,7 @@ export function RenderExportPanel({
   onBrief: () => void;
 }) {
   const ui = useUiText();
+  const { user } = useAuth();
   const { workspace, updateWorkspace, getWorkspaceSnapshot } = useWorkspace();
   const attribution = editAttribution(project, workspace.assets);
   const sourceIds = editSourceAssetIds(project);
@@ -81,30 +85,27 @@ export function RenderExportPanel({
   const [error, setError] = useState<string | null>(null);
   const [needsRefresh, setNeedsRefresh] = useState(false);
   const [saved, setSaved] = useState<Asset | null>(null);
-  const [download, setDownload] = useState<{
-    url: string;
-    name: string;
-  } | null>(null);
+  const [download, setDownload] = useState<File | null>(null);
+  const [captionCount, setCaptionCount] = useState(0);
   const abort = useRef<AbortController | null>(null);
   const pending = useRef<Awaited<
     ReturnType<typeof import("@/lib/render-video").renderVideo>
   > | null>(null);
   const uploaded = useRef<Asset | null>(null);
   const brandId = selectedBrand(workspace.profile.email.toLowerCase());
+  const [openedFor] = useState({ id: project.id, requiresMarking });
   const workspaceChanged = Boolean(
-    exportScope &&
-    (exportScope.ownerEmail !== workspace.profile.email.toLowerCase() ||
-      exportScope.brandId !== brandId)
+    openedFor.id !== project.id ||
+      openedFor.requiresMarking !== requiresMarking ||
+      !workspace.projects.some(p => p.id === project.id) ||
+      (exportScope &&
+        (exportScope.ownerId !== user?.id ||
+          exportScope.ownerEmail !== workspace.profile.email.toLowerCase() ||
+          exportScope.brandId !== brandId))
   );
   useEffect(
     () => () => abort.current?.abort(),
-    [project.id, workspace.profile.email, brandId]
-  );
-  useEffect(
-    () => () => {
-      if (download) URL.revokeObjectURL(download.url);
-    },
-    [download]
+    [project.id, workspace.profile.email, brandId, user?.id, workspaceChanged]
   );
 
   async function create() {
@@ -151,11 +152,14 @@ export function RenderExportPanel({
         setHasRender(true);
         setAudioPeakDbfs(result.audioPeakDbfs);
         assertTarget();
-        if (!requiresMarking)
-          setDownload({
-            url: URL.createObjectURL(result.file),
-            name: result.file.name,
-          });
+        setCaptionCount(
+          projectDisplayCaptions(project).filter(
+            s => s.text.trim() && s.end > s.start && s.start < result.duration
+          ).length
+        );
+        // Keep the existing download fallback if an unmarked Library save fails.
+        if (!requiresMarking && actualDestination === "library")
+          setDownload(result.file);
       }
       const result = pending.current;
       assertTarget();
@@ -201,11 +205,7 @@ export function RenderExportPanel({
         },
       });
       assertTarget();
-      if (delivery.file)
-        setDownload({
-          url: URL.createObjectURL(delivery.file),
-          name: delivery.file.name,
-        });
+      setDownload(delivery.file);
       setSaved(delivery.asset);
       setLocalDone(!delivery.asset);
       posthog?.capture("video_export_completed", {
@@ -477,14 +477,12 @@ export function RenderExportPanel({
                   })}
           </p>
         )}
-        {download && !workspaceChanged && (
-          <a
-            href={download.url}
-            download={download.name}
-            className="text-center text-sm font-medium text-primary"
-          >
-            {ui("Download")} {format === "webm" ? "WebM" : "MP4"}
-          </a>
+        {download && !workspaceChanged && !busy && (
+          <ExportDownload
+            file={download}
+            completed={Boolean(localDone || saved)}
+            captionCount={captionCount}
+          />
         )}
         <button
           type="button"

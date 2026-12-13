@@ -9,6 +9,7 @@ import {
   type ShortClipPreset,
 } from "@contracts/short-clips";
 import { LOCAL_SPEECH_MODEL } from "@contracts/local-speech-model";
+import { sourceRecognitionStamp } from "@contracts/analyzer-speech";
 import { AI_CREDIT_COSTS, timedCreditCost } from "@contracts/billing";
 import { useWorkspace } from "@/providers/workspace";
 import { useUiText } from "@/lib/i18n/ui";
@@ -548,6 +549,7 @@ function ClipReview({
           assetId: asset.id,
           segments: result.segments,
           provenance: result.provenance,
+          ...sourceRecognitionStamp(result),
         };
       }
       if (!job.signal.aborted) {

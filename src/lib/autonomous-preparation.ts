@@ -1,7 +1,7 @@
 import type { Asset, EditProject } from "@contracts/workspace";
 import { savedSourceSpeech, type SourceSpeech } from "@contracts/source-speech";
 import { isMeasuredSourceSilence } from "@contracts/analyzer-speech";
-import { refreshBorrowedSpeech, sourceSpeechCache } from "./local-speech-cache";
+import { mayNeedItalianSpeech, refreshBorrowedSpeech, sourceSpeechCache } from "./local-speech-cache";
 import {
   normalizeReview,
   normalizeSourceObservations,
@@ -433,7 +433,7 @@ export async function prepareAutonomousSources(input: {
     ) {
       const result: Transcript =
         input.cache.transcripts.get(key) ??
-        (refresh && input.captions
+        (refresh && (input.captions || (input.speechTiming && mayNeedItalianSpeech(savedSpeech)))
           ? await refreshBorrowedSpeech(() => input.transcribe(asset), savedSpeech)
           : undefined) ??
         (savedTiming

@@ -22,6 +22,21 @@ function priorLocalPass(row: SourceSpeech, revision: string) {
   );
 }
 
+/** Before language stamps, a short Italian recording could be older than
+ * either recognition pass. These shapes only justify checking the audio.
+ * A replacement still requires Italian detection and current word timings. */
+export function mayNeedItalianSpeech(row?: SourceSpeech) {
+  const language = row?.localRecognition?.language;
+  if (language) return isItalianSpeech(language);
+  if (!row?.segments.length || row.segments.some(s => !s.words?.length)) return false;
+  const text = row.segments.map(s => s.text).join(" ").toLowerCase();
+  return (
+    /\bun\s+[aeiou]\p{L}{2,}(?:ima|iva|osa)\b/u.test(text) ||
+    /^non\s+(?:\p{L}+\s+){1,6}(?:chi|quale|quali|cosa|quanto|quanti)\s+\p{L}+e\s+a\s+\p{L}+/u.test(text) ||
+    /\bda\s+\d+\s*[.,]\s*\d+\b/u.test(text)
+  );
+}
+
 /** Only recheck a borrowed first pass. Saved timelines own their words.
  * The application can have many projects with the same asset. Prefer a
  * current result even when a project with an older one was opened later. */
@@ -32,11 +47,12 @@ export function sourceSpeechCache(
 ) {
   const saved = savedSourceSpeech(project, asset.id, projects);
   const language = saved?.localRecognition?.language;
-  const italian = isItalianSpeech(language ?? "");
+  const italian = mayNeedItalianSpeech(saved);
   const policy = italian ? ITALIAN_RANGE : LOCAL_WORD_RECOGNITION;
   if (
     !saved ||
     project.sourceSpeech?.includes(saved) ||
+    (language && !italian && !/^(en|english)$/i.test(language)) ||
     !priorLocalPass(saved, policy.revision) ||
     project.transcript.length ||
     asset.status !== "ready" ||
@@ -54,8 +70,9 @@ export function sourceSpeechCache(
       sourceSpeech: item.sourceSpeech?.filter(row =>
         row.assetId === asset.id &&
         !row.range &&
+        row.provenance?.humanReview?.status !== "rejected" &&
         row.localRecognition?.revision === policy.revision &&
-        isItalianSpeech(row.localRecognition.language) === italian
+        (italian ? isItalianSpeech(row.localRecognition.language) : /^(en|english)$/i.test(row.localRecognition.language))
       ),
     }))
   );
@@ -68,7 +85,6 @@ export function sourceSpeechCache(
   // Early recordings have no detected-language field. Only a complete
   // word-timed transcript with a potential interior split merits a retry.
   if (
-    (language && !/^(en|english)$/i.test(language)) ||
     saved.segments.some(
       s =>
         !s.words?.length ||
@@ -90,8 +106,11 @@ export async function refreshBorrowedSpeech<
   try {
     const fresh = await recognize();
     const stamp = fresh.localRecognition;
-    if (!stamp || !fresh.segments.some(s => s.text.trim() && s.end > s.start)) return;
-    if (isItalianSpeech(previous?.localRecognition?.language ?? "")) {
+    if (!stamp || !fresh.segments.some(s =>
+      s.text.trim() && Number.isFinite(s.start) && Number.isFinite(s.end) &&
+      s.start >= 0 && s.end > s.start
+    )) return;
+    if (mayNeedItalianSpeech(previous)) {
       if (stamp.revision === ITALIAN_RANGE.revision && isItalianSpeech(stamp.language))
         return fresh;
     } else if (stamp.revision === LOCAL_WORD_RECOGNITION.revision &&

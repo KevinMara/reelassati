@@ -634,6 +634,7 @@ export default function VideoAnalyzer() {
         assetId: source.id,
         segments: result.segments,
         provenance: result.provenance,
+        localRecognition: result.localRecognition,
       },
       source.id,
       source.duration

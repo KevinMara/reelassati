@@ -190,6 +190,33 @@ describe("borrowed source speech and local recognition revisions", () => {
     for (const result of [earlier, current, { ...rechecked, segments: [] }])
       expect(await speechForAddedMedia(clip, draft, [original], async () => result)).toBe(earlier);
   });
+  it("rechecks affected Italian words on legacy untagged sources and validates the detected language", async () => {
+    const clip = { ...source, duration: 28.35 };
+    const stamp = { language: "it", revision: ITALIAN_RANGE.revision };
+    const next = { ...record("Trova un'amica generosa."), localRecognition: stamp };
+    const refresh = vi.fn(async () => next);
+    for (const phrase of [
+      "Trova un amica meravigliosa e un ottima guida.",
+      "Non capisco chi riesce a farlo.",
+      "Sono da 10 .35 posti.",
+    ]) {
+      const first = record(phrase);
+      const original = donor(first);
+      expect(await speechForAddedMedia(clip, draft, [original], refresh)).toEqual(next);
+      expect(await speechForAddedMedia(clip, draft, [original, donor(next)], refresh)).toBe(next);
+      expect(await speechForAddedMedia(clip, draft, [original], async () => current)).toBe(first);
+      const reviewed = { ...first, provenance: { ...first.provenance!, humanReview: { status: "reviewed" as const } } };
+      expect(await speechForAddedMedia(clip, draft, [donor(reviewed)], refresh)).toBe(reviewed);
+      const typed = { ...first, localRecognition: { language: "fr", revision: "v1" } };
+      expect(await speechForAddedMedia(clip, draft, [donor(typed), donor(current)], refresh)).toBe(typed);
+    }
+    expect(refresh).toHaveBeenCalledTimes(3);
+    const rejected = { ...next, provenance: { ...next.provenance!, humanReview: { status: "rejected" as const } } };
+    expect(await speechForAddedMedia(clip, draft, [
+      donor(record("Serve un ottima guida.")), donor(rejected)
+    ], refresh)).toEqual(next);
+    expect(refresh).toHaveBeenCalledTimes(4);
+  });
   it("never absorbs owner, abort or uncached failures", async () => {
     for (const error of [
       new Error("owner changed"),
@@ -251,5 +278,18 @@ describe("borrowed source speech and local recognition revisions", () => {
     });
     expect(off.working.transcript).toEqual([]);
     expect(transcribe).toHaveBeenCalledOnce();
+    const updated = {
+      ...record("Serve un'ottima squadra."),
+      localRecognition: { language: "it", revision: ITALIAN_RANGE.revision },
+    };
+    const timingOnly = await prepareAutonomousSources({
+      ...args,
+      captions: false,
+      workspaceProjects: [donor(record("Serve un ottima squadra."))],
+      transcribe: async () => ({ ...updated, transcript: updated.segments[0].text }),
+      cache: createAutonomousPreparationCache(),
+    });
+    expect(timingOnly.working.transcript).toEqual([]);
+    expect(timingOnly.working.sourceSpeech).toEqual([updated]);
   });
 });
