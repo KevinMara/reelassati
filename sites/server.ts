@@ -117,6 +117,8 @@ import {
   AUTONOMOUS_TRANSITION_GUIDANCE,
   normalizeAutonomousTransition,
 } from "../contracts/autonomous-transition";
+import { balanceSoloScore } from "../contracts/solo-score";
+import { protectTitleContrast } from "../contracts/title-surface";
 import { preflightAutonomousPlan } from "../contracts/autonomous-execution";
 import { fetchSocialVideo, SocialVideoError } from "./social-video";
 import { groundedScoreGapReply } from "./editor-score-review";
@@ -6959,6 +6961,7 @@ async function handleAi(
       contentReview?: boolean;
       graphicRequest?: string;
       measuredLabelChanges?: unknown;
+      titleSurfaces?: unknown;
       reviewedDialogue?: unknown;
       transitionPlanning?: boolean;
     }>(request);
@@ -7210,7 +7213,7 @@ async function handleAi(
           env,
           user,
           "edit-planning",
-          `${EDIT_CUT_GUIDANCE} ${SHORT_FORM_STORY_GUIDANCE} ${EDITORIAL_DESIGN_GUIDANCE} ${EDITORIAL_NOTES_GUIDANCE} ${planningCapabilities} You are the accountable AI edit planner inside a professional short-form timeline. Return JSON only: {"summary":"...", "editorialNotes":[], "editorialCoverage":[], "changes":[...], "stockSearches":[{"query":"specific generic visual subject in English","kind":"video or image","sceneId":"scene:<index>","purpose":"what this picture explains for this beat"}]}. ${input.stock === true ? "Request stock searches for the actual coverage gaps in this edit. Choose the number from the story, not a fixed shot quota. Each search should find a distinct useful visual. Use generic topic nouns without personal names or private details. Return a complete fallback edit using available footage too. Stock is illustrative material, never evidence of a medical claim or a particular patient. No stock is required when original footage communicates better." : "Do not request stock searches."} Each change must contain type, label, reason, confidence (0..1), intensity (light|balanced|aggressive), targetClipIds, parameters, and either start/end or a supported evidence cue. Changes must be executable: trim parameters.sourceIn is a source-media offset; move parameters.destination is an absolute timeline time; pacing parameters.speed is 0.25..4; audio adjusts existing target clips only using parameters.volume 0..2; adding a music bed or SFX requires type=sound with parameters.assetId; caption parameters.text contains exact supplied transcript words; broll uses parameters.assetId for existing library media or parameters.prompt and parameters.mediaKind=image|video for new media only when the brief allows that expense. Style uses parameters.exposure=-2..2 stops, temperature/tint/highlights/shadows/whites/blacks=-1..1 (neutral 0); use subtle adjustments from observed footage, never arbitrary values. parameters.fit=cover|contain, fadeIn/fadeOut=0..3 seconds, brightness=-0.5..0.5, contrast=0.5..2, saturation=0..2. Delete targets whole clips; silence removes the specified interval across unlocked tracks. Only propose silence when supported by transcript/analysis evidence. Do not infer silence from a missing transcript. Do not claim to inspect video pixels from filenames. ${EDITOR_GRAPHIC_GUIDANCE} ${presetGuidance} ${captionDirection} Use sound operations to insert motivated free catalog cues: parameters.assetId is the exact catalog:<id> or shared:<id> from freeSounds, parameters.volume normally 0.08..0.25, start/end must fit the actual sound duration. Keep cues below speech, never add a whoosh to every cut. Shared catalog visuals are real fixed overlays/frames, with supplied dimensions, duration and blendMode. When relevant to the brief, insert with type=broll and exact parameters.assetId=shared:<id>; sourceIn defaults to 0, duration must fit the actual video, and parameters.visual.blendMode must match the catalog. They are not generated media, editable text, source replacements, or scene evidence. Allowed types: ${allowedPlanTypes}. Before returning, check complete-word boundaries, timeline/source timestamp mapping, visual continuity, end-of-content, audio overlap, and locked clips. Deliver the complete requested treatment. Judge each beat for coverage, clarity, framing, motion design, sound and finishing in light of the brief. If one retained trim fulfills the entire request, return that trim alone. When the request needs additional treatments, include each useful supported operation on the correct clock. When timing evidence is absent, preserve the source rather than guessing. Plan only—never claim changes are already applied. Respect locked clips and stay inside 0..${duration}s. Choose as many high-impact operations as the story needs. A generated-media quota or operation quota must not determine the treatment. Explain the audience-retention reason concretely.`,
+          `${EDIT_CUT_GUIDANCE} ${SHORT_FORM_STORY_GUIDANCE} ${EDITORIAL_DESIGN_GUIDANCE} ${EDITORIAL_NOTES_GUIDANCE} ${planningCapabilities} You are the accountable AI edit planner inside a professional short-form timeline. Return JSON only: {"summary":"...", "editorialNotes":[], "editorialCoverage":[], "changes":[...], "stockSearches":[{"query":"specific generic visual subject in English","kind":"video or image","sceneId":"scene:<index>","purpose":"what this picture explains for this beat"}]}. ${input.stock === true ? "Request stock searches for the actual coverage gaps in this edit. Choose the number from the story, not a fixed shot quota. Each search should find a distinct useful visual. Use generic topic nouns without personal names or private details. Return a complete fallback edit using available footage too. Stock is illustrative material, never evidence of a medical claim or a particular patient. No stock is required when original footage communicates better." : "Do not request stock searches."} Each change must contain type, label, reason, confidence (0..1), intensity (light|balanced|aggressive), targetClipIds, parameters, and either start/end or a supported evidence cue. Changes must be executable: trim parameters.sourceIn is a source-media offset; move parameters.destination is an absolute timeline time; pacing parameters.speed is 0.25..4; audio adjusts existing target clips only using parameters.volume 0..2; adding a music bed or SFX requires type=sound with parameters.assetId; caption parameters.text contains exact supplied transcript words; broll uses parameters.assetId for existing library media or parameters.prompt and parameters.mediaKind=image|video for new media only when the brief allows that expense. Style uses parameters.exposure=-2..2 stops, temperature/tint/highlights/shadows/whites/blacks=-1..1 (neutral 0); use subtle adjustments from observed footage, never arbitrary values. parameters.fit=cover|contain, fadeIn/fadeOut=0..3 seconds, brightness=-0.5..0.5, contrast=0.5..2, saturation=0..2. Delete targets whole clips; silence removes the specified interval across unlocked tracks. Only propose silence when supported by transcript/analysis evidence. Do not infer silence from a missing transcript. Do not claim to inspect video pixels from filenames. ${EDITOR_GRAPHIC_GUIDANCE} ${presetGuidance} ${captionDirection} Use sound operations to insert motivated free catalog cues: parameters.assetId is the exact catalog:<id> or shared:<id> from freeSounds, parameters.volume normally 0.08..0.25 under speech or uncertain audio, start/end must fit the actual sound duration. A complete all-channel digital silence measurement allows a sole music soundtrack to carry the scene. Mix for that role instead of ducking against nonexistent narration. No recognized words alone cannot establish silence. Keep cues below speech, never add a whoosh to every cut. Shared catalog visuals are real fixed overlays/frames, with supplied dimensions, duration and blendMode. When relevant to the brief, insert with type=broll and exact parameters.assetId=shared:<id>; sourceIn defaults to 0, duration must fit the actual video, and parameters.visual.blendMode must match the catalog. They are not generated media, editable text, source replacements, or scene evidence. Allowed types: ${allowedPlanTypes}. Before returning, check complete-word boundaries, timeline/source timestamp mapping, visual continuity, end-of-content, audio overlap, and locked clips. Deliver the complete requested treatment. Judge each beat for coverage, clarity, framing, motion design, sound and finishing in light of the brief. If one retained trim fulfills the entire request, return that trim alone. When the request needs additional treatments, include each useful supported operation on the correct clock. When timing evidence is absent, preserve the source rather than guessing. Plan only—never claim changes are already applied. Respect locked clips and stay inside 0..${duration}s. Choose as many high-impact operations as the story needs. A generated-media quota or operation quota must not determine the treatment. Explain the audience-retention reason concretely.`,
           planningMediaParts.length
             ? [
                 {
@@ -8127,6 +8130,50 @@ async function handleAi(
               checkpoint();
               if (!(error instanceof EditPlanValidationError)) throw error;
               // An optional close-up must never invalidate a usable original.
+            }
+          }
+          const scored = balanceSoloScore(qualityProject, qualityAssets, changes, graphicRequest);
+          if (scored) {
+            const music = scored.find((op, i) => op !== changes[i])!;
+            changes = scored;
+            editorialNotes = [];
+            summary = `Prepared ${changes.length} changes. ${music.reason}`;
+            if (editorialCoverage) {
+              editorialCoverage = reconcileEditorialCoverage({
+                ...editorialCoverage,
+                scenes: editorialCoverage.scenes.map(s => s.operationIds.includes(music.id)
+                  ? { ...s, reason: music.reason } : s),
+              }, changes);
+            }
+          }
+          const titled = protectTitleContrast(qualityProject, changes, input.titleSurfaces);
+          if (titled) {
+            try {
+              const reviewed = preflightAutonomousPlan(
+                qualityProject, titled, qualityAssets, checkpoint, {request: graphicRequest}
+              );
+              if (reviewed.changes.length === titled.length && !reviewed.omittedSounds?.length) {
+                const repaired = titled.filter((op, i) => op !== changes[i]).map(op => op.id);
+                changes = titled;
+                editorialNotes = [];
+                summary = `Prepared ${changes.length} changes. Added editable backgrounds to ${repaired.length} low-contrast ${repaired.length === 1 ? "title" : "titles"}.` + (scored ? " Adjusted the music level over a digitally silent source." : "");
+                qualityReview = {
+                  withdrawn: [],
+                  ...qualityReview,
+                  repairedOperationIds: [...new Set([...(qualityReview?.repairedOperationIds ?? []), ...repaired])],
+                };
+                if (editorialCoverage) {
+                  editorialCoverage = reconcileEditorialCoverage({
+                    ...editorialCoverage,
+                    scenes: editorialCoverage.scenes.map(s => s.operationIds.some(id => repaired.includes(id))
+                      ? { ...s, reason: "Added a background for readability over the sampled picture." } : s),
+                  }, changes);
+                }
+              }
+            } catch (error) {
+              checkpoint();
+              if (!(error instanceof EditPlanValidationError)) throw error;
+              // A new plate can intersect a protected subject. Keep the approved draft.
             }
           }
         }

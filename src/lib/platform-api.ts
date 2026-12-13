@@ -1319,6 +1319,7 @@ export const platformApi = {
       captionStyling?: boolean;
       contentReview?: boolean;
       graphicRequest?: string;
+      titleSurfaces?: import("@contracts/title-surface").TitleSurfaces;
       measuredLabelChanges?: import("@contracts/picture-beats").MeasuredLabelChange[];
       reviewedDialogue?: import("@contracts/reviewed-dialogue").ReviewedDialogue;
       transitionPlanning?: true;

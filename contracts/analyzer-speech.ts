@@ -3,6 +3,23 @@ import { LOCAL_SILENCE_CHECK } from "./local-speech-model";
 import type { SourceSpeech } from "./source-speech";
 import type { Asset, EditProject } from "./workspace";
 
+/** Only an all-channel measurement of the complete source establishes silence.
+ * An empty recognition result can still contain music or other sound. */
+export function isMeasuredSourceSilence(
+  source: SourceSpeech | undefined,
+  assetId: string,
+  duration: number | undefined
+): boolean {
+  return (
+    !!source &&
+    source.range === undefined &&
+    source.provenance?.model === LOCAL_SILENCE_CHECK &&
+    source.provenance.humanReview?.status !== "rejected" &&
+    typeof duration === "number" &&
+    !!analyzerSourceSpeech(source, assetId, duration)
+  );
+}
+
 export function analyzerSourceSpeech(
   source: SourceSpeech | undefined,
   assetId: string,

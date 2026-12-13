@@ -2,6 +2,7 @@ import { editorControlUi } from "./ui-editor-controls";
 import { editorStyleCardUi } from "./ui-editor-style-cards";
 import { editorModelPickerUi } from "./ui-editor-model-picker";
 import { editorColorUi } from "./ui-editor-color";
+import { projectCopyUi } from "./ui-project-copy";
 import type { InterfaceLanguage } from "@contracts/interface-language";
 
 // Interface copy for the redesigned editor. Rows follow these explicit source keys.
@@ -180,6 +181,7 @@ function add(language: string, text: string) {
     ...editorStyleCardUi[language as InterfaceLanguage],
     ...editorModelPickerUi[language as InterfaceLanguage],
     ...editorColorUi[language as InterfaceLanguage],
+    ...projectCopyUi(language as InterfaceLanguage),
     "Start from a timeline": startFromTimeline[language],
     "This section changed while you were editing it. Reopen it to use the latest version.":
       sectionConflict[language],

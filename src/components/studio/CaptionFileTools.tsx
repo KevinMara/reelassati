@@ -2,7 +2,11 @@ import { useUiText } from "@/lib/i18n/ui";
 import { useRef, useState } from "react";
 import { Download, Upload } from "lucide-react";
 import type { TranscriptSegment } from "@contracts/workspace";
-import { exportSrt, parseSubtitleFile } from "@/lib/subtitle-files";
+import {
+  exportSrt,
+  parseCaptionFile,
+  parseSubtitleFile,
+} from "@/lib/subtitle-files";
 
 export function CaptionFileTools({
   segments,
@@ -71,7 +75,10 @@ export function CaptionFileTools({
           try {
             if (file.size > 2_000_000)
               throw new Error(ui("Choose a subtitle file smaller than 2 MB."));
-            const result = parseSubtitleFile(await file.text(), duration);
+            const parse = /\.(srt|vtt)$/i.test(file.name)
+              ? parseCaptionFile
+              : parseSubtitleFile;
+            const result = parse(await file.text(), duration);
             if (segments.length) {
               setPending(result);
               setNotice("");

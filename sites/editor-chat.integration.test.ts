@@ -2155,6 +2155,67 @@ describe("foreground K3 auto-edit planning", () => {
       nextOutput = original;
     }
   });
+  it.each([true, false])("distinguishes measured silence from no detected words on a solo score (%s)", async measured => {
+    const original = nextOutput, before = balance();
+    const body = await input();
+    nextOutput = {
+      summary: "Score the scene",
+      changes: [{ type: "sound", start: 0, end: 30, targetClipIds: ["clip"],
+        parameters: { assetId: "catalog:chill-lofi", volume: 0.15 } }],
+    };
+    try {
+      const response = await request("/api/ai/edit-plan", {
+        ...body, command: "Fai tu!", graphicRequest: "Fai tu!", range: {start: 0, end: 30},
+        project: { ...body.project, sourceSpeech: [{ assetId: "source", segments: [],
+          provenance: { recordId: "silence", provider: "Local browser", origin: "standard-edit",
+            operation: "transcription", model: measured ? "web-audio/digital-silence-v1" : "whisper" },
+        }] },
+        contentReview: true, catalogMedia: false,
+      });
+      const result = await response.json();
+      expect(response.status, JSON.stringify(result.validation)).toBe(200);
+      expect(result.changes[0].parameters).toMatchObject({
+        assetId: "catalog:chill-lofi", volume: measured ? 0.646 : 0.15,
+      });
+      expect(balance()).toBe(before - 5);
+    } finally { nextOutput = original; }
+  });
+  it.each([
+    { brief: "Fai tu!", level: 232, expected: "callout" },
+    { brief: "Make it professional", level: 8, expected: "text" },
+    { brief: "Keep transparent text", level: 232, expected: "text" },
+  ])("protects only low contrast delegated text before signing ($brief)", async ({ brief, level, expected }) => {
+    const original = nextOutput, calls = providerCalls.length, before = balance();
+    const body = await graphicInput();
+    nextOutput = {
+      summary: "Emphasize the recorded phrase",
+      changes: [{
+        type: "graphic", label: "Question count", start: 1, end: 3, targetClipIds: ["clip"],
+        parameters: { graphicMode: "create", graphic: {
+          kind: "text", text: "30 domande", color: "#FFFFFF", background: "#233047",
+          x: 50, y: 80, size: 5, animation: "none",
+        } },
+      }],
+    };
+    try {
+      const response = await request("/api/ai/edit-plan", {
+        ...body, command: brief, graphicRequest: brief, range: { start: 0, end: 30 },
+        contentReview: true, catalogMedia: false, titleSurfaces: {
+          clipId: "clip", assetId: "source", aspectRatio: "9:16",
+          frames: Array.from({length: 12}, (_,i) => ({ time: (i+.5)*2.5, levels: Array(50).fill(level) })),
+        },
+      });
+      const result = await response.json();
+      expect(response.status, JSON.stringify(result.validation)).toBe(200);
+      expect(result.changes, JSON.stringify(result.qualityReview)).toHaveLength(1);
+      const op = result.changes[0];
+      expect(op.parameters.graphic).toMatchObject({ kind: expected, text: "30 domande", background: "#233047" });
+      if (expected === "callout") expect(result.qualityReview.repairedOperationIds).toContain(op.id);
+      expect(JSON.stringify(providerCalls.slice(calls))).not.toContain("titleSurfaces");
+      expect(JSON.stringify(result)).not.toContain("titleSurfaces");
+      expect(balance()).toBe(before - 5);
+    } finally { nextOutput = original; }
+  });
   it("corrects rejected graphics once before signing, preserves accepted IDs, charges one quote and binds the final plan", async () => {
     const before = balance(),
       calls = providerCalls.length;

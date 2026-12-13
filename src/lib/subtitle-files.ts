@@ -80,6 +80,39 @@ export function parseSubtitleFile(
   };
 }
 
+// Only an explicit caption import can supply word clocks. Clipping and
+// reviewed dialogue use the plain parser above and retain their own rules.
+export function parseCaptionFile(input: string, duration = Infinity) {
+  const parsed = parseSubtitleFile(input, duration);
+  if (
+    parsed.skipped ||
+    parsed.clipped ||
+    typeof Intl === "undefined" ||
+    typeof Intl.Segmenter !== "function"
+  )
+    return parsed;
+  const words = new Intl.Segmenter(undefined, { granularity: "word" });
+  let previousEnd = 0;
+  for (const { text, start, end } of parsed.segments) {
+    // A single overlapping, partial or multiword cue disqualifies the
+    // entire track. Its captions remain usable with their original clocks.
+    if (start < previousEnd || /[\s\uFFFD]/u.test(text)) return parsed;
+    let found = false;
+    for (const part of words.segment(text)) {
+      if (!part.isWordLike) continue;
+      if (found) return parsed;
+      found = true;
+    }
+    if (!found) return parsed;
+    previousEnd = end;
+  }
+  for (const segment of parsed.segments) {
+    const { text, start, end } = segment;
+    segment.words = [{ text, start, end }];
+  }
+  return parsed;
+}
+
 function srtTime(seconds: number) {
   const ms = Math.round(Math.max(0, seconds) * 1000);
   return `${String(Math.floor(ms / 3_600_000)).padStart(2, "0")}:${String(Math.floor(ms / 60_000) % 60).padStart(2, "0")}:${String(Math.floor(ms / 1000) % 60).padStart(2, "0")},${String(ms % 1000).padStart(3, "0")}`;

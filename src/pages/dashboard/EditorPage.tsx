@@ -5,6 +5,7 @@ import { CreditBalanceChip } from "@/components/studio/CreditBalanceChip";
 import { normalizeVisual, patchVisual } from "@contracts/clip-visual";
 import { ResizableWorkspace } from "@/components/studio/ResizableWorkspace";
 import { ProjectBrowser } from "@/components/studio/ProjectBrowser";
+import { duplicateSavedProject, ProjectCopyError } from "@/lib/duplicate-project";
 import { TimelineSections } from "@/components/studio/TimelineSections";
 import { ColorPanel } from "@/components/studio/ColorPanel";
 import { useUiText } from "@/lib/i18n/ui";
@@ -334,6 +335,7 @@ export default function EditorPage() {
   const [snapping, setSnapping] = useState(true);
   const localSpeechController = useRef<AbortController | null>(null);
   const shortPreparation = useRef<AbortController | null>(null);
+  const projectCopy = useRef<AbortController | null>(null);
   const mediaAdditionView = useRef<AbortController | null>(null);
   const stopLocalSpeech = useCallback(() => {
     mediaAdditionView.current?.abort();
@@ -511,7 +513,10 @@ export default function EditorPage() {
     : "";
   const [editorStateScope, setEditorStateScope] = useState(sectionsRunKey);
   useEffect(
-    () => () => shortPreparation.current?.abort(),
+    () => () => {
+      shortPreparation.current?.abort();
+      projectCopy.current?.abort();
+    },
     [sectionsRunKey, sectionsOwner, sectionsBrand]
   );
   if (editorStateScope !== sectionsRunKey) {
@@ -720,6 +725,40 @@ export default function EditorPage() {
     }
     if (playhead >= (project?.duration ?? 0)) seekTimeline(0);
     setPlaying(true);
+  };
+
+  const duplicateProject = async (sourceId: string) => {
+    if (busyAction || saving || canRetrySave || projectCopy.current) return;
+    const view = new AbortController();
+    projectCopy.current = view;
+    setBusyAction("duplicate-project");
+    setLocalError(null);
+    try {
+      const copy = await duplicateSavedProject({
+        sourceId,
+        owner: sectionsOwner,
+        brand: sectionsBrand,
+        copyTitle: name => ui("Copy of {{name}}", { name }),
+        getWorkspaceSnapshot,
+        updateWorkspace,
+      });
+      if (view.signal.aborted) return;
+      openProject(copy);
+      setSearchParams({ project: copy.id });
+    } catch (error) {
+      if (!view.signal.aborted) {
+        setLocalError(
+          error instanceof ProjectCopyError
+            ? ui(error.message)
+            : ui("Copy not confirmed. Check Projects before trying again.")
+        );
+      }
+    } finally {
+      if (projectCopy.current === view) {
+        projectCopy.current = null;
+        setBusyAction(null);
+      }
+    }
   };
 
   const createProject = async (template: string) => {
@@ -2243,7 +2282,7 @@ export default function EditorPage() {
         </div>
 
         {(localError || workspaceError) && (
-          <div className="mb-5 flex items-start gap-3 rounded-xl border border-destructive/20 bg-destructive/5 p-4 text-sm text-destructive">
+          <div role="alert" className="mb-5 flex items-start gap-3 rounded-xl border border-destructive/20 bg-destructive/5 p-4 text-sm text-destructive">
             <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
             <span>{localError ?? workspaceError}</span>
           </div>
@@ -2343,6 +2382,7 @@ export default function EditorPage() {
         {preparingShort}
         <ProjectBrowser
           busy={Boolean(busyAction)}
+          onDuplicate={pendingAsset ? undefined : duplicateProject}
           onOpenShort={openShortForEditing}
           onCreate={() => void createProject("blank")}
           onCreateSequence={id => void createProject(id)}

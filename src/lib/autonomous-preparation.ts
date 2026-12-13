@@ -1,5 +1,6 @@
 import type { Asset, EditProject } from "@contracts/workspace";
 import { savedSourceSpeech, type SourceSpeech } from "@contracts/source-speech";
+import { isMeasuredSourceSilence } from "@contracts/analyzer-speech";
 import { refreshBorrowedSpeech, sourceSpeechCache } from "./local-speech-cache";
 import {
   normalizeReview,
@@ -195,6 +196,19 @@ function withMeasuredSpeechStatus(review: SourceReview): SourceReview {
   };
 }
 
+function withMeasuredSilence(review: SourceReview): SourceReview {
+  const audioNote = "Digital silence measured across all decoded channels of this source.";
+  return sourceReviewFacts({
+    ...review,
+    audio: "absent",
+    audioNote,
+    observations: review.observations?.map(row => ({
+      ...row,
+      audioEvidence: audioNote,
+    })),
+  });
+}
+
 function reconcileMeasuredSpeech(
   review: SourceReview,
   segments: EditProject["transcript"]
@@ -382,6 +396,16 @@ export async function prepareAutonomousSources(input: {
       asset,
       input.workspaceProjects
     );
+    // Keep silent recordings separate from speech. They carry no caption
+    // targets, but a reload should not decode and register the same file again.
+    const silenceForAsset = (row: SourceSpeech) =>
+      isMeasuredSourceSilence(row, asset.id, asset.duration);
+    const ownSilence = working.sourceSpeech?.find(silenceForAsset);
+    const savedTiming = savedSpeech ?? ownSilence ??
+      input.workspaceProjects?.find(candidate =>
+        candidate.clips.some(clip => clip.assetId === asset.id) &&
+        candidate.sourceSpeech?.some(silenceForAsset)
+      )?.sourceSpeech?.find(silenceForAsset);
     if (savedSpeech)
       working.sourceReviews = working.sourceReviews?.map(review =>
         review.assetId === asset.id
@@ -405,15 +429,15 @@ export async function prepareAutonomousSources(input: {
               !c.transitionHandle
           )
         : autonomousTranscriptTargets(working, asset).length > 0) &&
-      review?.audio !== "absent"
+      (review?.audio !== "absent" || savedTiming)
     ) {
       const result: Transcript =
         input.cache.transcripts.get(key) ??
         (refresh && input.captions
           ? await refreshBorrowedSpeech(() => input.transcribe(asset))
           : undefined) ??
-        (savedSpeech
-          ? { ...structuredClone(savedSpeech), transcript: "" }
+        (savedTiming
+          ? { ...structuredClone(savedTiming), transcript: "" }
           : await input.transcribe(asset));
       input.checkpoint();
       input.cache.transcripts.set(key, result);
@@ -424,7 +448,11 @@ export async function prepareAutonomousSources(input: {
         ...(result.localRecognition && { localRecognition: result.localRecognition }),
         ...(result.range ? { range: result.range } : {}),
       };
-      if (!savedSourceSpeech(working, asset.id) && measured.segments.length) {
+      const silent = silenceForAsset(measured);
+      if (
+        !savedSourceSpeech(working, asset.id) &&
+        (measured.segments.length || (silent && !ownSilence))
+      ) {
         await input.onSourceSpeech?.(measured);
         input.checkpoint();
       }
@@ -432,6 +460,12 @@ export async function prepareAutonomousSources(input: {
         ...(working.sourceSpeech ?? []).filter(s => s.assetId !== asset.id),
         measured,
       ];
+      if (silent) {
+        working.sourceReviews = working.sourceReviews?.map(row =>
+          row.assetId === asset.id ? withMeasuredSilence(row) : row
+        );
+        continue;
+      }
       if (
         result.segments.some(
           segment => segment.text.trim() && segment.end > segment.start

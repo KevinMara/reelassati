@@ -1,5 +1,10 @@
 import type { Asset, EditProject } from "@contracts/workspace";
-import { effectiveTimelineClips } from "@contracts/timeline-mixer";
+import {
+  plainPicture,
+  samePictureRatio,
+  surfaceLevels,
+  type TitleSurfaces,
+} from "@contracts/title-surface";
 import { timelineThumbnails, TIMELINE_MEDIA_LIMITS } from "./timeline-media";
 
 type Sample = {
@@ -11,6 +16,7 @@ type Sample = {
   nearWhite: number;
   warm?: number;
   magenta?: number;
+  surface?: { ratio: number; levels: number[] };
 };
 
 /** Approximate luma at the center of the decoded thumbnail. Keep both tails:
@@ -140,18 +146,26 @@ async function sample(asset: Asset, times: number[], signal: AbortSignal) {
     ctx.drawImage(image, 0, 0);
     const x = Math.floor(canvas.width / 10),
       y = Math.floor(canvas.height / 10);
-    samples.push(
-      lightSample(
+    const levels = surfaceLevels(
+      ctx.getImageData(0, 0, canvas.width, canvas.height)
+    );
+    samples.push({
+      ...(levels
+        ? { surface: { ratio: canvas.width / canvas.height, levels } }
+        : {}),
+      ...lightSample(
         sourceTime,
         ctx.getImageData(x, y, canvas.width - 2 * x, canvas.height - 2 * y).data
-      )
-    );
+      ),
+    });
   }
   return samples;
 }
 
 function describe(samples: Sample[], from: number, to: number) {
-  const typical = (key: keyof Required<Omit<Sample, "warm" | "magenta">>) =>
+  const typical = (
+    key: keyof Required<Omit<Sample, "warm" | "magenta" | "surface">>
+  ) =>
     samples.map(s => s[key]).sort((a, b) => a - b)[
       Math.floor(samples.length / 2)
     ];
@@ -199,7 +213,8 @@ export async function measureShotLight(
   project: EditProject,
   assets: Asset[],
   signal: AbortSignal,
-  read = sample
+  read = sample,
+  onSurfaces?: (evidence: TitleSurfaces) => void
 ) {
   signal.throwIfAborted();
   if (
@@ -209,36 +224,8 @@ export async function measureShotLight(
     typeof AbortSignal.timeout !== "function"
   )
     return "";
-  const picture = effectiveTimelineClips(project).filter(
-    c => c.track !== "audio" && c.track !== "captions"
-  );
-  const c = picture[0];
-  if (
-    picture.length !== 1 ||
-    c.track !== "video" ||
-    c.locked ||
-    c.hidden ||
-    c.graphic ||
-    c.transitionHandle ||
-    c.visual ||
-    c.colorLut ||
-    c.exposure ||
-    c.tint ||
-    c.temperature ||
-    c.brightness ||
-    c.shadows ||
-    c.highlights ||
-    c.blacks ||
-    c.whites ||
-    (c.contrast ?? 1) !== 1 ||
-    (c.saturation ?? 1) !== 1 ||
-    c.start !== 0 ||
-    (c.speed ?? 1) !== 1 ||
-    c.duration !== project.duration ||
-    c.duration < 1.5 ||
-    Math.abs(c.outPoint - c.inPoint - c.duration) > 0.001
-  )
-    return "";
+  const c = plainPicture(project);
+  if (!c) return "";
   const asset = assets.find(a => a.id === c.assetId);
   if (
     !asset ||
@@ -265,6 +252,19 @@ export async function measureShotLight(
       coarse.some(p => p.time < c.inPoint || p.time >= c.outPoint)
     )
       return "";
+    if (
+      onSurfaces &&
+      coarse.every(
+        p => p.surface && samePictureRatio(p.surface.ratio, project.aspectRatio)
+      )
+    ) {
+      onSurfaces({
+        assetId: asset.id,
+        clipId: c.id,
+        aspectRatio: project.aspectRatio,
+        frames: coarse.map(p => ({ time: p.time, levels: p.surface!.levels })),
+      });
+    }
     const step = lightStep(coarse);
     if (!step) return "";
     let ranges;

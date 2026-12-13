@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Folder, FolderPlus, Film, Plus, Search } from "lucide-react";
+import { Copy, Folder, FolderPlus, Film, Plus, Search } from "lucide-react";
 import type { Asset, EditProject } from "@contracts/workspace";
 import { useWorkspace, WORKSPACE_SAVES_CHANNEL } from "@/providers/workspace";
 import { getUiLocale, useUiText } from "@/lib/i18n/ui";
@@ -57,15 +57,18 @@ export function ProjectBrowser({
   onCreate,
   onCreateSequence,
   onOpenShort,
+  onDuplicate,
   busy,
 }: {
   onOpen(project: EditProject): void;
   onCreate(): void;
   onCreateSequence(id: string): void;
   onOpenShort(project: EditProject, autoEdit: boolean): void;
+  onDuplicate?(projectId: string): void;
   busy: boolean;
 }) {
-  const { workspace, updateWorkspace, refreshProjectList } = useWorkspace();
+  const { workspace, updateWorkspace, refreshProjectList, saving, canRetrySave } =
+    useWorkspace();
   const ui = useUiText();
   const [query, setQuery] = useState("");
   const [folder, setFolder] = useState("");
@@ -284,8 +287,9 @@ export function ProjectBrowser({
                 {new Date(p.updatedAt).toLocaleDateString(getUiLocale())}
               </p>
             </button>
-            <div className="border-t border-border px-3 py-2">
+            <div className="flex flex-wrap items-center gap-2 border-t border-border px-3 py-2">
               <CompactSelect
+                className="min-w-24 flex-1"
                 aria-label={ui("Move {{name}} to folder", { name: p.title })}
                 value={p.folderId ?? ""}
                 onValueChange={id =>
@@ -303,6 +307,18 @@ export function ProjectBrowser({
                   ...folders.map(f => ({ value: f.id, label: f.name })),
                 ]}
               />
+              {onDuplicate && (
+                <button
+                  type="button"
+                  aria-label={`${ui("Duplicate project")} · ${p.title}`}
+                  disabled={busy || saving || canRetrySave}
+                  onClick={() => onDuplicate(p.id)}
+                  className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-border px-2.5 py-1.5 text-xs hover:bg-primary/10 disabled:opacity-50"
+                >
+                  <Copy aria-hidden="true" size={14} />
+                  {ui("Duplicate project")}
+                </button>
+              )}
             </div>
           </article>
         ))}

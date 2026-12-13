@@ -865,15 +865,19 @@ export function AutonomousEditor({
         // A broad direction still needs picture evidence. Keep the original
         // text for planner instructions, budget rules, activity and retries.
         const automaticChoices = delegatesEditChoices(style);
+        let titleSurfaces: import("@contracts/title-surface").TitleSurfaces | undefined;
         const [measuredLabelChanges, shotLight] = await Promise.all([
           automaticChoices ? measureLabelChanges(working, runWorkspace.assets, signal) : [],
-          automaticChoices && !referenceBrief ? measureShotLight(working, runWorkspace.assets, signal) : "",
+          automaticChoices && !referenceBrief
+            ? measureShotLight(working, runWorkspace.assets, signal, undefined, value => { titleSurfaces = value; })
+            : "",
         ]);
         checkpoint();
         result = await platformApi.generateEditPlan(
           {
             project: working,
             ...(measuredLabelChanges.length ? { measuredLabelChanges } : {}),
+            ...(titleSurfaces ? { titleSurfaces } : {}),
             ...(reviewedDialogue ? { reviewedDialogue } : {}),
             command: `AUTONOMOUS COMPLETE EDIT. Style: ${style.trim() || AUTOMATIC_EDIT_DIRECTION}. Reference style evidence: ${referenceBrief || "No reference supplied"}. ${durationDirection} Brand: ${workspace.brandKit.name}; voice: ${workspace.brandKit.voice}; audience: ${workspace.brandKit.audience}. Review observations in project.sourceReviews use SOURCE timestamps; map them through each clip inPoint/start/speed before editing. Use project.sourceReviews for the recorded footage evidence and project.libraryMedia for eligible Library sources. Build the story form that fits this footage and brief; deliver its opening promise and meaningful ending without forcing an advertising structure. Remove only evidenced dead space, preserve speech meaning and all locked clips. ${captions ? "Use existing/transcribed words for captions; never fabricate spoken dialogue." : "Do not add captions."} Use editable graphic operations for motivated text, callouts, counters, arrows and highlights. Keep them clear of faces and existing source captions. Do not duplicate burned-in captions. Reuse appropriate library media. Choose supporting images and video shots from the story and actual coverage gaps, subject to every explicit user restriction. Use broll operations with parameters.prompt and parameters.mediaKind. Each generated image is 1K and each generated video is 5 seconds; fit the requested insert to its usable length. Prefer relevant licensed stock or owned footage when it achieves the intended picture. The user brief controls generation permission. If it excludes paid or generated media, use existing media and editable graphics only. Never treat these general editing instructions as overriding that restriction. Mark a generated shot parameters.optional=true only if the core story remains complete without it; required coverage is optional=false. This distinction informs the estimate, never a media quota. Do not add decorative filler just to spend credits. No new voiceover or unpriced generation. For audio, duck existing music under speech. Include executable parameters for every operation.${shotLight}`,
             model,

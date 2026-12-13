@@ -17,6 +17,8 @@ import {
 } from "./autonomous-preparation";
 import { autonomousSourceReviewCost } from "./autonomous-credit-estimate";
 import { AI_CREDIT_COSTS, timedCreditCost } from "@contracts/billing";
+import { LOCAL_SILENCE_CHECK } from "@contracts/local-speech-model";
+import type { SourceSpeech } from "@contracts/source-speech";
 
 const source = {
   id: "source",
@@ -121,6 +123,80 @@ function savedReport(): SavedAnalyzerReport {
     },
   };
 }
+
+describe("measured silence during Auto-edit", () => {
+  const silence: SourceSpeech = {
+    assetId: source.id,
+    segments: [],
+    provenance: {
+      recordId: "local-silence",
+      provider: "Local browser",
+      origin: "standard-edit",
+      operation: "transcription",
+      model: LOCAL_SILENCE_CHECK,
+    } as SourceSpeech["provenance"],
+  };
+
+  it("saves a silent recording once and keeps planning evidence on reopen", async () => {
+    const report = savedReport();
+    const save = vi.fn<(item: SourceSpeech) => Promise<void>>().mockResolvedValue(undefined);
+    const transcribe = vi.fn(async () => ({ ...silence, transcript: "" }));
+    const steps = async (target: EditProject) => prepareAutonomousSources({
+      ...fixture(), project: target, savedReports: [report], speechTiming: true,
+      captions: false, transcribe, onSourceSpeech: save,
+    });
+    const first = await steps(project);
+    expect(save).toHaveBeenCalledWith(silence);
+    const next = await steps({ ...project, sourceSpeech: [save.mock.calls[0][0]] });
+    for (const result of [first, next]) {
+      expect(result.working.sourceReviews?.[0]).toMatchObject({
+        audio: "absent", audioNote: expect.stringContaining("Digital silence"),
+        captions: "present",
+      });
+      expect(result.analysis[0].observations[0]).toMatchObject({
+        audioEvidence: expect.stringContaining("Digital silence"),
+        visualEvidence: "A readable question appears",
+      });
+      expect(result.working.transcript).toEqual([]);
+    }
+    expect(transcribe).toHaveBeenCalledTimes(1);
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(report.result.review?.audio).toBe("unknown");
+  });
+
+  it("can reuse the same Library recording without treating it as speech", async () => {
+    const input = fixture();
+    const result = await prepareAutonomousSources({
+      ...input, speechTiming: true,
+      workspaceProjects: [{ ...project, id: "other", sourceSpeech: [silence] }],
+    });
+    expect(input.transcribe).not.toHaveBeenCalled();
+    expect(result.working.sourceReviews?.[0].audio).toBe("absent");
+    expect(result.working.transcript).toEqual([]);
+  });
+
+  it.each(["ordinary", "range", "different", "missing-id", "wrong-provider", "rejected"] as const)(
+    "does not infer full silence from an empty %s result", async kind => {
+      const row = structuredClone(silence);
+      if (kind === "ordinary") row.provenance!.model = "speech-recognition";
+      if (kind === "range") row.range = { start: 0, end: 1 };
+      if (kind === "different") row.assetId = "other-asset";
+      if (kind === "missing-id") row.provenance!.recordId = "";
+      if (kind === "wrong-provider") row.provenance!.provider = "unknown";
+      if (kind === "rejected") row.provenance!.humanReview = { status: "rejected" };
+      const save = vi.fn();
+      const transcribe = vi.fn(async () => ({ transcript: "", segments: [] }));
+      const { working } = await prepareAutonomousSources({
+        ...fixture(), project: { ...project, sourceSpeech: [row] },
+        savedReports: [savedReport()], speechTiming: true, transcribe,
+        onSourceSpeech: save,
+      });
+      expect(transcribe).toHaveBeenCalledTimes(1);
+      expect(save).not.toHaveBeenCalled();
+      expect(working.sourceReviews?.[0].audio).toBe("unknown");
+    }
+  );
+});
 
 describe("speech subtitles and instructional text", () => {
   const speech = {
