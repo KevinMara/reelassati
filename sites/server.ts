@@ -3439,6 +3439,10 @@ async function createAuthoritativeEditBrief(
         platform: project.platform,
         aspectRatio: project.aspectRatio,
         duration: project.duration,
+        frameRate: project.frameRate,
+        trackSettings: project.trackSettings,
+        captionStyle: project.captionStyle,
+        captionAppearance: project.captionAppearance,
         clips: project.clips,
         transcript: project.transcript,
         transcriptText: markedTranscriptText,
@@ -8075,17 +8079,37 @@ async function handleAi(
             summary = `Prepared ${changes.length} changes. Native cues use these canvas anchors from the top left: ${repairedTitles.join("; ")}.`;
           editorialNotes = [];
         }
-        if (measuredReveals.length && !preservedScenes.length) {
-          const inset = demonstrationInset(qualityProject, changes, qualityAssets, measuredReveals);
+        const blankBuild = input.contentReview === true && input.graphicRequest === "" &&
+          !input.localOnly && !input.selectedClipIds?.length &&
+          input.range?.start === 0 && input.range.end === duration;
+        if (blankBuild && !preservedScenes.length) {
+          const focus = !project.editStyleTemplate
+            ? changes.find(c => c.type === "graphic" && c.parameters?.graphic?.kind === "highlight")
+            : undefined;
+          const others = focus ? changes.filter(c => c !== focus) : changes;
+          const inset = demonstrationInset(qualityProject, others, qualityAssets, measuredReveals, focus);
           if (inset) {
-            const candidate = [...changes, inset];
+            const candidate = [...others, inset];
             try {
               const reviewed = preflightAutonomousPlan(
                 qualityProject, candidate, qualityAssets, checkpoint, {request: graphicRequest}
               );
               if (reviewed.changes.length === candidate.length) {
                 changes = candidate;
-                summary += " " + inset.reason;
+                if (focus) {
+                  // Previous notes may describe an outline that is no longer
+                  // present. The final plan is signed only after preflight.
+                  editorialNotes = [];
+                  summary = `Prepared ${changes.length} changes. ${inset.reason}`;
+                  if (editorialCoverage) {
+                    editorialCoverage = reconcileEditorialCoverage({
+                      ...editorialCoverage,
+                      scenes: editorialCoverage.scenes.map(s => s.operationIds.includes(focus.id)
+                        ? { ...s, reason: inset.reason }
+                        : s),
+                    }, changes);
+                  }
+                } else summary += " " + inset.reason;
               }
             } catch (error) {
               checkpoint();

@@ -7,19 +7,21 @@ import type { pictureBeats } from "./picture-beats";
  * Keep the whole demonstration in view. Magnify one small changing field in
  * the unused letterbox using the source pixels, never a transcription. The
  * duplicate is a silent, removable layer with the same clock as its parent.
- * Only for blank, full Build with measured changes (see pictureBeats).
+ * Only for blank, full Build. A focus replaces an empty outline whose
+ * source coordinates landed in the letterbox instead of on a named detail.
  */
 export function demonstrationInset(
   project: EditProject,
   changes: EditOperation[],
   assets: Asset[],
-  beats: ReturnType<typeof pictureBeats>
+  beats: ReturnType<typeof pictureBeats>,
+  focus?: EditOperation
 ): EditOperation | undefined {
   if (
-    beats.length < 2 ||
+    (!focus && beats.length < 2) ||
     project.aspectRatio !== "9:16" ||
     project.trackSettings?.some(t => t.soloPicture) ||
-    !changes.length ||
+    (!focus && !changes.length) ||
     changes.some(
       op =>
         !["sound", "audio", "style"].includes(op.type) ||
@@ -82,6 +84,31 @@ export function demonstrationInset(
   )
     return;
   const height = ((9 / 16) * asset.height) / asset.width;
+  const shape = focus?.parameters?.graphic;
+  if (
+    focus &&
+    (focus.type !== "graphic" ||
+      focus.parameters?.graphicMode !== "create" ||
+      focus.parameters.styleSource ||
+      shape?.kind !== "highlight" ||
+      shape.text ||
+      shape.secondaryText ||
+      shape.composition ||
+      shape.rotation ||
+      !shape.width ||
+      !shape.height ||
+      !["none", "fade"].includes(shape.animation) ||
+      focus.targetClipIds?.length !== 1 ||
+      focus.targetClipIds[0] !== clip.id ||
+      focus.start < 0 ||
+      focus.end > clip.duration ||
+      focus.end - focus.start < 1 ||
+      changes.some(c => c.parameters?.syncGraphicLabel) ||
+      // Both dimensions of a shape are in canvas-width units.
+      Math.abs(shape.y - 50) <=
+        50 * height + ((shape.height + (shape.strokeWidth ?? 0.42)) * 9) / 32)
+  )
+    return;
   const topCaptions =
     getCaptionPreset(project.captionStyle, project.captionAppearance)
       .position === "top";
@@ -97,7 +124,38 @@ export function demonstrationInset(
         r.rect.height >= 0.025
     )
     .sort((a, b) => a.rect.height - b.rect.height);
-  for (const region of candidates) {
+  const named =
+    focus && shape
+      ? candidates.filter(({ id, rect }) => {
+          // Require an explicit observed label and an exact source-space anchor.
+          // A decorative shape or an unrelated label must never become a zoom.
+          if (
+            Math.abs(shape.x - (rect.x + rect.width / 2) * 100) > 0.5 ||
+            Math.abs(shape.y - (rect.y + rect.height / 2) * 100) > 0.5
+          )
+            return false;
+          const normalize = (s: string) =>
+            " " +
+            s
+              .normalize("NFKC")
+              .toLowerCase()
+              .replace(/[^\p{L}\p{N}]+/gu, " ")
+              .trim() +
+            " ";
+          const description = normalize(focus.label + " " + focus.reason);
+          return view.observedText.some(
+            t =>
+              t.regionId === id &&
+              t.confidence >= 0.9 &&
+              t.start <= clip.inPoint + focus.start &&
+              t.end >= clip.inPoint + focus.end &&
+              normalize(t.text).length >= 6 &&
+              description.includes(normalize(t.text))
+          );
+        })
+      : candidates;
+  if (focus && named.length !== 1) return;
+  for (const region of named) {
     const labels = view.observedText
       .filter(
         t =>
@@ -107,23 +165,24 @@ export function demonstrationInset(
       )
       .sort((a, b) => a.start - b.start);
     if (
-      labels.length < 3 ||
-      labels[0].start > clip.inPoint ||
-      labels.at(-1)!.end < clip.outPoint ||
-      labels.some(
-        (t, i) =>
-          t.confidence < 0.9 ||
-          Math.min(clip.outPoint, t.end) - Math.max(t.start, clip.inPoint) <
-            1 ||
-          (i &&
-            (Math.abs(labels[i - 1].end - t.start) > 0.001 ||
-              !beats.some(
-                b =>
-                  b.clipId === clip.id &&
-                  b.text === t.text &&
-                  Math.abs(b.at + clip.inPoint - t.start) <= 0.5
-              )))
-      )
+      !focus &&
+      (labels.length < 3 ||
+        labels[0].start > clip.inPoint ||
+        labels.at(-1)!.end < clip.outPoint ||
+        labels.some(
+          (t, i) =>
+            t.confidence < 0.9 ||
+            Math.min(clip.outPoint, t.end) - Math.max(t.start, clip.inPoint) <
+              1 ||
+            (i &&
+              (Math.abs(labels[i - 1].end - t.start) > 0.001 ||
+                !beats.some(
+                  b =>
+                    b.clipId === clip.id &&
+                    b.text === t.text &&
+                    Math.abs(b.at + clip.inPoint - t.start) <= 0.5
+                )))
+        ))
     )
       continue;
     const r = region.rect;
@@ -135,6 +194,7 @@ export function demonstrationInset(
       view.regions.some(
         o =>
           o.id !== region.id &&
+          !(focus && o.kind === "demonstration") &&
           o.start < clip.outPoint &&
           o.end > clip.inPoint &&
           o.rect.x < right &&
@@ -161,20 +221,21 @@ export function demonstrationInset(
       y: 100 * (0.5 + (b - 0.5) * height),
     });
     return {
-      id: crypto.randomUUID(),
+      id: focus?.id ?? crypto.randomUUID(),
       type: "broll",
       label: asset.name,
-      reason:
-        "Magnify the changing status in the unused space while keeping the full demonstration visible.",
-      start: 0,
-      end: clip.duration,
+      reason: focus
+        ? "Show a timed close-up of the named detail above or below the full demonstration, using the original pixels."
+        : "Magnify the changing status in the unused space while keeping the full demonstration visible.",
+      start: focus?.start ?? 0,
+      end: focus?.end ?? clip.duration,
       confidence: region.confidence,
       targetClipIds: [clip.id],
       intensity: "light",
       status: "proposed",
       parameters: {
         assetId: asset.id,
-        sourceIn: clip.inPoint,
+        sourceIn: clip.inPoint + (focus?.start ?? 0),
         fit: "contain",
         visual: {
           x: x * 100,

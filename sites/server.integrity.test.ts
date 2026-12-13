@@ -1937,6 +1937,10 @@ describe("provenance integrity boundaries", () => {
       projects: [
         {
           ...project,
+          captionStyle: "kinetic",
+          captionAppearance: { position: "top", activeColor: "#7AF5CF" },
+          frameRate: 30,
+          trackSettings: [{ kind: "audio", number: 1, gain: 0.8 }],
           transcript: transcriptResult.segments,
           transcriptProvenance: transcriptResult.provenance,
           revisions: [
@@ -2007,6 +2011,12 @@ describe("provenance integrity boundaries", () => {
         };
       };
     };
+    expect(exportBody.brief.project).toMatchObject({
+      captionStyle: "kinetic",
+      captionAppearance: { position: "top", activeColor: "#7AF5CF" },
+      frameRate: 30,
+      trackSettings: [{ kind: "audio", number: 1, gain: 0.8 }],
+    });
     expect(
       withoutTextProvenanceMarker(exportBody.brief.project.transcriptText)
     ).toBe("First line\nSecond line");

@@ -98,6 +98,84 @@ function fixture() {
   };
 }
 describe("portrait demonstration detail", () => {
+  it("uses the named source pixels when an outline misses the entire fitted picture", () => {
+    const { project, change, asset, view } = fixture();
+    view.regions[0].rect = { x: 0.65, y: 0.72, width: 0.13, height: 0.05 };
+    const focus = {
+      id: "focus",
+      type: "graphic",
+      label: "Focus on the Saving indicator",
+      reason: "Follow the current status",
+      start: 5.3,
+      end: 6.7,
+      targetClipIds: ["main"],
+      parameters: {
+        graphicMode: "create",
+        graphic: {
+          kind: "highlight",
+          text: "",
+          animation: "fade",
+          x: 71.5,
+          y: 74.5,
+          width: 16,
+          height: 8,
+          strokeWidth: 0.5,
+        },
+      },
+    } as EditOperation;
+    const attempt = (ops = [change]) =>
+      demonstrationInset(project, ops, [asset], [], focus);
+    const result = attempt()!;
+    expect(result).toMatchObject({
+      id: "focus",
+      type: "broll",
+      start: 5.3,
+      end: 6.7,
+      parameters: { sourceIn: 5.3, assetId: asset.id },
+    });
+    const checked = preflightAutonomousPlan(
+      project,
+      [change, result],
+      [asset],
+      () => {},
+      { request: "" }
+    );
+    expect(checked.omitted).toEqual([]);
+    const applied = executeAutonomousPlan(project, checked.changes, [asset]);
+    const detail = applied.clips.find(c => c.id === result.id)!;
+    expect(detail).toMatchObject({
+      start: 5.3,
+      inPoint: 5.3,
+      outPoint: 6.7,
+      muted: true,
+    });
+    expect(detail.visual!.scale).toBeGreaterThan(2);
+    expect(
+      attempt([
+        change,
+        {
+          ...change,
+          type: "sound",
+          parameters: { syncGraphicLabel: focus.label },
+        },
+      ])
+    ).toBeUndefined();
+    const g = focus.parameters!.graphic!;
+    g.y = 57.75;
+    expect(attempt()).toBeUndefined();
+    g.y = 74.5;
+    g.x = 62;
+    expect(attempt()).toBeUndefined();
+    g.x = 71.5;
+    focus.label = "A decorative frame";
+    expect(attempt()).toBeUndefined();
+    focus.label = "Saving";
+    focus.end = 8.5;
+    expect(attempt()).toBeUndefined();
+    focus.end = 6.7;
+    g.text = "Custom text";
+    expect(attempt()).toBeUndefined();
+  });
   it.each(["bottom", "top"] as const)(
     "preserves real pixels, chronology and one voice with %s captions",
     position => {
