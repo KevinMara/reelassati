@@ -26,6 +26,18 @@ export interface SocialAnalyticsResponse {
   posts: SocialPostMetrics[];
   message?: string;
 }
+
+/** Rank only reported counts. Other metrics on unranked posts still count toward totals. */
+export function topSocialPosts(
+  posts: readonly SocialPostMetrics[],
+  metric: SocialMetric
+) {
+  return posts
+    .filter(post => post.metrics[metric] !== null)
+    .sort((a, b) => b.metrics[metric]! - a.metrics[metric]!)
+    .slice(0, 5);
+}
+
 const object = (v: unknown): Record<string, unknown> =>
   v && typeof v === "object" && !Array.isArray(v)
     ? (v as Record<string, unknown>)

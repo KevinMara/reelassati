@@ -202,3 +202,71 @@ for (const [language, label] of Object.entries(generationPlanLabels))
   studioPolishUi[language as InterfaceLanguage]![
     "Scripts, Video Generator, calendar, and analytics"
   ] = label;
+
+const missingMetricLabels: Record<Exclude<InterfaceLanguage, "en">, string> = {
+  it: "{{metric}} · Nessun dato per questo periodo",
+  es: "{{metric}} · No hay datos para este período",
+  fr: "{{metric}} · Aucune donnée pour cette période",
+  de: "{{metric}} · Keine Daten für diesen Zeitraum",
+  pt: "{{metric}} · Sem dados para este período",
+  nl: "{{metric}} · Geen gegevens voor deze periode",
+  pl: "{{metric}} · Brak danych z tego okresu",
+  ro: "{{metric}} · Nu există date pentru această perioadă",
+  tr: "{{metric}} · Bu dönem için veri yok",
+  uk: "{{metric}} · Немає даних за цей період",
+  ru: "{{metric}} · Нет данных за этот период",
+  ar: "{{metric}} · لا توجد بيانات لهذه الفترة",
+  hi: "{{metric}} · इस अवधि के लिए कोई डेटा नहीं है",
+  ja: "{{metric}} · この期間のデータはありません",
+  ko: "{{metric}} · 이 기간의 데이터가 없습니다",
+  zh: "{{metric}} · 此时段暂无数据",
+  vi: "{{metric}} · Không có dữ liệu cho khoảng thời gian này",
+  da: "{{metric}} · Ingen data for denne periode",
+  sv: "{{metric}} · Inga data för den här perioden",
+  no: "{{metric}} · Ingen data for denne perioden",
+  fi: "{{metric}} · Ei tietoja tältä ajalta",
+  cs: "{{metric}} · Za toto období nejsou k dispozici žádná data",
+  hu: "{{metric}} · Erre az időszakra nincs adat",
+  el: "{{metric}} · Δεν υπάρχουν δεδομένα για αυτή την περίοδο",
+  he: "{{metric}} · אין נתונים לתקופה זו",
+  id: "{{metric}} · Tidak ada data untuk periode ini",
+  th: "{{metric}} · ไม่มีข้อมูลสำหรับช่วงเวลานี้",
+};
+for (const [language, label] of Object.entries(missingMetricLabels))
+  studioPolishUi[language as InterfaceLanguage]![
+    "{{metric}} · No data for this period"
+  ] = label;
+
+const openingTestLabels: Record<Exclude<InterfaceLanguage, "en">, string> = {
+  it: "Prova un’apertura diversa. Confronta la metrica «{{metric}}» per post simili sulla stessa piattaforma, a parità di tempo dalla pubblicazione.",
+  es: "Prueba otro inicio. Compara «{{metric}}» en publicaciones similares de la misma plataforma tras el mismo tiempo en línea.",
+  fr: "Testez une autre accroche. Comparez « {{metric}} » sur des publications similaires de la même plateforme après la même durée en ligne.",
+  de: "Teste einen anderen Einstieg. Vergleiche „{{metric}}“ bei ähnlichen Beiträgen auf derselben Plattform nach derselben Zeit online.",
+  pt: "Teste uma abertura diferente. Compare «{{metric}}» em publicações semelhantes na mesma plataforma após o mesmo tempo online.",
+  nl: "Test een ander begin. Vergelijk ‘{{metric}}’ voor vergelijkbare berichten op hetzelfde platform die even lang online staan.",
+  pl: "Przetestuj inny początek. Porównaj wskaźnik „{{metric}}” dla podobnych postów na tej samej platformie po takim samym czasie od publikacji.",
+  ro: "Testează un alt început. Compară „{{metric}}” pentru postări similare de pe aceeași platformă după același timp de la publicare.",
+  tr: "Farklı bir giriş dene. Aynı platformda eşit süre yayında kalan benzer gönderilerin «{{metric}}» değerlerini karşılaştır.",
+  uk: "Спробуйте інший початок. Порівняйте «{{metric}}» для схожих дописів на тій самій платформі через однаковий час після публікації.",
+  ru: "Попробуйте другое начало. Сравните «{{metric}}» у похожих постов на одной платформе через одинаковое время после публикации.",
+  ar: "جرّب بداية مختلفة. قارن «{{metric}}» لمنشورات متشابهة على المنصة نفسها بعد مرور المدة نفسها على نشرها.",
+  hi: "नई शुरुआत आज़माएँ। एक ही प्लेटफ़ॉर्म पर मिलती-जुलती पोस्ट के लिए प्रकाशन के समान समय बाद «{{metric}}» की तुलना करें।",
+  ja: "冒頭を変えて試しましょう。同じプラットフォームの類似投稿で、公開から同じ時間が経過した時点の「{{metric}}」を比較します。",
+  ko: "다른 도입부를 시험해 보세요. 같은 플랫폼에서 비슷한 게시물을 올린 뒤 같은 시간이 지났을 때 ‘{{metric}}’을 비교하세요.",
+  zh: "试试不同的开场。在同一平台上，比较类似帖子发布相同时长后的“{{metric}}”。",
+  vi: "Thử một cách mở đầu khác. So sánh “{{metric}}” của các bài tương tự trên cùng nền tảng sau cùng một khoảng thời gian kể từ khi đăng.",
+  da: "Test en ny indledning. Sammenlign »{{metric}}« på lignende opslag på samme platform, når de har været online lige længe.",
+  sv: "Testa en ny inledning. Jämför ”{{metric}}” för liknande inlägg på samma plattform efter lika lång tid online.",
+  no: "Test en ny åpning. Sammenlign «{{metric}}» for lignende innlegg på samme plattform når de har ligget ute like lenge.",
+  fi: "Kokeile uutta aloitusta. Vertaa mittaria ”{{metric}}” saman alustan samankaltaisissa julkaisuissa, kun ne ovat olleet esillä yhtä kauan.",
+  cs: "Vyzkoušejte jiný úvod. U podobných příspěvků na stejné platformě porovnejte metriku „{{metric}}“ po stejné době od zveřejnění.",
+  hu: "Próbálj ki másik kezdést. Hasonlítsd össze a(z) „{{metric}}” értékét ugyanazon a platformon hasonló bejegyzéseknél, a közzétételtől számított azonos idő elteltével.",
+  el: "Δοκίμασε διαφορετική εισαγωγή. Σύγκρινε τη μέτρηση «{{metric}}» για παρόμοιες αναρτήσεις στην ίδια πλατφόρμα αφού περάσει ο ίδιος χρόνος από τη δημοσίευση.",
+  he: "כדאי לנסות פתיחה אחרת. השוו את המדד ״{{metric}}״ בפוסטים דומים באותה פלטפורמה לאחר שחלף אותו פרק זמן מהפרסום.",
+  id: "Uji pembuka baru. Bandingkan “{{metric}}” pada postingan serupa di platform yang sama setelah durasi tayang yang sama.",
+  th: "ลองเปลี่ยนช่วงเปิด แล้วเปรียบเทียบ “{{metric}}” ของโพสต์ที่คล้ายกันบนแพลตฟอร์มเดียวกันหลังเผยแพร่นานเท่ากัน",
+};
+for (const [language, label] of Object.entries(openingTestLabels))
+  studioPolishUi[language as InterfaceLanguage]![
+    "Test a new opening. Compare {{metric}} on similar posts on the same platform after the same time online."
+  ] = label;

@@ -13,6 +13,7 @@ import {
 } from "recharts";
 import {
   SOCIAL_METRICS,
+  topSocialPosts,
   type SocialAnalyticsResponse,
   type SocialMetric,
 } from "@contracts/social-analytics";
@@ -102,15 +103,12 @@ export function SocialPerformance() {
     });
   }, [days, result]);
   const posts =
-    result?.posts
-      .filter(
-        post =>
-          post.publishedAt.slice(0, 10) >= data[0].day &&
-          post.publishedAt.slice(0, 10) <= data[data.length - 1].day
-      )
-      .sort(
-        (a, b) => (b.metrics[metrics[0]] ?? -1) - (a.metrics[metrics[0]] ?? -1)
-      ) || [];
+    result?.posts.filter(
+      post =>
+        post.publishedAt.slice(0, 10) >= data[0].day &&
+        post.publishedAt.slice(0, 10) <= data[data.length - 1].day
+    ) || [];
+  const rankedPosts = topSocialPosts(posts, metrics[0]);
   return (
     <section className="mb-6 rounded-2xl border border-primary/25 bg-gradient-to-br from-primary/10 to-surface p-6">
       <div className="flex flex-wrap items-start justify-between gap-4">
@@ -275,7 +273,14 @@ export function SocialPerformance() {
           {ui("Connect social accounts")}
         </Link>
       )}
-      {posts.length > 0 && (
+      {posts.length > 0 && rankedPosts.length === 0 && (
+        <p role="status" className="mt-5 text-sm text-foreground/70">
+          {ui("{{metric}} · No data for this period", {
+            metric: metricLabels[metrics[0]],
+          })}
+        </p>
+      )}
+      {rankedPosts.length > 0 && (
         <div className="mt-5 overflow-x-auto">
           <table className="w-full text-left text-sm">
             <caption className="mb-3 text-left font-medium">
@@ -294,7 +299,7 @@ export function SocialPerformance() {
               </tr>
             </thead>
             <tbody>
-              {posts.slice(0, 5).map(post => (
+              {rankedPosts.map(post => (
                 <tr className="border-t border-border" key={post.id}>
                   <td className="max-w-xs py-3">
                     {post.url ? (
@@ -312,6 +317,18 @@ export function SocialPerformance() {
                     <p className="text-xs text-foreground/65">
                       {new Date(post.publishedAt).toLocaleDateString(locale)} ·{" "}
                       {post.platform}
+                      {post.updatedAt &&
+                        Date.parse(post.updatedAt) >=
+                          Date.parse(post.publishedAt) && (
+                          <time dateTime={post.updatedAt}>
+                            {" · "}
+                            {ui("updated {{date}}", {
+                              date: new Date(post.updatedAt).toLocaleDateString(
+                                locale
+                              ),
+                            })}
+                          </time>
+                        )}
                     </p>
                   </td>
                   {metrics.map(metric => (
@@ -323,6 +340,12 @@ export function SocialPerformance() {
               ))}
             </tbody>
           </table>
+          <p className="mt-2 text-sm text-foreground/70">
+            {ui(
+              "Test a new opening. Compare {{metric}} on similar posts on the same platform after the same time online.",
+              { metric: metricLabels[metrics[0]] }
+            )}
+          </p>
         </div>
       )}
     </section>

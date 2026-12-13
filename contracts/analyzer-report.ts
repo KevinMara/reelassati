@@ -191,15 +191,20 @@ export function checkpointAnalyzerReport(
       saved.platform === report.platform &&
       Math.abs(saved.duration - report.duration) <= 0.25
   );
+  // Only an explicit import or removal changes the audience series. A review
+  // started before either action may carry a stale copy, including after removal.
+  const audience = previous ? previous.audience : report.audience;
   const validated = normalizeSavedAnalyzerReports([
     {
       ...report,
+      audience,
       sourceAudio: report.sourceAudio ?? previous?.sourceAudio,
       sourceSpeech: report.sourceSpeech ?? previous?.sourceSpeech,
     },
   ]);
   if (
     !validated.length ||
+    (audience !== undefined && !validated[0].audience) ||
     JSON.stringify(validated[0]).length > MAX_SAVED_ANALYZER_REPORT
   )
     throw new Error("The completed video review could not be saved.");
@@ -258,14 +263,15 @@ export function attachReportAudience(
         : report
     )
   );
-  if (
-    !next.some(
-      report => report.assetId === assetId && report.platform === platform
-    )
-  )
+  const saved = next.find(
+    report => report.assetId === assetId && report.platform === platform
+  );
+  if (!saved || JSON.stringify(saved).length > MAX_SAVED_ANALYZER_REPORT)
     throw new Error(
       "The audience dataset is too large to save with this analysis. Reduce the number of rows."
     );
+  if (audience !== undefined && !saved.audience)
+    throw new Error("The data could not be saved.");
   return next;
 }
 
@@ -391,6 +397,8 @@ export function normalizeAudienceResponse(
     !response ||
     response.version !== 1 ||
     response.assetId !== assetId ||
+    !Number.isFinite(response.duration) ||
+    response.duration <= 0 ||
     Math.abs(response.duration - duration) > 0.25 ||
     !Array.isArray(response.points) ||
     typeof response.source !== "string" ||

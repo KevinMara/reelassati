@@ -58,6 +58,127 @@ describe("caption selection in Auto-edit", () => {
     expect(saved.transcript[0].id).toBe("old");
     expect(base.transcript).toHaveLength(0);
   });
+  it("uses the current source clock for matching selected lines across speech segments", () => {
+    const prepared = {
+      ...base,
+      clips: [
+        { ...clip, start: 2, inPoint: 4, outPoint: 12, speed: 2, duration: 4 },
+      ],
+      sourceSpeech: [
+        {
+          assetId: "a",
+          segments: [
+            {
+              id: "1",
+              start: 4,
+              end: 5,
+              text: "say one",
+              words: [
+                { text: "say", start: 4, end: 4.5 },
+                { text: "one", start: 4.5, end: 5 },
+              ],
+            },
+            {
+              id: "2",
+              start: 5,
+              end: 6,
+              text: "two",
+              words: [{ text: "two", start: 5, end: 6 }],
+            },
+          ],
+        },
+      ],
+    } as unknown as EditProject;
+    const [shifted] = sameRecordingCaptions(prepared, [
+      {
+        ...prepared,
+        id: "review",
+        transcript: [{ id: "old", text: "One two.", start: 2.25, end: 3 }],
+      },
+    ]);
+    const take = (text: string, start = 2.25) =>
+      withSelectedCaptions(
+        prepared,
+        {
+          ...shifted,
+          lines: [{ ...choice.lines[0], text, start, end: 3 }],
+        },
+        () => "x"
+      ).transcript[0];
+    expect(take("One\ntwo.")).toMatchObject({
+      text: "One\ntwo.",
+      words: [
+        { text: "One", start: 2.25, end: 2.5 },
+        { text: "two.", start: 2.5, end: 3 },
+      ],
+    });
+    for (const change of [
+      { assetId: "replacement" },
+      { inPoint: 5, outPoint: 13 },
+    ]) {
+      expect(() =>
+        withSelectedCaptions(
+          {
+            ...prepared,
+            clips: [{ ...prepared.clips[0], ...change }],
+          },
+          shifted,
+          () => "stale"
+        )
+      ).toThrow();
+    }
+    expect(take("One three.").words).toBeUndefined();
+    expect(take("One two.", 2.26).words).toBeUndefined();
+    expect(take("One two.", 2).words).toBeUndefined();
+    expect(take("one two one").words).toBeUndefined();
+    expect(take("one two", 2.25).words).toHaveLength(2);
+    expect(prepared.sourceSpeech?.[0].segments[0].words?.[1].text).toBe("one");
+  });
+  it("does not copy a voice from an audible overlay in either project", () => {
+    const mix = (p: EditProject, muted = false): EditProject => ({
+      ...p,
+      clips: [
+        ...p.clips,
+        { ...p.clips[0], id: "over", assetId: "b", track: "overlay", muted },
+      ],
+    });
+    expect(sameRecordingCaptions(base, [mix(saved)])).toHaveLength(0);
+    expect(sameRecordingCaptions(mix(base), [saved])).toHaveLength(0);
+    expect(
+      sameRecordingCaptions(mix(base, true), [mix(saved, true)])
+    ).toHaveLength(1);
+    expect(() =>
+      withSelectedCaptions(mix(base), choice, () => "new")
+    ).toThrow();
+  });
+  it("keeps the original speech selectable through a silent picture-in-picture", () => {
+    const inset = { ...saved.clips[0], id: "detail", lane: 2, muted: true };
+    const clips = [...saved.clips, inset];
+    expect(sameRecordingCaptions(base, [{ ...saved, clips }])).toHaveLength(1);
+    expect(
+      sameRecordingCaptions(base, [
+        {
+          ...saved,
+          clips: [...saved.clips, { ...inset, muted: false }],
+        },
+      ])
+    ).toHaveLength(0);
+    expect(
+      sameRecordingCaptions(base, [
+        {
+          ...saved,
+          clips: [...saved.clips, { ...inset, primaryFootage: true }],
+        },
+      ])
+    ).toHaveLength(0);
+    expect(() =>
+      withSelectedCaptions(
+        { ...base, clips: [{ ...base.clips[0], duration: 1, outPoint: 1 }] },
+        choice,
+        () => "new"
+      )
+    ).toThrow();
+  });
   it("rejects other sources, changed clocks, recuts and dubbing", () => {
     for (const delta of [
       { assetId: "b" },

@@ -256,6 +256,85 @@ describe("source-clock story sections and optimization", () => {
     5.98,
     new Float32Array(60).fill(0.88)
   );
+  it("keeps the imported series through a new review, reload and Optimize", () => {
+    const audience = parseAudienceResponse(csv, metadata);
+    const imported = attachReportAudience(
+      [savedReview],
+      input.assetId,
+      input.platform,
+      audience
+    );
+    const fresh = {
+      ...savedReview,
+      result: {
+        ...savedReview.result,
+        provenance: { recordId: "review-b" } as never,
+      },
+    };
+    const [reopened] = normalizeSavedAnalyzerReports(
+      JSON.parse(JSON.stringify(checkpointAnalyzerReport(imported, fresh)))
+    );
+    expect(reopened.result.provenance.recordId).toBe("review-b");
+    expect(reopened.audience).toEqual(audience);
+    expect(
+      buildAnalyzerOptimization({ ...input, response: reopened.audience }).brief
+    ).toContain('"points":' + JSON.stringify(audience.points));
+    for (const other of [
+      { ...fresh, assetId: "another" },
+      { ...fresh, platform: "instagram" },
+      {
+        ...fresh,
+        duration: 7,
+        result: { ...fresh.result, insights: [{ ...moment, end: 7 }] },
+      },
+    ]) {
+      expect(
+        checkpointAnalyzerReport(imported, other)[0].audience
+      ).toBeUndefined();
+    }
+  });
+  it("honors replacement and removal even when a pending review has an older series", () => {
+    const first = parseAudienceResponse(csv, metadata);
+    const stale = { ...savedReview, audience: first };
+    const replacement = parseAudienceResponse(
+      csv.replace("110", "102"),
+      metadata
+    );
+    const replace = attachReportAudience(
+      [stale],
+      input.assetId,
+      input.platform,
+      replacement
+    );
+    expect(checkpointAnalyzerReport(replace, stale)[0].audience).toEqual(
+      replacement
+    );
+    const remove = attachReportAudience(
+      replace,
+      input.assetId,
+      input.platform,
+      undefined
+    );
+    expect(checkpointAnalyzerReport(remove, stale)[0].audience).toBeUndefined();
+    expect(
+      checkpointAnalyzerReport(remove, savedReview)[0].audience
+    ).toBeUndefined();
+  });
+  it("rejects an invalid replacement without clearing an existing series", () => {
+    const audience = parseAudienceResponse(csv, metadata);
+    const prior = [{ ...savedReview, audience }];
+    for (const invalid of [
+      { ...audience, assetId: "another" },
+      { ...audience, duration: 8 },
+      { ...audience, duration: NaN },
+      { ...audience, points: [audience.points[0], audience.points[0]] },
+    ]) {
+      expect(() =>
+        attachReportAudience(prior, input.assetId, input.platform, invalid)
+      ).toThrow();
+      expect(prior[0].audience).toEqual(audience);
+    }
+  });
   it.each([true, false])(
     "reopens measured audio and speech and hands both to Optimize (measure first %s)",
     measureFirst => {
