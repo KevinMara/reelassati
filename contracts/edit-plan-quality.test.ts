@@ -141,7 +141,7 @@ const checkpoint = () => undefined;
 const compile = (raw: unknown) => raw as EditOperation[];
 
 describe("bounded graphic quality correction", () => {
-  it("keeps a delegated saved row together through marker review without admitting colliding layers", () => {
+  function savedSteps(interval = 11.4) {
     const footage = { ...asset, width: 960, height: 540, duration: 12 };
     const labels = ["Listen", "Drag", "Play back"];
     const cards = labels.map((text, i) => {
@@ -167,7 +167,7 @@ describe("bounded graphic quality correction", () => {
       ...operation("layer-" + i, "graphic", {
         graphicMode: "create", graphic, styleSource: { exampleId: "steps", layerId: "layer-" + i },
       }),
-      start: 0.08, end: 11.4,
+      start: 0.08, end: interval,
     }));
     const blueprint = {
       version: 1 as const, aspectRatio: "9:16" as const, duration: 28.35, transcript: [],
@@ -184,7 +184,7 @@ describe("bounded graphic quality correction", () => {
       transcript: [{ id: "spoken", text: "Drag the right handle back to the marker", start: 3.86, end: 5.82 }],
       captionStyle: "classic", captionAppearance: { position: "top", maxCharacters: 30, margin: 12 },
       sourceSpeech: [{ assetId: "source", segments: labels.map((text, i) =>
-        ({ id: String(i), text, start: 1 + 4 * i, end: 2 + 4 * i })) }],
+        ({ id: String(i), text, start: (1 + 4 * i) * interval / 11.4, end: (2 + 4 * i) * interval / 11.4 })) }],
       sourceReviews: [{ ...project.sourceReviews![0], visualProtection: {
         version: 1, sourceDuration: 12, coverage: "complete", reviewedRanges: [{ start: 0, end: 12 }],
         observedText: [],
@@ -192,6 +192,11 @@ describe("bounded graphic quality correction", () => {
           rect: { x: 0, y: 0, width: 1, height: 1 } }],
       } }],
     };
+    return { tutorial, changes, footage, cards, blueprint };
+  }
+
+  it("keeps a delegated saved row together through marker review without admitting colliding layers", () => {
+    const { tutorial, changes, footage, cards } = savedSteps();
     const originals = structuredClone(changes);
     const result = finalizeEditPlanGraphics(tutorial, changes, [footage], "", checkpoint);
     expect(changes).toEqual(originals);
@@ -213,6 +218,47 @@ describe("bounded graphic quality correction", () => {
     expect(check.omitted.map(item => item.operationId)).toEqual(["layer-0", "layer-1"]);
     const fixed = finalizeEditPlanGraphics(tutorial, changes, [footage], "Do not move the graphic.", checkpoint);
     expect(fixed.qualityReview.repairedOperationIds).toEqual([]);
+  }, 60000);
+
+  it("separates a saved moving indicator, its connector and the labels without changing their clocks", () => {
+    const { tutorial, changes, footage, blueprint } = savedSteps();
+    // The labels belonged to the original row. Only the copy was adapted.
+    blueprint.clips.slice(2).forEach((clip, i) => { clip.graphic.text = String(i + 1); });
+    const originals = structuredClone(changes);
+    const placed = finalizeEditPlanGraphics(tutorial, changes, [footage], "", checkpoint);
+    expect(placed.qualityReview.withdrawn).toEqual([]);
+    expect(placed.changes.map(op => op.id)).toEqual(changes.map(op => op.id));
+    const [marker, line, ...cards] = placed.changes;
+    expect(marker).toEqual(changes[0]);
+    expect(placed.qualityReview.repairedOperationIds).toEqual(changes.slice(1).map(op => op.id));
+    const lineY = line.parameters!.graphic!.y;
+    const rowY = cards[0].parameters!.graphic!.y;
+    expect(88 - lineY).toBeGreaterThan((6 + 0.2) * 9 / 16);
+    expect(lineY - rowY).toBeGreaterThan((4 + 0.2) * 9 / 16);
+    cards.forEach((card, i) => {
+      const source = changes[i + 2].parameters!.graphic!;
+      expect(card.parameters!.graphic).toEqual({
+        ...source, y: rowY, motion: source.motion!.map(pose => ({ ...pose, y: rowY })),
+      });
+    });
+    expect(clientPreflight(tutorial, placed.changes, [footage], checkpoint, { request: "" }).omitted).toEqual([]);
+    expect(changes).toEqual(originals);
+  }, 60000);
+
+  it("keeps explicit placement, protected content and unrelated shapes out of saved step repairs", () => {
+    const { tutorial, changes, footage, blueprint } = savedSteps(1.8);
+    blueprint.clips.slice(2).forEach((clip, i) => { clip.graphic.text = String(i + 1); });
+    const repair = (project: EditProject, ops: EditOperation[], request = "") =>
+      finalizeEditPlanGraphics(project, ops, [footage], request, checkpoint);
+    const fixed = repair(tutorial, changes, "Do not move the graphic.");
+    expect(fixed.qualityReview.repairedOperationIds).toEqual([]);
+    // Both the intended connector and the marker are inside a full-frame
+    // demonstration once the video fills the canvas.
+    const filled: EditProject = { ...tutorial, clips: tutorial.clips.map(c => ({ ...c, fit: "cover" })) };
+    expect(repair(filled, changes).changes).toEqual([]);
+    const different = structuredClone(changes);
+    different[1].parameters!.graphic!.width = 45;
+    expect(repair(tutorial, different).changes.map(c => c.id)).toEqual(["layer-2", "layer-3", "layer-4"]);
   }, 60000);
 
   it.each(["motion-fbec20bd16cb", "motion-d7adadd8f400"])(

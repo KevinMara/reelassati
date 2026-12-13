@@ -1812,7 +1812,7 @@ export default function EditorPage() {
         !project ||
         exportOpen ||
         target?.closest(
-          "input:not([type='range']):not([type='checkbox']):not([type='button']), textarea, select, [contenteditable]:not([contenteditable='false']), [role='textbox'], [role='combobox'], [role='dialog'], [role='listbox'], [role='menu']"
+          "input:not([type='range']):not([type='checkbox']):not([type='button']), textarea, select, [contenteditable]:not([contenteditable='false']), [role='textbox'], [role='combobox'], dialog[open], [role='dialog'], [role='listbox'], [role='menu']"
         )
       )
         return;

@@ -11,6 +11,7 @@ import {
   type AutonomousGraphicReview,
 } from "./autonomous-execution";
 import { normalizeGraphic } from "./motion-graphics";
+import { graphicCardLayout, graphicShapeDimensions } from "./graphic-layout";
 import { graphicLayoutSpace } from "./graphic-layout-space";
 import { allowsNativeTitleFit, fitNativeGraphicText, nativeGraphicTemplate, nativeGraphicTextProblems, nativePrimaryCopyFit } from "./native-graphics";
 import { automaticGraphicIntent } from "./automatic-graphic-protection";
@@ -185,9 +186,9 @@ export function allowsAutomaticGraphicPlacement(request: string): boolean {
     !/\b(?:top|bottom|left|right|cent(?:er|re)|angolo|destra|sinistra|centro|in alto|in basso)\b|\d\s*%/iu.test(direction);
 }
 
-function repositionGraphic(operation: EditOperation, x: number, y: number): EditOperation | undefined {
+function repositionGraphic(operation: EditOperation, x: number, y: number, savedConnector = false): EditOperation | undefined {
   const graphic = normalizeGraphic(operation.parameters?.graphic);
-  if (!graphic || !["text", "callout"].includes(graphic.kind) ||
+  if (!graphic || !(["text", "callout"].includes(graphic.kind) || (savedConnector && graphic.kind === "line")) ||
       operation.parameters?.graphicMode === "update" ||
       ![x, y].every(v => Number.isFinite(v) && v >= 0 && v <= 100)) return;
   const motion = graphic.motion?.map(frame => ({
@@ -225,26 +226,69 @@ function savedCalloutRows(project: EditProject, changes: EditOperation[]) {
     ? template.examples.filter(example => example.feedback !== "exclude")
     : [template];
   const rows = new Map<string, EditOperation[]>();
+  const tracks = new Map<string, EditOperation[]>();
+  const authored = new Set<string>();
   for (const op of changes) {
     const binding = op.parameters?.styleSource;
     const graphic = op.parameters?.graphic;
     if (op.type !== "graphic" || op.parameters?.graphicMode !== "create" ||
-        !binding || binding.palette || graphic?.kind !== "callout" || graphic.native) continue;
+        !binding || binding.palette || !graphic || graphic.native ||
+        !["callout", "ellipse", "line"].includes(graphic.kind)) continue;
     const layer = /^layer-(\d+)$/.exec(binding.layerId);
     const example = examples.find(item => item.id === binding.exampleId);
     const source = layer && example?.blueprint?.clips[Number(layer[1])];
-    if (!source || source.hidden || source.graphic?.kind !== "callout" || source.graphic.native ||
+    if (!source || source.hidden || source.graphic?.kind !== graphic.kind || source.graphic.native ||
         source.graphic.x !== graphic.x || source.graphic.y !== graphic.y ||
         !Number.isFinite(source.start) || !(source.duration > 0) ||
-        graphic.motion?.some(pose => pose.x !== graphic.x)) continue;
+        (graphic.kind !== "ellipse" && graphic.motion?.some(pose => pose.x !== graphic.x))) continue;
     const key = JSON.stringify([binding.exampleId, source.start, source.duration,
       graphic.y, op.start, op.end, op.targetClipIds]);
-    const row = rows.get(key) ?? [];
+    // A changed caption is expected. Layout, motion and colors must still
+    // identify the original composition before moving a connector with it.
+    const card = graphic.kind === "callout";
+    if ((!card || source.graphic.text?.trim()) &&
+        JSON.stringify(normalizeGraphic({ ...source.graphic, text: graphic.text })) ===
+        JSON.stringify(normalizeGraphic(graphic))) authored.add(op.id);
+    const group = card ? rows : tracks;
+    const row = group.get(key) ?? [];
     row.push(op);
-    rows.set(key, row);
+    group.set(key, row);
   }
-  return [...rows.values()].filter(row => row.length > 1 &&
-    new Set(row.map(op => op.parameters!.graphic!.x)).size === row.length);
+  return [...rows].flatMap(([key, row]) => {
+    if (row.length < 2 || new Set(row.map(op => op.parameters!.graphic!.x)).size !== row.length) return [];
+    const track = tracks.get(key) ?? [];
+    return [{ row, track: [...row, ...track].every(op => authored.has(op.id)) ? track : [] }];
+  });
+}
+
+/** Separate the three painted bands of a saved progress display. The filled
+ * marker retains its path. Only the connecting stroke and card row translate.
+ * The complete proposal still has to pass the ordinary frame-by-frame review. */
+function separateSavedSteps(project: EditProject, row: EditOperation[], track: EditOperation[]) {
+  const marker = track.find(op => op.parameters!.graphic!.kind === "ellipse");
+  const line = track.find(op => op.parameters!.graphic!.kind === "line");
+  if (track.length !== 2 || !marker || !line) return;
+  const dot = marker.parameters!.graphic!, rule = line.parameters!.graphic!;
+  const cards = row.map(op => op.parameters!.graphic!);
+  const xs = cards.map(card => card.x).sort((a, b) => a - b);
+  const path = dot.motion?.map(pose => pose.x).filter((x, i, all) => x !== all[i - 1]);
+  // Only an authored connector that joins the endpoints of this exact path.
+  if (!path || path.length !== xs.length ||
+      !(path.every((x, i) => x === xs[i]) || path.every((x, i) => x === xs[xs.length - 1 - i])) ||
+      rule.x !== (xs[0] + xs[xs.length - 1]) / 2 ||
+      graphicShapeDimensions(rule).width !== xs[xs.length - 1] - xs[0] ||
+      [dot, rule, ...cards].some(g => g.animation !== "none" || g.rotation || g.secondaryText ||
+        g.composition || g.motion?.some(p => p.y !== dot.y || p.rotation || p.scale > 1))) return;
+  // Shape sizes and the one-unit gaps use canvas width. Anchors use height.
+  const unit = project.aspectRatio === "9:16" ? 9 / 16 : project.aspectRatio === "16:9" ? 16 / 9 : 1;
+  const inward = dot.y >= 50 ? -unit : unit;
+  const stroke = Math.max(0.2, rule.strokeWidth || 0.4);
+  const cardHeight = Math.max(...cards.map(g => graphicCardLayout(g.text, g.size, g.padding).height));
+  const lineY = dot.y + inward * (graphicShapeDimensions(dot).height / 2 + 1 + stroke / 2);
+  const rowY = lineY + inward * (stroke / 2 + 1 + cardHeight / 2);
+  const moved = [marker, repositionGraphic(line, rule.x, lineY, true),
+    ...row.map((op, i) => repositionGraphic(op, cards[i].x, rowY))];
+  if (moved.every((op): op is EditOperation => !!op)) return moved;
 }
 const copyIssues = new Set(["repeated-source-text", "unsupported-source-copy"]);
 const captionTokens = (text: string) => (text.normalize("NFKC").toLowerCase()
@@ -373,14 +417,20 @@ export function finalizeEditPlanGraphics(
     for (const op of candidates) {
       accepted.set(op.id, op);
       rejected.delete(op.id);
-      repairedOperationIds.push(op.id);
+      // An unchanged marker can now be admitted alongside its relocated peers.
+      if (!changes.includes(op)) repairedOperationIds.push(op.id);
     }
     return true;
   };
   if (delegated && rejected.size > 1) {
-    for (const row of savedCalloutRows(project, changes)) {
+    for (const { row, track } of savedCalloutRows(project, changes)) {
       if (!row.every(op => rejected.get(op.id)?.issues.every(issue => layoutIssues.has(issue.reason))))
         continue;
+      if (track.length && !hasPlacementDirection(request) &&
+          track.every(op => rejected.get(op.id)?.issues.every(issue => issue.reason === "competing-text"))) {
+        const group = separateSavedSteps(project, row, track);
+        if (group && tryPlacement(group)) continue;
+      }
       const sourceY = row[0].parameters!.graphic!.y;
       const xs = row.map(op => op.parameters!.graphic!.x);
       const spaces = sceneFor(row[0].id)?.layoutCandidates ?? [];
@@ -501,9 +551,8 @@ export function finalizeEditPlanGraphics(
 }
 
 function graphicCorrectionInput(operation: EditOperation | undefined) {
-  const source = operation?.parameters?.styleSource;
+  const { styleSource: source, ...parameters } = operation?.parameters ?? {};
   if (!operation || !source) return operation;
-  const { styleSource: _verified, ...parameters } = operation.parameters!;
   // The compiler verifies these selectors against the saved examples again.
   // Its internal styleSource receipt is not a valid edit instruction.
   return {
@@ -815,7 +864,8 @@ export function mergeGraphicRefinement(
     const params = record(operation.parameters);
     const priorNative = prior.parameters?.graphic?.native?.id;
     if (operation.type === "graphic" && priorNative && params?.presetId === priorNative) {
-      const { presetId: _id, ...controls } = params;
+      const controls = { ...params };
+      delete controls.presetId;
       assertRefinementParameters(operation.type, controls);
     } else assertRefinementParameters(operation.type, operation.parameters);
     // The correction receives canonical clip IDs from the compiled draft.

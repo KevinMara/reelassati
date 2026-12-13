@@ -21,6 +21,8 @@ import {
 } from "@contracts/editor-chat-state";
 import { applyAutonomousCaptionTreatment } from "@contracts/editorial-captions";
 import { measureLabelChanges } from "@/lib/measure-label-changes";
+import { ReviewedDialogueFile, useReviewedDialogue } from "./ReviewedDialogueFile";
+import { measureShotLight } from "@/lib/shot-light";
 import { sameRecordingCaptions, withSelectedCaptions } from "@/lib/reuse-source-captions";
 import { preflightEditColorLuts } from "@/lib/catalog-color-lut-preflight";
 import { reviewPauseCuts } from "@/lib/editor-pause-cuts";
@@ -251,7 +253,11 @@ export function AutonomousEditor({
   const [optionsPanel, setOptionsPanel] = useState<
     "presets" | "options" | null
   >(null);
-  const [captions, setCaptions] = useState(true);
+  const [captionPreference, setCaptions] = useState(true);
+  const dialogue = useReviewedDialogue(project, runKey, open);
+  const reviewedDialogue = dialogue.choice?.reference;
+  const dialogueBlocked = Boolean(dialogue.choice && !reviewedDialogue);
+  const captions = captionPreference && !dialogue.choice;
   const [captionChoice, setCaptionChoice] = useState("");
   const captionSources = open && captions ? sameRecordingCaptions(project, workspace.projects) : [];
   const chosenCaptions = captionSources.find(c => c.id === captionChoice);
@@ -361,6 +367,7 @@ export function AutonomousEditor({
     automaticDuration,
     captions,
     captionSource: chosenCaptions ? JSON.stringify(chosenCaptions) : "",
+    reviewedDialogue: reviewedDialogue?.text ?? "",
     useStyleCanvas,
     media: "plan-directed",
   };
@@ -384,6 +391,7 @@ export function AutonomousEditor({
   const ready =
     capabilities.ai &&
     capabilities.editPlanTransportVersion === "foreground-v1" &&
+    (!reviewedDialogue || capabilities.reviewedDialogueVersion === "text-v1") &&
     capabilities.editingModel === "moonshotai/kimi-k3" &&
     ((!sources.some(a => a.kind === "video") && !unreviewedExamples.length) ||
       (capabilities.analysis &&
@@ -395,7 +403,7 @@ export function AutonomousEditor({
   const oversizedField = oversizedAutoEditField(style, referenceBrief);
 
   async function run(quoteOnly = false) {
-    if (oversizedField) return;
+    if (oversizedField || dialogueBlocked) return;
     if (matching || activeEditorProjects.has(runKey) || runController.current || Date.now() < retryAt)
       return;
     // Validate before scope capture, paid preparation, or any provider request.
@@ -848,14 +856,17 @@ export function AutonomousEditor({
         diagnosticStage = "planning";
         setStatus(ui("Building the cut, pacing, captions, and visual treatment…"));
         setStage(ui("Edit plan"));
-        const measuredLabelChanges = style.trim() ? [] :
-          await measureLabelChanges(working, runWorkspace.assets, signal);
+        const [measuredLabelChanges, shotLight] = await Promise.all([
+          style.trim() ? [] : measureLabelChanges(working, runWorkspace.assets, signal),
+          style.trim() || referenceBrief ? "" : measureShotLight(working, runWorkspace.assets, signal),
+        ]);
         checkpoint();
         result = await platformApi.generateEditPlan(
           {
             project: working,
             ...(measuredLabelChanges.length ? { measuredLabelChanges } : {}),
-            command: `AUTONOMOUS COMPLETE EDIT. Style: ${style.trim() || AUTOMATIC_EDIT_DIRECTION}. Reference style evidence: ${referenceBrief || "No reference supplied"}. ${durationDirection} Brand: ${workspace.brandKit.name}; voice: ${workspace.brandKit.voice}; audience: ${workspace.brandKit.audience}. Review observations in project.sourceReviews use SOURCE timestamps; map them through each clip inPoint/start/speed before editing. Use project.sourceReviews for the recorded footage evidence and project.libraryMedia for eligible Library sources. Build the story form that fits this footage and brief; deliver its opening promise and meaningful ending without forcing an advertising structure. Remove only evidenced dead space, preserve speech meaning and all locked clips. ${captions ? "Use existing/transcribed words for captions; never fabricate spoken dialogue." : "Do not add captions."} Use editable graphic operations for motivated text, callouts, counters, arrows and highlights. Keep them clear of faces and existing source captions. Do not duplicate burned-in captions. Reuse appropriate library media. Choose supporting images and video shots from the story and actual coverage gaps, subject to every explicit user restriction. Use broll operations with parameters.prompt and parameters.mediaKind. Each generated image is 1K and each generated video is 5 seconds; fit the requested insert to its usable length. Prefer relevant licensed stock or owned footage when it achieves the intended picture. The user brief controls generation permission. If it excludes paid or generated media, use existing media and editable graphics only. Never treat these general editing instructions as overriding that restriction. Mark a generated shot parameters.optional=true only if the core story remains complete without it; required coverage is optional=false. This distinction informs the estimate, never a media quota. Do not add decorative filler just to spend credits. No new voiceover or unpriced generation. For audio, duck existing music under speech. Include executable parameters for every operation.`,
+            ...(reviewedDialogue ? { reviewedDialogue } : {}),
+            command: `AUTONOMOUS COMPLETE EDIT. Style: ${style.trim() || AUTOMATIC_EDIT_DIRECTION}. Reference style evidence: ${referenceBrief || "No reference supplied"}. ${durationDirection} Brand: ${workspace.brandKit.name}; voice: ${workspace.brandKit.voice}; audience: ${workspace.brandKit.audience}. Review observations in project.sourceReviews use SOURCE timestamps; map them through each clip inPoint/start/speed before editing. Use project.sourceReviews for the recorded footage evidence and project.libraryMedia for eligible Library sources. Build the story form that fits this footage and brief; deliver its opening promise and meaningful ending without forcing an advertising structure. Remove only evidenced dead space, preserve speech meaning and all locked clips. ${captions ? "Use existing/transcribed words for captions; never fabricate spoken dialogue." : "Do not add captions."} Use editable graphic operations for motivated text, callouts, counters, arrows and highlights. Keep them clear of faces and existing source captions. Do not duplicate burned-in captions. Reuse appropriate library media. Choose supporting images and video shots from the story and actual coverage gaps, subject to every explicit user restriction. Use broll operations with parameters.prompt and parameters.mediaKind. Each generated image is 1K and each generated video is 5 seconds; fit the requested insert to its usable length. Prefer relevant licensed stock or owned footage when it achieves the intended picture. The user brief controls generation permission. If it excludes paid or generated media, use existing media and editable graphics only. Never treat these general editing instructions as overriding that restriction. Mark a generated shot parameters.optional=true only if the core story remains complete without it; required coverage is optional=false. This distinction informs the estimate, never a media quota. Do not add decorative filler just to spend credits. No new voiceover or unpriced generation. For audio, duck existing music under speech. Include executable parameters for every operation.${shotLight}`,
             model,
             stock: stockMedia,
             catalogMedia: stockMedia,
@@ -1709,13 +1720,16 @@ export function AutonomousEditor({
                         </fieldset>
                         <label className="mt-4 flex items-center gap-2 text-sm">
                           <input
-                            disabled={busy}
+                            disabled={busy || Boolean(dialogue.choice)}
                             type="checkbox"
                             checked={captions}
                             onChange={e => setCaptions(e.target.checked)}
                           />
                           {ui("Transcribe and caption footage")}
                         </label>
+                        {(capabilities.reviewedDialogueVersion === "text-v1" || dialogue.choice) && (
+                          <ReviewedDialogueFile dialogue={dialogue} disabled={busy} />
+                        )}
                         {captionSources.length > 0 && (
                           <label className="mt-2 block text-xs text-foreground/80">
                             {ui("Captions from the same recording")}
@@ -1746,6 +1760,9 @@ export function AutonomousEditor({
                 </div>
               </div>
               <div className="space-y-2">
+                {dialogue.choice && optionsPanel !== "options" && (
+                  <ReviewedDialogueFile dialogue={dialogue} disabled={busy} />
+                )}
                 {oversizedField && (
                   <p role="alert" className="text-sm text-destructive">
                     {ui(EDITOR_INPUT_LIMIT_HINT, {
@@ -1757,7 +1774,7 @@ export function AutonomousEditor({
                 <button
                   type="button"
                   disabled={
-                    busy || !ready || !project.clips.length || !durationTarget || Boolean(oversizedField) || Boolean(retryTime)
+                    busy || !ready || !project.clips.length || !durationTarget || Boolean(oversizedField) || dialogueBlocked || Boolean(retryTime)
                   }
                   onClick={() => void run(false)}
                   className="ai-magic flex w-full items-center justify-center gap-2 rounded-lg px-3 py-2.5 text-sm font-medium disabled:opacity-40"
@@ -1781,7 +1798,7 @@ export function AutonomousEditor({
                   <button
                     type="button"
                     disabled={
-                      busy || !ready || !project.clips.length || !durationTarget || Boolean(oversizedField) || Boolean(retryTime)
+                      busy || !ready || !project.clips.length || !durationTarget || Boolean(oversizedField) || dialogueBlocked || Boolean(retryTime)
                     }
                     onClick={() => void run(true)}
                     title={`${ui("Estimating runs paid review and planning: up to {{credits}} credits. Completed preparation is reused.", { credits: estimatePreparationCost })}${unreviewedExamples.length ? ` ${ui("Style example review: {{credits}} credits.", { credits: styleExampleCost })}` : ""}`}

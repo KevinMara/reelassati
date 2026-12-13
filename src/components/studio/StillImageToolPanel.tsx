@@ -15,7 +15,11 @@ import {
 import { STILL_IMAGE_LIMITS } from "@/lib/still-image-bounds";
 import { runStillImageInference } from "@/lib/still-image-inference";
 import {
-  personCutoutPixels,
+  refinedCutoutPixels,
+  type CutoutStroke,
+} from "@/lib/person-cutout-brush";
+import { PersonCutoutRefiner } from "./PersonCutoutRefiner";
+import {
   relativeDepthPixels,
   stillPixelsPng,
   type StillImageInference,
@@ -27,6 +31,7 @@ import {
 import type { StillImageTool } from "@/lib/still-image.worker";
 
 interface Result extends StillImageInference {
+  strokes: readonly CutoutStroke[];
   original: Asset;
   scope: UploadRequestScope;
   contextKey: string;
@@ -53,6 +58,7 @@ export function StillImageToolPanel({
   const [threshold, setThreshold] = useState(0.5);
   const [softness, setSoftness] = useState(0.15);
   const [invert, setInvert] = useState(false);
+  const [refining, setRefining] = useState(false);
   const [result, setResult] = useState<Result | null>(null);
   const [preview, setPreview] = useState<Preview | null>(null);
   const [status, setStatus] = useState({ key: "", busy: false, message: "" });
@@ -95,7 +101,12 @@ export function StillImageToolPanel({
     let url: string | undefined;
     const pixels =
       kind === "person"
-        ? personCutoutPixels(activeResult, threshold, softness)
+        ? refinedCutoutPixels(
+            activeResult,
+            threshold,
+            softness,
+            activeResult.strokes
+          )
         : relativeDepthPixels(activeResult, invert);
     void stillPixelsPng(activeResult, pixels)
       .then(blob => {
@@ -126,6 +137,7 @@ export function StillImageToolPanel({
     const controller = new AbortController();
     operation.current = controller;
     setResult(null);
+    setRefining(false);
     setStatus({
       key: contextKey,
       busy: true,
@@ -165,7 +177,7 @@ export function StillImageToolPanel({
       await verifyUploadRequestScope(scope);
       controller.signal.throwIfAborted();
       assertStillImageContext(getWorkspaceSnapshot(), projectId, original);
-      setResult({ ...inference, original, scope, contextKey });
+      setResult({ ...inference, original, scope, contextKey, strokes: [] });
       setStatus({
         key: contextKey,
         busy: false,
@@ -282,7 +294,10 @@ export function StillImageToolPanel({
   }
 
   return (
-    <section aria-label={ui("{{name}} for still images", { name })} className="space-y-3">
+    <section
+      aria-label={ui("{{name}} for still images", { name })}
+      className="space-y-3"
+    >
       <p className="text-sm font-medium">{name}</p>
       <p className="text-xs leading-relaxed text-foreground/65">
         {kind === "person"
@@ -404,6 +419,33 @@ export function StillImageToolPanel({
             <p className="text-xs text-foreground/60">
               {ui("Preparing the updated PNG preview…")}
             </p>
+          )}
+          {kind === "person" && (
+            <button
+              type="button"
+              onClick={() => setRefining(true)}
+              disabled={!activePreview || busy}
+              className="w-full rounded-lg border border-border px-3 py-2 text-sm disabled:opacity-40"
+            >
+              {ui("Refine edges")}
+            </button>
+          )}
+          {kind === "person" && refining && (
+            <PersonCutoutRefiner
+              source={activeResult}
+              initial={activeResult.strokes}
+              threshold={threshold}
+              softness={softness}
+              onCancel={() => setRefining(false)}
+              onApply={strokes => {
+                setRefining(false);
+                // A new result identity prevents saving the previous PNG while this one renders.
+                setResult(current =>
+                  current === activeResult ? { ...current, strokes } : current
+                );
+                setStatus({ key: contextKey, busy: false, message: "" });
+              }}
+            />
           )}
           <button
             type="button"

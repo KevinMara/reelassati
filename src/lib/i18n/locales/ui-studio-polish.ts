@@ -1,5 +1,6 @@
 import type { InterfaceLanguage } from "@contracts/interface-language";
 import { weeklyReviewUi } from "./ui-weekly-review";
+import { cutoutBrushUi } from "./ui-cutout-brush";
 const keys = [
   "AI edits your footage using your reference, template or direction.",
   "Match a template",
@@ -167,6 +168,8 @@ for (const [language, row] of Object.entries(workspacePolishRows)) {
   );
 }
 for (const [language, entries] of Object.entries(weeklyReviewUi))
+  Object.assign(studioPolishUi[language as InterfaceLanguage]!, entries);
+for (const [language, entries] of Object.entries(cutoutBrushUi))
   Object.assign(studioPolishUi[language as InterfaceLanguage]!, entries);
 
 const generationPlanLabels: Record<Exclude<InterfaceLanguage, "en">, string> = {

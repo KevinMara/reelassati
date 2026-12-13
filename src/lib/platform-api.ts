@@ -1320,6 +1320,7 @@ export const platformApi = {
       contentReview?: boolean;
       graphicRequest?: string;
       measuredLabelChanges?: import("@contracts/picture-beats").MeasuredLabelChange[];
+      reviewedDialogue?: import("@contracts/reviewed-dialogue").ReviewedDialogue;
       transitionPlanning?: true;
     },
     options?: UploadRequestOptions
@@ -1332,6 +1333,7 @@ export const platformApi = {
     }>("/api/capabilities", { signal: options?.signal }, false, scope);
     if (
       capabilities.editPlanTransportVersion !== "foreground-v1" ||
+      (input.reviewedDialogue !== undefined && capabilities.reviewedDialogueVersion !== "text-v1") ||
       capabilities.editingModel !== "moonshotai/kimi-k3"
     )
       throw new PlatformApiError(

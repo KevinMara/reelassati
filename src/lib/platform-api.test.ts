@@ -319,6 +319,20 @@ describe("platform API transport", () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(String(fetchMock.mock.calls[1][0])).toContain("/api/ai/edit-plan");
   });
+  it("does not submit a paid request if an older server would ignore the reviewed words", async () => {
+    const fetchMock = vi.fn().mockResolvedValueOnce(planCapabilities());
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(platformApi.generateEditPlan({
+      project: {} as never,
+      command: "Auto-edit",
+      selectedClipIds: [],
+      contentReview: true,
+      captionStyling: false,
+      reviewedDialogue: { assetId: "source-a", text: "Use the final take" },
+    })).rejects.toMatchObject({ status: 409 });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(String(fetchMock.mock.calls[0][0])).toContain("/api/capabilities");
+  });
   it.each([
     {},
     {

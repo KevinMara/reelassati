@@ -1,5 +1,6 @@
 import { ModelJsonError, parseModelObject } from "./model-json";
 import { alignPictureBeats, pictureBeats } from "../contracts/picture-beats";
+import { reviewedDialogueForPlan, REVIEWED_DIALOGUE_GUIDANCE } from "../contracts/reviewed-dialogue";
 import { demonstrationInset } from "../contracts/demonstration-inset";
 import { compileDeclaredScaleMotion, isGraphicLinkedSound } from "../contracts/edit-effect-evidence";
 import {
@@ -872,6 +873,7 @@ function capabilities(
     analysisSchemaVersion: VIDEO_ANALYSIS_SCHEMA_VERSION,
     analysisTransportVersion: "foreground-v1",
     editPlanTransportVersion: "foreground-v1",
+    reviewedDialogueVersion: "text-v1",
     editingModel: DEFAULT_ANALYSIS_MODEL,
     editStyleTemplates: true,
     transcription: Boolean(
@@ -6956,6 +6958,7 @@ async function handleAi(
       contentReview?: boolean;
       graphicRequest?: string;
       measuredLabelChanges?: unknown;
+      reviewedDialogue?: unknown;
       transitionPlanning?: boolean;
     }>(request);
     if (
@@ -6977,6 +6980,13 @@ async function handleAi(
         "Shorten the edit instructions to 12,000 characters or fewer.",
         422
       );
+    const reviewedDialogue = input.reviewedDialogue !== undefined &&
+      input.contentReview === true && input.captionStyling === false &&
+      !input.localOnly && !input.selectedClipIds?.length
+      ? reviewedDialogueForPlan(input.project, input.reviewedDialogue)
+      : undefined;
+    if (input.reviewedDialogue !== undefined && !reviewedDialogue)
+      return errorResponse("Choose a valid dialogue reference for this recording.", 422);
     let requestedModel: ReturnType<typeof editModel>;
     try {
       requestedModel = editModel(input.model);
@@ -7086,6 +7096,7 @@ async function handleAi(
     const projectContext = {
       title: input.project.title,
       ...(measuredReveals.length ? { measuredReveals } : {}),
+      ...(reviewedDialogue ? { reviewedDialogue } : {}),
       duration,
       platform: input.project.platform,
       aspectRatio: input.project.aspectRatio,
@@ -7148,6 +7159,7 @@ async function handleAi(
       (!input.range || (input.range.start <= 0 && input.range.end >= duration));
     const captionDirection = [
       autonomousCaptionDirection(project, captionStyling),
+      reviewedDialogue ? REVIEWED_DIALOGUE_GUIDANCE : "",
       measuredReveals.length ? "measuredReveals.at gives the decoded timeline second of an observed text change. If a short effect genuinely marks that reveal, name the exact visible phrase in its reason. Align the SFX peak to the reveal, not a persistent graphic or the approximate scene edge. Do not add a sound solely because a timestamp exists." : "",
       input.contentReview === true ? EDITORIAL_COVERAGE_DIRECTION : "",
       input.stock === true ? EDITORIAL_STOCK_SEARCH_DIRECTION : "",
