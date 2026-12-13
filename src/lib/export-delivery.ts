@@ -14,6 +14,7 @@ export async function deliverBrowserExport(
   options: {
     destination: ExportDestination;
     requiresMarking: boolean;
+    projectId: string;
     upload: () => Promise<Asset>;
     save: (asset: Asset) => Promise<void>;
     download: (asset: Asset) => Promise<Uint8Array>;
@@ -33,6 +34,8 @@ export async function deliverBrowserExport(
     );
   const asset = {
     ...uploaded,
+    projectId: options.projectId,
+    timelineExport: true as const,
     duration: result.duration,
     width: result.width,
     height: result.height,

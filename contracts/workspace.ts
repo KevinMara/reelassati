@@ -99,6 +99,8 @@ export interface Asset {
   favorite?: boolean;
   folderId?: string;
   projectId?: string;
+  /** Library display metadata only. The video remains usable as source footage. */
+  timelineExport?: true;
   provenance?: ContentProvenance;
 }
 

@@ -2,6 +2,7 @@ import { LibraryOrganization } from "@/components/studio/LibraryOrganization";
 import {
   DEFAULT_LIBRARY_ORGANIZATION,
   libraryOrganizationMatches,
+  isLibraryExport,
   isStockCollection,
 } from "@/lib/library-organization";
 import { CompactSelect } from "@/components/ui/compact-select";
@@ -40,6 +41,7 @@ import { useWorkspace } from "@/providers/workspace";
 import { useFileDropZone } from "@/hooks/useFileDropZone";
 import { AiProvenanceBadge } from "@/components/compliance/AiProvenanceBadge";
 import { EditAssetLink } from "@/components/studio/EditAssetLink";
+import { LibraryVideoDownload } from "@/components/studio/LibraryVideoDownload";
 import { copyTextWithProvenance } from "@/lib/provenance";
 import { validateFileSelection } from "@/lib/file-validation";
 import posthog from "@/lib/posthog";
@@ -226,7 +228,12 @@ export default function ContentLibrary() {
               ))
           )
             return false;
-          if (filter !== "all" && item.kind !== filter) return false;
+          if (
+            filter !== "all" &&
+            item.kind !== filter &&
+            !(filter === "export" && item.source === "asset" && isLibraryExport(item.asset))
+          )
+            return false;
           return (
             !deferredSearch ||
             item.title.toLowerCase().includes(deferredSearch) ||
@@ -651,7 +658,11 @@ export default function ContentLibrary() {
           }
         >
           {filteredItems.map(item => {
-            const meta = KIND_META[item.kind];
+            const meta = KIND_META[
+              item.source === "asset" && isLibraryExport(item.asset)
+                ? "export"
+                : item.kind
+            ];
             const Icon = meta.icon;
             const isDeleting = deletingId === item.id;
             const isRenaming = renamingId === item.id;
@@ -824,6 +835,7 @@ export default function ContentLibrary() {
                             compact
                           />
                         ) : null}
+                        <LibraryVideoDownload asset={item.asset} />
                         <a
                           href={item.asset.url}
                           target="_blank"

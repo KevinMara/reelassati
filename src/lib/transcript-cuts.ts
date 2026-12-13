@@ -1,6 +1,7 @@
 import { captionOwner } from "@contracts/caption-ownership";
 import { assertNoShotTransition } from "@contracts/adjacent-transition";
 import { audioBaseVolume, audioMixAt } from "@contracts/audio-mix";
+import { clipLaneNumber } from "@contracts/timeline-layers";
 import {
   effectiveTimelineClips,
   timelineTrackGain,
@@ -27,6 +28,8 @@ export interface TranscriptCutWord extends TranscriptWordSelection {
   start: number;
   end: number;
   sourceClipId: string;
+  /** Further audible pieces of this exact word after a visual-only split. */
+  continuationClipIds?: string[];
   sourceStart: number;
   sourceEnd: number;
 }
@@ -114,6 +117,66 @@ export function getTranscriptCutWords(
 
 type SpeechSpan = { start: number; end: number };
 
+export function continuesSpeechClip(left: TimelineClip, right: TimelineClip) {
+  return (
+    left.id !== right.id &&
+    left.assetId === right.assetId &&
+    left.track === right.track &&
+    clipLaneNumber(left) === clipLaneNumber(right) &&
+    (left.speed ?? 1) === (right.speed ?? 1) &&
+    Math.abs(left.start + left.duration - right.start) <= EPSILON &&
+    Math.abs(left.outPoint - right.inPoint) <= EPSILON
+  );
+}
+
+type WordPiece = SpeechSpan & { clip: TimelineClip; word: TranscriptCutWord };
+
+/** Reassemble a measured word only when its entire interval survived. Each
+ * piece has already passed source, mixer, range and caption ownership checks. */
+function joinWordPieces(pieces: WordPiece[], protectedSpans: SpeechSpan[]) {
+  const groups = new Map<string, WordPiece[]>();
+  for (const piece of pieces) {
+    const { clip, word } = piece;
+    const key = JSON.stringify([clip.assetId, clip.track, clipLaneNumber(clip), word.text]);
+    const group = groups.get(key) ?? [];
+    group.push(piece);
+    groups.set(key, group);
+  }
+  const complete: TranscriptCutWord[] = [];
+  for (const group of groups.values()) {
+    group.sort((a, b) => a.start - b.start);
+    let first = 0;
+    for (let i = 1; i <= group.length; i++) {
+      const last = group[i - 1], next = group[i], head = group[first];
+      if (
+        next && continuesSpeechClip(last.clip, next.clip) &&
+        Math.abs(last.end - next.start) <= EPSILON &&
+        Math.abs(head.word.start - next.word.start) <= EPSILON &&
+        Math.abs(head.word.end - next.word.end) <= EPSILON
+      ) continue;
+      if (
+        i - first > 1 &&
+        Math.abs(head.start - head.word.start) <= EPSILON &&
+        Math.abs(last.end - head.word.end) <= EPSILON
+      ) {
+        complete.push({
+          ...head.word,
+          start: head.start,
+          end: last.end,
+          continuationClipIds: group.slice(first + 1, i).map(p => p.clip.id),
+        });
+      } else {
+        for (let j = first; j < i; j++) {
+          const { start, end } = group[j];
+          protectedSpans.push({ start, end });
+        }
+      }
+      first = i;
+    }
+  }
+  return complete;
+}
+
 function transcriptCutWords(
   project: EditProject,
   assets: Asset[],
@@ -140,7 +203,8 @@ function transcriptCutWords(
       .map(clip => clip.id)
   );
   const authored = new Map<string, SpeechSpan[]>();
-  const captions = project.transcript.flatMap(segment => {
+  const captionPieces: WordPiece[] = [];
+  const captions: TranscriptCutWord[] = project.transcript.flatMap(segment => {
     const owner = captionOwner(project, segment);
     if (owner) {
       const ranges = authored.get(owner.id) ?? [];
@@ -168,6 +232,26 @@ function transcriptCutWords(
     const words = normalizeTranscriptWords(segment.text, segment.words);
     if (!words) return [];
     return words.flatMap((word, wordIndex) => {
+      // projectSplitCaptions keeps the full measured word in each clipped cue.
+      // A single overhanging copy is insufficient to establish the other side.
+      if (word.start < owner.start - EPSILON || word.end > owner.start + owner.duration + EPSILON) {
+        const start = Math.max(owner.start, word.start);
+        const end = Math.min(owner.start + owner.duration, word.end);
+        const speed = owner.speed ?? 1;
+        if (
+          end > start + EPSILON &&
+          start >= segment.start - EPSILON && end <= segment.end + EPSILON &&
+          intervalIsAudible(project, audibleOwner, start, end)
+        ) captionPieces.push({
+          clip: owner, start, end,
+          word: {
+            ...word, wordIndex, segmentId: segment.id, sourceClipId: owner.id,
+            sourceStart: owner.inPoint + (word.start - owner.start) * speed,
+            sourceEnd: owner.inPoint + (word.end - owner.start) * speed,
+          },
+        });
+        return [];
+      }
       if (
         word.start < segment.start - EPSILON ||
         word.end > segment.end + EPSILON ||
@@ -199,11 +283,16 @@ function transcriptCutWords(
       ];
     });
   });
+  if (captionPieces.length) {
+    captions.push(...joinWordPieces(captionPieces, protectedSpans));
+    captions.sort((a, b) => a.start - b.start);
+  }
   if (!project.sourceSpeech?.length) return captions;
 
   // Source speech belongs to a recording, whereas a cut belongs to one
   // occurrence of it. These selection IDs never become captions or revisions.
   const available: TranscriptCutWord[] = [...captions];
+  const sourcePieces: WordPiece[] = [];
   const captionIds = new Set(project.transcript.map(row => row.id));
   for (const clip of effective.values()) {
     if (duplicateClipIds.has(clip.id) || !validSourceClip(clip, assets))
@@ -211,9 +300,16 @@ function transcriptCutWords(
     const source = project.sourceSpeech.find(s => s.assetId === clip.assetId);
     if (!source) continue;
     const speed = clip.speed ?? 1;
+    // An unretimed piece with identical clocks should reproduce the saved
+    // measurements bit for bit, including words far beyond the split.
+    const timelineTime = speed === 1 && clip.start === clip.inPoint
+      ? (time: number) => time
+      : (time: number) => clip.start + (time - clip.inPoint) / speed;
     const projectEnd = Math.min(project.duration, clip.start + clip.duration);
     const ranges = authored.get(clip.id) ?? [];
-    const existing = captions.filter(w => w.sourceClipId === clip.id);
+    const existing = captions.filter(w =>
+      w.sourceClipId === clip.id || w.continuationClipIds?.includes(clip.id)
+    );
     for (const [index, segment] of source.segments.entries()) {
       if (
         !Number.isFinite(segment.start) ||
@@ -248,8 +344,8 @@ function transcriptCutWords(
             ))
         )
           continue;
-        const from = clip.start + (word.start - clip.inPoint) / speed;
-        const to = clip.start + (word.end - clip.inPoint) / speed;
+        const from = timelineTime(word.start);
+        const to = timelineTime(word.end);
         const start = Math.max(clip.start, from);
         const end = Math.min(projectEnd, to);
         if (
@@ -267,22 +363,17 @@ function transcriptCutWords(
               overlaps(w) &&
               ((Math.abs(w.start - start) < EPSILON &&
                 Math.abs(w.end - end) < EPSILON) ||
+                (w.continuationClipIds && Math.abs(w.start - from) < EPSILON &&
+                  Math.abs(w.end - to) < EPSILON) ||
                 spokenText(w.text) === spokenText(word.text))
           )
         )
           continue;
-        // A trim fragment or a word obscured by an authored row isn't a
-        // selectable full word. A ripple from another track must still spare it.
-        if (
-          from < start - EPSILON ||
-          to > end + EPSILON ||
-          ranges.some(overlaps) ||
-          captionIds.has(segmentId)
-        ) {
+        if (ranges.some(overlaps) || captionIds.has(segmentId)) {
           protectedSpans.push({ start, end });
           continue;
         }
-        available.push({
+        const measuredWord = {
           segmentId,
           wordIndex,
           text: word.text,
@@ -291,11 +382,14 @@ function transcriptCutWords(
           sourceClipId: clip.id,
           sourceStart: word.start,
           sourceEnd: word.end,
-        });
+        };
+        if (from < start - EPSILON || to > end + EPSILON) {
+          sourcePieces.push({ clip, start, end, word: { ...measuredWord, start: from, end: to } });
+        } else available.push(measuredWord);
       }
     }
   }
-  return available.sort((a, b) => a.start - b.start);
+  return [...available, ...joinWordPieces(sourcePieces, protectedSpans)].sort((a, b) => a.start - b.start);
 }
 
 /** Validate every selected token against the current project before making one
@@ -411,7 +505,12 @@ export function cutTranscriptWords(
         rippleRemove(current, interval.start, interval.end),
       project
     );
-  // Keep measured word spans inside their remapped cue and source piece.
+  // Keep full clocks shared by the remaining pieces of one word. Clamping
+  // both copies after an unrelated ripple would turn them into two words.
+  const crossing = cut.transcript.some(row => row.words?.some(word =>
+    word.start < row.start - EPSILON || word.end > row.end + EPSILON
+  )) ? getTranscriptCutWords({ ...cut, sourceSpeech: [] }, assets)
+    .filter(word => word.continuationClipIds) : [];
   const transcript = cut.transcript.map(segment => {
     // The source-clock projection can introduce tiny floating-point changes in
     // untouched earlier cues. Preserve their exact measured clocks and evidence.
@@ -435,11 +534,20 @@ export function cutTranscriptWords(
       ...(bounded.words
         ? {
             words: bounded.words
-              .map(word => ({
-                ...word,
-                start: Math.max(word.start, bounded.start),
-                end: Math.min(word.end, bounded.end),
-              }))
+              .map(word => {
+                if (crossing.some(other =>
+                  other.text === word.text &&
+                  Math.abs(other.start - word.start) <= EPSILON &&
+                  Math.abs(other.end - word.end) <= EPSILON &&
+                  (other.sourceClipId === bounded.sourceClipId ||
+                    (bounded.sourceClipId && other.continuationClipIds?.includes(bounded.sourceClipId)))
+                )) return word;
+                return {
+                  ...word,
+                  start: Math.max(word.start, bounded.start),
+                  end: Math.min(word.end, bounded.end),
+                };
+              })
               .filter(word => word.end > word.start),
           }
         : {}),

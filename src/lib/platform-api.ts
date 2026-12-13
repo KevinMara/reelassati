@@ -1009,24 +1009,45 @@ export const platformApi = {
           offset += partSize, partNumber += 1
         ) {
           signal?.throwIfAborted();
-          const session = await requestSession();
-          assertRequestScope(session, scope);
           const end = Math.min(offset + partSize, file.size);
-          const response = await fetch(
-            platformApiUrl(
-              `/api/assets/uploads/${encodeURIComponent(initiated.assetId)}/parts/${partNumber}`
-            ),
-            {
-              method: "PUT",
-              signal,
-              headers: {
-                "Content-Type": "application/octet-stream",
-                "X-Reelassati-Brand": scope.brandId,
-                Authorization: `Bearer ${session!.access_token}`,
-              },
-              body: file.slice(offset, end),
-            }
+          const bytes = file.slice(offset, end);
+          const url = platformApiUrl(
+            `/api/assets/uploads/${encodeURIComponent(initiated.assetId)}/parts/${partNumber}`
           );
+          // Replacing a numbered part with identical bytes is idempotent.
+          // Never replay initiation, completion, or an AI request here.
+          const putPart = async (mayRetry: boolean): Promise<Response> => {
+            const session = await requestSession();
+            signal?.throwIfAborted();
+            assertRequestScope(session, scope);
+            let response: Response;
+            try {
+              response = await fetch(url, {
+                method: "PUT",
+                signal,
+                headers: {
+                  "Content-Type": "application/octet-stream",
+                  "X-Reelassati-Brand": scope.brandId,
+                  Authorization: `Bearer ${session!.access_token}`,
+                },
+                body: bytes,
+              });
+            } catch (error) {
+              signal?.throwIfAborted();
+              if (!mayRetry || !(error instanceof TypeError)) throw error;
+              return putPart(false);
+            }
+            if (
+              mayRetry &&
+              [408, 500, 502, 503, 504].includes(response.status) &&
+              !response.headers.has("Retry-After")
+            ) {
+              await response.body?.cancel().catch(() => undefined);
+              return putPart(false);
+            }
+            return response;
+          };
+          const response = await putPart(true);
           signal?.throwIfAborted();
           await verifyUploadRequestScope(scope);
           const payload = (await response.json().catch(() => ({}))) as {

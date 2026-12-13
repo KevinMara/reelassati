@@ -714,6 +714,74 @@ describe("platform API transport", () => {
     expect(progress.at(-1)).toBe(100);
   });
 
+  it.each(["network", "500", "503"])(
+    "repairs a transient %s error on one Library part without replaying the render or upload session",
+    async failure => {
+      const http = vi.fn().mockResolvedValueOnce(
+        Response.json({ assetId: "render", partSize: 16 * 1024 * 1024 })
+      );
+      if (failure === "network") http.mockRejectedValueOnce(new TypeError("disconnected"));
+      else http.mockResolvedValueOnce(new Response("", { status: Number(failure) }));
+      http.mockResolvedValueOnce(Response.json({ partNumber: 1, etag: "saved" }))
+        .mockResolvedValueOnce(Response.json({ asset: { id: "render" } }));
+      vi.stubGlobal("fetch", http);
+      const progress = vi.fn();
+      const saved = await platformApi.uploadAsset(
+        new File(["Leo"], "video.mp4"), "video", progress, "timeline"
+      );
+      expect(saved.id).toBe("render");
+      expect(http.mock.calls.map(([, o]) => o.method)).toEqual(["POST", "PUT", "PUT", "POST"]);
+      expect(http.mock.calls[1][0]).toMatch(/render\/parts\/1$/);
+      expect(http.mock.calls[2][0]).toBe(http.mock.calls[1][0]);
+      expect(http.mock.calls[2][1].body).toBe(http.mock.calls[1][1].body);
+      expect(JSON.parse(http.mock.calls[3][1].body)).toEqual({
+        parts: [{ partNumber: 1, etag: "saved" }], projectId: "timeline",
+      });
+      expect(progress.mock.calls.flat()).toEqual([99, 100]);
+    }
+  );
+
+  it.each([[500, 2], [403, 1], [413, 1], [429, 1], [503, 1]])(
+    "stops after the permitted part attempts for status %i and cleans up",
+    async (status, attempts) => {
+      const http = vi.fn().mockResolvedValueOnce(Response.json({ assetId: "render" }))
+        .mockImplementation(async (_url, init) => init.method === "DELETE"
+          ? Response.json({ ok: true })
+          : new Response("", { status, headers: status === 503 ? { "Retry-After": "30" } : {} }));
+      vi.stubGlobal("fetch", http);
+      await expect(platformApi.uploadAsset(
+        new File(["Leo"], "video.mp4"), "video", undefined, "timeline"
+      )).rejects.toMatchObject({ status });
+      expect(http.mock.calls.map(([, o]) => o.method)).toEqual(["POST", ...Array(attempts).fill("PUT"), "DELETE"]);
+    }
+  );
+
+  it.each(["brand", "cancel"])(
+    "stops a part retry if the pending upload scope changes via %s",
+    async change => {
+      const controller = new AbortController();
+      const scope = await captureUploadRequestScope();
+      const http = vi.fn().mockResolvedValueOnce(Response.json({ assetId: "render" }))
+        .mockImplementationOnce(async () => {
+          if (change === "brand")
+            vi.stubGlobal("sessionStorage", { getItem: () => "switched" });
+          else controller.abort();
+          return new Response("", { status: 500 });
+        }).mockResolvedValueOnce(Response.json({ ok: true }));
+      vi.stubGlobal("fetch", http);
+      const upload = platformApi.uploadAsset(
+        new File(["Leo"], "video.mp4"), "video", undefined, "timeline",
+        { scope, signal: controller.signal }
+      );
+      await expect(upload).rejects.toMatchObject(
+        change === "brand" ? { status: 409 } : { name: "AbortError" }
+      );
+      expect(http.mock.calls.map(([, o]) => o.method)).toEqual(
+        change === "brand" ? ["POST", "PUT"] : ["POST", "PUT", "DELETE"]
+      );
+    }
+  );
+
   it("pins workspace writes and rejects an account changed while requestSession is awaiting", async () => {
     const scope = await captureUploadRequestScope();
     vi.spyOn(supabase.auth, "getSession").mockResolvedValue({

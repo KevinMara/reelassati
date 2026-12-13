@@ -1,5 +1,5 @@
 import type { Asset, EditProject } from "@contracts/workspace";
-import type { TranscriptCutPlan } from "./transcript-cuts";
+import { continuesSpeechClip, type TranscriptCutPlan } from "./transcript-cuts";
 import { boundedSource, TIMELINE_MEDIA_LIMITS } from "./timeline-media";
 
 /** Audition only the selected source. Never play material outside this clip,
@@ -26,10 +26,19 @@ export function speechCutPreview(
     return;
   const speed = clip.speed ?? 1;
   const interval = plan.intervals[0];
+  // Only extend the audition through the exact contiguous source pieces the
+  // cut plan measured. Never seek into a discarded interval or later take.
+  let last = clip;
+  const ending = plan.words.find(w => w.end === interval.end);
+  for (const id of ending?.continuationClipIds ?? []) {
+    const piece = project.clips.find(c => c.id === id);
+    if (!piece || !continuesSpeechClip(last, piece)) return;
+    last = piece;
+  }
   const left = clip.inPoint + (interval.start - clip.start) * speed;
   const right = clip.inPoint + (interval.end - clip.start) * speed;
   const from = Math.max(clip.inPoint, left - speed);
-  const to = Math.min(clip.outPoint, right + speed);
+  const to = Math.min(last.outPoint, right + speed);
   if (!(left > from && right > left && to > right)) return;
   return { asset, speed, from, left, right, to };
 }

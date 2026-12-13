@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { Asset } from "@contracts/workspace";
 import {
   assetOrigin,
+  isLibraryExport,
   isStockCollection,
   libraryOrganizationMatches,
   DEFAULT_LIBRARY_ORGANIZATION,
@@ -22,6 +23,28 @@ const asset = (patch: Partial<Asset> = {}): Asset => ({
   createdAt: "2026-10-25T12:00:00.000Z",
   url: "/sound.wav",
   ...patch,
+});
+
+describe("saved timeline videos", () => {
+  const inputs = asset({ kind: "video", projectId: "p", name: "Export.mp4" });
+  it("keeps the original and the exported video distinct even when identically named", () => {
+    const render = { ...inputs, timelineExport: true as const };
+    const filters = { ...DEFAULT_LIBRARY_ORGANIZATION, origin: "export" };
+    expect(libraryOrganizationMatches(inputs, filters, 0)).toBe(false);
+    expect(libraryOrganizationMatches(render, filters, 0)).toBe(true);
+    expect(render.kind).toBe("video");
+    expect(isLibraryExport(asset({ kind: "export" }))).toBe(true);
+    expect(isLibraryExport(asset({ timelineExport: true }))).toBe(false);
+  });
+
+  it("also recognizes a previously finalized timeline via provenance", () => {
+    const prior = asset({
+      kind: "video",
+      provenance: { operation: "timeline-render" } as Asset["provenance"],
+    });
+    expect(assetOrigin(prior)).toBe("export");
+    expect(isLibraryExport(prior)).toBe(true);
+  });
 });
 
 describe("stock library organization", () => {

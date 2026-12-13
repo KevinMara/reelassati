@@ -16,6 +16,16 @@ export const DEFAULT_LIBRARY_ORGANIZATION: LibraryOrganizationState = {
   date: "all",
   sort: "recent",
 };
+// A project association by itself also occurs on source uploads.
+export function isLibraryExport(asset: Asset): boolean {
+  return (
+    asset.kind === "export" ||
+    (asset.kind === "video" &&
+      (asset.timelineExport === true ||
+        asset.provenance?.operation === "timeline-render"))
+  );
+}
+
 export function assetOrigin(
   asset: Asset,
   folders: readonly Folder[] = []
@@ -26,7 +36,7 @@ export function assetOrigin(
     folders.some(folder => folder.id === asset.folderId && isStockCollection(folder))
   )
     return "stock";
-  if (asset.kind === "export") return "export";
+  if (isLibraryExport(asset)) return "export";
   return asset.provenance?.origin === "ai-generated" ? "generated" : "uploaded";
 }
 export function libraryOrganizationMatches(

@@ -11,6 +11,7 @@ import {
 } from "@/components/ui/dialog";
 import { LIBRARY_ASSET_MIME } from "@/lib/editor-generations";
 import { AssetThumbnail } from "./AssetThumbnail";
+import { LibraryVideoDownload } from "./LibraryVideoDownload";
 
 export function LibraryAssetCard({
   asset,
@@ -182,6 +183,7 @@ export function LibraryAssetCard({
             {asset.contentType} · {(asset.size / 1024 / 1024).toFixed(1)} MB
             {asset.duration ? ` · ${asset.duration.toFixed(1)}s` : ""}
           </p>
+          <LibraryVideoDownload asset={asset} />
         </DialogContent>
       </Dialog>
     </>

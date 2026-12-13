@@ -166,6 +166,7 @@ export function RenderExportPanel({
       await verifyUploadRequestScope(scope);
       const delivery = await deliverBrowserExport(result, {
         destination: actualDestination,
+        projectId: project.id,
         requiresMarking,
         upload: async () => {
           setStage("Saving to your Library");

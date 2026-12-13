@@ -6,6 +6,8 @@ import {
   normalizeStoryBeats,
 } from "@contracts/story-beats";
 import { restoreEditorRevision } from "./editor-history";
+import { applyEditOperation } from "./edit-timeline";
+import { speechCutPreview } from "./speech-cut-preview";
 import {
   buildTranscriptCutPlan,
   cutTranscriptWords,
@@ -93,6 +95,113 @@ const project = (): EditProject => ({
 });
 
 describe("word cuts from stored source speech", () => {
+  const look = (input: EditProject, start: number, end: number) =>
+    applyEditOperation(input, {
+      id: "opening", type: "style", label: "Gentle opening push", reason: "Visual change only",
+      status: "proposed", intensity: "light", confidence: .9, targetClipIds: ["speech"],
+      start, end, parameters: { brightness: .02 },
+    });
+
+  it("recovers every timed word once when reopening a look split inside the same source word", () => {
+    const duration = 28.35;
+    const input = project();
+    input.duration = duration;
+    input.clips = [clip("speech", { inPoint: 0, outPoint: duration, duration, speed: 1, audioMix: undefined })];
+    input.transcript = [];
+    const words = [
+      { text: "dei", start: 3.9, end: 4.1 },
+      { text: "primi", start: 4.1, end: 4.32 },
+      { text: "sintomi.", start: 4.32, end: 4.9 },
+    ];
+    input.sourceSpeech = [{ assetId: "video", segments: [
+      { id: "spoken", start: 3.9, end: 4.9, text: "dei primi sintomi.", words },
+    ] }];
+    const reopened = JSON.parse(JSON.stringify(look(input, 0, 4.3))) as EditProject;
+    expect(reopened.clips).toHaveLength(2);
+    const visible = getTranscriptCutWords(reopened, assets);
+    expect(visible.map(({ text, start, end }) => ({ text, start, end }))).toEqual(words);
+    expect(reopened.transcript).toEqual([]);
+    const plan = buildTranscriptCutPlan(reopened, assets, [visible[1]]);
+    expect(plan.intervals).toEqual([{ start: 4.1, end: 4.32 }]);
+    expect(speechCutPreview(reopened, assets, plan)).toMatchObject({ left: 4.1, right: 4.32 });
+    reopened.revisions = [{
+      id: "original", label: "Before word cut", createdAt: "now",
+      clips: reopened.clips, transcript: [], duration,
+    }];
+    const cut = cutTranscriptWords(reopened, assets, [visible[1]]);
+    expect(getTranscriptCutWords(cut, assets).map(w => w.text)).toEqual(["dei", "sintomi."]);
+    expect(cut.sourceSpeech).toEqual(input.sourceSpeech);
+    expect(() => buildTranscriptCutPlan(cut, assets, [visible[1]])).toThrow(/source timing/);
+    expect(getTranscriptCutWords(restoreEditorRevision(cut, 0), assets)).toEqual(visible);
+  });
+
+  it("joins three retained pieces at the measured speed and excludes missing or unrelated intervals", () => {
+    const input = sourceOnly();
+    const split = look(input, 2.1, 2.3);
+    const measured = (p: EditProject) => getTranscriptCutWords(p, assets).filter(w => w.text === "second");
+    const joined = measured(split);
+    expect(joined).toHaveLength(1);
+    expect(joined[0]).toMatchObject({ sourceStart: 14, sourceEnd: 15, start: 2, end: 2.5 });
+    expect(measured({ ...split, clips: [...split.clips].reverse() })).toEqual(joined);
+    const changes: Partial<TimelineClip>[] = [
+      { lane: 2 }, { track: "audio" }, { muted: true }, { volume: 0 },
+      { start: 2.11 }, { inPoint: 14.24, outPoint: 14.64 },
+      { assetId: "unrelated" }, { audioMix: { pan: 0, gainKeys: [{ at: 14.2, gain: 0 }] } },
+    ];
+    for (const change of changes) {
+      const changed = { ...split, clips: split.clips.map((c, i) => i === 1 ? { ...c, ...change } : c) };
+      expect(measured(changed)).toEqual([]);
+      expect(() => buildTranscriptCutPlan(changed, assets, joined)).toThrow(/source timing/);
+    }
+    expect(measured({ ...split, clips: [split.clips[0], split.clips[2]] })).toEqual([]);
+    // A real cut can close the gap on the timeline while still removing
+    // part of the word from the source recording.
+    const [left, , right] = split.clips;
+    expect(measured({ ...split, clips: [left, { ...right, start: left.start + left.duration }] })).toEqual([]);
+    expect(measured({ ...split, sourceSpeech: [{ ...input.sourceSpeech![0], range: { start: 10, end: 14.9 } }] })).toEqual([]);
+    expect(measured({ ...split, transcript: [
+      { id: "edited", sourceClipId: split.clips[1].id, start: 2.1, end: 2.3, text: "Manual" },
+    ] })).toEqual([]);
+  });
+
+  it("keeps projected, measured caption corrections in place of stale ASR across a visual split", () => {
+    const input = sourceOnly();
+    input.transcript = [{
+      id: "fixed", sourceClipId: "speech", text: "Corrected", start: 2, end: 2.5,
+      words: [{ text: "Corrected", start: 2, end: 2.5 }],
+    }];
+    const split = look(input, 0, 2.2);
+    const words = getTranscriptCutWords(split, assets);
+    expect(words.map(w => w.text)).toEqual(["first", "Corrected", "last"]);
+    expect(buildTranscriptCutPlan(split, assets, [words[1]]).intervals).toEqual([{ start: 2, end: 2.5 }]);
+    expect(getTranscriptCutWords({ ...split, sourceSpeech: [] }, assets).map(w => w.text)).toEqual(["Corrected"]);
+    expect(getTranscriptCutWords(cutTranscriptWords(split, assets, [words[1]]), assets).map(w => w.text))
+      .toEqual(["first", "last"]);
+    for (const other of [words[0], words[2]]) {
+      const after = cutTranscriptWords(split, assets, [other]);
+      expect(getTranscriptCutWords(after, assets).filter(w => w.text === "Corrected")).toHaveLength(1);
+    }
+  });
+
+  it("keeps matched repeats separate and protects the whole word from cuts on other tracks", () => {
+    const split = look(sourceOnly(), 0, 2.2);
+    const repeat = { ...split, duration: 16, clips: [
+      ...split.clips,
+      ...split.clips.map(c => ({ ...c, id: "repeat-" + c.id, start: c.start + 8 })),
+    ] };
+    const words = getTranscriptCutWords(repeat, assets).filter(w => w.text === "second");
+    expect(words.map(w => w.start)).toEqual([2, 10]);
+    expect(getTranscriptCutWords(cutTranscriptWords(repeat, assets, [words[1]]), assets)
+      .filter(w => w.text === "second")).toEqual([words[0]]);
+    const voice = clip("dub", { track: "audio", assetId: "dub" });
+    const dub = { ...split, clips: [...split.clips, voice], transcript: [{
+      id: "dub", sourceClipId: voice.id, text: "Other", start: 2.3, end: 2.4,
+      words: [{ text: "Other", start: 2.3, end: 2.4 }],
+    }] };
+    expect(() => buildTranscriptCutPlan(dub, [...assets, { ...assets[0], id: "dub" }],
+      [{ segmentId: "dub", wordIndex: 0 }])).toThrow(/overlapping words/);
+  });
+
   function sourceOnly() {
     const input = project();
     input.clips = [clip("speech")];

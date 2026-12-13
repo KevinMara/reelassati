@@ -11,6 +11,7 @@ const result = {
 function delivery() {
   return {
     destination: "library" as const,
+    projectId: "source-project",
     requiresMarking: false,
     upload: vi.fn(
       async () => ({ id: "export", contentType: "video/mp4" }) as Asset
@@ -49,7 +50,13 @@ describe("browser export delivery", () => {
       requiresMarking: true,
     });
     expect(callbacks.save).toHaveBeenCalledWith(
-      expect.objectContaining({ width: 720, height: 1280, duration: 4 })
+      expect.objectContaining({
+        width: 720,
+        height: 1280,
+        duration: 4,
+        timelineExport: true,
+        projectId: "source-project",
+      })
     );
     expect(await delivered.file!.text()).toBe("finalized render");
     expect(delivered.file!.name).toBe("edit.mp4");

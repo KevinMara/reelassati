@@ -2283,6 +2283,9 @@ async function getWorkspace(
         ? { height: Math.max(1, Math.round(saved.height)) }
         : {}),
       ...(saved.variantGroupId ? { variantGroupId: saved.variantGroupId } : {}),
+      ...(asset.kind === "video" && saved.timelineExport === true
+        ? { timelineExport: true as const }
+        : {}),
       ...catalogAssetMetadata(asset.catalog),
       ...(!asset.stock && saved.stock ? { stock: saved.stock } : {}),
       ...(saved.parentAssetId ? { parentAssetId: saved.parentAssetId } : {}),
