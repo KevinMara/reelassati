@@ -285,7 +285,7 @@ function groupMeasuredPhrases(
   for (let i = 1; i < segments.length; i++) {
     const tail = segments[i];
     if (
-      tail.words?.length !== 1 ||
+      !tail.words?.length || tail.words.length > 2 ||
       tail.end - tail.start >= 0.75 ||
       !/[.!?…。！？]$/u.test(tail.text)
     ) continue;

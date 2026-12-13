@@ -202,7 +202,7 @@ export default function SettingsPage() {
 
       <div className="grid gap-6 lg:grid-cols-[190px_minmax(0,1fr)]">
         <nav
-          className="flex gap-1 overflow-x-auto rounded-xl border border-border bg-surface/60 p-1.5 self-start lg:flex-col"
+          className="grid min-w-0 grid-cols-3 gap-1 self-start rounded-xl border border-border bg-surface/60 p-1.5 lg:grid-cols-1"
           aria-label={ui("Settings")}
         >
           {TABS.map(tab => (
@@ -214,14 +214,16 @@ export default function SettingsPage() {
                 setNotice(null);
               }}
               aria-current={activeTab === tab.id ? "page" : undefined}
-              className={`flex shrink-0 items-center gap-3 rounded-lg px-4 py-2.5 text-sm font-medium transition-colors lg:w-full ${
+              className={`flex min-w-0 flex-col items-center justify-start gap-1.5 rounded-lg px-1 py-2.5 text-xs font-medium transition-colors sm:flex-row sm:justify-center sm:gap-3 sm:px-4 sm:text-sm lg:justify-start ${
                 activeTab === tab.id
                   ? "bg-primary/10 text-primary"
                   : "text-foreground/60 hover:bg-surface hover:text-foreground"
               }`}
             >
-              <tab.icon className="h-4 w-4" />
-              {ui(tab.label)}
+              <tab.icon className="h-4 w-4 shrink-0" />
+              <span className="min-w-0 [overflow-wrap:anywhere] lg:text-start">
+                {ui(tab.label)}
+              </span>
             </button>
           ))}
         </nav>

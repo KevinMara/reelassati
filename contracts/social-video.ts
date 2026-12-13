@@ -24,6 +24,22 @@ export function facebookVideoId(url: URL): string | undefined {
   return ids.length === 0 || ids[0] === pathId ? pathId : undefined;
 }
 
+/** Keep the initial request, redirects and player lookup bound to one video. */
+export function youtubeVideoId(url: URL): string | undefined {
+  const host = url.hostname.replace(/^www\./, "");
+  const short = host === "youtu.be";
+  if (!short && host !== "youtube.com" && host !== "m.youtube.com") return;
+  const ids = url.searchParams.getAll("v");
+  if (ids.length > 1) return;
+  if (!short && url.pathname === "/watch")
+    return ids.length === 1 && /^[\w-]{11}$/.test(ids[0]) ? ids[0] : undefined;
+  const route = short
+    ? /^\/([\w-]{11})\/?$/
+    : /^\/(?:shorts|embed)\/([\w-]{11})\/?$/;
+  const pathId = route.exec(url.pathname)?.[1];
+  return ids.length === 0 || ids[0] === pathId ? pathId : undefined;
+}
+
 /** Only known public post routes; not profiles, arbitrary hosts or login pages. */
 export function socialVideoSource(
   value: string
@@ -50,16 +66,7 @@ export function socialVideoSource(
     )
       provider = "tiktok";
     if (facebookVideoId(url)) provider = "facebook";
-    if (host === "youtu.be" && /^\/[\w-]{11}$/.test(url.pathname))
-      provider = "youtube";
-    if (
-      ["youtube.com", "m.youtube.com"].includes(host) &&
-      (/^\/(?:shorts|embed)\/[\w-]{11}\/?$/.test(url.pathname) ||
-        (url.pathname === "/watch" &&
-          url.searchParams.getAll("v").length === 1 &&
-          /^[\w-]{11}$/.test(url.searchParams.get("v") ?? "")))
-    )
-      provider = "youtube";
+    if (youtubeVideoId(url)) provider = "youtube";
     if (
       ["x.com", "twitter.com"].includes(host) &&
       /^\/[^/]+\/status\/\d+\/?$/.test(url.pathname)

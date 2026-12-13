@@ -126,6 +126,51 @@ export function visualRenderFilter(
     v.entrance.kind === "none" &&
     v.exit.kind === "none";
   if (identity) return "";
+  // A rectangular inset wholly inside the canvas needs only its source
+  // rectangle. Avoid sampling four channels of every transparent pixel,
+  // especially on the phone-sized exports of magnified demonstrations.
+  if (
+    canvas &&
+    v.mask === "polygon" &&
+    v.polygon.length === 4 &&
+    !v.keyframes.length &&
+    v.rotation === 0 &&
+    v.opacity === 1 &&
+    !v.flipX &&
+    !v.flipY &&
+    !Object.values(v.crop).some(Boolean) &&
+    v.entrance.kind === "none" &&
+    v.exit.kind === "none"
+  ) {
+    const [a, b, c, d] = v.polygon;
+    if (
+      a.x === d.x &&
+      b.x === c.x &&
+      a.y === b.y &&
+      c.y === d.y &&
+      b.x > a.x &&
+      c.y > a.y
+    ) {
+      const { width: w, height: h } = canvas;
+      const left = Math.round((a.x * w) / 100),
+        top = Math.round((a.y * h) / 100);
+      const width = Math.round((b.x * w) / 100) - left,
+        height = Math.round((c.y * h) / 100) - top;
+      const outW = Math.round(width * v.scale),
+        outH = Math.round(height * v.scale);
+      const x = Math.round(w * (0.5 + v.x / 100) + (left - w / 2) * v.scale);
+      const y = Math.round(h * (0.5 + v.y / 100) + (top - h / 2) * v.scale);
+      if (
+        Math.min(width, height, outW, outH) >= 2 &&
+        x >= 0 &&
+        y >= 0 &&
+        x + outW <= w &&
+        y + outH <= h
+      ) {
+        return `format=rgba,crop=${width}:${height}:${left}:${top},scale=${outW}:${outH}:flags=bicubic,setsar=1,pad=${w}:${h}:${x}:${y}:color=black@0`;
+      }
+    }
+  }
   const dissolveOnly = [v.entrance.kind, v.exit.kind].every(
     kind => kind === "none" || kind === "dissolve"
   );

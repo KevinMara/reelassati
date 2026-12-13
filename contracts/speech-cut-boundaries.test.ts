@@ -164,6 +164,29 @@ describe("generated captions after a spoken retake", () => {
     expect(waveformAlignedSpeechCaptions("clip", display)).toEqual(display);
   });
 
+  it("keeps a short two-word tail with its phrase after a fused word is separated", () => {
+    const source = [
+      tutorial()[0],
+      cue("b", "for its ending, drag the right handle", [2.72, 2.98, 3.211, 4, 4.12, 4.3, 4.48, 4.84], 2),
+      cue("c", "back to the marker, play the cut", [4.84, 5.18, 5.4, 5.5, 6.32, 6.5, 6.72, 6.86], 3),
+      cue("d", "once more.", [6.86, 7.16, 7.56]),
+    ];
+    const grouped = waveformAlignedSpeechCaptions("clip", source);
+    expect(grouped.map(row => row.text)).toEqual([
+      "Listen to the last word,", "leave room for its ending,",
+      "drag the right handle back to the marker,", "play the cut once more.",
+    ]);
+    expect(grouped.flatMap(s => s.words)).toEqual(source.flatMap(s => s.words));
+    const custom = source.map(s => ({ ...s, sourceClipId: "main" }));
+    const edited = {
+      clips: [{ id: "main", assetId: "clip", inPoint: 0, start: 0 }],
+      sourceSpeech: [{ assetId: "clip", segments: source }], transcript: custom,
+    } as EditProject;
+    expect(projectDisplayCaptions(edited)).toBe(custom);
+    source[3] = cue("d", "once more.", [6.86, 7.16, 7.87]);
+    expect(waveformAlignedSpeechCaptions("clip", source)).toEqual(source);
+  });
+
   it("does not regroup across speakers, authored edges, missing words or an unsupported break", () => {
     for (const change of [
       (row: TranscriptSegment) => { row.speaker = "B"; },

@@ -506,6 +506,53 @@ describe("public social video imports", () => {
       "</script>";
     expect(socialMediaCandidates(legacy, "tiktok", id)).toEqual([mediaUrl]);
   });
+  it.each([
+    ["Video/MP4", "video/mp4"],
+    ["video/mp4 ; codecs=avc1", "video/mp4"],
+    ["Video/WebM;codecs=vp9", "video/webm"],
+    ["text/html; type=video/mp4", null],
+    ["video/mp4extra", null],
+  ] as const)("checks the exact normalized public media type for %s", async (type, expected) => {
+    const source = "https://www.tiktok.com/@cabinet/video/7644628485444586782";
+    const target = "https://v.tiktokcdn.com/selected.mp4";
+    const page = JSON.stringify({ id: "7644628485444586782", video: { playAddr: target } });
+    const fetcher = vi.fn()
+      .mockResolvedValueOnce(new Response(`<script type="application/json">${page}</script>`))
+      .mockResolvedValueOnce(new Response("requested movie", { headers: { "content-type": type } }));
+    const result = fetchSocialVideo(source, new AbortController().signal, fetcher);
+    if (expected) {
+      const response = await result;
+      expect(response.headers.get("content-type")).toBe(expected);
+      expect(await response.text()).toBe("requested movie");
+    } else {
+      await expect(result).rejects.toMatchObject({ stage: "media-type" });
+    }
+    expect(fetcher.mock.calls.map(([url]) => url)).toEqual([source, target]);
+  });
+  it("binds a slash-terminated share to its YouTube watch ID and stops conflicting redirects", async () => {
+    const id = "JOhiWY7XmoY";
+    const source = `https://youtu.be/${id}/`;
+    const canonical = `https://www.youtube.com/watch?v=${id}`;
+    const target = "https://rr1.googlevideo.com/desired.mp4";
+    const player = {
+      videoDetails: { videoId: id },
+      playabilityStatus: { status: "OK" },
+      streamingData: {
+        formats: [{ mimeType: "video/mp4", audioQuality: "AUDIO_QUALITY_MEDIUM", url: target }],
+      },
+    };
+    const fetcher = vi.fn()
+      .mockResolvedValueOnce(new Response(null, { status: 302, headers: { location: canonical } }))
+      .mockResolvedValueOnce(new Response(`<script>var ytInitialPlayerResponse = ${JSON.stringify(player)};</script>`))
+      .mockResolvedValueOnce(new Response("requested movie", { headers: { "content-type": "Video/MP4" } }));
+    expect(await (await fetchSocialVideo(source, new AbortController().signal, fetcher)).text()).toBe("requested movie");
+    expect(fetcher.mock.calls.map(([url]) => url)).toEqual([source, canonical, target]);
+    const location = `https://www.youtube.com/shorts/${id}?v=ol8Iay9O7Tk`;
+    const conflict = vi.fn().mockResolvedValueOnce(new Response(null, { status: 302, headers: { location } }));
+    await expect(fetchSocialVideo(canonical, new AbortController().signal, conflict))
+      .rejects.toMatchObject({ stage: "post-redirect" });
+    expect(conflict).toHaveBeenCalledTimes(1);
+  });
 
   it.each([
     [

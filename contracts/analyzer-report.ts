@@ -571,6 +571,48 @@ export function measureAnalyzerSourceAudio(
   };
 }
 
+const MAX_BRIEF_OBSERVATIONS = 160;
+
+/** Preserve sudden departures and replays even if they last only one sample.
+ * The report keeps every measurement. Only the editor brief is shortened. */
+function audienceBriefPoints(points: AudienceResponse["points"]) {
+  if (points.length <= MAX_BRIEF_OBSERVATIONS) return points;
+
+  const selected = new Set([0, points.length - 1]);
+  let low = 0, high = 0, fall = 0, rise = 0;
+  const change = (i: number) =>
+    i ? points[i].retention - points[i - 1].retention : 0;
+  for (let i = 1; i < points.length; i++) {
+    if (points[i].retention < points[low].retention) low = i;
+    if (points[i].retention > points[high].retention) high = i;
+    if (change(i) < change(fall)) fall = i;
+    if (change(i) > change(rise)) rise = i;
+  }
+  // Keep the context around the extremes and both sides of the largest steps.
+  for (const i of [low, high]) {
+    if (i > 0) selected.add(i - 1);
+    selected.add(i);
+    if (i + 1 < points.length) selected.add(i + 1);
+  }
+  for (const i of [fall, rise]) {
+    if (i > 0) selected.add(i - 1).add(i);
+  }
+  // Spread the rest across the recording, retaining both local extremes.
+  // Opposite tie breaks keep the leading and trailing times of a flat stretch.
+  const buckets = Math.floor((MAX_BRIEF_OBSERVATIONS - selected.size) / 2);
+  for (let b = 0; b < buckets; b++) {
+    const first = Math.floor((b * points.length) / buckets);
+    const end = Math.floor(((b + 1) * points.length) / buckets);
+    let min = first, max = first;
+    for (let i = first + 1; i < end; i++) {
+      if (points[i].retention < points[min].retention) min = i;
+      if (points[i].retention >= points[max].retention) max = i;
+    }
+    selected.add(min).add(max);
+  }
+  return points.filter((_, i) => selected.has(i));
+}
+
 export function buildAnalyzerOptimization(input: {
   assetId: string;
   sourceName: string;
@@ -633,7 +675,7 @@ export function buildAnalyzerOptimization(input: {
           `${row.priority.toUpperCase()} ${clock(row.start, row.end)} ${JSON.stringify({ observation: row.observation, action: row.action, why: row.reason })}`
       ),
     input.response
-      ? `IMPORTED AUDIENCE MEASUREMENTS (user supplied, not independently verified; association does not establish cause): ${JSON.stringify({ source: input.response.source, period: input.response.period, views: input.response.sampleSize, points: input.response.points.filter((_, i, all) => i === 0 || i === all.length - 1 || i % Math.max(1, Math.ceil(all.length / 160)) === 0) })}. This brief includes a subset of actual observations when there are more than 160 samples; no values were interpolated.`
+      ? `IMPORTED AUDIENCE MEASUREMENTS (user supplied, not independently verified; association does not establish cause): ${JSON.stringify({ source: input.response.source, period: input.response.period, views: input.response.sampleSize, points: audienceBriefPoints(input.response.points) })}. This brief includes a subset of actual observations when there are more than ${MAX_BRIEF_OBSERVATIONS} samples. Selection favors peaks, dips and abrupt changes. No values were interpolated. Do not treat this subset as a representative average.`
       : "AUDIENCE MEASUREMENTS: unavailable. Content scores are editorial estimates, not measured attention, neural activity, dopamine or predicted retention.",
     "EXECUTION: prioritize evidenced problems, preserve evidenced strengths, and use only existing source/library assets and supported editable operations. A rewrite, reshoot, missing asset, uncertain sound or unsupported effect must be reported for a human decision, never silently fabricated or claimed complete. No new image/video/music/voice generation is authorized by this brief. Respect the user's separately accepted credit quote and media budget.",
     "VALIDATE: watch the full rendered result; check source mapping, speech boundaries, source audio, existing captions, legibility/safe areas, continuity, meaningful ending and A/V sync. Report which recommendations were implemented and which require input. No invented before/after scores or guaranteed lift. Validate retention hypotheses with comparable audience data; do not reanalyze or retry automatically.",

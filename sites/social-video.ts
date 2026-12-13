@@ -2,6 +2,7 @@ import {
   facebookVideoHost,
   facebookVideoId,
   socialVideoSource,
+  youtubeVideoId,
   SOCIAL_VIDEO_UNAVAILABLE,
   type SocialVideoProvider,
 } from "../contracts/social-video";
@@ -348,11 +349,7 @@ async function boundedText(
 function playerPostId(url: URL, provider: SocialVideoProvider): string | undefined {
   if (provider === "facebook") return facebookVideoId(url);
   if (provider === "tiktok") return /\/video\/(\d+)\/?$/.exec(url.pathname)?.[1];
-  if (provider === "youtube") {
-    if (url.pathname !== "/watch") return url.pathname.split("/").filter(Boolean).at(-1);
-    const ids = url.searchParams.getAll("v");
-    return ids.length === 1 ? ids[0] : undefined;
-  }
+  if (provider === "youtube") return youtubeVideoId(url);
 }
 
 async function publicPostHtml(
@@ -493,7 +490,7 @@ export async function fetchSocialVideo(
         mediaUrl = new URL(location, mediaUrl).href;
         continue;
       }
-      const type = response.headers.get("content-type")?.split(";")[0] ?? "";
+      const type = response.headers.get("content-type")?.split(";")[0].trim().toLowerCase() ?? "";
       const unsuitable: FailureStage | undefined = !response.ok
         ? "media-status"
         : !response.body

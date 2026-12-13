@@ -1,5 +1,6 @@
 import { ModelJsonError, parseModelObject } from "./model-json";
 import { alignPictureBeats, pictureBeats } from "../contracts/picture-beats";
+import { demonstrationInset } from "../contracts/demonstration-inset";
 import { compileDeclaredScaleMotion, isGraphicLinkedSound } from "../contracts/edit-effect-evidence";
 import {
   cutRepairScope,
@@ -8073,6 +8074,25 @@ async function handleAi(
           if (!qualityReview?.withdrawn.length && !qualityReview?.omittedSounds?.length)
             summary = `Prepared ${changes.length} changes. Native cues use these canvas anchors from the top left: ${repairedTitles.join("; ")}.`;
           editorialNotes = [];
+        }
+        if (measuredReveals.length && !preservedScenes.length) {
+          const inset = demonstrationInset(qualityProject, changes, qualityAssets, measuredReveals);
+          if (inset) {
+            const candidate = [...changes, inset];
+            try {
+              const reviewed = preflightAutonomousPlan(
+                qualityProject, candidate, qualityAssets, checkpoint, {request: graphicRequest}
+              );
+              if (reviewed.changes.length === candidate.length) {
+                changes = candidate;
+                summary += " " + inset.reason;
+              }
+            } catch (error) {
+              checkpoint();
+              if (!(error instanceof EditPlanValidationError)) throw error;
+              // An optional close-up must never invalidate a usable original.
+            }
+          }
         }
         const normalizedProjection = {
           summary,

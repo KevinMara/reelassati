@@ -1,6 +1,7 @@
 import { loadLocalTransformers } from "./local-transformers";
 import { LOCAL_SPEECH_MODEL } from "@contracts/local-speech-model";
 import { detectLocalSpeechLanguage } from "./local-speech-language";
+import { transcribeWithSpeechConsensus } from "./local-speech-consensus";
 self.onmessage = async (
   event: MessageEvent<{ audio: Float32Array; language?: string }>
 ) => {
@@ -42,13 +43,22 @@ self.onmessage = async (
       (await detectLocalSpeechLanguage(transcriber, Tensor, event.data.audio));
     if (import.meta.env.DEV) self.postMessage({ type: "language", language });
     self.postMessage({ type: "stage", stage: "transcribing" });
-    const output = await transcriber(event.data.audio, {
-      chunk_length_s: 30,
-      stride_length_s: 5,
-      return_timestamps: "word",
-      task: "transcribe",
+    const output = await transcribeWithSpeechConsensus(
+      event.data.audio,
       language,
-    });
+      async (audio, observe) => {
+        const result = await transcriber(audio, {
+          chunk_length_s: 30,
+          stride_length_s: 5,
+          return_timestamps: "word",
+          task: "transcribe",
+          language,
+          ...(observe && { logits_processor: [observe] }),
+        });
+        return Array.isArray(result) ? result[0] : result;
+      },
+      token => transcriber.tokenizer.decode([token])
+    );
     self.postMessage({ type: "result", output });
   } catch (error) {
     self.postMessage({
