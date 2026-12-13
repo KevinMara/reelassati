@@ -48,22 +48,31 @@ export function visualLayerSourceFilter(
   // FPS chooses frames on one source-relative clock, then frame indexes bound
   // the effect. Resetting STARTPTS or trimming each input batch loses phase at
   // fractional seeks and slow motion, and can omit valid terminal frames.
+  // A microsecond clock rounds 2/30 s to 66,667 µs. With round=up that
+  // pushes an exactly aligned frame to the next tick and repeats its
+  // predecessor. Twelve million ticks/s divides evenly across all export
+  // rates (24/25/30/50/60), including their common fractional speed steps.
+  // Round the source offset before subtraction so a trim on a frame
+  // boundary stays there. Keep round=up for genuine sub-frame starts.
+  const sourceTicks = 12_000_000;
+  const offsetTicks = Math.round(firstSample * sourceTicks);
   const clock = window
     ? `setpts=(PTS-${number(clip.inPoint)}/TB)/${speed},fps=${frameRate}:start_time=0:eof_action=pass,trim=start_frame=${window.start}:end_frame=${window.start + window.count}`
-    : `settb=AVTB,setpts=(PTS-${firstSample.toFixed(8)}/TB)/${speed},fps=${frameRate}:start_time=0:round=up:eof_action=pass,trim=end_frame=${frameCount}`;
+    : `settb=1/${sourceTicks},setpts=round((PTS-(${offsetTicks}))/${speed}),fps=${frameRate}:start_time=0:round=up:eof_action=pass,trim=end_frame=${frameCount}`;
   const fit =
     clip.fit === "cover"
       ? `scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height}`
       : `scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:color=black@0`;
   const look = normalizeClipColorLut(clip.colorLut);
-  const lut =
-    look && look.amount > 0
-      ? colorLutFilter(
-          look,
-          options.colorLuts?.get(look.sha256)!,
-          options.scope
-        ) + ","
-      : "";
+  let lut = "";
+  if (look && look.amount > 0) {
+    const cube = options.colorLuts?.get(look.sha256);
+    if (!cube)
+      throw new Error(
+        "A color look has not loaded. Resolve it before exporting."
+      );
+    lut = colorLutFilter(look, cube, options.scope) + ",";
+  }
   const padding = options.still
     ? ""
     : terminalVideoPadding(clip, options.metadata, frameRate);
