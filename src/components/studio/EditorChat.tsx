@@ -7,7 +7,7 @@ import { EditorialCoverage, StyleExampleSources } from "./EditorialCoverage";
 import { editorFailureMessage } from "@contracts/editor-errors";
 import { editorChatReceipt } from "@/lib/editor-chat-receipt";
 import { displayAutoEditInput } from "@/lib/auto-edit-direction";
-import { persistedAutonomousReceipt } from "@/lib/autonomous-result-receipt";
+import { persistedAutonomousReceipt, savedAutoEditPlan } from "@/lib/autonomous-result-receipt";
 import {
   Tooltip,
   TooltipTrigger,
@@ -1010,11 +1010,7 @@ export function EditorChat({
                               : message.activity?.kind === "auto-edit" &&
                                   (message.status === "completed" ||
                                     message.status === "partial")
-                                ? message.activity.planSummary
-                                  ? `${ui("Plan")}: ${message.activity.planSummary}`
-                                  : message.activity.appliedTypes === undefined
-                                    ? `${ui("Plan")}: ${message.text}`
-                                    : undefined
+                                ? savedAutoEditPlan(message, ui)
                                 : editorChatReceipt(message, ui, project.clips)
                                   ? `${ui("Plan")}: ${message.text}`
                                   : undefined

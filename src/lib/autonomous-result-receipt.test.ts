@@ -5,6 +5,7 @@ import {
   autonomousResultReceipt,
   autonomousStopReceipt,
   persistedAutonomousReceipt,
+  savedAutoEditPlan,
 } from "./autonomous-result-receipt";
 import { INTERFACE_LANGUAGE_CODES } from "@contracts/interface-language";
 import { loadUiLocale } from "./i18n/load-ui-locale";
@@ -256,10 +257,19 @@ describe("auto-edit execution receipt", () => {
     ]);
   });
   it("reports unavailable sound omissions without claiming they were applied", () => {
-    const named = autonomousResultReceipt("", [], { changes: [], omitted: [], warnings: [], omittedSounds: [{
+    const generic = "Prepared 4 changes. Sound cues without their planned graphics were left out.";
+    const named = autonomousResultReceipt(generic, [], { changes: [], omitted: [], warnings: [], omittedSounds: [{
       operationId: "tick", label: "Confirmation tick", reason: "Graphic absent at checked time.", missingGraphic: true,
       graphicDependency: { label: "Confirmation cue", at: 11.06, alignment: "peak" }
     }] }, text => text);
+    expect(named.summary).toBe("No changes made");
+    expect(named.planSummary).toBe("");
+    const saved = (planSummary: string) => ({
+      role: "assistant", status: "partial",
+      activity: { kind: "auto-edit", notices: named.details, planSummary },
+    }) as EditorChatMessage;
+    expect(savedAutoEditPlan(saved(generic), text => text)).toBeUndefined();
+    expect(savedAutoEditPlan(saved("Conserva la voce."), () => "Piano")).toBe("Piano: Conserva la voce.");
     expect(named.details).toContain("No visible graphic at the sound cue: Confirmation tick → Confirmation cue (11.06 s).");
     const receipt = autonomousResultReceipt(
       "Added three sound cues",

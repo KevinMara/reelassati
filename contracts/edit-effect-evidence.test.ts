@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { Asset, EditOperation, EditProject } from "./workspace";
 import { assertExecutableEditPlan } from "./edit-planning-context";
-import { compileDeclaredScaleMotion } from "./edit-effect-evidence";
+import { compileDeclaredScaleMotion, ungroundedGraphicSounds } from "./edit-effect-evidence";
+import { buildRenderPlan } from "../src/lib/render-plan";
 import { GRAPHIC_PRESETS } from "./editor-presets";
 import {
   executeAutonomousPlan,
@@ -283,6 +284,78 @@ describe("saved-style effect evidence", () => {
     expect(empty.planSummary).toBe("");
     expect(empty.details.join(" ")).not.toContain("Updated the sound");
   });
+  it("keeps a named sound at an animated stat card's entrance through automatic preflight, execution and export", () => {
+    const duration = 28.35;
+    const portrait = assets.map(a => a.id === "source" ? { ...a, width: 1080, height: 1920, duration } : a);
+    const p: EditProject = {
+      ...project, duration, aspectRatio: "9:16",
+      clips: [{ ...project.clips[0], duration, outPoint: duration }],
+      sourceSpeech: [{ assetId: "source", segments: [
+        { id: "speech", start: 3.2, end: 3.66, text: "10 anni" },
+      ] }],
+      sourceReviews: [{
+        assetId: "source", reviewedAt: "", summary: "", captions: "present", captionNote: "",
+        audio: "present", audioNote: "", moments: [],
+        visualProtection: { version: 1, sourceDuration: duration, coverage: "complete",
+          reviewedRanges: [{ start: 0, end: duration }], regions: [], observedText: [] },
+      }],
+    };
+    const title: EditOperation = {
+      ...cues[0], id: "title", label: "Enfasi 10 anni", type: "graphic", start: 3.2, end: 5.4,
+      parameters: { graphicMode: "create", graphic: normalizeGraphic({ kind: "text", text: "10 ANNI", y: 28 }) },
+    };
+    const sound = { ...cues[0], label: "Cue sulla stat card", start: 3.2, end: 3.46,
+      parameters: { ...cues[0].parameters, syncGraphicLabel: title.label } };
+    const review = preflightAutonomousPlan(p, [title, sound], portrait, undefined, "automatic");
+    expect(review.omittedSounds).toBeUndefined();
+    expect(review.changes).toEqual([title, sound]);
+    const final = executeAutonomousPlan(p, review.changes, portrait);
+    expect(final.clips.find(c => c.id === sound.id)).toMatchObject({ track: "audio", start: 3.2, inPoint: 0 });
+    const render = buildRenderPlan(final, portrait, new Set([sound.parameters.assetId!]));
+    expect(render.args.join(" ")).toContain("adelay=3200:all=1");
+    const frames = render.ass.split("\n").filter(line => line.startsWith("Dialogue:"));
+    expect(frames[0]).toMatch(/03\.20,0:00:03\.23,.*\\alpha&Hff&.*10 ANNI/);
+    expect(frames[1]).toMatch(/03\.23,0:00:03\.27,.*\\alpha&Hd5&.*10 ANNI/);
+  });
+
+  it("only credits the first painted entrance frame inside the retained graphic, sound and output", () => {
+    const start = 3.2, tick = start + 1 / 30;
+    const title = { ...project.clips[0], id: "card", label: "Card", track: "overlay" as const,
+      assetId: undefined, start, duration: 2, outPoint: 2,
+      graphic: normalizeGraphic({ kind: "text", text: "Stat", animation: "fade" })! };
+    const cue = { ...cues[0], start: start - .1, end: start + .15,
+      parameters: { ...cues[0].parameters, syncGraphicLabel: title.label, syncGraphicSourceTime: .1 } };
+    const audio = { ...project.clips[0], id: cue.id, assetId: cue.parameters.assetId, track: "audio" as const,
+      start: cue.start, duration: .25, outPoint: .25 };
+    const missing = (card = title, sound = audio, draft = project) =>
+      ungroundedGraphicSounds({ ...draft, clips: [card, sound] }, [cue], assets).length > 0;
+    expect(missing()).toBe(false);
+    expect(missing({ ...title, graphic: { ...title.graphic, animation: "slide" } })).toBe(false);
+    expect(missing({ ...title, hidden: true })).toBe(true);
+    expect(missing({ ...title, start: start + .001 })).toBe(true);
+    expect(missing({ ...title, label: "Other" })).toBe(true);
+    expect(missing({ ...title, duration: tick - start })).toBe(true);
+    // At 3.234s the exported event rounds back to its 3.23s start.
+    expect(missing({ ...title, duration: .034 })).toBe(true);
+    expect(missing({ ...title, outPoint: .02 })).toBe(true);
+    expect(missing(title, { ...audio, duration: tick - audio.start })).toBe(true);
+    expect(missing(title, { ...audio, outPoint: .12 })).toBe(true);
+    expect(missing(title, audio, { ...project, duration: tick })).toBe(true);
+    // At 24 fps the first available output frame is 3.25s.
+    expect(missing(title, { ...audio, duration: .14 }, { ...project, frameRate: 24 })).toBe(true);
+    expect(missing(title, audio, { ...project, frameRate: 24 })).toBe(false);
+    const imperceptible = normalizeGraphic({ ...title.graphic, animation: "none", motion: [
+      { at: 0, opacity: 0 }, { at: .01, opacity: .5 / 255 },
+    ] })!;
+    expect(missing({ ...title, graphic: imperceptible })).toBe(true);
+    const delayed = normalizeGraphic({ ...title.graphic, motion: [
+      { at: 0, opacity: 0, easing: "hold" }, { at: .04, opacity: 1 },
+    ] })!;
+    expect(missing({ ...title, graphic: delayed })).toBe(true);
+    expect(missing({ ...title, graphic: delayed, inPoint: .05 })).toBe(true);
+    expect(missing({ ...title, graphic: delayed, start: start - .05 })).toBe(true);
+  });
+
   it("checks a named workshop cue at the compiled sound peak after ripple; unrelated names and absent events stay held", () => {
     const sample = GRAPHIC_PRESETS.find(p => p.graphic.native?.id === "motion-6933cb4e83a6")!.graphic;
     const graphic = { ...project.clips[0], id: "a47f1c4d-d3d5-4815-b15a-6f5ca86d45ea",

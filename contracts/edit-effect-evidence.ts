@@ -315,6 +315,40 @@ function recordedStationArrival(
   );
 }
 
+/** A fresh animated graphic can start transparent. Only its first 30 Hz
+ * entrance tick can support a sound at that boundary, never a later reveal. */
+function visibleNamedEntrance(
+  clip: TimelineClip,
+  cue: TimelineClip,
+  at: number,
+  draft: EditProject,
+  canvas: { width: number; height: number }
+) {
+  const tick = clip.start + 1 / 30;
+  if (clip.inPoint !== 0 || clip.graphic?.native || at > tick) return false;
+  // ASS events use centiseconds. Both the graphic clock and the exported
+  // event must have advanced on an actual frame before either clip ends.
+  const fps = draft.frameRate ?? 30;
+  const entrance = Math.max(tick, Math.round(tick * 100) / 100);
+  const frame = Math.ceil(entrance * fps - 1e-8) / fps;
+  const graphicEnd = Math.min(draft.duration, clip.start + clip.duration);
+  const end = Math.min(
+    graphicEnd,
+    Math.round(graphicEnd * 100) / 100,
+    clip.start + Math.min(clip.outPoint, clip.graphicDuration ?? clip.outPoint) / (clip.speed ?? 1),
+    cue.start + cue.duration,
+    cue.start + (cue.outPoint - cue.inPoint) / (cue.speed ?? 1)
+  );
+  if (Math.max(tick, frame) >= end) return false;
+  // Probe just inside the state to avoid rounding e.g. (3.2 + 1/30) - 3.2
+  // back down to the transparent frame. Never sample beyond a retained edge.
+  const painted = (time: number) => {
+    const pose = visibleGraphicAt(clip, time + Math.min(1e-6, (end - time) / 2), canvas);
+    return pose && Math.round((1 - pose.opacity) * 255) < 255;
+  };
+  return painted(tick) && painted(frame);
+}
+
 export function ungroundedGraphicSounds(
   draft: EditProject,
   operations: EditOperation[],
@@ -354,7 +388,8 @@ export function ungroundedGraphicSounds(
           c =>
             (key(c.label) === key(named) ||
               key(c.graphic!.text) === key(named)) &&
-            visibleGraphicAt(c, at, canvas)
+            (visibleGraphicAt(c, at, canvas) ||
+              visibleNamedEntrance(c, cue, at, draft, canvas))
         )
       : visibleStationArrival(graphics, at, station, canvas) ||
         (pictures.length === 1 &&

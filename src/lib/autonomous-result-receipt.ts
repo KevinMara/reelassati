@@ -191,6 +191,7 @@ export function autonomousResultReceipt(
       .replace("{labels}", missingGraphicSounds.map(item => item.label).join(", ")));
   const namedSounds = (review.omittedSounds ?? []).flatMap(item => item.missingGraphic && item.graphicDependency
     ? [`${item.label} → ${item.graphicDependency.label} (${item.graphicDependency.at.toFixed(2)} s)`] : []);
+  const missingGraphicCue = Boolean(missingGraphicSounds.length || namedSounds.length);
   if (namedSounds.length)
     details.push(ui("No visible graphic at the sound cue: {labels}.").replace("{labels}", namedSounds.join(", ")));
   if (review.omitted.length)
@@ -236,7 +237,7 @@ export function autonomousResultReceipt(
     : ui(preservedAll ? "No changes made" : "Edit saved.");
   const summary =
     !appliedCategories.length &&
-    (missingGraphicSounds.length || review.omitted.length || keptSpeech)
+    (missingGraphicCue || review.omitted.length || keptSpeech)
       ? ui("No changes made")
       : partial
         ? [ui("Partial edit saved."), ...appliedCategories].join(" ")
@@ -255,8 +256,24 @@ export function autonomousResultReceipt(
       ui
     ),
     details,
-    planSummary: missingGraphicSounds.length || keptSpeech ? "" : proposedSummary.trim(),
+    planSummary: missingGraphicCue || keptSpeech ? "" : proposedSummary.trim(),
   };
+}
+
+/** Older receipts can contain a generic, English-only server fallback.
+ * The localized notices already name the missing sound and its target. */
+export function savedAutoEditPlan(
+  message: EditorChatMessage,
+  ui: (key: string) => string
+): string | undefined {
+  const activity = message.activity;
+  if (activity?.kind !== "auto-edit") return;
+  const text = activity.planSummary || (activity.appliedTypes === undefined ? message.text : undefined);
+  if (
+    message.status === "partial" && activity.notices?.length && text &&
+    /^Prepared \d+ changes\. Sound cues without their planned graphics were left out\.$/.test(text.trim())
+  ) return;
+  return text ? `${ui("Plan")}: ${text}` : undefined;
 }
 
 /** Older auto-edit messages persisted the proposal as their headline. Derive a
