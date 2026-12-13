@@ -1,5 +1,4 @@
 import { useState } from "react";
-import { Play, Pause } from "lucide-react";
 import {
   CAPTION_ANIMATIONS,
   CAPTION_PRESETS,
@@ -52,16 +51,9 @@ export function CaptionStyleFields({
         presetId={preset}
         appearance={appearance}
         animate={playing}
+        showIcon
+        onToggle={() => setPlaying(value => !value)}
       />
-      <button
-        type="button"
-        aria-pressed={playing}
-        onClick={() => setPlaying(value => !value)}
-        className="flex items-center gap-2 rounded-md border border-border px-3 py-2 text-xs"
-      >
-        {playing ? <Pause size={13} /> : <Play size={13} />}
-        {playing ? ui("Pause style sample") : ui("Play style sample")}
-      </button>
       <StyleSelect
         label={ui("Caption preset")}
         value={preset}

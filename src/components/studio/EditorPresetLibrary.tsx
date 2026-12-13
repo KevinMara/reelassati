@@ -1,3 +1,4 @@
+import { usePreviewMotion } from "@/hooks/usePreviewMotion";
 import { PersonalPresetLibrary } from "./PersonalPresetLibrary";
 import { useUiText } from "@/lib/i18n/ui";
 import { useEffect, useState } from "react";
@@ -228,13 +229,10 @@ function GraphicCard({
 }) {
   const ui = useUiText();
   const [hovered, setHovered] = useState(false);
+  const allowMotion = usePreviewMotion();
   const [previewTime, setPreviewTime] = useState(0.8);
   useEffect(() => {
-    if (
-      !hovered ||
-      window.matchMedia("(prefers-reduced-motion: reduce)").matches
-    )
-      return;
+    if (!hovered || !allowMotion) return;
     let frame = 0;
     const start = performance.now();
     const tick = (now: number) => {
@@ -243,7 +241,7 @@ function GraphicCard({
     };
     frame = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(frame);
-  }, [hovered, preset.duration]);
+  }, [hovered, preset.duration, allowMotion]);
   const clip = {
     id: preset.id,
     start: 0,
@@ -278,7 +276,7 @@ function GraphicCard({
         ) : (
           <MotionGraphicLayer
             clip={clip}
-            time={hovered ? previewTime : Math.min(0.8, preset.duration / 2)}
+            time={hovered && allowMotion ? previewTime : Math.min(0.8, preset.duration / 2)}
           />
         )}
       </div>

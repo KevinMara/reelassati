@@ -1,3 +1,4 @@
+import { usePreviewMotion } from "@/hooks/usePreviewMotion";
 import { useEffect, useId, useState } from "react";
 import { Play, RotateCcw } from "lucide-react";
 import { useUiText } from "@/lib/i18n/ui";
@@ -26,16 +27,12 @@ export function PresetPreview({
 }) {
   const ui = useUiText();
   const filterId = `look-${useId().replace(/:/g, "")}`;
+  const allowMotion = usePreviewMotion();
   const [playing, setPlaying] = useState(false);
   const [time, setTime] = useState(0.2);
   const duration = fade ? 1.2 + fade.fadeIn + fade.fadeOut : seconds;
   useEffect(() => {
-    if (
-      !playing ||
-      look ||
-      window.matchMedia("(prefers-reduced-motion: reduce)").matches
-    )
-      return;
+    if (!playing || look || !allowMotion) return;
     let frame = 0;
     const start = performance.now();
     const tick = (now: number) => {
@@ -51,7 +48,7 @@ export function PresetPreview({
     };
     frame = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(frame);
-  }, [playing, duration, look]);
+  }, [playing, duration, look, allowMotion]);
   const clip = {
     start: 0,
     inPoint: 0,
@@ -92,7 +89,7 @@ export function PresetPreview({
       onBlur={() => setPlaying(false)}
       onClick={() => {
         setPlaying(true);
-        if (window.matchMedia("(prefers-reduced-motion: reduce)").matches)
+        if (!allowMotion)
           setTime(t => (t < duration / 2 ? duration : 0));
       }}
       className="relative block aspect-[1.7] w-full overflow-hidden rounded-md bg-[#101217] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"

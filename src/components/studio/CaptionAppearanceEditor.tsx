@@ -49,15 +49,8 @@ export function CaptionAppearanceEditor({
         presetId={presetId}
         appearance={draft}
         animate={previewPlaying}
+        onToggle={() => setPreviewPlaying(v => !v)}
       />
-      <button
-        type="button"
-        aria-pressed={previewPlaying}
-        onClick={() => setPreviewPlaying(v => !v)}
-        className="rounded-lg border border-border px-3 py-2 text-xs"
-      >
-        {previewPlaying ? ui("Pause style sample") : ui("Play style sample")}
-      </button>
       {sample && (
         <p className="truncate text-xs text-foreground/60">
           {ui("Current text:")} {sample}
