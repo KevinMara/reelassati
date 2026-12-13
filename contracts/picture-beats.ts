@@ -133,10 +133,20 @@ export function alignPictureBeats(
     return changes;
   const adjusted = changes.map((op, i) => {
     const params = op.parameters;
+    const cue = raw[i]?.cue;
+    // An approximate scene boundary can stand for a pictured event. Keep
+    // speech, word, graphic and explicit onset anchors exactly as requested.
+    const scenePeak =
+      typeof cue?.sceneId === "string" &&
+      cue.sceneId.length > 0 &&
+      cue.align === "peak" &&
+      cue.speechId == null &&
+      cue.wordIndex == null &&
+      !params?.syncGraphicLabel;
     if (
       op.type !== "sound" ||
       !params?.assetId ||
-      raw[i]?.cue != null ||
+      (cue != null && !scenePeak) ||
       params.sourceIn ||
       params.syncGraphicSourceTime != null ||
       !Number.isFinite(op.start) ||
@@ -153,15 +163,23 @@ export function alignPictureBeats(
     )
       return op;
     const words = " " + key(op.label + " " + op.reason) + " ";
+    const peak = catalogSoundPeakSeconds(sound);
     const matches = beats.filter(
       b =>
         op.targetClipIds?.includes(b.clipId) &&
-        Math.abs(b.at - op.start) <= 0.5 &&
+        Math.abs(b.at - (op.start + peak)) <= 0.5 &&
         words.includes(" " + key(b.text) + " ")
     );
-    if (matches.length !== 1) return op;
+    // A heading and a status can describe the very same frame.
+    if (
+      !matches.length ||
+      matches.some(
+        b => b.at !== matches[0].at || b.clipId !== matches[0].clipId
+      )
+    )
+      return op;
     const at = matches[0].at;
-    const start = Math.round((at - catalogSoundPeakSeconds(sound)) * 1e6) / 1e6;
+    const start = Math.round((at - peak) * 1e6) / 1e6;
     const end = Math.round((start + op.end - op.start) * 1e6) / 1e6;
     if (
       start < 0 ||
@@ -191,7 +209,7 @@ export function alignPictureBeats(
       start,
       end,
       parameters: params.syncGraphicLabel
-        ? { ...params, syncGraphicSourceTime: catalogSoundPeakSeconds(sound) }
+        ? { ...params, syncGraphicSourceTime: peak }
         : params,
     };
   });

@@ -1,6 +1,7 @@
 import type { Asset, EditProject, TimelineClip } from "@contracts/workspace";
 import { LOCAL_SILENCE_CHECK, LOCAL_SPEECH_MODEL } from "@contracts/local-speech-model";
-import { savedSourceSpeech, type SourceSpeech } from "@contracts/source-speech";
+import type { SourceSpeech } from "@contracts/source-speech";
+import { refreshBorrowedSpeech, sourceSpeechCache } from "./local-speech-cache";
 import { sharedCatalogClipDefaults } from "@contracts/shared-media-catalog";
 import { allocateTimelineLane, type TimelineLane } from "./timeline-lanes";
 import { contentDuration } from "./edit-timeline";
@@ -15,7 +16,7 @@ export async function speechForAddedMedia(
   asset: Asset,
   project: EditProject,
   projects: readonly EditProject[],
-  recognize: () => Promise<Pick<SourceSpeech, "segments" | "provenance">>
+  recognize: () => Promise<Pick<SourceSpeech, "segments" | "provenance" | "localRecognition">>
 ): Promise<SourceSpeech | undefined> {
   if (
     (asset.kind !== "video" && asset.kind !== "audio") ||
@@ -23,14 +24,17 @@ export async function speechForAddedMedia(
     asset.duration! > LOCAL_SPEECH_MODEL.maxSeconds ||
     project.sourceSpeech?.some(record => record.assetId === asset.id)
   ) return;
-  const cached = savedSourceSpeech(project, asset.id, projects) ??
+  const { saved, refresh } = sourceSpeechCache(project, asset, projects);
+  const cached = saved ??
     projects.flatMap(item => item.sourceSpeech ?? []).find(record =>
       record.assetId === asset.id && !record.segments.length &&
       record.provenance?.model === LOCAL_SILENCE_CHECK
     );
-  if (cached) return cached;
-  const { segments, provenance } = await recognize();
-  return { assetId: asset.id, segments, provenance };
+  if (cached && !refresh) return cached;
+  const result = cached ? await refreshBorrowedSpeech(recognize) : await recognize();
+  if (!result) return cached;
+  const { segments, provenance, localRecognition } = result;
+  return { assetId: asset.id, segments, provenance, ...(localRecognition && { localRecognition }) };
 }
 
 /** Both direct insertion and drag/drop use the same measured source bounds. */

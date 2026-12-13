@@ -9,3 +9,9 @@ export const LOCAL_SPEECH_MODEL = {
 
 /** Source-channel measurement recorded when recognition is unnecessary. */
 export const LOCAL_SILENCE_CHECK = "web-audio/digital-silence-v1" as const;
+
+/** Bump only for a change in the local decoding procedure, not for each app build. */
+export const LOCAL_WORD_RECOGNITION = {
+  revision: "word-split-v1",
+  maxSeconds: 27,
+} as const;

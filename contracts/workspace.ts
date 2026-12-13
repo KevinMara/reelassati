@@ -280,6 +280,8 @@ export interface EditProject {
     segments: TranscriptSegment[];
     /** Source-clock excerpt. Omitted on a transcript for the entire recording. */
     range?: { start: number; end: number };
+    /** Client cache key for local decoding. Separate from signed model provenance. */
+    localRecognition?: { revision: string; language: string };
     provenance?: import("./compliance").ContentProvenance;
   }>;
   folderId?: string;

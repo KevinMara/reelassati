@@ -1,4 +1,4 @@
-import { LOCAL_SPEECH_MODEL } from "@contracts/local-speech-model";
+import { LOCAL_SPEECH_MODEL, LOCAL_WORD_RECOGNITION } from "@contracts/local-speech-model";
 import type { LocalSpeechOutput } from "./local-speech-segments";
 
 type Chunk = NonNullable<LocalSpeechOutput["chunks"]>[number];
@@ -129,7 +129,7 @@ export async function transcribeWithSpeechConsensus(
 ): Promise<LocalSpeechOutput> {
   if (
     !/^(en|english)$/i.test(language) ||
-    audio.length > 27 * LOCAL_SPEECH_MODEL.sampleRate
+    audio.length > LOCAL_WORD_RECOGNITION.maxSeconds * LOCAL_SPEECH_MODEL.sampleRate
   )
     return recognize(audio);
   const ties: NearTie[] = [];

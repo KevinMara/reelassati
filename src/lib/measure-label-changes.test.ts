@@ -191,6 +191,29 @@ describe("isolated visual events", () => {
     const trimmed = { ...op, end: 3.63 };
     expect(run([trimmed])[0]).toBe(trimmed);
   });
+  it("uses the audible peak for a measured label even when the scene starts early", () => {
+    const sound = { ...op, start: 7.649833, end: 8.286817 };
+    const reveal = { clipId: "main", text: "Upload saved", at: 8.416667 };
+    const align = (cue?: unknown) =>
+      alignPictureBeats([sound], [reveal], 12, [{ cue }])[0];
+    expect(align().start).toBeCloseTo(8.416667 - 16808 / 48000, 6);
+    expect(align({ sceneId: "s3", align: "peak" }).start).toBe(align().start);
+    expect(align({ speechId: "phrase", align: "peak" })).toBe(sound);
+    expect(align({ sceneId: "s3", align: "start" })).toBe(sound);
+    expect(
+      align({ sceneId: "s3", align: "peak", edge: "end", wordIndex: 1 })
+    ).toBe(sound);
+    const far = { ...sound, start: 7.5, end: 8.136984 };
+    expect(alignPictureBeats([far], [reveal], 12, [far])[0]).toBe(far);
+  });
+  it("groups labels on the same frame and keeps genuinely conflicting matches separate", () => {
+    const sound = { ...op, reason: "Upload saved and Ready to share" };
+    const other = { ...beats[0], text: "Ready to share" };
+    const align = (extra: typeof other) =>
+      alignPictureBeats([sound], [...beats, extra], 5, [sound])[0];
+    expect(align(other).start).toBeCloseTo(3.125 - 16808 / 48000, 6);
+    expect(align({ ...other, at: 3.18 })).toBe(sound);
+  });
   it("leaves graphic entrances, competing sounds, structural edits and weak matches alone", () => {
     expect(run([{ ...graphic, start: 3 }, linked])[1]).toBe(linked);
     expect(run([op, { ...op, start: 2.5, end: 2.99 }])[0]).toBe(op);

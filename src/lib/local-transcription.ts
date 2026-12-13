@@ -1,7 +1,8 @@
 import { translateUi } from "./i18n/ui";
 import { localSpeechSource } from "./local-speech-source";
 import type { Asset, TranscriptSegment } from "@contracts/workspace";
-import { LOCAL_SILENCE_CHECK, LOCAL_SPEECH_MODEL } from "@contracts/local-speech-model";
+import { LOCAL_SILENCE_CHECK, LOCAL_SPEECH_MODEL, LOCAL_WORD_RECOGNITION } from "@contracts/local-speech-model";
+import { LocalSpeechUnavailable } from "./local-speech-cache";
 import { decodedWaveform, TIMELINE_MEDIA_LIMITS } from "./timeline-media";
 import {
   localSpeechSegments,
@@ -103,18 +104,22 @@ export async function transcribeMediaLocally(
       const bytes = await whileActive(current, () => source.arrayBuffer());
       decoded = await whileActive(current, () =>
         context.decodeAudioData(bytes)
-      );
+      ).catch(cause => {
+        current.throwIfAborted();
+        throw new LocalSpeechUnavailable("The media has no decodable audio.", { cause });
+      });
     } finally {
       await context.close();
     }
     current.throwIfAborted();
     if (!Number.isFinite(decoded.duration) || decoded.duration <= 0)
-      throw new Error("The media has no decodable audio.");
+      throw new LocalSpeechUnavailable("The media has no decodable audio.");
     if (decoded.duration > LOCAL_SPEECH_MODEL.maxSeconds)
       throw new Error("Local transcription supports clips up to 10 minutes.");
     const waveform = measureCaptionWaveform && decoded.duration <= TIMELINE_MEDIA_LIMITS.audioSeconds
       ? await decodedWaveform(decoded, current)
       : undefined;
+    let recognizedLanguage: string | undefined;
     const register = async (segments: TranscriptSegment[], method?: typeof LOCAL_SILENCE_CHECK) => {
       current.throwIfAborted();
       onProgress?.(translateUi("Saving local speech timing · no AI credits…"));
@@ -125,7 +130,13 @@ export async function transcribeMediaLocally(
         )
       );
       current.throwIfAborted();
-      return waveform ? { ...result, waveform } : result;
+      return {
+        ...result,
+        ...(waveform && { waveform }),
+        ...(recognizedLanguage && { localRecognition: {
+          revision: LOCAL_WORD_RECOGNITION.revision, language: recognizedLanguage,
+        } }),
+      };
     };
     // A mono downmix can cancel opposite-phase stereo. Inspect each decoded channel.
     if (await decodedChannelsAreSilent(decoded, current))
@@ -173,7 +184,7 @@ export async function transcribeMediaLocally(
       current.addEventListener("abort", aborted, { once: true });
       activeWorker.onerror = activeWorker.onmessageerror = () => {
         fail(
-          new Error(
+          new LocalSpeechUnavailable(
             "The local speech engine could not run in this browser. No paid fallback was started."
           )
         );
@@ -201,13 +212,15 @@ export async function transcribeMediaLocally(
         }
         else if (event.data.type === "result") {
           cleanup();
+          if (typeof event.data.language === "string")
+            recognizedLanguage = event.data.language;
           resolve(
             Array.isArray(event.data.output)
               ? event.data.output[0]
               : event.data.output
           );
         } else if (event.data.type === "error") {
-          fail(new Error(event.data.message));
+          fail(new LocalSpeechUnavailable(event.data.message));
         }
       };
       try {
@@ -225,7 +238,7 @@ export async function transcribeMediaLocally(
     try {
       segments = localSpeechSegments(output, decoded.duration);
     } catch (cause) {
-      throw new Error("Speech timings could not be verified for this source.", { cause });
+      throw new LocalSpeechUnavailable("Speech timings could not be verified for this source.", { cause });
     }
     return await register(segments);
   } finally {

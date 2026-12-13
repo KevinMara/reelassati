@@ -3,7 +3,11 @@ import {
   labelChanges,
   type MeasuredLabelChange,
 } from "@contracts/picture-beats";
-import { timelineThumbnails } from "./timeline-media";
+import {
+  boundedSource,
+  timelineThumbnails,
+  TIMELINE_MEDIA_LIMITS,
+} from "./timeline-media";
 
 type Target = ReturnType<typeof labelChanges>[number];
 type Patch = { time: number; pixels: Uint8ClampedArray };
@@ -129,15 +133,42 @@ export async function measureLabelChanges(
     typeof AbortSignal.timeout !== "function"
   )
     return out;
-  const timeout = AbortSignal.timeout(10000);
+  const timeout = AbortSignal.timeout(18000);
   const local = AbortSignal.any([signal, timeout]);
+  // Two label changes on one small remote recording can otherwise require
+  // several independent network-backed decoders seeking the same bytes.
+  const first: Target = grouped.values().next().value![0];
+  const source = assets.find(a => a.id === first.clip.assetId);
+  let localAsset: Asset | undefined;
+  if (
+    grouped.size > 1 &&
+    source?.kind === "video" &&
+    source.status === "ready" &&
+    source.size > 0 &&
+    source.size <= TIMELINE_MEDIA_LIMITS.audioBytes &&
+    /^https?:/i.test(source.url) &&
+    [...grouped.values()].every(g => g[0].clip.assetId === source.id)
+  ) {
+    try {
+      const blob = await boundedSource(
+        source,
+        AbortSignal.any([local, AbortSignal.timeout(4000)])
+      );
+      local.throwIfAborted();
+      if (blob.size > 0 && blob.size === source.size)
+        localAsset = { ...source, url: URL.createObjectURL(blob) };
+    } catch {
+      // Partial downloads and slow links retain the ordinary seek path.
+      signal.throwIfAborted();
+    }
+  }
   const pending = grouped.values();
   const readNext = async () => {
     while (!local.aborted) {
       const targets = pending.next().value;
       if (!targets) break;
       const { clip, text } = targets[0];
-      const asset = assets.find(a => a.id === clip.assetId);
+      const asset = localAsset ?? assets.find(a => a.id === clip.assetId);
       if (!asset || asset.kind !== "video" || asset.status !== "ready")
         continue;
       try {
@@ -146,22 +177,40 @@ export async function measureLabelChanges(
           (_, i) => text.start + (i - 5.5) * 0.11
         );
         const coarse = await sample(asset, times, targets, local);
-        for (const [i, frames] of coarse.entries()) {
-          const edge = isolatedChange(frames);
-          if (!edge) continue;
+        const edges = coarse.map(isolatedChange);
+        const measured = new Set<number>();
+        for (const [i, edge] of edges.entries()) {
+          if (!edge || measured.has(i)) continue;
+          // Decode a shared transition only once. Test each label against its
+          // own before/after pixels even when the expected times coincide.
+          const peers = edges.flatMap((e, j) =>
+            e &&
+            e.before.time === edge.before.time &&
+            e.after.time === edge.after.time
+              ? [j]
+              : []
+          );
           const span = edge.after.time - edge.before.time;
           const dense = Array.from(
             { length: 6 },
             (_, j) => edge.before.time + (span * (j + 1)) / 7
           );
-          const [patches] = await sample(asset, dense, [targets[i]], local);
-          const sourceTime = firstChangedFrame(edge, patches);
-          if (sourceTime != null && Math.abs(sourceTime - text.start) <= 0.5)
-            out.push({
-              clipId: clip.id,
-              textId: targets[i].text.id,
-              sourceTime,
-            });
+          const patches = await sample(
+            asset,
+            dense,
+            peers.map(j => targets[j]),
+            local
+          );
+          for (const [index, j] of peers.entries()) {
+            measured.add(j);
+            const sourceTime = firstChangedFrame(edges[j]!, patches[index]);
+            if (sourceTime != null && Math.abs(sourceTime - text.start) <= 0.5)
+              out.push({
+                clipId: clip.id,
+                textId: targets[j].text.id,
+                sourceTime,
+              });
+          }
         }
       } catch {
         signal.throwIfAborted();
@@ -170,7 +219,11 @@ export async function measureLabelChanges(
     }
   };
   // timelineThumbnails shares at most two active decoders with the timeline.
-  await Promise.all([readNext(), readNext()]);
+  try {
+    await Promise.all([readNext(), readNext()]);
+  } finally {
+    if (localAsset) URL.revokeObjectURL(localAsset.url);
+  }
   signal.throwIfAborted();
   return out.sort(
     (a, b) => a.sourceTime - b.sourceTime || a.textId.localeCompare(b.textId)

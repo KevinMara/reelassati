@@ -59,7 +59,7 @@ self.onmessage = async (
       },
       token => transcriber.tokenizer.decode([token])
     );
-    self.postMessage({ type: "result", output });
+    self.postMessage({ type: "result", output, language });
   } catch (error) {
     self.postMessage({
       type: "error",

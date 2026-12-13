@@ -6,10 +6,11 @@ import {
 } from "./platform-api";
 import { platformApiUrl } from "./runtime";
 import { signedMediaIdentity } from "./workspace-media-links";
+import { LocalSpeechUnavailable } from "./local-speech-cache";
 
 const RANGE_BYTES = 1024 * 1024;
 const incomplete = () =>
-  new Error(
+  new LocalSpeechUnavailable(
     "The full source could not be read. Refresh your Library and try local transcription again."
   );
 

@@ -473,6 +473,7 @@ describe("foreground local transcription lifetime", () => {
     worker.onmessage!({
       data: {
         type: "result",
+        language: "it",
         output: {
           text: "Ciao",
           chunks: [{ text: " Ciao", timestamp: [0.1, 0.7] }],
@@ -480,6 +481,7 @@ describe("foreground local transcription lifetime", () => {
       },
     });
     const result = await pending;
+    expect(result.localRecognition).toMatchObject({language:"it",revision:expect.any(String)});
     expect(result.segments[0]).toMatchObject({
       text: "Ciao",
       start: 0.1,

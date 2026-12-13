@@ -1,0 +1,205 @@
+import { describe, expect, it, vi } from "vitest";
+import {
+  LOCAL_SPEECH_MODEL,
+  LOCAL_WORD_RECOGNITION,
+} from "@contracts/local-speech-model";
+import type { SourceSpeech } from "@contracts/source-speech";
+import type { Asset, EditProject } from "@contracts/workspace";
+import { speechForAddedMedia } from "./library-insertion";
+import {
+  createAutonomousPreparationCache,
+  prepareAutonomousSources,
+} from "./autonomous-preparation";
+import { LocalSpeechUnavailable } from "./local-speech-cache";
+
+const source = {
+  id: "asset",
+  status: "ready",
+  duration: 6,
+  kind: "video",
+  size: 500,
+} as Asset;
+const draft = {
+  id: "new",
+  platform: "instagram",
+  clips: [
+    {
+      id: "clip",
+      assetId: source.id,
+      start: 0,
+      inPoint: 0,
+      outPoint: 6,
+      speed: 1,
+      duration: 6,
+      track: "video",
+      volume: 1,
+    },
+  ],
+  transcript: [],
+} as unknown as EditProject;
+const stamp = { revision: LOCAL_WORD_RECOGNITION.revision, language: "en" };
+const record = (text = "Can you see slight flickering now?"): SourceSpeech => ({
+  assetId: source.id,
+  provenance: {
+    recordId: "record",
+    origin: "ai-assisted",
+    operation: "transcription",
+    provider: "Local browser",
+    model: LOCAL_SPEECH_MODEL.id,
+  } as SourceSpeech["provenance"],
+  segments: [
+    {
+      id: "line",
+      start: 0,
+      end: 4,
+      text,
+      words: text
+        .split(" ")
+        .map((word, i) => ({ text: word, start: i / 2, end: (i + 1) / 2 })),
+    },
+  ],
+});
+const old = record();
+const current = {
+  ...record("Can you see its light flickering now?"),
+  localRecognition: stamp,
+};
+const donor = (speech: SourceSpeech = old) => ({
+  ...draft,
+  id: "donor",
+  sourceSpeech: [speech],
+});
+const fresh = () =>
+  vi.fn(async () => ({ ...current, transcript: current.segments[0].text }));
+
+describe("borrowed source speech and local recognition revisions", () => {
+  it("refreshes an older Library source once, saves the new clock and leaves the donor untouched", async () => {
+    const insert = fresh(),
+      previous = donor(),
+      before = structuredClone(previous);
+    const next = await speechForAddedMedia(source, draft, [previous], insert);
+    expect(next).toEqual(current);
+    expect(previous).toEqual(before);
+    const rehydrated = JSON.parse(
+      JSON.stringify({ ...draft, id: "second", sourceSpeech: [next] })
+    );
+    expect(
+      await speechForAddedMedia(source, draft, [previous, rehydrated], insert)
+    ).toEqual(current);
+    expect(insert).toHaveBeenCalledOnce();
+  });
+  it("respects the project's existing clock, captions, and non-local or reviewed donors", async () => {
+    const insert = fresh();
+    expect(
+      await speechForAddedMedia(source, donor(), [], insert)
+    ).toBeUndefined();
+    expect(
+      await speechForAddedMedia(
+        source,
+        { ...draft, transcript: old.segments },
+        [donor()],
+        insert
+      )
+    ).toBe(old);
+    const reviewed: SourceSpeech = {
+      ...old,
+      provenance: { ...old.provenance!, humanReview: { status: "reviewed" } },
+    };
+    for (const entry of [
+      reviewed,
+      { ...old, provenance: undefined },
+      { ...old, localRecognition: { revision: "older", language: "it" } },
+      { ...old, provenance: { ...old.provenance!, provider: "other" } },
+      record("Questa è una registrazione delle parole."),
+    ]) {
+      expect(
+        await speechForAddedMedia(source, draft, [donor(entry)], insert)
+      ).toBe(entry);
+    }
+    for (const media of [
+      { ...source, duration: 28 },
+      { ...source, status: "processing" as const },
+    ])
+      expect(await speechForAddedMedia(media, draft, [donor()], insert)).toBe(
+        old
+      );
+    expect(insert).not.toHaveBeenCalled();
+  });
+  it("keeps the previous speech when no sound, another language or local unavailability prevents rechecking", async () => {
+    for (const recognize of [
+      async () => ({ ...current, segments: [] }),
+      async () => ({
+        ...current,
+        localRecognition: { ...stamp, language: "fr" },
+      }),
+      async () => {
+        throw new LocalSpeechUnavailable("offline");
+      },
+    ])
+      expect(
+        await speechForAddedMedia(source, draft, [donor()], recognize)
+      ).toBe(old);
+  });
+  it("never absorbs owner, abort or uncached failures", async () => {
+    for (const error of [
+      new Error("owner changed"),
+      new DOMException("stopped", "AbortError"),
+    ])
+      await expect(
+        speechForAddedMedia(source, draft, [donor()], async () => {
+          throw error;
+        })
+      ).rejects.toBe(error);
+    await expect(
+      speechForAddedMedia(source, draft, [], async () => {
+        throw new LocalSpeechUnavailable("offline");
+      })
+    ).rejects.toThrow("offline");
+  });
+  it("refreshes borrowed words during Auto-edit preparation without relying on Library insertion", async () => {
+    const transcribe = fresh(),
+      saved = vi.fn(async () => {});
+    const args = {
+      project: draft,
+      sources: [source],
+      workspaceProjects: [donor()],
+      captions: true,
+      speechTiming: true,
+      context: "project",
+      cache: createAutonomousPreparationCache(),
+      checkpoint: vi.fn(),
+      transcribe,
+      onSourceSpeech: saved,
+      review: vi.fn(
+        async () =>
+          ({
+            summary: "Source",
+            retention: [],
+            review: { captions: "absent", audio: "present" },
+          }) as never
+      ),
+    };
+    const run = await prepareAutonomousSources(args);
+    expect(run.working.sourceSpeech).toEqual([current]);
+    expect(
+      run.working.transcript
+        .flatMap(s => s.words)
+        .map(w => w!.text)
+        .join(" ")
+    ).toEqual(current.segments[0].text);
+    expect(saved).toHaveBeenCalledWith(current);
+    await prepareAutonomousSources(args);
+    await prepareAutonomousSources({
+      ...args,
+      project: { ...draft, sourceSpeech: [old] },
+      cache: createAutonomousPreparationCache(),
+    });
+    const off = await prepareAutonomousSources({
+      ...args,
+      captions: false,
+      cache: createAutonomousPreparationCache(),
+    });
+    expect(off.working.transcript).toEqual([]);
+    expect(transcribe).toHaveBeenCalledOnce();
+  });
+});

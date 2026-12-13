@@ -1,5 +1,6 @@
 import type { Asset, EditProject } from "@contracts/workspace";
 import { savedSourceSpeech, type SourceSpeech } from "@contracts/source-speech";
+import { refreshBorrowedSpeech, sourceSpeechCache } from "./local-speech-cache";
 import {
   normalizeReview,
   normalizeSourceObservations,
@@ -78,6 +79,7 @@ type Review = Pick<
 type Transcript = {
   transcript: string;
   segments: EditProject["transcript"];
+  localRecognition?: SourceSpeech["localRecognition"];
   range?: SourceSpeech["range"];
   waveform?: TimelineWaveform;
   provenance?: import("@contracts/compliance").ContentProvenance;
@@ -375,9 +377,9 @@ export async function prepareAutonomousSources(input: {
   for (const asset of input.sources) {
     input.checkpoint();
     const key = keys.get(asset.id)!;
-    const savedSpeech = savedSourceSpeech(
+    const { saved: savedSpeech, refresh } = sourceSpeechCache(
       working,
-      asset.id,
+      asset,
       input.workspaceProjects
     );
     if (savedSpeech)
@@ -407,6 +409,9 @@ export async function prepareAutonomousSources(input: {
     ) {
       const result: Transcript =
         input.cache.transcripts.get(key) ??
+        (refresh && input.captions
+          ? await refreshBorrowedSpeech(() => input.transcribe(asset))
+          : undefined) ??
         (savedSpeech
           ? { ...structuredClone(savedSpeech), transcript: "" }
           : await input.transcribe(asset));
@@ -416,6 +421,7 @@ export async function prepareAutonomousSources(input: {
         assetId: asset.id,
         segments: result.segments,
         provenance: result.provenance,
+        ...(result.localRecognition && { localRecognition: result.localRecognition }),
         ...(result.range ? { range: result.range } : {}),
       };
       if (!savedSourceSpeech(working, asset.id) && measured.segments.length) {
