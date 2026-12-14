@@ -661,6 +661,55 @@ describe("shared catalog owner authorization", () => {
   });
 });
 describe("shared catalog verified publication", () => {
+  it("falls back to translated film gate geometry only for empty literal searches", async () => {
+    const add = (n: number, name: string) => {
+      const hash = digest(new TextEncoder().encode(name));
+      const row = {
+        ...item,
+        id: "stock-" + hash.slice(0, 24),
+        designId: "design-gate-" + n,
+        name,
+        media: { ...item.media, file: "media/" + hash + ".mp4", sha256: hash },
+      };
+      sqlite
+        .prepare(
+          "INSERT INTO shared_media_catalog(id,name,group_name,design_id,kind,search_text,payload,media_ready,poster_ready,status,created_at) VALUES(?,?,?,?,?,?,?,1,1,'ready','test')"
+        )
+        .run(
+          row.id,
+          name,
+          row.group,
+          row.designId,
+          row.kind,
+          name.toLowerCase(),
+          JSON.stringify(row)
+        );
+    };
+    add(1, "Clean left film gate perforation");
+    add(2, "Inset film gate aperture");
+    add(3, "Film left perforation texture");
+    const search = (query: string, page = 1, group = item.group) =>
+      searchSharedCatalog(env, {
+        query,
+        group,
+        kind: "video",
+        page,
+        pageSize: 1,
+      });
+    const left = "pellicola perforazione a sinistra";
+    const inset = "pellicola apertura interna";
+    expect((await search(left)).items[0].name).toMatch(/^Clean/);
+    expect((await search(left)).total).toBe(1);
+    expect((await search(inset)).items[0].name).toMatch(/^Inset/);
+    expect((await search(inset, 2)).items).toHaveLength(0);
+    expect((await search(inset, 1, "Other")).total).toBe(0);
+    expect((await search("left film gate")).total).toBe(1);
+    expect((await search(inset + " 098")).total).toBe(0);
+    add(4, "Pellicola apertura interna");
+    const literal = await search(inset);
+    expect(literal.total).toBe(1);
+    expect(literal.items[0].name).toBe("Pellicola apertura interna");
+  });
   it("reserves candidate slots for current reviewed sounds before design and group balancing", async () => {
     const seed = (index: number, name: string, designId = `sound-${index}`) => {
       const hash = digest(new TextEncoder().encode(`sound-${index}`));

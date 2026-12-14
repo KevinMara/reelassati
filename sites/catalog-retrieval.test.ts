@@ -50,6 +50,40 @@ function ranked(source: string, style = "", direction = "") {
     .map(a => a.group);
 }
 describe("creative intent", () => {
+  it("finds the requested film gate geometry in English and Italian without pinning a description", () => {
+    const left = "clean left film gate perforation analog frame";
+    const inset =
+      "inset film gate small rectangular aperture left perforation analog frame";
+    const grain = "analog light film grain old cartridge frame";
+    const score = (request: string, index: string) =>
+      candidateScore(
+        catalogIntent(request),
+        "video",
+        "Texture 002",
+        "Film textures",
+        index
+      );
+    for (const [request, expected, other] of [
+      ["Inset film gate with a small rectangular aperture", inset, left],
+      ["Cornice di pellicola con apertura rettangolare interna", inset, left],
+      ["Analog film gate with a clean perforation on the left", left, grain],
+      ["Pellicola analogica con perforazione pulita a sinistra", left, grain],
+    ]) {
+      const pick = score(request, expected);
+      expect(pick.priority).toBe(1);
+      expect(pick.score).toBeGreaterThan(score(request, other).score);
+    }
+    for (const prompt of [
+      "Film the airport gate",
+      "Apertura interna a sinistra",
+      "Film di apertura",
+      "Senza cornice di pellicola",
+    ])
+      expect(catalogIntent(prompt).hints.video.has("gate")).toBe(false);
+    expect(
+      catalogIntent("", context("Film gate on a sign")).hints.video.has("gate")
+    ).toBe(false);
+  });
   it("finds scene-specific treatments despite language, without inferring denied objects", () => {
     for (const text of [
       "montagne in mezzo alle nuvole; nessun testo, volto o dimostrazione.",

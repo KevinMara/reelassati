@@ -283,6 +283,59 @@ const translations = new Map<string, string>([
   ["leggero", "subtle"],
 ]);
 
+// Aperture and side words also describe ordinary shots. Only interpret them as
+// gate geometry when the request actually identifies a frame of film.
+const gateTerms = new Map([
+  ["pellicola", "film"],
+  ["cornice", "gate"],
+  ["mascherino", "gate"],
+  ["perforazione", "perforation"],
+  ["perforazioni", "perforation"],
+  ["sinistra", "left"],
+  ["sinistro", "left"],
+  ["destra", "right"],
+  ["destro", "right"],
+  ["pulita", "clean"],
+  ["pulito", "clean"],
+  ["apertura", "aperture"],
+  ["interna", "inset"],
+  ["interno", "inset"],
+  ["piccola", "small"],
+  ["rettangolare", "rectangular"],
+  ["analogica", "analog"],
+]);
+
+const gateFeatures = new Set([
+  "perforation",
+  "aperture",
+  "inset",
+  "clean",
+  "small",
+  "rectangular",
+  "left",
+  "right",
+]);
+export function filmGateTerms(words: string[]) {
+  if (!words.includes("film") && !words.includes("pellicola")) return;
+  const mapped = words.map(word => gateTerms.get(word) ?? word);
+  const namedGate = mapped.some(
+    (word, i) =>
+      word === "gate" &&
+      (mapped[i - 1] === "film" ||
+        (words.includes("pellicola") && words[i] !== "gate"))
+  );
+  if (
+    !namedGate &&
+    !mapped.includes("perforation") &&
+    !(
+      mapped.includes("aperture") &&
+      (mapped.includes("inset") || mapped.includes("rectangular"))
+    )
+  )
+    return;
+  return mapped;
+}
+
 type WeightMap = Map<string, number>;
 function boost(map: WeightMap, word: string, weight: number) {
   map.set(word, Math.max(weight, map.get(word) ?? 0));
@@ -343,6 +396,16 @@ export function catalogIntent(
           )
           .replace(/\b(?:towards? (?:the )?camera|verso (?:la )?camera)\b/g, "")
       );
+      if (directed) {
+        const gate = filmGateTerms(words);
+        if (gate) {
+          // Prefer the requested shape over a generic grain or cartridge.
+          // Keep this a hint, never a pinned label or a change to color intent.
+          boost(hints.video, "gate", weight * 1.4);
+          for (const word of gate)
+            if (gateFeatures.has(word)) boost(hints.video, word, weight);
+        }
+      }
       for (const word of words) {
         if (word.length > 60 || /^\d+$/.test(word)) continue;
         flags.add(word);

@@ -1,5 +1,9 @@
 import type { Asset, TimelineClip } from "@contracts/workspace";
-import { STILL_COUNT, STILL_MAX, STILL_PACKET } from "@contracts/planning-footage";
+import {
+  STILL_COUNT,
+  STILL_MAX,
+  STILL_PACKET,
+} from "@contracts/planning-footage";
 import { readDecodedFrame } from "./region-tracking";
 
 // Decorative timeline previews never launch a paid job or an unbounded decode.
@@ -448,7 +452,7 @@ export function timelineWaveform(asset: Asset, signal: AbortSignal) {
 
 function waitMedia(
   media: HTMLMediaElement | HTMLImageElement,
-  event: "loadedmetadata" | "load",
+  event: "loadedmetadata" | "load" | "seeked",
   signal: AbortSignal,
   action: () => void
 ) {
@@ -513,7 +517,10 @@ export function timelineThumbnails(
             video.preload = "metadata";
             video.muted = true;
             video.playsInline = true;
-            if (typeof video.requestVideoFrameCallback !== "function")
+            if (
+              typeof VideoFrame !== "function" &&
+              typeof video.requestVideoFrameCallback !== "function"
+            )
               throw new Error("Decoded video frames are unavailable.");
             video.setAttribute("aria-hidden", "true");
             Object.assign(video.style, {
@@ -537,11 +544,7 @@ export function timelineThumbnails(
                   media.src = url;
                 }
               );
-            try {
-              await load(asset.url);
-            } catch {
-              shared.throwIfAborted();
-              // Smaller private sources can use the authenticated owner-scoped API fallback.
+            const loadBounded = async () => {
               const blob = await boundedSource(
                 asset,
                 shared,
@@ -551,6 +554,23 @@ export function timelineThumbnails(
               );
               objectUrl = URL.createObjectURL(blob);
               await load(objectUrl);
+            };
+            // Avoid 18 remote range requests. The bounded reader also handles
+            // expired links using the existing authenticated owner API.
+            if (
+              planning &&
+              video &&
+              !/^(?:blob|data):/.test(asset.url) &&
+              asset.size <= TIMELINE_MEDIA_LIMITS.audioBytes
+            ) {
+              await loadBounded();
+            } else {
+              try {
+                await load(asset.url);
+              } catch {
+                shared.throwIfAborted();
+                await loadBounded();
+              }
             }
             const width =
               video?.videoWidth ?? (media as HTMLImageElement).naturalWidth;
@@ -588,7 +608,29 @@ export function timelineThumbnails(
             for (const time of image ? [0] : times) {
               shared.throwIfAborted();
               let sourceTime = 0;
-              if (video) {
+              if (video && typeof VideoFrame === "function") {
+                // A background editor need not present playback to the screen.
+                // Read pixels and PTS from the same paused, decoded picture.
+                // currentTime is a seek request, never evidence of a source PTS.
+                await waitMedia(video, "seeked", shared, () => {
+                  video.currentTime = time;
+                });
+                shared.throwIfAborted();
+                const frame = new VideoFrame(video);
+                try {
+                  sourceTime = frame.timestamp / 1e6;
+                  if (
+                    !Number.isFinite(sourceTime) ||
+                    Math.abs(sourceTime - time) > 0.5
+                  )
+                    throw new Error(
+                      "The decoder did not present the requested source interval."
+                    );
+                  context.drawImage(frame, 0, 0, canvas.width, canvas.height);
+                } finally {
+                  frame.close();
+                }
+              } else if (video) {
                 sourceTime = await readDecodedFrame(
                   video,
                   shared,

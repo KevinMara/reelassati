@@ -18,6 +18,7 @@ import { buildEditorialSpeechEvidence } from "../contracts/editorial-evidence";
 import {
   catalogIntent,
   candidateScore,
+  filmGateTerms,
   labelMatch,
   type CatalogIntent,
   type ColorIntent,
@@ -251,21 +252,38 @@ export async function searchSharedCatalog(
       .toLowerCase()
       .match(/[\p{L}\p{N}]+/gu)
       ?.slice(0, 8) || [];
-  for (const word of words) {
-    conditions.push("instr(search_text, ?) > 0");
-    args.push(word.slice(0, 60));
+  const matches = async (terms: string[]) => {
+    const where = [
+      ...conditions,
+      ...terms.map(() => "instr(search_text, ?) > 0"),
+    ].join(" AND ");
+    const parameters = [...args, ...terms.map(word => word.slice(0, 60))];
+    const count = await env.DB.prepare(
+      `SELECT COUNT(DISTINCT design_id) AS total FROM shared_media_catalog WHERE ${where}`
+    )
+      .bind(...parameters)
+      .first<{ total: number }>();
+    return { where, parameters, total: count?.total ?? 0 };
+  };
+  let result = await matches(words);
+  if (!result.total) {
+    // Keep literal results, filters and pagination intact. Only retry a
+    // translated geometry query if no design matched the original words.
+    const mapped = filmGateTerms(words);
+    if (mapped?.some((word, i) => word !== words[i])) {
+      const terms = mapped.filter(
+        word => !["di", "a", "con", "una"].includes(word)
+      );
+      if (!terms.includes("gate")) terms.push("gate");
+      result = await matches(terms);
+    }
   }
-  const where = conditions.join(" AND ");
+  const { where, parameters, total } = result;
   const rows = await env.DB.prepare(
     `SELECT payload FROM (SELECT payload, group_name, name, id, ROW_NUMBER() OVER (PARTITION BY design_id ORDER BY ABS(COALESCE(json_extract(payload, '$.width') * json_extract(payload, '$.height'), 2073600) - 2073600), id) AS position FROM shared_media_catalog WHERE ${where}) WHERE position = 1 ORDER BY group_name, name, id LIMIT ? OFFSET ?`
   )
-    .bind(...args, pageSize, (page - 1) * pageSize)
+    .bind(...parameters, pageSize, (page - 1) * pageSize)
     .all<{ payload: string }>();
-  const count = await env.DB.prepare(
-    `SELECT COUNT(DISTINCT design_id) AS total FROM shared_media_catalog WHERE ${where}`
-  )
-    .bind(...args)
-    .first<{ total: number }>();
   const groupKind = ["audio", "video", "image", "lut"].includes(
     options.kind || ""
   )
@@ -300,7 +318,7 @@ export async function searchSharedCatalog(
   return {
     items,
     variants,
-    total: count?.total || 0,
+    total,
     page,
     pageSize,
     groups: groups.results,

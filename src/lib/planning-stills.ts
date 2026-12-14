@@ -137,6 +137,7 @@ export function canSampleTimeline(project: EditProject, assets: Asset[]) {
     typeof AbortSignal.any === "function" &&
     typeof AbortSignal.timeout === "function" &&
     (typeof HTMLVideoElement === "undefined" ||
+      typeof VideoFrame === "function" ||
       typeof HTMLVideoElement.prototype.requestVideoFrameCallback ===
         "function") &&
     framePlacements(project, assets).length > 0
