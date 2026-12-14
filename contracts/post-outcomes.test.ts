@@ -53,6 +53,20 @@ function read(...rows: string[]) {
   return comparePostOutcomes(cohortTemplate() + rows.join("\n"), now)!;
 }
 describe("organic post comparisons", () => {
+  it("counts a shared original once in each language without pooling their metrics", () => {
+    const en = peers.map((_, i) => sample(i, {
+      post: "english" + i, language: "en", reach: 7000, nonFollowers: 3500,
+    }));
+    const repost = sample(4, {post: "repost", reach: 9000});
+    for (const baseline of [[...peers,...en], [...en,...peers]]) {
+      const report = read(...baseline, repost, sample(5),
+        sample(5, {post: "en5", language: "en"}));
+      expect(report.repeated).toBe(1);
+      expect(report.comparisons).toHaveLength(2);
+      expect(report.comparisons.find(c => c.post === "p5")?.reach?.median).toBe(1000);
+      expect(report.comparisons.find(c => c.post === "en5")?.reach?.median).toBe(7000);
+    }
+  });
   it("uses only prior creator results and reports all targets, including weaker ones", () => {
     const result = read(
       sample(6, { reach: 200, nonFollowers: 90, shares: 4 }),
@@ -119,6 +133,61 @@ describe("organic post comparisons", () => {
     expect(
       read(...peers, sample(4, { reach: 800 }), sample(5)).comparisons
     ).toHaveLength(0);
+  });
+  it("checks conflicting observations even after an earlier snapshot wins", () => {
+    for (const age of [24, 168]) {
+      const baseline = peers.map((_, i) => sample(i, {}, age));
+      const first = sample(5, { shares: 8 }, age - 1);
+      const later = sample(5, {}, age);
+      for (const change of [{ reach: 1200 }, { shares: 12 }, { nonFollowers: 800 }]) {
+        const conflict = sample(5, change, age);
+        for (const order of [
+          [first, later, conflict],
+          [first, conflict, later],
+          [later, first, conflict],
+          [later, conflict, first],
+          [conflict, first, later],
+          [conflict, later, first],
+        ]) {
+          expect(read(...baseline, ...order)).toMatchObject({
+            comparisons: [],
+            repeated: 2,
+            excluded: 1,
+          });
+        }
+      }
+      const repeated = read(...baseline, later, first, later, first);
+      expect(repeated).toMatchObject({
+        comparisons: [{ rawShares: 8, age }],
+        repeated: 3,
+        excluded: 0,
+      });
+    }
+  });
+  it("requires a stable post identity across windows but allows counts to grow", () => {
+    const baseline = [...peers, ...peers.map((_, i) => sample(i, {}, 168))];
+    const first = sample(5);
+    for (const change of [
+      { original: "different" },
+      { language: "en" },
+      { topic: "other" },
+      { format: "other" },
+      { seconds: 31 },
+      { published: "2025-11-10T01:00:00Z" },
+    ]) {
+      const week = sample(5, change, 168);
+      for (const pair of [[first, week], [week, first]]) {
+        expect(read(...baseline, ...pair)).toMatchObject({
+          comparisons: [],
+          excluded: 2,
+        });
+      }
+    }
+    const week = sample(5, { reach: 2000, shares: 20, language: "IT" }, 168);
+    expect(read(...baseline, week, first).comparisons).toMatchObject([
+      { age: 168, rawShares: 20 },
+      { age: 24, rawShares: 10 },
+    ]);
   });
   it("compares a seven-day observation only against mature seven-day posts", () => {
     const baseline = Array.from({ length: 5 }, (_, i) => sample(i, {}, 168));

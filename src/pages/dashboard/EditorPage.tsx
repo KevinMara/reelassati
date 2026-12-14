@@ -5,6 +5,7 @@ import { CreditBalanceChip } from "@/components/studio/CreditBalanceChip";
 import { normalizeVisual, patchVisual } from "@contracts/clip-visual";
 import { ResizableWorkspace } from "@/components/studio/ResizableWorkspace";
 import { ProjectBrowser } from "@/components/studio/ProjectBrowser";
+import { ProjectTitleInput } from "@/components/studio/ProjectTitleInput";
 import { duplicateSavedProject, ProjectCopyError } from "@/lib/duplicate-project";
 import { TimelineSections } from "@/components/studio/TimelineSections";
 import { ColorPanel } from "@/components/studio/ColorPanel";
@@ -446,7 +447,8 @@ export default function EditorPage() {
     null
   );
   const [transcriptConflict, setTranscriptConflict] = useState(false);
-  const [titleDraft, setTitleDraft] = useState(requestedProject?.title ?? "");
+  const [pendingTitle, setPendingTitle] = useState<{ projectId: string; value: string } | null>(null);
+  const titleDraft = pendingTitle && pendingTitle.projectId === selectedProjectId ? pendingTitle.value : null;
   const [transcriptionProvenance, setTranscriptionProvenance] =
     useState<ContentProvenance | null>(
       requestedProject?.transcriptProvenance ?? null
@@ -618,7 +620,7 @@ export default function EditorPage() {
     setSelectedProjectId(item.id);
     if (!autoEditing) setAutoEditProjectId(item.id);
     setDurationDraft(null);
-    setTitleDraft(item.title);
+    setPendingTitle(null);
     setPlayhead(item.playhead);
     setTranscriptDraft(item.transcript.map(segment => ({ ...segment })));
     setTranscriptionProvenance(item.transcriptProvenance ?? null);
@@ -3127,19 +3129,18 @@ export default function EditorPage() {
           <ChevronLeft className="h-4 w-4" />
         </button>
         <div className="min-w-[180px] flex-1">
-          <input
-            value={titleDraft}
-            onChange={event => setTitleDraft(event.target.value)}
-            onBlur={() => {
-              const title = titleDraft.trim();
-              if (title && title !== project.title)
-                void saveProjectChange(
-                  () => patchProject({ title }),
-                  "The project title could not be saved."
-                );
+          <ProjectTitleInput
+            key={project.id}
+            label={ui("Project title")}
+            title={project.title}
+            draft={titleDraft}
+            onDraft={value => setPendingTitle(value === null ? null : { projectId: project.id, value })}
+            onRename={title => {
+              void saveProjectChange(
+                () => patchProject({ title }),
+                "The project title could not be saved."
+              );
             }}
-            className="editor-project-title w-full border-0 bg-transparent p-0 font-semibold outline-none placeholder:text-foreground/70"
-            aria-label={ui("Project title")}
           />
           <div className="mt-1 flex items-center gap-2 text-xs text-foreground/70">
             <span className="capitalize">{project.platform}</span>
@@ -3449,6 +3450,8 @@ export default function EditorPage() {
                   <Loader2 className="h-3 w-3 animate-spin" />
                 ) : workspaceError ? (
                   <AlertCircle className="h-3 w-3" />
+                ) : titleDraft !== null ? (
+                  <Keyboard className="h-3 w-3" />
                 ) : (
                   <Check className="h-3 w-3 text-success" />
                 )}
@@ -3456,7 +3459,9 @@ export default function EditorPage() {
                   ? ui("Saving")
                   : workspaceError
                     ? ui(canRetrySave ? "Retry save" : "Save failed")
-                    : ui("Saved")}
+                    : titleDraft !== null
+                      ? ui("Draft")
+                      : ui("Saved")}
               </button>
             </div>
             <button

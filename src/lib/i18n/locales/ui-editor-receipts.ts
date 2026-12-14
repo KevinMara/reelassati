@@ -3,6 +3,37 @@ import { frameRetryUi } from "./ui-frame-retry";
 import { editorialStockUi } from "./ui-editorial-stock";
 import { PAUSE_HELD, SPEECH_TRIM_HELD, VISUAL_PAUSE_HELD } from "@contracts/editor-errors";
 
+const fewerImprovements: Record<string, string> = {
+  en: "Choose fewer improvements to continue.",
+  it: "Seleziona meno miglioramenti per continuare.",
+  es: "Selecciona menos mejoras para continuar.",
+  fr: "Sélectionnez moins d’améliorations pour continuer.",
+  de: "Wähle weniger Verbesserungen aus, um fortzufahren.",
+  pt: "Selecione menos melhorias para continuar.",
+  nl: "Kies minder verbeteringen om door te gaan.",
+  pl: "Wybierz mniej ulepszeń, aby kontynuować.",
+  ro: "Selectează mai puține îmbunătățiri pentru a continua.",
+  tr: "Devam etmek için daha az iyileştirme seçin.",
+  uk: "Виберіть менше покращень, щоб продовжити.",
+  ru: "Выберите меньше улучшений, чтобы продолжить.",
+  ar: "اختر عددًا أقل من التحسينات للمتابعة.",
+  hi: "आगे बढ़ने के लिए कम सुधार चुनें।",
+  ja: "続けるには改善項目の選択数を減らしてください。",
+  ko: "계속하려면 선택한 개선 항목 수를 줄이세요.",
+  zh: "请减少所选的改进项以继续。",
+  vi: "Chọn ít mục cải thiện hơn để tiếp tục.",
+  da: "Vælg færre forbedringer for at fortsætte.",
+  sv: "Välj färre förbättringar för att fortsätta.",
+  no: "Velg færre forbedringer for å fortsette.",
+  fi: "Jatka valitsemalla vähemmän parannuksia.",
+  cs: "Pokračujte výběrem méně vylepšení.",
+  hu: "A folytatáshoz válassz kevesebb javítást.",
+  el: "Επιλέξτε λιγότερες βελτιώσεις για να συνεχίσετε.",
+  he: "כדי להמשיך, יש לבחור פחות שיפורים.",
+  id: "Pilih lebih sedikit perbaikan untuk melanjutkan.",
+  th: "เลือกการปรับปรุงให้น้อยลงเพื่อดำเนินการต่อ",
+};
+
 const speechCutCopy: Record<string, [string, string, string]> = {
   en: [
     SPEECH_TRIM_HELD,
@@ -1259,6 +1290,7 @@ export const editorReceiptUi = Object.fromEntries(
     {
       ...editorCoverageUi[language],
       ...frameRetryUi[language],
+      "Choose fewer improvements to continue.": fewerImprovements[language],
       ...editorialStockUi[language],
       "Credits used": translation,
       [PAUSE_HELD]: keptPause[language],

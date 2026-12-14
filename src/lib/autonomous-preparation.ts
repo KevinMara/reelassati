@@ -298,6 +298,7 @@ function reconcileMeasuredSpeech(
 export async function prepareAutonomousSources(input: {
   project: EditProject;
   sources: Asset[];
+  sourceMode?: "timed-frames";
   workspaceProjects?: readonly EditProject[];
   onSourceSpeech?: (speech: SourceSpeech) => Promise<void>;
   captions: boolean;
@@ -320,6 +321,7 @@ export async function prepareAutonomousSources(input: {
     visualProtection: ReturnType<typeof normalizeReview>["visualProtection"];
   }> = [];
   const keys = new Map<string, string>();
+  const unverifiedPictures: string[] = [];
   for (const asset of input.sources) {
     input.checkpoint();
     const key = JSON.stringify([
@@ -355,6 +357,14 @@ export async function prepareAutonomousSources(input: {
             (!reusableCached.savedAt ||
               saved.savedAt > reusableCached.savedAt)));
       let result = preferSaved ? saved : reusableCached;
+      // On an explicit frame retry, sending the video to source analysis
+      // again can hit the same rate limit before planning even begins.
+      // Keep genuine prior evidence and still prepare speech on its own clock.
+      if (!result && input.sourceMode === "timed-frames") {
+        const previous = working.sourceReviews?.find(r => r.assetId === asset.id);
+        if (previous?.captions !== "absent") unverifiedPictures.push(asset.id);
+        continue;
+      }
       if (!result) {
         const attemptKey = JSON.stringify([key, input.runId ?? ""]);
         let attempt = input.cache.reviewAttempts.get(attemptKey);
@@ -387,6 +397,8 @@ export async function prepareAutonomousSources(input: {
         observations: observed,
         moments: [],
       });
+      if (input.sourceMode === "timed-frames" && review.captions === "unknown")
+        unverifiedPictures.push(asset.id);
       working.sourceReviews = [
         ...(working.sourceReviews ?? []).filter(r => r.assetId !== asset.id),
         review,
@@ -492,7 +504,7 @@ export async function prepareAutonomousSources(input: {
       }
       // Check after source-to-timeline mapping. An overlay may obscure
       // only part of a recording. Never split a phrase or its word clocks.
-      const protection = automaticCaptionProtection(working);
+      const protection = automaticCaptionProtection(working, unverifiedPictures);
       const cues = mapChatTranscript(
         { ...working, clips: targets },
         asset.id,
@@ -533,5 +545,5 @@ export async function prepareAutonomousSources(input: {
     });
   }
   input.checkpoint();
-  return { working, analysis };
+  return { working, analysis, unverifiedPictures };
 }

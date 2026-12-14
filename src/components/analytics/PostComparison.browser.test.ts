@@ -29,9 +29,10 @@ it.skipIf(!chrome)(
       const shot={start:0,end:2,role:"hook",roleReason:"Question",label:"Introduction",attention:80,clarity:80,processingLoad:30,stimulation:20,confidence:.8,visualEvidence:"The presenter holds a tool.",audioEvidence:"No verified audio.",strength:"Tool visible.",improvement:"Unrelated instruction",rationale:"More contrast."};
       const action={id:"start",start:0,end:2,label:"First scene",observation:"Crowded introduction",action:"Simplify the opening.",reason:"One focus.",priority:"high",confidence:.85};
       const report={summary:"A demonstration",insights:[shot,{...shot,start:2,end:6,role:"payoff"}],
-        recommendations:[action,{...action,id:"finish",start:2,end:6,action:"Keep the result longer."}]};
+        recommendations:[{...action,action:"Simplify the opening. ".repeat(600)},{...action,id:"finish",start:2,end:6,action:"Keep the result longer."}]};
       createRoot(document.querySelector("main")).render(<MemoryRouter><Routes>
         <Route path="/" element={<PostComparison/>}/>
+        <Route path="/dashboard/coaching" element={<PostComparison key="coach" coach/>}/>
         <Route path="/dashboard/analyze" element={<AnalyzerWorkspace asset={{id:"source",duration:6,name:"demo"}} result={report} platform="instagram" onCreateProject={async({brief})=>{window.saved=brief;return "edit";}}/>}/>
         <Route path="/dashboard/edit" element={<p>Editor</p>}/>
       </Routes></MemoryRouter>);
@@ -121,10 +122,16 @@ it.skipIf(!chrome)(
       expect(links).toEqual([
         "/dashboard/script?experiment=payoff",
         "/dashboard/analyze?experiment=payoff",
+        "/dashboard/coaching?experiment=payoff",
       ]);
       expect(await page.$eval("main", root => root.textContent)).not.toContain(
         "private-owner"
       );
+      await page.click("a[href*='coaching']");
+      await page.waitForSelector("details[open] a[href*='analyze']");
+      expect(await page.$("table")).toBeNull();
+      expect(await page.$$eval("a", els => els.map(e => e.getAttribute("href")))).toEqual(links.slice(0, 2));
+      expect(await page.$eval("main", root => root.textContent)).not.toContain("private-owner");
       await page.click("a[href*='analyze']");
       const button = async (name: string) => {
         await page.waitForFunction(
@@ -154,9 +161,17 @@ it.skipIf(!chrome)(
       expect(await brief()).not.toContain("private-owner");
       await button("Remove");
       await page.waitForSelector("input[type=checkbox]");
+      await page.waitForSelector('[role="alert"]');
+      expect(await page.$eval('[role="alert"]', el=>el.textContent)).toBe("Choose fewer improvements to continue.");
+      const creationControls = () => page.$$eval("button", els =>
+        els.filter(el => ["Optimize this video","Create optimization project"].includes(el.textContent?.trim() || ""))
+           .map(el => el.disabled));
+      expect(await creationControls()).toEqual([true, true]);
       await page.$eval("input[type=checkbox]", item =>
         (item as HTMLInputElement).click()
       );
+      await page.waitForSelector('[role="alert"]', { hidden:true });
+      expect(await creationControls()).toEqual([false, false]);
       const selected = await brief();
       expect(selected).toContain("Keep the result longer.");
       expect(selected).not.toContain("Simplify the opening.");

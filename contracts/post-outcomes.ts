@@ -94,6 +94,7 @@ export function cohortTemplate(
 type Observation = {
   post: string;
   creatorGroup: string;
+  identity: string;
   comparisonGroup: string;
   original: string;
   platform: string;
@@ -193,15 +194,15 @@ function readRow(
     Math.abs(hours - 24) <= 1 ? 24 : Math.abs(hours - 168) <= 4 ? 168 : 0;
   if (!age) return "excluded";
   const creatorGroup = JSON.stringify([creator, platform.toLowerCase()]);
-  const comparisonGroup = JSON.stringify([
+  const cohort = [
     creatorGroup,
     ...[topic, format, language].map(s => s.toLowerCase()),
-    age,
-  ]);
+  ];
   return {
     post,
     creatorGroup,
-    comparisonGroup,
+    identity: JSON.stringify([...cohort, original, published, seconds]),
+    comparisonGroup: JSON.stringify([...cohort, age]),
     original,
     platform: platform.toLowerCase(),
     published,
@@ -334,6 +335,8 @@ export function comparePostOutcomes(
     comparisons: [],
   };
   const snapshots = new Map<string, Observation>();
+  const identities = new Map<string, string>();
+  const measurements = new Map<string, string>();
   const disallowed = new Set<string>();
   const postKey = (row: Observation) =>
     JSON.stringify([row.creatorGroup, row.post]);
@@ -353,22 +356,23 @@ export function comparePostOutcomes(
       }
       continue;
     }
-    const key = JSON.stringify([postKey(row), row.age]);
+    // Validate the full history before selecting a window's earliest reading.
+    // A discarded later snapshot can still conflict with another at that instant.
+    const post = postKey(row);
+    const instant = JSON.stringify([post, row.measured]);
+    const counts = JSON.stringify([row.reach, row.shares, row.nonFollowers]);
+    if (
+      (identities.has(post) && identities.get(post) !== row.identity) ||
+      (measurements.has(instant) && measurements.get(instant) !== counts)
+    ) {
+      disallowed.add(post);
+    }
+    identities.set(post, row.identity);
+    measurements.set(instant, counts);
+    const key = JSON.stringify([post, row.age]);
     const old = snapshots.get(key);
     if (old) {
       report.repeated++;
-      if (
-        old.original !== row.original ||
-        old.comparisonGroup !== row.comparisonGroup ||
-        old.published !== row.published ||
-        old.seconds !== row.seconds ||
-        (old.measured === row.measured &&
-          (old.reach !== row.reach ||
-            old.shares !== row.shares ||
-            old.nonFollowers !== row.nonFollowers))
-      ) {
-        disallowed.add(postKey(row));
-      }
       // Keep the first known observation in the window, never the best one.
       if (old.measured <= row.measured) continue;
     }
@@ -387,7 +391,9 @@ export function comparePostOutcomes(
       report.excluded++;
       continue;
     }
-    const source = JSON.stringify([row.creatorGroup, row.original, row.age]);
+    // A translated post can be evidence in its own language, never a peer
+    // in the source language. Count one original per matched cohort.
+    const source = JSON.stringify([row.comparisonGroup, row.original]);
     if (seen.has(source)) {
       report.repeated++;
       continue;

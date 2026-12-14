@@ -7,10 +7,11 @@ import {
 } from "@contracts/post-outcomes";
 import type { SocialPostMetrics } from "@contracts/social-analytics";
 import { useState, useRef } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
+import { editorialExperiment } from "@contracts/editorial-experiments";
 import { getUiLocale, useUiText } from "@/lib/i18n/ui";
 import { StudioSelect } from "@/components/ui/studio-select";
-import { ExperimentTitle } from "./ExperimentNote";
+import { ExperimentNote, ExperimentTitle } from "./ExperimentNote";
 
 function download(posts: readonly SocialPostMetrics[]) {
   const blob = new Blob(["\uFEFF", cohortTemplate(posts)], {
@@ -66,8 +67,10 @@ function ComparisonRow({
 
 export function PostComparison({
   posts = [],
+  coach = false,
 }: {
   posts?: readonly SocialPostMetrics[];
+  coach?: boolean;
 }) {
   const ui = useUiText();
   const locale = getUiLocale();
@@ -77,7 +80,11 @@ export function PostComparison({
   const [reading, setReading] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   const comparison = report?.comparisons[index];
-  const experiment = comparison?.experiment ?? "opening";
+  const [params] = useSearchParams();
+  // Carry only the chosen direction. A local CSV and its measured numbers
+  // belong to the page where the creator opened it.
+  const incoming = coach ? editorialExperiment(params.get("experiment")) : undefined;
+  const experiment = comparison?.experiment ?? incoming ?? "opening";
 
   async function load(file: File) {
     setReading(true);
@@ -99,7 +106,10 @@ export function PostComparison({
   }
 
   return (
-    <details className="mt-4 rounded-xl border border-border bg-surface p-4 text-sm">
+    <details
+      className="mt-4 rounded-xl border border-border bg-surface p-4 text-sm"
+      open={incoming ? true : undefined}
+    >
       <summary className="cursor-pointer font-semibold">
         {ui("Compare similar posts")}
       </summary>
@@ -241,9 +251,13 @@ export function PostComparison({
           </>
         )}
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-3">
-          <span className="text-sm font-medium">
-            <ExperimentTitle experiment={experiment} />
-          </span>
+          {incoming && !comparison ? (
+            <ExperimentNote experiment={incoming} disabled={reading} />
+          ) : (
+            <span className="text-sm font-medium">
+              <ExperimentTitle experiment={experiment} />
+            </span>
+          )}
           <div className="flex flex-wrap gap-4 text-xs font-medium text-primary">
             <Link
               className="hover:underline"
@@ -257,6 +271,14 @@ export function PostComparison({
             >
               {ui("Analyze video")}
             </Link>
+            {!coach && (
+              <Link
+                className="hover:underline"
+                to={`/dashboard/coaching?experiment=${experiment}`}
+              >
+                {ui("Weekly coach")}
+              </Link>
+            )}
           </div>
         </div>
       </div>

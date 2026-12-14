@@ -4,6 +4,7 @@ import type { SourceSpeech } from "@contracts/source-speech";
 import { ArrowRight, Download, Sparkles, Upload } from "lucide-react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { editorialExperiment } from "@contracts/editorial-experiments";
+import { AUTO_EDIT_DETAIL_LIMIT } from "@contracts/editor-chat";
 import { ExperimentNote } from "@/components/analytics/ExperimentNote";
 import {
   buildAnalyzerOptimization,
@@ -153,6 +154,8 @@ export function AnalyzerWorkspace({
       }),
     [asset, result, platform, audience, sourceAudio, sourceSpeech, experiment, selectedIds]
   );
+  const tooManyActions = optimization.brief.length > AUTO_EDIT_DETAIL_LIMIT;
+  const cannotCreate = busy || pendingEvidence || noSelection || tooManyActions;
   return (
     <div className="space-y-5">
       <AnalysisReview
@@ -390,7 +393,7 @@ export function AnalyzerWorkspace({
           </div>
           <button
             type="button"
-            disabled={busy || pendingEvidence || noSelection}
+            disabled={cannotCreate}
             onClick={async () => {
               setBusy(true);
               try {
@@ -411,6 +414,11 @@ export function AnalyzerWorkspace({
             {ui(busy ? "Saving…" : "Optimize this video")}
           </button>
         </div>
+        {tooManyActions && (
+          <p role="alert" className="mt-3 text-sm text-destructive">
+            {ui("Choose fewer improvements to continue.")}
+          </p>
+        )}
         {!experiment && candidates.length > 0 && (
           <details className="mt-4 rounded-lg border border-border p-3 text-sm">
             <summary className="cursor-pointer font-medium">
@@ -533,7 +541,7 @@ export function AnalyzerWorkspace({
               ) : (
                 <button
                   type="button"
-                  disabled={busy || pendingEvidence || noSelection}
+                  disabled={cannotCreate}
                   onClick={async () => {
                     setBusy(true);
                     try {

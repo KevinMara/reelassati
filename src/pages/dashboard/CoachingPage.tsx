@@ -183,7 +183,10 @@ export default function CoachingPage() {
             ))}
           </div>
           <div className="px-4 pb-4">
-            <PostComparison key={JSON.stringify([workspace.profile.email,selectedBrand(workspace.profile.email)])}/>
+            <PostComparison
+              coach
+              key={JSON.stringify([workspace.profile.email, selectedBrand(workspace.profile.email)])}
+            />
           </div>
         </section>
         <aside className="rounded-xl border border-border bg-surface p-5">

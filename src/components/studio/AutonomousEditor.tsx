@@ -431,7 +431,7 @@ export function AutonomousEditor({
       locale => (locale["AI auto-edit"] ?? "AI auto-edit") === retryInput?.text
     ) &&
     canSampleTimeline(project, workspace.assets)
-      ? JSON.stringify([runKey, retryActivity.id, retryActivity.rateLimitRetryAt])
+      ? JSON.stringify([runKey, retryActivity.id, retryActivity.rateLimitRetryAt, quoteKey])
       : undefined;
   const [frameChoice, setFrameChoice] = useState<string>();
   const sampled = Boolean(frameChoice && frameChoice === frameRetryKey);
@@ -439,6 +439,7 @@ export function AutonomousEditor({
   if (frameChoice && frameChoice !== frameRetryKey) setFrameChoice(undefined);
 
   async function run(quoteOnly = false) {
+    if (quoteOnly && sampled) return;
     if (oversizedField || dialogueBlocked) return;
     if (matching || activeEditorProjects.has(runKey) || runController.current || Date.now() < retryAt)
       return;
@@ -701,6 +702,7 @@ export function AutonomousEditor({
         return Boolean(base && keyFor(current, base) === cacheKey);
       };
       const cached = useFrames ? undefined : planCache.read(cacheKey);
+      let unverifiedPictures: string[] = [];
       let result: AutonomousPlanResult;
       if (cached && inputsStillCurrent()) {
         working = cached.working;
@@ -709,6 +711,7 @@ export function AutonomousEditor({
         planCache.clear();
         const prepared = await prepareAutonomousSources({
           project,
+          ...(useFrames ? { sourceMode: "timed-frames" as const } : {}),
           sources: sources.map(source =>
             runWorkspace.assets.find(asset => asset.id === source.id)!
           ),
@@ -827,6 +830,7 @@ export function AutonomousEditor({
             );
           },
         });
+        unverifiedPictures = prepared.unverifiedPictures ?? [];
         working = chosenCaptions
           ? withSelectedCaptions(prepared.working, chosenCaptions, createUuid)
           : prepared.working;
@@ -884,7 +888,7 @@ export function AutonomousEditor({
               appearance: blueprint.captionAppearance,
             }
           : working.editStyleTemplate?.profile.captionTreatment;
-        const protection = automaticCaptionProtection(working);
+        const protection = automaticCaptionProtection(working, unverifiedPictures);
         if (captionTreatment && (working.transcript.length
           ? !working.transcript.some(protection.overlaps)
           : !protection.active)) {
@@ -945,13 +949,23 @@ export function AutonomousEditor({
         checkpoint();
         if (useFrames) savedSteps.push(ui("K3 planned from sampled frames."));
         else if (inputsStillCurrent()) planCache.write(cacheKey, working, result);
+        if (useFrames && captions && !chosenCaptions && unverifiedPictures.length)
+          savedSteps.push(ui("Automatic captions are skipped where existing text cannot be checked."));
       }
       checkpoint();
-      if (captions)
+      const protectedCaptions = automaticCaptionProtection(working, unverifiedPictures);
+      // One admission decision for execution, styling and the saved suggestions
+      // list. A deferred caption must not come back after save and reopen.
+      const admittedChanges = result.changes.filter(
+        op => op.type !== "caption" ||
+          (captions && !protectedCaptions.overlaps(op))
+      );
+      if (captions && (!useFrames || !unverifiedPictures.length ||
+        (working.transcript.length > 0 && !working.transcript.some(protectedCaptions.overlaps))))
         working = applyAutonomousCaptionTreatment(
           working,
           result.captionTreatment,
-          result.changes
+          admittedChanges
         );
       const preparationCategories: Array<{ type: "trim" | "caption" }> = [];
       if (JSON.stringify(working.clips) !== JSON.stringify(project.clips))
@@ -971,11 +985,7 @@ export function AutonomousEditor({
         preparationCategories.push({ type: "caption" });
       assertAutonomousMediaBudget(result.changes);
       decisionEvidence = readDecisionEvidence(result.decisionEvidence);
-      const protectedCaptions = automaticCaptionProtection(working);
-      let changesToApply = result.changes.filter(
-        op => op.type !== "caption" ||
-          (captions && !protectedCaptions.overlaps(op))
-      );
+      let changesToApply = admittedChanges;
       // Check cached proposals and fresh plans alike, before any supporting
       // media is acquired. An ASR gap can still contain the end of a word.
       const pauses = await reviewPauseCuts(
@@ -1091,7 +1101,7 @@ export function AutonomousEditor({
       }
       working.proposedChanges = [
         ...working.proposedChanges.filter(c => c.status !== "proposed"),
-        ...result.changes.filter(c => !withheld.has(c.id)),
+        ...admittedChanges.filter(c => !withheld.has(c.id)),
       ];
       for (const item of result.stockMedia ?? []) {
         checkpoint();
@@ -1340,8 +1350,9 @@ export function AutonomousEditor({
       checkpoint();
       timelineSaveStarted = true;
       working.lastCommand = style.trim() || AUTOMATIC_EDIT_DIRECTION;
+      const omittedCaption = admittedChanges.length < result.changes.length;
       const receipt = autonomousResultReceipt(
-        result.summary,
+        omittedCaption ? "" : result.summary,
         [...appliedOperations, ...preparationCategories],
         receiptReview,
         ui,
@@ -1378,7 +1389,7 @@ export function AutonomousEditor({
         ),
         receipt.planSummary,
         receipt.details,
-        pauses.held.length ? undefined : result.editorialNotes,
+        pauses.held.length || omittedCaption ? undefined : result.editorialNotes,
         editorialCoverage,
         result.styleExampleUse
       );
@@ -1860,6 +1871,7 @@ export function AutonomousEditor({
                       {ui("Sampled frames for this retry")}
                       <span className="mt-1 block text-xs leading-relaxed text-muted-foreground">
                         {ui("For this build, K3 uses frames and any available transcript or review. It cannot hear the original audio from frames. Planning costs the same. Leave off for full video.")}
+                        {captions && !chosenCaptions && ` ${ui("Automatic captions are skipped where existing text cannot be checked.")}`}
                       </span>
                     </span>
                   </label>
@@ -1888,7 +1900,12 @@ export function AutonomousEditor({
                       {quote.minimum}–{quote.maximum} {ui("credits")}
                     </span>
                   )}
-                  <button
+                  {sampled ? (
+                    <span role="status" className="text-xs text-muted-foreground">
+                      {ui("Edit plan")} · {AI_CREDIT_COSTS.editPlan} {ui("credits")}
+                      {styleExampleCost > 0 && ` · ${ui("Style example review: {{credits}} credits.", { credits: styleExampleCost })}`}
+                    </span>
+                  ) : <button
                     type="button"
                     disabled={
                       busy || !ready || !project.clips.length || !durationTarget || Boolean(oversizedField) || dialogueBlocked || Boolean(retryTime)
@@ -1899,7 +1916,7 @@ export function AutonomousEditor({
                   >
                     {ui("Estimate credits")} · {estimatePreparationCost}{" "}
                     {ui("credits")}
-                  </button>
+                  </button>}
                 </div>
                 {busy && (
                   <button

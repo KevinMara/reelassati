@@ -68,6 +68,39 @@ function fixture() {
   };
 }
 
+describe("source review on an explicit sampled retry", () => {
+  it("recovers from a failed video review, retaining local speech and protecting unverified text", async () => {
+    const input = fixture();
+    input.review.mockRejectedValueOnce(new Error("provider_429"));
+    await expect(prepareAutonomousSources({ ...input, runId: "full" })).rejects.toThrow("provider_429");
+    const retry = await prepareAutonomousSources({
+      ...input, runId: "sampled", sourceMode: "timed-frames", speechTiming: true,
+    });
+    expect(input.review).toHaveBeenCalledTimes(1);
+    expect(input.transcribe).toHaveBeenCalledTimes(1);
+    expect(retry.working.sourceSpeech?.[0].segments[0].text).toBe("Actual speech");
+    expect(retry.unverifiedPictures).toEqual(["source"]);
+    expect(retry.working.transcript).toEqual([]);
+    expect(retry.working.sourceReviews).toBeUndefined();
+    expect(retry.analysis).toEqual([]);
+    expect(input.cache.reviews.size).toBe(0);
+    const full = await prepareAutonomousSources({ ...input, runId: "new-full" });
+    expect(input.review).toHaveBeenCalledTimes(2);
+    expect(full.working.transcript).toHaveLength(1);
+    expect(full.unverifiedPictures).toEqual([]);
+  });
+
+  it("uses a real completed review when it is available", async () => {
+    const input = fixture();
+    const result = await prepareAutonomousSources({
+      ...input, sourceMode: "timed-frames", savedReports: [savedReport()],
+    });
+    expect(input.review).not.toHaveBeenCalled();
+    expect(result.working.sourceReviews?.[0].assetId).toBe(source.id);
+    expect(result.analysis).toHaveLength(1);
+  });
+});
+
 function savedReport(): SavedAnalyzerReport {
   const insight = {
     start: 0,

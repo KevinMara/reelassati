@@ -96,6 +96,7 @@ import {
 } from "../contracts/editor-preset-catalog";
 import { plannerPresetPayload } from "./planner-preset-payload";
 import { plannerReviewPayload } from "./planner-review-payload";
+import { plannerSourceSilence, SOURCE_SILENCE_DIRECTION } from "./planner-source-silence";
 import { PresetContentError } from "../contracts/graphic-design-evidence";
 import { normalizeTransitionPresets } from "../contracts/transition-presets";
 import { LOCAL_SILENCE_CHECK, LOCAL_SPEECH_MODEL } from "../contracts/local-speech-model";
@@ -7138,7 +7139,7 @@ async function handleAi(
     const automaticTreatment = automaticPictureChoices && !stringValue(input.command).includes("ANALYZER OPTIMIZATION BRIEF")
       ? creativeDirection(project, presetWorkspace.brandKit, planningContext.speechEvidence)
       : undefined;
-    const projectContext = {
+    const baseProjectContext = {
       title: input.project.title,
       ...(automaticTreatment ? { creativeDirection: automaticTreatment } : {}),
       ...(measuredReveals.length ? { measuredReveals } : {}),
@@ -7203,7 +7204,7 @@ async function handleAi(
       input.localOnly !== true &&
       !input.selectedClipIds?.length &&
       (!input.range || (input.range.start <= 0 && input.range.end >= duration));
-    const captionDirection = [
+    const baseCaptionDirection = [
       automaticTreatment ? DIRECTION_GUIDANCE : "",
       frameRetry
         ? "This is a user-selected sampled-picture plan. Use supplied source observations, measured speech and timed frames. You have no continuous movie or original audio here. Keep unverified motion and speech intact. Do not invent speech, silence, sound cues, word edges or between-sample events. Mention the sampled input briefly in the summary."
@@ -7257,6 +7258,29 @@ async function handleAi(
           )),
           ...catalogEvidence.parts,
         ];
+        const sourceSilence = automaticTreatment && !reviewedDialogue &&
+          !planningContext.speechEvidence.length && input.range?.end === project.duration
+          ? await plannerSourceSilence(project, presetWorkspace.assets, sourceEvidence, async ids => {
+              // Only local registrations for the current owner. The source itself
+              // must also have passed the brand-scoped media packet checks.
+              const rows = await env.DB.prepare(
+                `SELECT id, metadata_json FROM ai_provenance_records
+                 WHERE owner_email = ? AND entity_type = 'transcript'
+                   AND operation = 'transcription' AND origin = 'standard-edit'
+                   AND provider = 'Local browser' AND model = ?
+                   AND deleted_at IS NULL AND marking_status = 'verified'
+                   AND id IN (${ids.map(() => "?").join(",")})`
+              ).bind(user.email, LOCAL_SILENCE_CHECK, ...ids)
+                .all<{ id: string; metadata_json: string }>();
+              return rows.results;
+            })
+          : undefined;
+        const projectContext = sourceSilence
+          ? { ...baseProjectContext, sourceSilence }
+          : baseProjectContext;
+        const captionDirection = sourceSilence
+          ? baseCaptionDirection + "\n" + SOURCE_SILENCE_DIRECTION
+          : baseCaptionDirection;
         let { output, invocation } = await chatJson(
           env,
           user,

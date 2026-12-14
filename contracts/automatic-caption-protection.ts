@@ -5,12 +5,18 @@ import { effectiveTimelineClips } from "./timeline-mixer";
 /** A source review describes the picture. Mute and sound solo do not hide
  * burned-in text. Repeated placements and transition handles can expose it
  * at different times, including over speech from another recording. */
-export function automaticCaptionProtection(project: EditProject) {
+export function automaticCaptionProtection(
+  project: EditProject,
+  // Sampled retries can lack a layout review. Protect only the affected
+  // placements without persisting an invented burned-in caption observation.
+  unverifiedPictures: readonly string[] = []
+) {
   const burned = new Set(
     project.sourceReviews
       ?.filter(review => review.captions === "present")
       .map(review => review.assetId)
   );
+  for (const id of unverifiedPictures) burned.add(id);
   // A legacy review without a source ID cannot be scoped safely.
   const unbound = [...burned].some(id => !id);
   const ranges: { start: number; end: number }[] = [];

@@ -59,7 +59,7 @@ it.skipIf(!chrome)(
           const createdAt=new Date().toISOString();
           const input={id:"failed-input",role:"user",text:scenario==="estimate"?"Estimate credits":"Montaggio automatico AI",
             createdAt,inputDetails:[autoEditDirectionInput("Automatic"),...autoEditOptionInputs({
-              duration:{mode:"range",minimumSeconds:4,maximumSeconds:8},ending:false,stock:false,captions:false})]};
+              duration:{mode:"range",minimumSeconds:4,maximumSeconds:8},ending:false,stock:false,captions:scenario==="unverified"})]};
           const failure={id:"failed",role:"assistant",createdAt,text:"Busy",status:"failed",
             rateLimitRetryAt:scenario==="other-error"?undefined:Date.now()+(scenario==="waiting"?60000:-5000),
             activity:{kind:"auto-edit",steps:[]}};
@@ -129,7 +129,10 @@ it.skipIf(!chrome)(
             export const verifyUploadRequestScope=async()=>{};
             export const resolveAutonomousSourceMetadata=async()=>[],mergeAutonomousSourceMetadata=assets=>assets;
             export const createAutonomousPreparationCache=()=>({}),savedSourceSpeech=()=>undefined;
-            export const prepareAutonomousSources=async({project})=>({working:structuredClone(project)});
+            export const prepareAutonomousSources=async({project,sourceMode})=>{
+              window.preparedFrom=sourceMode??"full";
+              return {working:structuredClone(project),unverifiedPictures:window.scenario==="unverified"?["asset"]:[]};
+            };
             export const measureLabelChanges=async()=>[],measureShotLight=async()=>"";
             export const TIMELINE_MEDIA_LIMITS={imageBytes:50000,videoBytes:50000,sourcePixels:1000000,videoSeconds:30};
             export const timelineThumbnails=async(_,times)=>window.scenario==="missing"?[]:
@@ -138,6 +141,7 @@ it.skipIf(!chrome)(
               window.sent.push(req);
               if(window.scenario==="server")throw {status:422,reason:"edit_frame_coverage"};
               if(window.scenario==="limit")throw {status:429,reason:"provider_rate_limited"};
+              if(window.scenario==="unverified")return {changes:[{id:"covered",type:"caption",start:0,end:2,status:"proposed",parameters:{text:"Duplicate"}}],summary:"Added duplicate captions",provenance:{}};
               return {changes:[],summary:"Complete",provenance:{}};
             }};
           `,
@@ -208,8 +212,11 @@ it.skipIf(!chrome)(
       await render("window.configure()");
       await render("window.choice().click()");
       expect(await page.evaluate("window.sent.length")).toBe(0);
+      expect(await page.evaluate("[...document.querySelectorAll('button')].some(b=>b.textContent.includes('Estimate credits'))")).toBe(false);
+      await render("window.choice().click()");
       await page.evaluate("window.clickAction('Estimate credits')");
       await waitDone(1);
+      expect(await page.evaluate("window.preparedFrom")).toBe("full");
       expect(
         await page.evaluate("window.sent.map(req=>req.sourceMode??'full')")
       ).toEqual(["full"]);
@@ -220,6 +227,7 @@ it.skipIf(!chrome)(
       await render("window.choice().click()");
       await page.evaluate("window.clickAction('Build my edit')");
       await waitDone(2);
+      expect(await page.evaluate("window.preparedFrom")).toBe("timed-frames");
       expect(await page.evaluate("window.sent.length")).toBe(2);
       const plan = await page.evaluate("window.sent.at(-1)");
       expect(plan).toMatchObject({
@@ -255,6 +263,16 @@ it.skipIf(!chrome)(
       ).not.toContain("base64");
       await render("window.reopen()");
       expect(await page.evaluate("window.choice().checked")).toBe(false);
+      await render("window.configure('unverified')");
+      await render("window.choice().click()");
+      await page.evaluate("window.clickAction('Build my edit')");
+      await waitDone(1);
+      expect(await page.evaluate("window.sent.at(-1).captionStyling")).toBe(true);
+      expect(await page.evaluate("window.messages().at(-1).activity.steps"))
+        .toContain("Automatic captions are skipped where existing text cannot be checked.");
+      expect(await page.evaluate("window.ws.projects[0].proposedChanges")).toEqual([]);
+      expect(await page.evaluate("window.ws.projects[0].transcript")).toEqual([]);
+      expect(await page.evaluate("JSON.stringify(window.messages().at(-1))")).not.toContain("Added duplicate captions");
       for (const scenario of ["missing", "server", "limit"]) {
         await render("window.configure('" + scenario + "')");
         await render("window.choice().click()");

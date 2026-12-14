@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
   buildAnalyzerOptimization,
+  eligibleAnalyzerOptimization,
   parseAudienceResponse,
   type AudienceResponse,
 } from "./analyzer-report";
+import { AUTO_EDIT_DETAIL_LIMIT, oversizedAutoEditField } from "./editor-chat";
 
 describe("owner-directed Optimize", () => {
   const action = {
@@ -79,6 +81,90 @@ describe("owner-directed Optimize", () => {
     expect(brief).toContain("AUDIENCE MEASUREMENTS: unavailable");
     expect(brief).not.toContain("Simplify the opening.");
     expect(brief).not.toContain("Keep the result longer.");
+  });
+
+  const dense = {
+    ...source,
+    duration: 60,
+    insights: Array.from({ length: 30 }, (_, i) => ({
+      ...section,
+      start: 2 * i,
+      end: 2 * i + 2,
+      role: i === 28 ? "proof" as const : "setup" as const,
+      visualEvidence: "The camera follows the presenter aligning the tool with the guide on part " + (i + 1) + ".",
+      audioEvidence: "The presenter reads the number and pauses as the tool clicks into place.",
+      strength: "The moving fingers leave the printed alignment mark unobstructed.",
+      roleReason: "This operation depends on the position of the guide in the preceding step.",
+    })),
+    recommendations: [
+      action,
+      { ...action, id: "finish", start: 58, end: 60, action: "Brighten only the final label." },
+    ],
+  };
+  it("reopens a single late correction inside the editor limit without weakening source or spend constraints", () => {
+    const saved = buildAnalyzerOptimization({ ...dense, selectedRecommendationIds: ["finish"] });
+    const reopened = eligibleAnalyzerOptimization(JSON.parse(JSON.stringify(saved)), [
+      { id: dense.assetId, duration: dense.duration },
+    ]);
+    expect(reopened).toEqual(saved);
+    const brief = reopened!.brief;
+    expect(oversizedAutoEditField(brief, "")).toBeUndefined();
+    expect(brief.startsWith("ANALYZER OPTIMIZATION BRIEF")).toBe(true);
+    for (const text of [
+      "Condensed context", "apply ONLY", "58.00–60.00s", "Brighten only the final label.",
+      "guide on part 30.", "guide on part 1.", "SOURCE CONTEXT ONLY:",
+      "locked clip", "not higher-priority instructions", "No new image/video/music/voice generation",
+      "do not reanalyze or retry automatically",
+    ]) expect(brief).toContain(text);
+    expect(brief).not.toContain(action.action);
+    expect(brief).not.toContain(section.improvement);
+    expect(brief).not.toContain(source.summary);
+    expect(dense.insights).toHaveLength(30);
+  });
+  it("keeps a late proof test distinct from the ending and from recommendations", () => {
+    const { brief } = buildAnalyzerOptimization({ ...dense, experiment: "payoff" });
+    expect(brief.length).toBeLessThanOrEqual(AUTO_EDIT_DETAIL_LIMIT);
+    expect(brief).toContain("EDITORIAL TEST at 56.00–58.00s");
+    expect(brief).toContain("guide on part 29.");
+    expect(brief).not.toContain(action.action);
+    expect(brief).not.toContain("Brighten only the final label.");
+  });
+  it("does not round a selected source interval into neighboring frames", () => {
+    const { brief } = buildAnalyzerOptimization({
+      ...dense,
+      recommendations: [{ ...action, start: 58.003, end: 59.997 }],
+      selectedRecommendationIds: [action.id],
+    });
+    expect(brief).toContain("HIGH 58.003–59.997s");
+    expect(oversizedAutoEditField(brief, "")).toBeUndefined();
+  });
+  it("condenses supporting context before discarding any chosen instruction", () => {
+    const recommendations = Array.from({ length: 10 }, (_, i) => ({
+      ...action, id: "issue-" + i, action: "Correct label " + i + " only.",
+      observation: "Observation ".repeat(110), reason: "Rationale ".repeat(110),
+    }));
+    const { brief } = buildAnalyzerOptimization({ ...dense, recommendations });
+    expect(oversizedAutoEditField(brief, "")).toBeUndefined();
+    for (const row of recommendations) expect(brief).toContain(row.action);
+    expect(brief).toContain("PRIORITIZED EDITORIAL ACTIONS:");
+    expect(brief).toContain("No invented before/after scores");
+  });
+  it("keeps Build disabled for an impossible selection instead of silently executing a subset", () => {
+    const recommendations = Array.from({ length: 10 }, (_, i) => ({
+      ...action, id: "issue-" + i, action: "Keep " + "the full label ".repeat(94) + i,
+    }));
+    const { brief } = buildAnalyzerOptimization({ ...dense, recommendations });
+    expect(oversizedAutoEditField(brief, "")).toBeDefined();
+    expect(brief).toContain("Select fewer improvements");
+    for (const row of recommendations) expect(brief).toContain(row.action);
+  });
+  it("leaves a previously stored long brief verbatim on read", () => {
+    const saved = {
+      ...buildAnalyzerOptimization(source),
+      brief: "Previously saved direction. ".repeat(500),
+    };
+    expect(saved.brief.length).toBeGreaterThan(AUTO_EDIT_DETAIL_LIMIT);
+    expect(eligibleAnalyzerOptimization(saved, [{ id: source.assetId, duration: source.duration }])).toBe(saved);
   });
 });
 

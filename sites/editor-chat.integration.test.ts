@@ -1,6 +1,7 @@
 import { editorChatRetryAt, editorRateLimitRetryAt, manualEditorRetryRequest } from "../contracts/editor-errors";
 import { catalogSoundPeakSeconds } from "../contracts/edit-planning-context";
 import { editorAudioCatalog } from "../contracts/editor-audio-catalog";
+import { LOCAL_SILENCE_CHECK } from "../contracts/local-speech-model";
 import { CAPTION_PRESETS } from "../contracts/editor-presets";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { DatabaseSync } from "node:sqlite";
@@ -623,10 +624,10 @@ const planningInput = async () => ({
 });
 describe("foreground K3 auto-edit planning", () => {
   const input = planningInput;
+  const url = "data:image/jpeg;base64,/9j/4AAQSkZJRgABAgAAAQABAAD//gAQTGF2YzYyLjI4LjEwMQD/2wBDAAgEBAQEBAUFBQUFBQYGBgYGBgYGBgYGBgYHBwcICAgHBwcGBgcHCAgICAkJCQgICAgJCQoKCgwMCwsODg4RERT/xABNAAEBAAAAAAAAAAAAAAAAAAAABwEBAQEAAAAAAAAAAAAAAAAAAAUHEAEAAAAAAAAAAAAAAAAAAAAAEQEAAAAAAAAAAAAAAAAAAAAA/8AAEQgAIAAwAwEiAAIRAAMRAP/aAAwDAQACEQMRAD8AjgDf0oAAAAAAAAAB/9k=";
   it("uses sampled pictures only by request and validates every shot before billing", async () => {
     const calls = providerCalls.length;
     const initialBalance = balance();
-    const url = "data:image/jpeg;base64,/9j/4AAQSkZJRgABAgAAAQABAAD//gAQTGF2YzYyLjI4LjEwMQD/2wBDAAgEBAQEBAUFBQUFBQYGBgYGBgYGBgYGBgYHBwcICAgHBwcGBgcHCAgICAkJCQgICAgJCQoKCgwMCwsODg4RERT/xABNAAEBAAAAAAAAAAAAAAAAAAAABwEBAQEAAAAAAAAAAAAAAAAAAAUHEAEAAAAAAAAAAAAAAAAAAAAAEQEAAAAAAAAAAAAAAAAAAAAA/8AAEQgAIAAwAwEiAAIRAAMRAP/aAAwDAQACEQMRAD8AjgDf0oAAAAAAAAAB/9k=";
     const sourceStills = [1, 15, 29].map(sourceTime => ({ clipId: "clip", sourceTime, url }));
     const body = {
       ...(await input()), sourceMode: "timed-frames", sourceStills,
@@ -687,6 +688,57 @@ describe("foreground K3 auto-edit planning", () => {
       expect(await partial.json()).toMatchObject({ editorialCoverage: { status:"partial" } });
       expect(providerCalls.length).toBe(calls + 2);
       expect(balance()).toBe(initialBalance - 10);
+    } finally { nextOutput = original; }
+  });
+  it("binds sampled silence to the owner's registered source and respects directed edits", async () => {
+    const original = nextOutput;
+    const { project } = await input();
+    const registration = await request("/api/transcripts/local", {
+      assetId: "source", projectId: project.id, segments: [], method: LOCAL_SILENCE_CHECK,
+    });
+    expect(registration.status).toBe(200);
+    const { provenance } = await registration.json();
+    const speech = { assetId: "source", segments: [], provenance };
+    const before = balance(), calls = providerCalls.length;
+    try {
+      nextOutput = {
+        summary: "Keep the scene quiet.",
+        editorialCoverage: [],
+        changes: [{ type: "style", start: 0, end: 30, targetClipIds: ["clip"], parameters: { saturation: 0.95 } }],
+      };
+      for (const [direction, recordId, eligible] of [
+        ["", provenance.recordId, true],
+        ["Leave the audio alone", provenance.recordId, false],
+        ["", "unregistered", false],
+      ] as const) {
+        const response = await request("/api/ai/edit-plan", {
+          project: { ...project, sourceReviews: [], sourceSpeech: [
+            { ...speech, provenance: { ...provenance, recordId } },
+          ] },
+          command: "AUTONOMOUS COMPLETE EDIT. " + direction, graphicRequest: direction,
+          contentReview: true, sourceMode: "timed-frames", selectedClipIds: [],
+          sourceStills: [1,15,29].map(sourceTime => ({clipId:"clip",sourceTime,url})),
+          range: { start: 0, end: 30 },
+        });
+        const result = await response.json();
+        expect(response.status, JSON.stringify(result.validation || result.reason)).toBe(200);
+        const messages = providerCalls.at(-1)!.messages as Array<{content: string}>;
+        const sent = JSON.parse(contextText(messages[1].content)).project;
+        expect(sent).not.toHaveProperty("sourceSpeech");
+        expect(JSON.stringify(sent)).not.toContain(recordId);
+        if (eligible) {
+          expect(sent.sourceSilence).toEqual({
+            basis: "client-reported-all-decoded-channels-zero", scope: "solo-score-option",
+            placements: [{clipIndex:0,start:0,end:30,sourceStart:0,sourceEnd:30}],
+          });
+          expect(messages[0].content).toContain("No sound is required");
+        } else {
+          expect(sent).not.toHaveProperty("sourceSilence");
+          expect(messages[0].content).not.toContain("solo-score-option");
+        }
+      }
+      expect(providerCalls.length).toBe(calls + 3);
+      expect(balance()).toBe(before - 15);
     } finally { nextOutput = original; }
   });
   it.each(["built-in", "saved-style", "supplied-text", "empty", "off", "selected"])(
