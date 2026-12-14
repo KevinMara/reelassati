@@ -8,6 +8,16 @@ describe("final direct video sources", () => {
     expect(validateDirectVideoUrl(post)).toBeTruthy();
     expect(validateVideoImportUrl("https://www.instagram.com/accounts/login/")).toBeTruthy();
   });
+  it("accepts Instagram creator shares without treating profiles or gates as public clips", () => {
+    for (const route of ["p", "reel", "reels", "tv"]) {
+      const post = "https://instagram.com/creator.name_1/" + route + "/Ab-c_D1/?igsh=share";
+      expect(validateVideoImportUrl(post)).toBeNull();
+      expect(validateDirectVideoUrl(post)).toBeTruthy();
+    }
+    for (const path of ["account/", "accounts/login/", "challenge/reel/A", "login/p/A",
+      "accounts/reel/A", "a..b/reel/A", "a/b/reel/A", "user/p/A/extra", "name%2Fname/p/A"])
+      expect(validateVideoImportUrl("https://www.instagram.com/" + path)).toBeTruthy();
+  });
   it("requires one unambiguous YouTube watch ID before offering import", () => {
     const watch = "https://www.youtube.com/watch?v=JOhiWY7XmoY";
     expect(validateVideoImportUrl(watch + "&t=1")).toBeNull();

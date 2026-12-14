@@ -49,7 +49,7 @@ export function preservedSourceScenes(
   context: Pick<EditPlanningContext, "scenes">,
   changes: EditOperation[]
 ): PreservedSourceScene[] {
-  if (!coverage || !changes.some(op => ["trim", "silence", "delete"].includes(op.type)))
+  if (!coverage || !changes.some(op => ["trim", "silence", "delete", "pacing"].includes(op.type)))
     return [];
   const decisions = new Map(coverage.scenes.map(row => [row.sceneId, row]));
   return context.scenes.flatMap(scene => {

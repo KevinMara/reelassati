@@ -1,6 +1,7 @@
 import {
   facebookVideoHost,
   facebookVideoId,
+  instagramPostId,
   socialVideoSource,
   youtubeVideoId,
   SOCIAL_VIDEO_UNAVAILABLE,
@@ -347,6 +348,7 @@ async function boundedText(
 }
 
 function playerPostId(url: URL, provider: SocialVideoProvider): string | undefined {
+  if (provider === "instagram") return instagramPostId(url);
   if (provider === "facebook") return facebookVideoId(url);
   if (provider === "tiktok") return /\/video\/(\d+)\/?$/.exec(url.pathname)?.[1];
   if (provider === "youtube") return youtubeVideoId(url);
@@ -453,7 +455,8 @@ export async function fetchSocialVideo(
       source.url,
       source.provider,
       signal,
-      fetcher
+      fetcher,
+      postId
     );
     candidates = socialMediaCandidates(post.html, source.provider, postId);
   }

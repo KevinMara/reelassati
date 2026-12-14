@@ -40,6 +40,19 @@ export function youtubeVideoId(url: URL): string | undefined {
   return ids.length === 0 || ids[0] === pathId ? pathId : undefined;
 }
 
+/** A creator share and a canonical link identify the same case-sensitive post. */
+export function instagramPostId(url: URL): string | undefined {
+  if (!["instagram.com", "www.instagram.com"].includes(url.hostname)) return;
+  const post = /^\/(?:([\w.]{1,30})\/)?(?:p|reel|reels|tv)\/([\w-]+)\/?$/.exec(url.pathname);
+  if (!post) return;
+  const creator = post[1];
+  if (creator && (
+    /^\.|\.$|\.\./.test(creator) ||
+    /^(?:accounts|challenge|checkpoint|consent|login|oauth|api|p|reel|reels|tv)$/i.test(creator)
+  )) return;
+  return post[2];
+}
+
 /** Only known public post routes; not profiles, arbitrary hosts or login pages. */
 export function socialVideoSource(
   value: string
@@ -50,11 +63,11 @@ export function socialVideoSource(
       return;
     const host = url.hostname.replace(/^www\./, "");
     let provider: SocialVideoProvider | undefined;
-    if (
-      host === "instagram.com" &&
-      /^\/(?:p|reel|reels|tv)\/[\w-]+\/?$/.test(url.pathname)
-    )
+    if (instagramPostId(url)) {
       provider = "instagram";
+      // Discard the optional handle before passing the link to the importer.
+      url.pathname = url.pathname.replace(/^\/[\w.]+\/(?=(?:p|reel|reels|tv)\/[\w-]+\/?$)/, "/");
+    }
     if (
       ["tiktok.com", "m.tiktok.com"].includes(host) &&
       /^\/@[^/]+\/video\/\d+\/?$/.test(url.pathname)

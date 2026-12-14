@@ -120,6 +120,100 @@ const cosmetic = [
 ];
 
 describe("source-linked editorial coverage", () => {
+  it("prevents a preserved shot from becoming a one-frame flash without vetoing a directed removal", () => {
+    const prepared = { ...project, proposedChanges: [] };
+    const cut = operation("drop-outro", "silence", { start: 5 + 1 / 30, end: 10, targetClipIds: ["clip-1"] });
+    const run = (decision: string, request: string) => {
+      const decisions = preserve();
+      decisions[1] = { ...decisions[1], decision, operationIndexes: decision === "improve" ? [0] : [] };
+      const review = reviewEditorialCoverage(decisions, prepared, context, [cut]);
+      return preflightAutonomousPlan(prepared, [cut], [asset], undefined, { request },
+        preservedSourceScenes(review, context, [cut]));
+    };
+    for (const request of ["", "Fai tu!", "Preserve the outro"])
+      expect(() => run("preserve", request)).toThrow(/only a flash/);
+    expect(run("improve", "Cut the outro after the first frame").changes).toEqual([cut]);
+  });
+
+  it("checks actual unique exposure across splits, repeats, original short beats and speed changes", () => {
+    const scene = { assetId: asset.id, start: 5, end: 10, sourceStart: 5, sourceEnd: 10 };
+    const run = (pieces: [number, number, number?][], preserved = scene) => {
+      let start = 5;
+      const tail = pieces.map(([inPoint, outPoint, speed = 1], i) => {
+        const duration = (outPoint - inPoint) / speed;
+        const clip = { ...project.clips[1], id: `tail-${i}`, inPoint, outPoint, speed, start, duration };
+        start += duration;
+        return clip;
+      });
+      return preflightAutonomousPlan(
+        { ...project, clips: [project.clips[0], ...tail], duration: start, proposedChanges: [] },
+        [], [asset], undefined, "automatic", [preserved]
+      );
+    };
+    expect(run([[5, 5.25], [5.25, 5.5]]).changes).toEqual([]);
+    expect(() => run([[5, 5.3], [5.1, 5.4]])).toThrow(/only a flash/);
+    expect(() => run([[5, 5.9, 2]])).toThrow(/only a flash/);
+    expect(() => run([[5, 5.2, 0.25]])).toThrow(/only a flash/);
+    expect(run([[5, 5.8, 2], [5.2, 5.4]]).changes).toEqual([]);
+    expect(run([[5, 5.2]], { ...scene, end: 5.2, sourceEnd: 5.2 }).changes).toEqual([]);
+    expect(run([[5, 5.4, 2]], { ...scene, end: 5.2, sourceEnd: 5.4 }).changes).toEqual([]);
+  });
+
+  it("checks a standalone speed-up against the combined lines of one preserved card", () => {
+    const run = (speed: number, title: string, regionId = "card") => {
+      const observed = { start: 6, end: 10, confidence: 0.95 };
+      const prepared = {
+        ...project, proposedChanges: [],
+        sourceReviews: [{
+          ...project.sourceReviews![0],
+          visualProtection: {
+            version: 1 as const, sourceDuration: 10, coverage: "partial" as const,
+            reviewedRanges: [{ start: 5, end: 10 }], regions: [],
+            observedText: [
+              { ...observed, id: "title", text: title, regionId },
+              { ...observed, id: "button", text: "Discover the full result here", regionId: "card" },
+            ],
+          },
+        }],
+      };
+      const fast = operation("faster", "pacing", {
+        start: 5, end: 10, targetClipIds: ["clip-1"], parameters: { speed },
+      });
+      const review = reviewEditorialCoverage(preserve(), prepared, context, [fast]);
+      return preflightAutonomousPlan(prepared, [fast], [asset], undefined, { request: "" },
+        preservedSourceScenes(review, context, [fast]));
+    };
+    const title = "The demonstration is now complete";
+    expect(() => run(2, title)).toThrow(/on-screen text/);
+    expect(run(1.5, title).changes).toHaveLength(1);
+    expect(run(2, title, "another-region").changes).toHaveLength(1);
+    expect(run(2, "Discover the full result here!").changes).toHaveLength(1);
+  });
+
+  it("counts reading time inside observed text, excluding the lead-in to an animated card", () => {
+    const run = (start: number, confidence = 0.95, from = 6) => {
+      const prepared = {
+        ...project, proposedChanges: [],
+        sourceReviews: [{
+          ...project.sourceReviews![0],
+          visualProtection: {
+            version: 1 as const, sourceDuration: 10, coverage: "partial" as const,
+            reviewedRanges: [{ start: 5, end: 10 }], regions: [],
+            observedText: [{ id: "card", text: "Discover the full result here", start: from, end: 10, confidence }],
+          },
+        }],
+      };
+      const cut = operation("shorten-outro", "silence", { start, end: 10, targetClipIds: ["clip-1"] });
+      return preflightAutonomousPlan(prepared, [cut], [asset], undefined, { request: "" },
+        [{ assetId: asset.id, start: 5, end: 10, sourceStart: 5, sourceEnd: 10 }]);
+    };
+    expect(() => run(6)).toThrow(/on-screen text/);
+    expect(() => run(7.2)).toThrow(/on-screen text/);
+    expect(run(7.25).changes).toHaveLength(1);
+    expect(run(6, 0.4).changes).toHaveLength(1);
+    expect(run(6, 0.95, 4).changes).toHaveLength(1);
+  });
+
   it("protects the source frames of a preserved ending even after the last spoken word", () => {
     const prepared = { ...project, proposedChanges: [] };
     const cut = operation("drop-outro", "silence", { start: 5, end: 10, targetClipIds: ["clip-1"] });

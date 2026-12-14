@@ -334,6 +334,69 @@ export function autonomousGraphicReceipt(review: AutonomousGraphicReview) {
   return parts.join(" ");
 }
 
+/** A preserved beat must survive on screen. Count each source interval once at
+ * its best surviving exposure. Repeats and slow motion cannot buy back missing
+ * footage, and a fast-forward cannot claim the original reading time. */
+function preservedSceneLoss(
+  scene: PreservedSourceScene,
+  footage: TimelineClip[],
+  project: EditProject
+) {
+  const { sourceStart, sourceEnd } = scene;
+  const elapsed = scene.end - scene.start;
+  const originalRate = elapsed / (sourceEnd - sourceStart);
+  const edges = footage.flatMap(clip => {
+    if (clip.assetId !== scene.assetId) return [];
+    const speed = clip.speed ?? 1;
+    const start = Math.max(sourceStart, clip.inPoint);
+    const end = Math.min(sourceEnd, clip.outPoint, clip.inPoint + clip.duration * speed);
+    if (start >= end) return [];
+    const rate = Math.min(originalRate, 1 / speed);
+    return [{ at: start, rate }, { at: end, rate: -rate }];
+  }).sort((a, b) => a.at - b.at);
+  if (!edges.length) return "removes the entire";
+
+  const active = new Map<number, number>();
+  const spans: { start: number; end: number; rate: number }[] = [];
+  let prev = sourceStart;
+  for (const edge of edges) {
+    if (active.size && edge.at > prev)
+      spans.push({ start: prev, end: edge.at, rate: Math.max(...active.keys()) });
+    const key = Math.abs(edge.rate);
+    const count = (active.get(key) ?? 0) + Math.sign(edge.rate);
+    if (count) active.set(key, count);
+    else active.delete(key);
+    prev = edge.at;
+  }
+  const exposure = (from: number, to: number) => spans.reduce(
+    (sum, span) => sum + span.rate * Math.max(0, Math.min(to, span.end) - Math.max(from, span.start)),
+    0
+  );
+  // Use the native title reading floor, bounded by the original exposure.
+  // Only count words unambiguously contained in this preserved beat.
+  if (exposure(sourceStart, sourceEnd) + 1e-6 < Math.min(elapsed, 0.5))
+    return "leaves only a flash of the";
+  const review = project.sourceReviews?.find(row => row.assetId === scene.assetId);
+  const cards = new Map<string, { start: number; end: number; lines: Map<string, number> }>();
+  for (const text of review?.visualProtection?.observedText ?? []) {
+    if (text.confidence < 0.8 || text.start < sourceStart || text.end > sourceEnd || !text.text.trim())
+      continue;
+    // A heading and a call to action in one region share the same reading
+    // window. Duplicate observations of the same line do not add words.
+    const key = JSON.stringify([text.start, text.end, text.regionId, text.regionId ? null : text.id]);
+    const card = cards.get(key) ?? { start: text.start, end: text.end, lines: new Map<string, number>() };
+    card.lines.set(captionKey(text.text), text.text.trim().split(/\s+/).length);
+    cards.set(key, card);
+  }
+  for (const { start, end, lines } of cards.values()) {
+    const words = [...lines.values()].reduce((sum, count) => sum + count, 0);
+    const readTime = Math.max(0.5, words / 4);
+    const original = (end - start) * originalRate;
+    if (exposure(start, end) + 1e-6 < Math.min(original, readTime))
+      return "leaves too little reading time for on-screen text in the";
+  }
+}
+
 /** Exercise the complete filtered draft before buying optional media. Existing
  * callers keep their explicit-edit behavior unless an auto-edit intent is set. */
 export function preflightAutonomousPlan(
@@ -432,15 +495,13 @@ export function preflightAutonomousPlan(
       !clip.hidden && !clip.graphic && !clip.transitionHandle &&
       clip.track !== "audio" && clip.track !== "captions"
     );
-    const removed = preservedScenes.find(scene => !footage.some(clip => {
-      if (clip.assetId !== scene.assetId) return false;
-      const end = Math.min(clip.outPoint, clip.inPoint + clip.duration * (clip.speed ?? 1));
-      return Math.min(end, scene.sourceEnd) - Math.max(clip.inPoint, scene.sourceStart) > 0.000001;
-    }));
-    if (removed) throw new EditPlanValidationError(
-      "audit_preserved_scene_removed",
-      `The proposed cut removes the entire ${removed.start.toFixed(2)}–${removed.end.toFixed(2)}s scene that the edit plan says to preserve.`
-    );
+    for (const scene of preservedScenes) {
+      const loss = preservedSceneLoss(scene, footage, project);
+      if (loss) throw new EditPlanValidationError(
+        "audit_preserved_scene_removed",
+        `The proposed cut ${loss} ${scene.start.toFixed(2)}–${scene.end.toFixed(2)}s scene that the edit plan says to preserve.`
+      );
+    }
   }
   return { ...review, ...(omittedSounds.length ? { omittedSounds } : {}),
     ...(preservedRoleBadges.length ? { preservedRoleBadges } : {}) };

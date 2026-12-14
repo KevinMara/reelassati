@@ -46,19 +46,25 @@ function youtubeUrls(player: JsonObject, id: string): unknown[] | undefined {
   if (object(player.playabilityStatus)?.status !== "OK") return [];
   const formats = object(player.streamingData)?.formats;
   if (!Array.isArray(formats)) return [];
-  return formats.flatMap(value => {
+  // Prefer a complete MP4. Some players publish only a complete WebM, which
+  // Library also accepts. Never join adaptive tracks or evaluate a cipher.
+  const mp4: string[] = [];
+  const webm: string[] = [];
+  for (const value of formats) {
     const format = object(value);
     if (
       !format ||
       typeof format.mimeType !== "string" ||
-      !/^video\/mp4(?:;|$)/i.test(format.mimeType) ||
+      typeof format.url !== "string" ||
       !format.audioQuality ||
       format.cipher ||
       format.signatureCipher
     )
-      return [];
-    return [format.url];
-  });
+      continue;
+    if (/^video\/mp4(?:;|$)/i.test(format.mimeType)) mp4.push(format.url);
+    if (/^video\/webm(?:;|$)/i.test(format.mimeType)) webm.push(format.url);
+  }
+  return [...mp4, ...webm];
 }
 
 function tiktokUrls(data: JsonObject, id: string): unknown[] | undefined {

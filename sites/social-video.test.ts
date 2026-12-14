@@ -344,6 +344,18 @@ describe("public social video imports", () => {
     ]);
     expect([...new Uint8Array(await reply.arrayBuffer())]).toEqual([5, 6]);
   });
+  it("keeps a creator share bound to its shortcode during embed and post redirects", async () => {
+    const shared = "https://www.instagram.com/name.test/reel/Ab-c_D1/?igsh=tracking";
+    expect(socialVideoSource(shared)?.url).toBe("https://www.instagram.com/reel/Ab-c_D1/");
+    for (const fallback of [false, true]) {
+      const fetcher = vi.fn<typeof fetch>();
+      if (fallback) fetcher.mockResolvedValueOnce(new Response("<title>Instagram</title>"));
+      fetcher.mockResolvedValueOnce(Response.redirect("https://www.instagram.com/p/ab-c_D1/"));
+      await expect(fetchSocialVideo(shared, AbortSignal.timeout(2000), fetcher))
+        .rejects.toMatchObject({ stage: "post-redirect-video" });
+      expect(fetcher).toHaveBeenCalledTimes(fallback ? 2 : 1);
+    }
+  });
   it("imports only the matching public top-level Instagram widget video", async () => {
     const code = "ABC123";
     const publicPage = "https://www.instagram.com/reel/ABC123/";
@@ -435,7 +447,20 @@ describe("public social video imports", () => {
       ).text()
     ).toBe("requested movie");
     expect(fetcher.mock.calls.map(([url]) => url)).toEqual([source, url]);
+    const [webm] = player.streamingData.formats;
+    const webmScript = (format: typeof webm) =>
+      script({ ...player, streamingData: { formats: [format] } });
+    expect(socialMediaCandidates(html, "youtube", id)).toEqual([url, webm.url]);
+    const webmFetcher = vi.fn()
+      .mockResolvedValueOnce(new Response(webmScript(webm)))
+      .mockResolvedValueOnce(new Response("muxed", { headers: { "content-type": "video/webm" } }));
+    const video = await fetchSocialVideo(source, AbortSignal.timeout(2000), webmFetcher);
+    expect(video.headers.get("content-type")).toBe("video/webm");
+    expect(await video.text()).toBe("muxed");
+    expect(webmFetcher.mock.calls.map(([url]) => url)).toEqual([source, webm.url]);
     for (const body of [
+      webmScript({ ...webm, signatureCipher: "protected" }),
+      webmScript({ ...webm, audioQuality: "" }),
       script(unrelated),
       script({ ...player, playabilityStatus: { status: "LOGIN_REQUIRED" } }),
       script({
