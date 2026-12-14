@@ -1,4 +1,5 @@
 import { editorCoverageUi } from "./ui-editor-coverage";
+import { frameRetryUi } from "./ui-frame-retry";
 import { editorialStockUi } from "./ui-editorial-stock";
 import { PAUSE_HELD, SPEECH_TRIM_HELD } from "@contracts/editor-errors";
 
@@ -1226,6 +1227,7 @@ export const editorReceiptUi = Object.fromEntries(
     language,
     {
       ...editorCoverageUi[language],
+      ...frameRetryUi[language],
       ...editorialStockUi[language],
       "Credits used": translation,
       [PAUSE_HELD]: keptPause[language],

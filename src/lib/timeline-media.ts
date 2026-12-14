@@ -1,4 +1,5 @@
 import type { Asset, TimelineClip } from "@contracts/workspace";
+import { STILL_COUNT, STILL_MAX, STILL_PACKET } from "@contracts/planning-footage";
 import { readDecodedFrame } from "./region-tracking";
 
 // Decorative timeline previews never launch a paid job or an unbounded decode.
@@ -476,13 +477,15 @@ function waitMedia(
 export function timelineThumbnails(
   asset: Asset,
   sourceTimes: readonly number[],
-  signal: AbortSignal
+  signal: AbortSignal,
+  mode?: "timed-frames"
 ) {
+  const planning = mode === "timed-frames";
   const times = sourceTimes
-    .slice(0, TIMELINE_MEDIA_LIMITS.thumbnails)
+    .slice(0, planning ? STILL_COUNT : TIMELINE_MEDIA_LIMITS.thumbnails)
     .map(time => Math.round(time * 1000) / 1000);
   return thumbnailCache.get(
-    `${identity(asset)}:${JSON.stringify(times)}`,
+    `${planning ? "timed-frames:" : ""}${identity(asset)}:${JSON.stringify(times)}`,
     outer =>
       limited(outer, () =>
         withDeadline(outer, 35_000, async shared => {
@@ -578,6 +581,7 @@ export function timelineThumbnails(
             canvas.height = Math.max(1, Math.round(height * scale));
             const context = canvas.getContext("2d");
             if (!context) throw new Error("Picture previews are unavailable.");
+            if (planning) context.imageSmoothingQuality = "high";
             const draw = () =>
               context.drawImage(media, 0, 0, canvas.width, canvas.height);
             const frames: TimelineThumbnail[] = [];
@@ -599,8 +603,15 @@ export function timelineThumbnails(
                     "The decoder did not present the requested source interval."
                   );
               } else draw();
-              const url = canvas.toDataURL("image/jpeg", 0.6);
-              if (url.length > 160_000)
+              // Spend the retry budget on detail without crowding out later clips.
+              let url = canvas.toDataURL("image/jpeg", planning ? 0.9 : 0.6);
+              if (planning) {
+                for (const quality of [0.8, 0.7, 0.6]) {
+                  if (url.length <= STILL_PACKET / STILL_COUNT) break;
+                  url = canvas.toDataURL("image/jpeg", quality);
+                }
+              }
+              if (url.length > STILL_MAX)
                 throw new Error("The picture preview exceeds its cache limit.");
               frames.push({ url, sourceTime });
             }

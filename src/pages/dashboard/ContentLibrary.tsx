@@ -42,6 +42,7 @@ import { useFileDropZone } from "@/hooks/useFileDropZone";
 import { AiProvenanceBadge } from "@/components/compliance/AiProvenanceBadge";
 import { EditAssetLink } from "@/components/studio/EditAssetLink";
 import { LibraryVideoDownload } from "@/components/studio/LibraryVideoDownload";
+import { LibraryVideoThumbnail } from "@/components/studio/LibraryVideoThumbnail";
 import { copyTextWithProvenance } from "@/lib/provenance";
 import { validateFileSelection } from "@/lib/file-validation";
 import posthog from "@/lib/posthog";
@@ -116,15 +117,7 @@ function AssetPreview({ asset }: { asset: Asset }) {
     );
   }
   if (asset.kind === "video" || asset.kind === "export") {
-    return (
-      <video
-        src={asset.url}
-        muted
-        playsInline
-        preload="metadata"
-        className="h-full w-full object-cover"
-      />
-    );
+    return <LibraryVideoThumbnail src={asset.url} />;
   }
   const Icon = KIND_META[asset.kind].icon;
   return <Icon className="h-8 w-8 text-primary" aria-hidden="true" />;

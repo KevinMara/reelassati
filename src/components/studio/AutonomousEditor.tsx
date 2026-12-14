@@ -25,7 +25,8 @@ import { applyAutonomousCaptionTreatment } from "@contracts/editorial-captions";
 import { measureLabelChanges } from "@/lib/measure-label-changes";
 import { ReviewedDialogueFile, useReviewedDialogue } from "./ReviewedDialogueFile";
 import { measureShotLight } from "@/lib/shot-light";
-import { planningStills } from "@/lib/planning-stills";
+import { canSampleTimeline, planningStills } from "@/lib/planning-stills";
+import { uiLocales } from "@/lib/i18n/locales/ui";
 import { sameRecordingCaptions, withSelectedCaptions } from "@/lib/reuse-source-captions";
 import { preflightEditColorLuts } from "@/lib/catalog-color-lut-preflight";
 import { reviewPauseCuts } from "@/lib/editor-pause-cuts";
@@ -130,6 +131,9 @@ import {
   preflightAutonomousPlan,
 } from "@/lib/autonomous-execution";
 
+const frameCoverageError =
+  "The sampled frames did not cover this timeline. Retry with full video.";
+
 export function AutonomousEditor({
   project,
   onFinished,
@@ -166,11 +170,12 @@ export function AutonomousEditor({
       new URLSearchParams(window.location.search).get("style") ??
       ""
   );
-  const retryInputs = retryActivityId
+  const retryInput = retryActivityId
     ? project.editorChat?.messages.find(
         message => message.role === "user" && message.id === `${retryActivityId}-input`
-      )?.inputDetails
+      )
     : undefined;
+  const retryInputs = retryInput?.inputDetails;
   const retryBrief = autoEditRetryDirection(retryInputs?.[0]);
   const [referenceBrief, setReferenceBrief] = useState(
     project.editStyleTemplate ? "" : (project.referenceStyleBrief ?? "")
@@ -270,6 +275,11 @@ export function AutonomousEditor({
   // Restore once when opening a specific failed request. Workspace refreshes
   // while the form is open must not overwrite edits made before resubmission.
   const retryKey = open && retryBrief !== undefined ? retryActivityId : undefined;
+  const retryActivity = retryKey
+    ? project.editorChat?.messages.find(
+        m => m.id === retryKey && m.role === "assistant" && m.activity?.kind === "auto-edit"
+      )
+    : undefined;
   const [restoredRetry, setRestoredRetry] = useState<string>();
   if (restoredRetry !== retryKey) {
     setRestoredRetry(retryKey);
@@ -302,7 +312,8 @@ export function AutonomousEditor({
   );
   const retryAt = Math.max(
     localRetry?.key === runKey ? localRetry.at : 0,
-    lastActivity?.status === "failed" ? lastActivity.rateLimitRetryAt ?? 0 : 0
+    lastActivity?.status === "failed" ? lastActivity.rateLimitRetryAt ?? 0 : 0,
+    retryActivity?.status === "failed" ? retryActivity.rateLimitRetryAt ?? 0 : 0
   );
   const retryTime = useEditorRetryClock(retryAt);
   const [stage, setStage] = useState("");
@@ -409,6 +420,23 @@ export function AutonomousEditor({
 
   const oversizedField = oversizedAutoEditField(style, referenceBrief);
 
+  // Only an explicit Retry of a provider-limited Build is eligible. Activity
+  // titles were saved in the language at submission, including for Estimate.
+  const frameRetryKey =
+    ready && !busy && !retryTime &&
+    capabilities.timedFramePlanningVersion === "frames-v1" &&
+    retryActivity?.status === "failed" && retryActivity.rateLimitRetryAt &&
+    Object.values(uiLocales).some(
+      locale => (locale["AI auto-edit"] ?? "AI auto-edit") === retryInput?.text
+    ) &&
+    canSampleTimeline(project, workspace.assets)
+      ? JSON.stringify([runKey, retryActivity.id, retryActivity.rateLimitRetryAt])
+      : undefined;
+  const [frameChoice, setFrameChoice] = useState<string>();
+  const sampled = Boolean(frameChoice && frameChoice === frameRetryKey);
+  // Discard the choice on dismissal, account/brand switch or another retry.
+  if (frameChoice && frameChoice !== frameRetryKey) setFrameChoice(undefined);
+
   async function run(quoteOnly = false) {
     if (oversizedField || dialogueBlocked) return;
     if (matching || activeEditorProjects.has(runKey) || runController.current || Date.now() < retryAt)
@@ -422,6 +450,10 @@ export function AutonomousEditor({
       );
       return;
     }
+    // The checkbox is consumed by one Build. Neither restoring a retry nor
+    // estimating credits can opt the user into a different planning input.
+    const useFrames = sampled && !quoteOnly;
+    setFrameChoice(undefined);
     activeEditorProjects.add(runKey);
     stopped.current = false;
     const controller = new AbortController();
@@ -492,6 +524,10 @@ export function AutonomousEditor({
           reviewedDialogue: Boolean(reviewedDialogue),
           stock: stockMedia,
         }),
+        ...(useFrames ? [{
+          label: ui("Edit plan"),
+          value: ui("Sampled frames for this retry"),
+        }] : []),
         {
           label: ui("Footage"),
           value: sources.map(source => source.name).join("\n"),
@@ -653,7 +689,7 @@ export function AutonomousEditor({
           savedReports: current.analyzerReports,
           contentLanguage: current.profile.contentLanguage,
           uiLocale: getUiLocale(),
-          options: cacheOptions,
+          options: useFrames ? { ...cacheOptions, sourceMode: "timed-frames" } : cacheOptions,
         });
       let expectedReports = workspace.analyzerReports;
       let expectedProject = project;
@@ -663,7 +699,7 @@ export function AutonomousEditor({
         const base = current.projects.find(p => p.id === project.id);
         return Boolean(base && keyFor(current, base) === cacheKey);
       };
-      const cached = planCache.read(cacheKey);
+      const cached = useFrames ? undefined : planCache.read(cacheKey);
       let result: AutonomousPlanResult;
       if (cached && inputsStillCurrent()) {
         working = cached.working;
@@ -875,12 +911,16 @@ export function AutonomousEditor({
           automaticChoices && !referenceBrief
             ? measureShotLight(working, runWorkspace.assets, signal, undefined, value => { titleSurfaces = value; })
             : "",
-          planningStills(working, runWorkspace.assets, signal),
+          useFrames
+            ? planningStills(working, runWorkspace.assets, signal, undefined, "timed-frames")
+            : planningStills(working, runWorkspace.assets, signal),
         ]);
         checkpoint();
+        if (useFrames && !sourceStills.length) throw new Error(frameCoverageError);
         result = await platformApi.generateEditPlan(
           {
             project: working,
+            ...(useFrames ? { sourceMode: "timed-frames" as const } : {}),
             ...(measuredLabelChanges.length ? { measuredLabelChanges } : {}),
             ...(titleSurfaces ? { titleSurfaces } : {}),
             ...(sourceStills.length ? { sourceStills } : {}),
@@ -902,7 +942,8 @@ export function AutonomousEditor({
           requestOptions
         );
         checkpoint();
-        if (inputsStillCurrent()) planCache.write(cacheKey, working, result);
+        if (useFrames) savedSteps.push(ui("K3 planned from sampled frames."));
+        else if (inputsStillCurrent()) planCache.write(cacheKey, working, result);
       }
       checkpoint();
       if (captions)
@@ -1006,7 +1047,7 @@ export function AutonomousEditor({
         preparationCost
       );
       const { images, videos } = estimate;
-      setQuote({
+      if (!useFrames) setQuote({
         cacheKey,
         key: autonomousQuoteKey(cacheKey),
         ...estimate,
@@ -1361,7 +1402,10 @@ export function AutonomousEditor({
       const stopReceipt = signal.aborted
         ? autonomousStopReceipt(timelineSaveStarted, ui)
         : undefined;
-      const failureText = stopReceipt?.text ?? editorFailureMessage(e);
+      const coverageFailure = useFrames && e && typeof e === "object" &&
+        "reason" in e && e.reason === "edit_frame_coverage";
+      const failureText = stopReceipt?.text ??
+        (coverageFailure ? frameCoverageError : editorFailureMessage(e));
       rateLimitRetryAt = signal.aborted ? undefined : editorRateLimitRetryAt(e);
       if (rateLimitRetryAt !== undefined) setLocalRetry({ key: runKey, at: rateLimitRetryAt });
       setFailure(stopReceipt?.summary ?? ui(failureText));
@@ -1809,6 +1853,23 @@ export function AutonomousEditor({
                     })}
                   </p>
                 )}
+                {frameRetryKey && (
+                  <label className="flex items-start gap-2 rounded-lg border border-border p-3 text-sm">
+                    <input
+                      type="checkbox"
+                      className="mt-1 shrink-0"
+                      checked={sampled}
+                      disabled={matching}
+                      onChange={event => setFrameChoice(event.target.checked ? frameRetryKey : undefined)}
+                    />
+                    <span>
+                      {ui("Sampled frames for this retry")}
+                      <span className="mt-1 block text-xs leading-relaxed text-muted-foreground">
+                        {ui("For this build, K3 uses frames and any available transcript or review. It cannot hear the original audio from frames. Planning costs the same. Leave off for full video.")}
+                      </span>
+                    </span>
+                  </label>
+                )}
                 <button
                   type="button"
                   disabled={
@@ -1825,7 +1886,7 @@ export function AutonomousEditor({
                   {retryTime ? ui("Retry") + " · " + retryTime : failure ? ui("Continue edit") : ui("Build my edit")}
                 </button>
                 <div className="flex items-center justify-end gap-3">
-                  {quote && (
+                  {quote && !sampled && (
                     <span
                       className="text-xs text-muted-foreground"
                       role="status"

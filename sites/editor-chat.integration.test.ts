@@ -623,6 +623,72 @@ const planningInput = async () => ({
 });
 describe("foreground K3 auto-edit planning", () => {
   const input = planningInput;
+  it("uses sampled pictures only by request and validates every shot before billing", async () => {
+    const calls = providerCalls.length;
+    const initialBalance = balance();
+    const url = "data:image/jpeg;base64,/9j/4AAQSkZJRgABAgAAAQABAAD//gAQTGF2YzYyLjI4LjEwMQD/2wBDAAgEBAQEBAUFBQUFBQYGBgYGBgYGBgYGBgYHBwcICAgHBwcGBgcHCAgICAkJCQgICAgJCQoKCgwMCwsODg4RERT/xABNAAEBAAAAAAAAAAAAAAAAAAAABwEBAQEAAAAAAAAAAAAAAAAAAAUHEAEAAAAAAAAAAAAAAAAAAAAAEQEAAAAAAAAAAAAAAAAAAAAA/8AAEQgAIAAwAwEiAAIRAAMRAP/aAAwDAQACEQMRAD8AjgDf0oAAAAAAAAAB/9k=";
+    const sourceStills = [1, 15, 29].map(sourceTime => ({ clipId: "clip", sourceTime, url }));
+    const body = {
+      ...(await input()), sourceMode: "timed-frames", sourceStills,
+      contentReview: true, effort: "max", range: { start: 0, end: 30 },
+    };
+    const second = { ...body.project.clips[0], id: "another-take", duration: 5 };
+    body.project.sourceReviews = [{
+      assetId: "source", reviewedAt: "2026-12-14", summary: "A still blue field",
+      captions: "absent", captionNote: "", audio: "present", audioNote: "", moments: [],
+      observations: [{ start: 0, end: 30, visualEvidence: "The blue field holds.",
+        audioEvidence: "No dialogue.", confidence: 1 }],
+    }];
+    for (const patch of [
+      { sourceMode: "invalid" }, { selectedClipIds: ["clip"] },
+      { localOnly: true }, { contentReview: false }, { range: { start: 0, end: 29 } },
+      { sourceStills: [] }, { sourceStills: sourceStills.slice(0, 2) },
+      { sourceStills: [...sourceStills.slice(0, 2), sourceStills[1]] },
+      { sourceStills: sourceStills.map((s, i) => ({...s, sourceTime: 10 + i})) },
+      { sourceStills: sourceStills.map(s => ({ ...s, url: "https://example.invalid/untrusted.jpg" })) },
+      { project: { ...body.project, clips: [...body.project.clips, second] } },
+      { project: { ...body.project, clips: [{ ...body.project.clips[0], assetId: "foreign-proxy" }] } },
+    ]) {
+      const rejected = await request("/api/ai/edit-plan", { ...body, ...patch });
+      expect(rejected.status).toBe(422);
+      expect(await rejected.json()).toMatchObject({reason:"edit_frame_coverage"});
+    }
+    expect(providerCalls).toHaveLength(calls);
+    expect(balance()).toBe(initialBalance);
+    const original = nextOutput;
+    try {
+      nextOutput = {
+        summary: "Use a neutral treatment on the sampled scene.",
+        editorialCoverage: [{
+          sceneId: "scene:0", purpose: "Hold the shot", decision: "preserve",
+          reason: "The blue field holds in each sampled picture.",
+          evidence: { speechIds: [], observationIndexes: [0] }, operationIndexes: [0],
+        }],
+        changes: [{ type: "style", start: 0, end: 30, targetClipIds: ["clip"], parameters: { saturation: 0.95 } }],
+      };
+      const response = await request("/api/ai/edit-plan",body);
+      const result = await response.json();
+      expect(response.status, JSON.stringify(result.validation || result.reason)).toBe(200);
+      expect(providerCalls.length).toBe(calls + 1);
+      const actual = providerCalls[calls];
+      expectAuthorCompatibleK3(actual);
+      expect(actual.reasoning).toMatchObject({effort:"high"});
+      expect(JSON.stringify(actual)).not.toContain("video_url");
+      expect(JSON.stringify(actual).split(url)).toHaveLength(4);
+      expect(result.decisionEvidence.sources).toEqual([{ input: "stills", assetId: "source", times: [1,15,29] }]);
+      expect(JSON.stringify(result)).not.toContain(url);
+      expect(balance()).toBe(initialBalance - 5);
+      // No source IDs can be cited in this variant. A second inference
+      // cannot supply missing records. The result must remain partial.
+      body.project.sourceReviews = [];
+      nextOutput = { ...nextOutput, editorialCoverage: [] };
+      const partial = await request("/api/ai/edit-plan", body);
+      expect(partial.status).toBe(200);
+      expect(await partial.json()).toMatchObject({ editorialCoverage: { status:"partial" } });
+      expect(providerCalls.length).toBe(calls + 2);
+      expect(balance()).toBe(initialBalance - 10);
+    } finally { nextOutput = original; }
+  });
   it.each(["built-in", "saved-style", "supplied-text", "empty", "off", "selected"])(
     "compiles and delivers a caption preset on the eight-operation tutorial draft (%s)",
     async scenario => {

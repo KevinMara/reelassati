@@ -83,6 +83,7 @@ export function editorFailureMessage(error: unknown): string {
   // Messages are sanitized when saved and again when old chat history renders.
   // Keep that projection idempotent; an edit failure is not a service outage.
   const publicMessages = [
+    "The sampled frames did not cover this timeline. Retry with full video.",
     PAUSE_HELD,
     SPEECH_TRIM_HELD,
     "Please sign in again to continue.",

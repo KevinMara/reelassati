@@ -880,6 +880,7 @@ function capabilities(
     analysisTransportVersion: "foreground-v1",
     editPlanTransportVersion: "foreground-v1",
     reviewedDialogueVersion: "text-v1",
+    timedFramePlanningVersion: "frames-v1",
     editingModel: DEFAULT_ANALYSIS_MODEL,
     editStyleTemplates: true,
     transcription: Boolean(
@@ -6970,6 +6971,7 @@ async function handleAi(
       measuredLabelChanges?: unknown;
       titleSurfaces?: unknown;
       sourceStills?: unknown;
+      sourceMode?: unknown;
       reviewedDialogue?: unknown;
       transitionPlanning?: boolean;
     }>(request);
@@ -7032,6 +7034,32 @@ async function handleAi(
       projectId
     );
     const duration = boundedNumber(input.project.duration, 30, 0.2, 86400);
+    // Sampled input is a distinct, explicit user request. A full-video failure
+    // must not silently lower coverage, spend again or change models.
+    const frameRetry = input.sourceMode === "timed-frames";
+    const frameCoverageError = () =>
+      json({
+        error: "The sampled frames did not cover this timeline. Retry with full video.",
+        reason: "edit_frame_coverage",
+      }, 422);
+    const sourceEvidence: SourceEvidence[] = [];
+    let sampledInputs: ModelContentPart[] | undefined;
+    if (input.sourceMode !== undefined) {
+      if (!frameRetry || input.contentReview !== true || input.localOnly ||
+          input.selectedClipIds?.length || input.range?.start !== 0 ||
+          input.range.end !== duration || !Array.isArray(input.sourceStills))
+        return frameCoverageError();
+      sampledInputs = await editorSourceMedia(
+        project,
+        {
+          owned: id => getAssetRow(env, user, id),
+          read: key => env.BUCKET.get(key),
+        },
+        analysisControl.signal,
+        [], input.range, input.sourceStills, sourceEvidence, "timed-frames"
+      );
+      if (!sampledInputs.length) return frameCoverageError();
+    }
     const factualSourceReviews =
       input.project.sourceReviews?.map(sourceReviewFacts);
     analysisControl.diagnosticStage = "workspace";
@@ -7177,6 +7205,9 @@ async function handleAi(
       (!input.range || (input.range.start <= 0 && input.range.end >= duration));
     const captionDirection = [
       automaticTreatment ? DIRECTION_GUIDANCE : "",
+      frameRetry
+        ? "This is a user-selected sampled-picture plan. Use supplied source observations, measured speech and timed frames. You have no continuous movie or original audio here. Keep unverified motion and speech intact. Do not invent speech, silence, sound cues, word edges or between-sample events. Mention the sampled input briefly in the summary."
+        : "",
       autonomousCaptionDirection(project, captionStyling),
       reviewedDialogue ? REVIEWED_DIALOGUE_GUIDANCE : "",
       measuredReveals.length ? "measuredReveals.at gives the decoded timeline second of an observed text change. If a short effect genuinely marks that reveal, name the exact visible phrase in its reason. Align the SFX peak to the reveal, not a persistent graphic or the approximate scene edge. Do not add a sound solely because a timestamp exists." : "",
@@ -7202,6 +7233,7 @@ async function handleAi(
         metadata: {
           projectId,
           duration,
+          ...(frameRetry ? { sourceMode: "timed-frames" } : {}),
           analyzerTransport: "foreground-v1",
           analyzerDeadlineAt: analysisControl.deadlineAt,
           analyzerAttempt: crypto.randomUUID(),
@@ -7209,9 +7241,8 @@ async function handleAi(
         analysisControl,
       },
       async reservation => {
-        const sourceEvidence: SourceEvidence[] = [];
         const planningMediaParts: ModelContentPart[] = [
-          ...(await editorSourceMedia(
+          ...(sampledInputs ?? await editorSourceMedia(
             project,
             {
               owned: id => getAssetRow(env, user, id),
@@ -7740,10 +7771,18 @@ async function handleAi(
               editorialCoverage,
               changes
             );
-          if (
-            editorialCoverage &&
-            editorialCoverageRepairScope(editorialCoverage).length
-          ) {
+          // A correction must cite a recorded speech ID or observation. The
+          // planner cannot repair a scene without either. Leave those scenes
+          // visibly partial without paying to ask for nonexistent evidence.
+          const groundedIds = new Set(planningContext.scenes
+            .filter(scene => scene.speechIds.length || scene.observations.length)
+            .map(scene => scene.id));
+          const repairableCoverage = editorialCoverage && {
+            ...editorialCoverage,
+            scenes: editorialCoverage.scenes.filter(s => groundedIds.has(s.sceneId)),
+          };
+          if (editorialCoverage && repairableCoverage &&
+              editorialCoverageRepairScope(repairableCoverage).length) {
             // One correction in this foreground request and credit reservation.
             // Existing operations cannot be rewritten. Provider failure leaves
             // the safe original plan partial; cancellation still stops the run.
@@ -7772,7 +7811,7 @@ async function handleAi(
                       project: projectContext,
                       draft: output.changes,
                       flaggedScenes:
-                        editorialCoverageRepairScope(editorialCoverage),
+                        editorialCoverageRepairScope(repairableCoverage),
                     }),
                   },
                   ...planningMediaParts,
@@ -7789,7 +7828,7 @@ async function handleAi(
               const candidate = mergeEditorialCoverageRepair(
                 output.changes,
                 output.editorialCoverage,
-                editorialCoverage,
+                repairableCoverage,
                 corrected.output
               );
               const candidateChanges = compileChanges(candidate.changes, true);

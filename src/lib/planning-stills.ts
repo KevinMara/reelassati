@@ -1,4 +1,4 @@
-import type { Asset, EditProject } from "@contracts/workspace";
+import type { Asset, EditProject, TimelineClip } from "@contracts/workspace";
 import { MAX_AI_MEDIA_BYTES } from "@contracts/uploads";
 import {
   planningFootage,
@@ -7,7 +7,229 @@ import {
   STILL_PACKET,
   type PlannerStill,
 } from "@contracts/planning-footage";
-import { timelineThumbnails } from "./timeline-media";
+import { timelineThumbnails, TIMELINE_MEDIA_LIMITS } from "./timeline-media";
+
+interface Placement {
+  clip: TimelineClip;
+  asset: Asset;
+  span: number;
+  end: number;
+  count: number;
+  minimum: number;
+}
+
+function sampleTimes(p: Placement, project: EditProject) {
+  const { clip, asset, end, count } = p;
+  if (asset.kind === "image") return [0];
+  const start = clip.inPoint,
+    span = end - start;
+  if (count === 1) return [start + span / 2];
+
+  // Leave the decoder a few frames to present after its last seek. Pin
+  // both edges and use local evidence to refine interior samples only.
+  const first = start + Math.min(0.08, span * 0.1);
+  const last = end - Math.min(0.14, span * 0.14);
+  const step = (last - first) / (count - 1);
+  const review = project.sourceReviews
+    ?.filter(r => r.assetId === asset.id)
+    .sort((a, b) => b.reviewedAt.localeCompare(a.reviewedAt))[0];
+  const evidence = [
+    ...(review?.visualProtection?.regions ?? []).filter(
+      r => r.kind === "demonstration" && r.confidence >= 0.65
+    ),
+    ...(review?.visualProtection?.observedText ?? []).filter(
+      r => r.confidence >= 0.65
+    ),
+    ...(review?.observations ?? []).filter(
+      r => r.visualEvidence && (r.confidence ?? 1) >= 0.5
+    ),
+    ...(review?.moments ?? []),
+  ]
+    .filter(r => r.start < end && r.end > start && r.end > r.start)
+    .map(r => (Math.max(start, r.start) + Math.min(end, r.end)) / 2);
+  return Array.from({ length: count }, (_, i) => {
+    const target = first + i * step;
+    if (i === 0 || i === count - 1) return target;
+    return evidence.find(t => Math.abs(t - target) <= step * 0.4) ?? target;
+  });
+}
+
+// A manual retry sends no native video. Budget for every visible placement
+// before adding detail to the longest remaining gaps. Never send partial takes.
+function framePlacements(project: EditProject, assets: Asset[]): Placement[] {
+  const range = { start: 0, end: project.duration ?? Infinity };
+  const { clips } = planningFootage(project, [], range);
+  const byId = new Map(assets.map(a => [a.id, a]));
+  const placements: Placement[] = [];
+  let remaining = STILL_COUNT;
+  for (const clip of clips) {
+    const asset = byId.get(clip.assetId!);
+    if (
+      !asset ||
+      asset.status !== "ready" ||
+      !["video", "image", "export"].includes(asset.kind) ||
+      !Number.isFinite(clip.start) ||
+      clip.start < 0 ||
+      placements.some(p => p.clip.id === clip.id)
+    )
+      return [];
+    const image = asset.kind === "image";
+    if (
+      !Number.isSafeInteger(asset.size) ||
+      asset.size <= 0 ||
+      asset.size >
+        (image
+          ? TIMELINE_MEDIA_LIMITS.imageBytes
+          : TIMELINE_MEDIA_LIMITS.videoBytes) ||
+      (asset.width ?? 0) * (asset.height ?? 0) >
+        TIMELINE_MEDIA_LIMITS.sourcePixels ||
+      (!image &&
+        (!asset.duration ||
+          asset.duration > TIMELINE_MEDIA_LIMITS.videoSeconds))
+    )
+      return [];
+    const speed = clip.speed ?? 1;
+    const span = clip.duration * speed;
+    const end = Math.min(
+      clip.inPoint + span,
+      clip.inPoint + (range.end - clip.start) * speed,
+      clip.outPoint ?? Infinity,
+      asset.duration ?? Infinity
+    );
+    if (
+      !image &&
+      (!Number.isFinite(span) ||
+        !Number.isFinite(end) ||
+        !Number.isFinite(clip.inPoint) ||
+        clip.inPoint < 0 ||
+        end <= clip.inPoint)
+    )
+      return [];
+    const minimum = !image && Math.max(span, clip.duration) >= 1 ? 3 : 1;
+    if (minimum === 3 && end <= clip.inPoint + 0.65 * span) return [];
+    remaining -= minimum;
+    if (remaining < 0) return [];
+    placements.push({ asset, clip, span, end, minimum, count: minimum });
+  }
+  if (!placements.some(p => p.asset.kind !== "image")) return [];
+  while (remaining > 0) {
+    let pick: Placement | undefined;
+    let widest = 0;
+    for (const p of placements) {
+      if (p.minimum === 1 || p.count >= Math.ceil(p.clip.duration * 1.75) + 1)
+        continue;
+      const gap = p.clip.duration / (p.count - 1);
+      if (gap > widest) {
+        widest = gap;
+        pick = p;
+      }
+    }
+    if (!pick) break;
+    pick.count++;
+    remaining--;
+  }
+
+  return placements;
+}
+
+export function canSampleTimeline(project: EditProject, assets: Asset[]) {
+  return (
+    typeof AbortSignal.any === "function" &&
+    typeof AbortSignal.timeout === "function" &&
+    (typeof HTMLVideoElement === "undefined" ||
+      typeof HTMLVideoElement.prototype.requestVideoFrameCallback ===
+        "function") &&
+    framePlacements(project, assets).length > 0
+  );
+}
+
+async function timedFrames(
+  project: EditProject,
+  assets: Asset[],
+  signal: AbortSignal,
+  read: typeof timelineThumbnails
+): Promise<PlannerStill[]> {
+  const placements = framePlacements(project, assets);
+  if (!placements.length) return [];
+
+  // Group split takes to reuse one decoder, preserving clip IDs for overlapping visits.
+  const requests = new Map<Asset, Set<number>>();
+  const groups = placements.map(p => {
+    const times = sampleTimes(p, project);
+    const all = requests.get(p.asset) ?? new Set<number>();
+    for (const t of times) all.add(t);
+    requests.set(p.asset, all);
+    return { ...p, times };
+  });
+  const stop = new AbortController();
+  const local = AbortSignal.any([
+    signal,
+    stop.signal,
+    AbortSignal.timeout(30_000),
+  ]);
+  try {
+    local.throwIfAborted();
+    const cancelled = new Promise<null>(resolve =>
+      local.addEventListener("abort", () => resolve(null), { once: true })
+    );
+    const decoded = await Promise.race([
+      Promise.all(
+        [...requests].map(async ([asset, requests]) => {
+          const times = [...requests].sort((a, b) => a - b);
+          const frames = await read(asset, times, local, "timed-frames");
+          return [
+            asset,
+            new Map(times.map((time, i) => [time, frames[i]])),
+          ] as const;
+        })
+      ),
+      cancelled,
+    ]);
+    if (!decoded || local.aborted) {
+      signal.throwIfAborted();
+      return [];
+    }
+    const lookup = new Map(decoded);
+    const result: PlannerStill[] = [];
+    let total = 0;
+    for (const { clip, asset, times, end, minimum, span } of groups) {
+      const actual = new Set<number>();
+      for (const time of times) {
+        const frame = lookup.get(asset)?.get(time);
+        if (!frame) continue;
+        const { sourceTime, url } = frame;
+        if (
+          !Number.isFinite(sourceTime) ||
+          Math.abs(sourceTime - time) > 0.5 ||
+          actual.has(sourceTime) ||
+          url.length > STILL_MAX ||
+          !url.startsWith("data:image/jpeg;base64,/9j/") ||
+          (asset.kind === "image"
+            ? sourceTime !== 0
+            : sourceTime < clip.inPoint || sourceTime >= end)
+        )
+          continue;
+        actual.add(sourceTime);
+        total += url.length;
+        if (total > STILL_PACKET) return [];
+        result.push({ clipId: clip.id, sourceTime, url });
+      }
+      if (
+        actual.size < minimum ||
+        (minimum === 3 &&
+          (Math.min(...actual) > clip.inPoint + span * 0.35 ||
+            Math.max(...actual) < clip.inPoint + span * 0.65))
+      )
+        return [];
+    }
+    return result;
+  } catch {
+    signal.throwIfAborted();
+    return [];
+  } finally {
+    stop.abort();
+  }
+}
 
 /** Share the existing, time-verified filmstrip decoder. The server verifies
  * scope again. This array is transient, independent of signed edits and saves. */
@@ -15,7 +237,8 @@ export async function planningStills(
   project: EditProject,
   assets: Asset[],
   signal: AbortSignal,
-  read = timelineThumbnails
+  read = timelineThumbnails,
+  mode?: "timed-frames"
 ): Promise<PlannerStill[]> {
   signal.throwIfAborted();
   if (
@@ -23,6 +246,8 @@ export async function planningStills(
     typeof AbortSignal.timeout !== "function"
   )
     return [];
+  if (mode === "timed-frames")
+    return timedFrames(project, assets, signal, read);
   const { ordered } = planningFootage(project);
   const byId = new Map(assets.map(a => [a.id, a]));
   let bytes = MAX_AI_MEDIA_BYTES,

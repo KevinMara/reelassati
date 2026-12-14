@@ -9,6 +9,7 @@ import {
 } from "@contracts/editor-errors";
 import { editorReceiptUi } from "./i18n/locales/ui-editor-receipts";
 import { applyEditOperation } from "./edit-timeline";
+import { shortSpeechWarning } from "./speech-cut-safety";
 import { checkChatPause, reviewPauseCuts } from "./editor-pause-cuts";
 import {
   autonomousResultReceipt,
@@ -135,6 +136,23 @@ const check = (
   input = project,
   read = loud
 ) => reviewPauseCuts(input, [operation], [asset], signal, prompt, read);
+
+describe("clipping warnings on the original clock", () => {
+  it("warns on a joined release and a cut inside speech without assuming unmeasured clocks", () => {
+    const source = project.sourceSpeech![0];
+    const warn = shortSpeechWarning(source, asset.id);
+    expect(warn(8.22)).toBe(true);
+    expect(warn(8.3)).toBe(true);
+    expect(warn(7.75)).toBe(false);
+    expect(warn(8.4)).toBe(false);
+    expect(shortSpeechWarning(source, "other")(8.22)).toBe(false);
+    expect(shortSpeechWarning(undefined, asset.id)(8.22)).toBe(false);
+    const partial = { ...source, range: { start: 8.22, end: 12 } };
+    expect(shortSpeechWarning(partial, asset.id)(8.22)).toBe(false);
+    const segment = { ...source.segments[0], words: undefined };
+    expect(shortSpeechWarning({ ...source, segments: [segment] }, asset.id)(8.22)).toBe(false);
+  });
+});
 
 describe("automatic trims beside measured speech", () => {
   it("holds the exact word join the mid-word audit misses, while saving an unrelated grade", async () => {

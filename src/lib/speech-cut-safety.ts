@@ -1,3 +1,4 @@
+import type { SourceSpeech } from "@contracts/source-speech";
 import { captionOwner } from "@contracts/caption-ownership";
 import {
   effectiveTimelineClips,
@@ -14,11 +15,8 @@ import type {
 export const SPEECH_HANDLE = 0.06;
 const epsilon = 1e-6;
 
-function measuredSpans(project: EditProject, clip: TimelineClip) {
-  const source = project.sourceSpeech?.find(
-    row => row.assetId === clip.assetId
-  );
-  const spans =
+function measuredSourceWords(source?: SourceSpeech) {
+  return (
     source?.segments.flatMap(segment =>
       (normalizeTranscriptWords(segment.text, segment.words) ?? []).filter(
         word =>
@@ -28,7 +26,33 @@ function measuredSpans(project: EditProject, clip: TimelineClip) {
             (word.start >= source.range.start - epsilon &&
               word.end <= source.range.end + epsilon))
       )
-    ) ?? [];
+    ) ?? []
+  );
+}
+
+function speechAt(words: { start: number; end: number }[], at: number) {
+  const near = words.filter(
+    word => word.start < at + SPEECH_HANDLE && word.end > at - SPEECH_HANDLE
+  );
+  if (!near.length) return;
+  return (
+    near.some(w => w.start < at - epsilon) &&
+    near.some(w => w.end > at + epsilon)
+  );
+}
+
+/** Clipping sets the source window before Auto-edit sees it. Warn on the
+ * source clock while that window is editable. Never move a manual edge. */
+export function shortSpeechWarning(source: SourceSpeech | undefined, assetId: string) {
+  const words = measuredSourceWords(source?.assetId === assetId ? source : undefined);
+  return (at: number) => speechAt(words, at) === true;
+}
+
+function measuredSpans(project: EditProject, clip: TimelineClip) {
+  const source = project.sourceSpeech?.find(
+    row => row.assetId === clip.assetId
+  );
+  const spans = measuredSourceWords(source);
   // Legacy projects may only have measured captions. A rewritten caption
   // cannot erase evidence of underlying speech on the original recording.
   const sourceAt = (time: number) =>
@@ -87,13 +111,8 @@ export function speechTrimEdges(project: EditProject, op: EditOperation) {
     for (const at of changed) {
       // An ASR boundary can sit in continuous speech even when the existing
       // mid-word audit passes. Ignore words far from the proposed edge.
-      const near = words.filter(
-        word => word.start < at + SPEECH_HANDLE && word.end > at - SPEECH_HANDLE
-      );
-      if (!near.length) continue;
-      const crowded =
-        near.some(w => w.start < at - epsilon) &&
-        near.some(w => w.end > at + epsilon);
+      const crowded = speechAt(words, at);
+      if (crowded === undefined) continue;
       edges.push({
         clip,
         at,

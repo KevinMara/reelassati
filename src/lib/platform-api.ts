@@ -1343,6 +1343,7 @@ export const platformApi = {
       graphicRequest?: string;
       titleSurfaces?: import("@contracts/title-surface").TitleSurfaces;
       sourceStills?: import("@contracts/planning-footage").PlannerStill[];
+      sourceMode?: "timed-frames";
       measuredLabelChanges?: import("@contracts/picture-beats").MeasuredLabelChange[];
       reviewedDialogue?: import("@contracts/reviewed-dialogue").ReviewedDialogue;
       transitionPlanning?: true;
@@ -1357,6 +1358,7 @@ export const platformApi = {
     }>("/api/capabilities", { signal: options?.signal }, false, scope);
     if (
       capabilities.editPlanTransportVersion !== "foreground-v1" ||
+      (input.sourceMode === "timed-frames" && capabilities.timedFramePlanningVersion !== "frames-v1") ||
       (input.reviewedDialogue !== undefined && capabilities.reviewedDialogueVersion !== "text-v1") ||
       capabilities.editingModel !== "moonshotai/kimi-k3"
     )

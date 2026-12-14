@@ -103,6 +103,10 @@ import {
   PopoverTrigger,
 } from "@/components/ui/popover";
 import { resolveMediaDuration } from "@/lib/media-metadata";
+import {
+  measureNewProjectMedia,
+  type ImportMeasurements,
+} from "@/lib/new-project-media";
 import { placeLibraryAsset, speechForAddedMedia } from "@/lib/library-insertion";
 import { selectedBrand } from "@/lib/workspace-scope";
 import { activeEditorProjects, editorRunKey } from "@/lib/editor-run-lock";
@@ -759,7 +763,10 @@ export default function EditorPage() {
     }
   };
 
-  const createProject = async (template: string) => {
+  const createProject = async (
+    template: string,
+    media: readonly (Asset | File)[] = []
+  ) => {
     const now = new Date().toISOString();
     const title =
       template === "blank"
@@ -785,11 +792,19 @@ export default function EditorPage() {
     };
     setBusyAction("create");
     setLocalError(null);
+    const view = media.length
+      ? (mediaAdditionView.current ??= new AbortController())
+      : undefined;
     try {
       const sequence = bundledSequences.find(item => item.id === template);
       const imported = new Map<string, Asset>();
       const owner = workspace.profile.email.toLowerCase();
       const brand = selectedBrand(owner);
+      const measurements = view && !sequence
+        ? await measureNewProjectMedia(media, template, searchParams, view.signal)
+        : undefined;
+      if (view?.signal.aborted) return null;
+      if (measurements?.aspectRatio) base.aspectRatio = measurements.aspectRatio;
       if (sequence) {
         const scope = await captureUploadRequestScope();
         for (const id of new Set(sequence.clips.map(clip => clip.catalogId))) {
@@ -843,8 +858,9 @@ export default function EditorPage() {
         };
       });
       openProject(nextProject);
-      return nextProject.id;
+      return { id: nextProject.id, metadata: measurements?.metadata };
     } catch (cause) {
+      if (view?.signal.aborted) return null;
       setLocalError(
         cause instanceof Error
           ? cause.message
@@ -1345,6 +1361,7 @@ export default function EditorPage() {
   };
 
   const clearPendingAsset = () => {
+    if (busyAction === "create") stopLocalSpeech();
     const next = new URLSearchParams(searchParams);
     next.delete("asset");
     setSearchParams(next, { replace: true });
@@ -1378,11 +1395,16 @@ export default function EditorPage() {
   const createProjectWithPendingAsset = async (template = "blank") => {
     if (!pendingAsset) return;
     const asset = pendingAsset;
-    const projectId = await createProject(template);
-    if (!projectId) return;
+    const created = await createProject(template, [asset]);
+    if (!created) return;
     setBusyAction("library-handoff");
     try {
-      await addAssetToTimeline(asset, projectId, "Library media added", 0);
+      await addAssetToTimeline(
+        { ...asset, ...created.metadata?.get(asset) },
+        created.id,
+        "Library media added",
+        0
+      );
       setRecentlyAddedAssetId(asset.id);
       clearPendingAsset();
     } catch (cause) {
@@ -1433,8 +1455,11 @@ export default function EditorPage() {
     destination?: TimelineLane
   ) => {
     let projectId = targetProjectId ?? selectedProjectId;
+    let metadata: ImportMeasurements["metadata"] | undefined;
     if (!projectId) {
-      projectId = await createProject("blank");
+      const created = await createProject("blank", files);
+      projectId = created?.id ?? null;
+      metadata = created?.metadata;
     }
     if (!projectId) return;
 
@@ -1443,7 +1468,8 @@ export default function EditorPage() {
     try {
       for (const file of files) {
         setBusyAction("upload");
-        const detectedDuration = await readMediaDuration(file);
+        const measured = metadata?.get(file);
+        const detectedDuration = measured?.duration ?? await readMediaDuration(file);
         const kind = getAssetKind(file);
         const uploaded = await platformApi.uploadAsset(
           file,
@@ -1452,6 +1478,7 @@ export default function EditorPage() {
         );
         const asset = {
           ...uploaded,
+          ...measured,
           duration: uploaded.duration ?? detectedDuration,
         };
 

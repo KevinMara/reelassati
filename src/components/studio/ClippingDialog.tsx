@@ -13,6 +13,7 @@ import { sourceRecognitionStamp } from "@contracts/analyzer-speech";
 import { AI_CREDIT_COSTS, timedCreditCost } from "@contracts/billing";
 import { useWorkspace } from "@/providers/workspace";
 import { useUiText } from "@/lib/i18n/ui";
+import { shortSpeechWarning } from "@/lib/speech-cut-safety";
 import { createClippingProject } from "@/lib/clipping-project";
 import { resolveVideoMetadata } from "@/lib/media-metadata";
 import { parseSubtitleFile } from "@/lib/subtitle-files";
@@ -445,6 +446,10 @@ function ClipReview({
       .flatMap(p => p.sourceSpeech ?? [])
       .find(r => r.assetId === asset.id && !r.range && r.segments.length) ??
     report?.sourceSpeech;
+  const nearSpeech = useMemo(
+    () => shortSpeechWarning(speech, asset.id),
+    [speech, asset.id]
+  );
   const review = workspace.projects
     .flatMap(p => p.sourceReviews ?? [])
     .filter(r => r.assetId === asset.id)
@@ -833,6 +838,12 @@ function ClipReview({
                 {ui("Preview")}
               </button>
             </div>
+            {d.selected && valid(d) &&
+              (nearSpeech(Number(d.start)) || nearSpeech(Number(d.end))) && (
+                <p role="status" className="text-xs text-foreground/80">
+                  {ui("Words are close together. This cut may clip a syllable.")}
+                </p>
+              )}
           </fieldset>
         ))}
       </div>

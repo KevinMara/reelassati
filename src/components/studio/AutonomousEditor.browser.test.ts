@@ -1,0 +1,282 @@
+import { existsSync } from "node:fs";
+import { build } from "esbuild";
+import puppeteer from "puppeteer-core";
+import { expect, it } from "vitest";
+import { INTERFACE_LANGUAGE_CODES } from "@contracts/interface-language";
+import { editorReceiptUi } from "@/lib/i18n/locales/ui-editor-receipts";
+import { frameRetryUi } from "@/lib/i18n/locales/ui-frame-retry";
+
+const coverageError =
+  "The sampled frames did not cover this timeline. Retry with full video.";
+
+it("includes the frame choice, limitations, receipt and coverage error in every editor locale", () => {
+  expect(Object.keys(frameRetryUi.en)).toContain(coverageError);
+  for (const code of INTERFACE_LANGUAGE_CODES) {
+    const translations: Record<string, string> = editorReceiptUi[code];
+    for (const key of Object.keys(frameRetryUi.en)) {
+      expect(translations[key]).toBeTruthy();
+      if (code !== "en") expect(translations[key]).not.toBe(key);
+    }
+  }
+});
+
+const chrome = [
+  process.env.PUPPETEER_EXECUTABLE_PATH,
+  process.env.CHROME_PATH,
+  "C:/Program Files/Google/Chrome/Application/chrome.exe",
+  "/usr/bin/chromium",
+  "/usr/bin/google-chrome",
+  "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+].find((path): path is string => !!path && existsSync(path));
+
+// Exercise the actual editor, retry restoration, deadlines, cache and still
+// sampler offline. Replace the decoder, provider and persistent workspace.
+it.skipIf(!chrome)(
+  "uses sampled frames only for one explicit Build retry",
+  async () => {
+    const built = await build({
+      stdin: {
+        resolveDir: process.cwd(),
+        loader: "tsx",
+        contents: `
+        import {createRoot} from "react-dom/client";
+        import {AutonomousEditor} from "./src/components/studio/AutonomousEditor";
+        import {VIDEO_ANALYSIS_SCHEMA_VERSION} from "./contracts/video-analysis";
+        import {autoEditDirectionInput,autoEditOptionInputs} from "./src/lib/auto-edit-direction";
+        const root=createRoot(document.querySelector("main"));
+        let session=0, open=true;
+        const show=()=>root.render(<AutonomousEditor key={session} open={open} project={window.ws.projects[0]}
+          retryActivityId={window.retry} onOpenChange={v=>{open=v;show()}} onBusyChange={busy=>{if(!busy)window.done++}}
+          activityHost={null} onFinished={()=>{}}/>);
+        window.reopen=()=>{open=true;show()};
+        window.dismiss=()=>{open=false;show()};
+        window.configure=(scenario="ok")=>{
+          window.done=0;window.sent=[];window.scenario=scenario;
+          window.retry=scenario==="new"?undefined:"failed";
+          window.caps={ai:true,analysis:true,editingModel:"moonshotai/kimi-k3",
+            analysisSchemaVersion:VIDEO_ANALYSIS_SCHEMA_VERSION,analysisTransportVersion:"foreground-v1",
+            editPlanTransportVersion:"foreground-v1",timedFramePlanningVersion:scenario==="legacy"?undefined:"frames-v1"};
+          const createdAt=new Date().toISOString();
+          const input={id:"failed-input",role:"user",text:scenario==="estimate"?"Estimate credits":"Montaggio automatico AI",
+            createdAt,inputDetails:[autoEditDirectionInput("Automatic"),...autoEditOptionInputs({
+              duration:{mode:"range",minimumSeconds:4,maximumSeconds:8},ending:false,stock:false,captions:false})]};
+          const failure={id:"failed",role:"assistant",createdAt,text:"Busy",status:"failed",
+            rateLimitRetryAt:scenario==="other-error"?undefined:Date.now()+(scenario==="waiting"?60000:-5000),
+            activity:{kind:"auto-edit",steps:[]}};
+          const asset={id:"asset",status:"ready",name:"Source",duration:8,width:640,height:360,
+            kind:scenario==="photo"?"image":"video",size:500,contentType:"video/mp4",url:"blob:offline"};
+          const clip={id:"clip",assetId:asset.id,label:"Source",start:0,inPoint:0,outPoint:8,duration:8,
+            speed:1,track:"video",volume:1,hidden:scenario==="hidden",locked:false};
+          const project={id:"project",title:"Test",platform:"instagram",aspectRatio:"9:16",duration:8,playhead:0,
+            clips:[clip],transcript:[],proposedChanges:[],revisions:[],qualitySignals:[],
+            editorChat:{mode:"ask",messages:[input,failure],maxCredits:200}};
+          window.ws={assets:[asset],projects:[project],brandKit:{name:"Test Brand",voice:"clear",audience:"makers"},
+            profile:{email:"qa@example.invalid",contentLanguage:"en"},analyzerReports:[]};
+          session++;window.reopen();
+        };
+        window.configure();
+        window.messages=()=>window.ws.projects[0].editorChat.messages;
+        window.choice=()=>[...document.querySelectorAll("label")].find(l=>l.textContent.includes("Sampled frames for this retry"))?.querySelector("input");
+        window.clickAction=(prefix)=>[...document.querySelectorAll("button")].find(b=>b.textContent.trim().startsWith(prefix)).click();
+      `,
+      },
+      tsconfig: "tsconfig.app.json",
+      bundle: true,
+      write: false,
+      jsx: "automatic",
+      define: {
+        "process.env.NODE_ENV": JSON.stringify("production"),
+        "import.meta.env": "{}",
+      },
+      plugins: [
+        {
+          name: "offline-editor",
+          setup(builder) {
+            const mocks = new Set([
+              "@/providers/workspace",
+              "@/lib/platform-api",
+              "@/lib/workspace-scope",
+              "@/lib/autonomous-preparation",
+              "@/lib/i18n/ui",
+              "@/components/ui/dialog",
+              "@/lib/analyze-media",
+              "@/lib/local-transcription",
+              "@/lib/measure-label-changes",
+              "@/lib/shot-light",
+              "./ReferenceStylePanel",
+              "./EditStyleTemplates",
+              "./ReviewedDialogueFile",
+              "@/lib/autonomous-source-metadata",
+            ]);
+            builder.onResolve({ filter: /.*/ }, args => {
+              if (
+                (args.importer.endsWith("AutonomousEditor.tsx") &&
+                  mocks.has(args.path)) ||
+                (args.importer.endsWith("planning-stills.ts") &&
+                  args.path === "./timeline-media")
+              )
+                return { path: "offline", namespace: "test" };
+            });
+            builder.onLoad({ filter: /.*/, namespace: "test" }, () => ({
+              contents: `
+            export const Dialog=({open,children})=>open?children:null,DialogTitle="h1",DialogContent="div",DialogDescription="p";
+            export const ReferenceStylePanel=()=>null,EditStyleTemplates=()=>null,ReviewedDialogueFile=()=>null,useReviewedDialogue=()=>({});
+            export const getUiLocale=()=>"en",useUiText=()=>key=>key;
+            export const selectedBrand=()=>"brand";
+            export const useWorkspace=()=>({workspace:window.ws,capabilities:window.caps,getWorkspaceSnapshot:()=>window.ws,
+              updateWorkspace:async fn=>window.ws=fn(window.ws)});
+            export const captureUploadRequestScope=async()=>({ownerId:"owner",ownerEmail:"qa@example.invalid",brandId:"brand"});
+            export const verifyUploadRequestScope=async()=>{};
+            export const resolveAutonomousSourceMetadata=async()=>[],mergeAutonomousSourceMetadata=assets=>assets;
+            export const createAutonomousPreparationCache=()=>({}),savedSourceSpeech=()=>undefined;
+            export const prepareAutonomousSources=async({project})=>({working:structuredClone(project)});
+            export const measureLabelChanges=async()=>[],measureShotLight=async()=>"";
+            export const TIMELINE_MEDIA_LIMITS={imageBytes:50000,videoBytes:50000,sourcePixels:1000000,videoSeconds:30};
+            export const timelineThumbnails=async(_,times)=>window.scenario==="missing"?[]:
+              times.map(sourceTime=>({sourceTime,url:"data:image/jpeg;base64,/9j/TEST"}));
+            export const platformApi={generateEditPlan:async req=>{
+              window.sent.push(req);
+              if(window.scenario==="server")throw {status:422,reason:"edit_frame_coverage"};
+              if(window.scenario==="limit")throw {status:429,reason:"provider_rate_limited"};
+              return {changes:[],summary:"Complete",provenance:{}};
+            }};
+          `,
+            }));
+          },
+        },
+      ],
+    });
+    const browser = await puppeteer.launch({
+      executablePath: chrome,
+      headless: true,
+      args: [
+        "--disable-background-networking",
+        "--disable-sync",
+        ...(process.platform === "linux" && process.getuid?.() === 0
+          ? ["--no-sandbox"]
+          : []),
+      ],
+    });
+    try {
+      const page = await browser.newPage();
+      const pageErrors: string[] = [];
+      page.on("pageerror", error => pageErrors.push(String(error)));
+      await page.setOfflineMode(true);
+      await page.setContent("<main></main>");
+      await page.addScriptTag({ content: built.outputFiles[0].text });
+      const render = async (command: string) => {
+        await page.evaluate(command);
+        await page.evaluate(
+          "new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))"
+        );
+      };
+      const waitDone = async (n: number) => {
+        await page.waitForFunction("window.done === " + n, { timeout: 10000 });
+      };
+      await page.waitForFunction("Boolean(window.choice())", {
+        timeout: 10000,
+      });
+      for (const scenario of [
+        "new",
+        "estimate",
+        "other-error",
+        "waiting",
+        "legacy",
+        "photo",
+        "hidden",
+      ]) {
+        await render("window.configure('" + scenario + "')");
+        expect(await page.evaluate("Boolean(window.choice())"), scenario).toBe(
+          false
+        );
+        expect(await page.evaluate("window.sent.length")).toBe(0);
+      }
+      await render("window.configure()");
+      expect(await page.evaluate("window.choice().checked")).toBe(false);
+      expect(
+        await page.evaluate("document.querySelector('textarea').value")
+      ).toBe("Automatic");
+      await render("window.choice().click()");
+      await render("window.dismiss()");
+      await render("window.reopen()");
+      expect(await page.evaluate("window.choice().checked")).toBe(false);
+      await page.evaluate("window.clickAction('Build my edit')");
+      await waitDone(1);
+      expect(
+        await page.evaluate("window.sent.map(req=>req.sourceMode??'full')")
+      ).toEqual(["full"]);
+      await render("window.configure()");
+      await render("window.choice().click()");
+      expect(await page.evaluate("window.sent.length")).toBe(0);
+      await page.evaluate("window.clickAction('Estimate credits')");
+      await waitDone(1);
+      expect(
+        await page.evaluate("window.sent.map(req=>req.sourceMode??'full')")
+      ).toEqual(["full"]);
+      expect(await page.evaluate("window.messages().at(-1).status")).toBe(
+        "ready"
+      );
+      expect(await page.evaluate("window.choice().checked")).toBe(false);
+      await render("window.choice().click()");
+      await page.evaluate("window.clickAction('Build my edit')");
+      await waitDone(2);
+      expect(await page.evaluate("window.sent.length")).toBe(2);
+      const plan = await page.evaluate("window.sent.at(-1)");
+      expect(plan).toMatchObject({
+        sourceMode: "timed-frames",
+        effort: "max",
+        model: "moonshotai/kimi-k3",
+        stock: false,
+        captionStyling: false,
+        contentReview: true,
+        range: { start: 0, end: 8 },
+        selectedClipIds: [],
+      });
+      expect(
+        await page.evaluate("window.sent.at(-1).sourceStills.length")
+      ).toBeGreaterThanOrEqual(3);
+      expect(await page.evaluate("window.sent.at(-1).command")).toContain(
+        "Test Brand"
+      );
+      expect(await page.evaluate("window.sent.at(-1).command")).toContain(
+        "Style: Automatic."
+      );
+      expect(
+        await page.evaluate("window.messages().at(-1).activity.steps")
+      ).toContain("K3 planned from sampled frames.");
+      expect(
+        await page.evaluate("window.messages().at(-2).inputDetails")
+      ).toContainEqual({
+        label: "Edit plan",
+        value: "Sampled frames for this retry",
+      });
+      expect(
+        await page.evaluate("JSON.stringify(window.messages())")
+      ).not.toContain("base64");
+      await render("window.reopen()");
+      expect(await page.evaluate("window.choice().checked")).toBe(false);
+      for (const scenario of ["missing", "server", "limit"]) {
+        await render("window.configure('" + scenario + "')");
+        await render("window.choice().click()");
+        await page.evaluate("window.clickAction('Build my edit')");
+        await waitDone(1);
+        expect(await page.evaluate("window.sent.length")).toBe(
+          scenario === "missing" ? 0 : 1
+        );
+        if (scenario !== "limit")
+          expect(await page.evaluate("window.messages().at(-1).text")).toBe(
+            coverageError
+          );
+        await render("window.reopen()");
+        expect(await page.evaluate("window.choice().checked")).toBe(false);
+        expect(await page.evaluate("window.sent.length")).toBe(
+          scenario === "missing" ? 0 : 1
+        );
+      }
+      expect(pageErrors).toEqual([]);
+    } finally {
+      await browser.close();
+    }
+  },
+  90000
+);

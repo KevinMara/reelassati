@@ -33,8 +33,11 @@ export async function editorSourceMedia(
   selectedClipIds: string[] = [],
   range?: { start: number; end: number },
   stills?: unknown,
-  evidence?: import("../contracts/edit-decision-evidence").SourceEvidence[]
+  evidence?: import("../contracts/edit-decision-evidence").SourceEvidence[],
+  sourceMode?: "timed-frames"
 ): Promise<ModelContentPart[]> {
+  const frameRetry = sourceMode === "timed-frames";
+  signal.throwIfAborted();
   const { clips: candidates, ordered } = planningFootage(
     project,
     selectedClipIds,
@@ -44,11 +47,15 @@ export async function editorSourceMedia(
   const ownerChecks = new Map<string, OwnedSource | null>();
   const sent = new Set<string>();
   const samples = new Map<string, number[]>();
+  const byPlacement = new Map<string, number[]>();
+  if (frameRetry && (!candidates.length || candidates.length > STILL_COUNT ||
+      selectedClipIds.length || range?.start !== 0 ||
+      new Set(candidates.map(c => c.id)).size !== candidates.length)) return [];
   const parts: ModelContentPart[] = [];
   const gaps: Array<{ assetId: string; reason: string }> = [];
   let remaining = MAX_AI_MEDIA_BYTES;
   let count = 0;
-  for (const id of ids) {
+  for (const id of frameRetry ? [] : ids) {
     signal.throwIfAborted();
     if (count >= 4) {
       gaps.push({
@@ -171,6 +178,11 @@ export async function editorSourceMedia(
       const key = JSON.stringify([clip.id, f.sourceTime]);
       if (seen.has(key)) continue;
       seen.add(key);
+      if (frameRetry) {
+        const times = byPlacement.get(clip.id) ?? [];
+        times.push(f.sourceTime);
+        byPlacement.set(clip.id, times);
+      }
       samples.set(id, [...(samples.get(id) ?? []), f.sourceTime]);
       parts.push(
         {
@@ -187,6 +199,26 @@ export async function editorSourceMedia(
         { type: "image_url", image_url: { url: f.url } }
       );
     }
+  }
+  // The explicit sampled path has no native movie to cover a missing shot.
+  // Verify placement times, not just asset IDs. A second take can come from
+  // a different part of the very same recording.
+  if (frameRetry) {
+    let videos = 0;
+    for (const clip of candidates) {
+      const times = byPlacement.get(clip.id);
+      const row = ownerChecks.get(clip.assetId!);
+      if (!times?.length || !row || !Number.isSafeInteger(row.bytes) || row.bytes <= 0) return [];
+      if (!row.content_type.startsWith("video/")) continue;
+      videos++;
+      const span = clip.duration * (clip.speed ?? 1);
+      if (!Number.isFinite(span) || span <= 0 || !Number.isFinite(clip.inPoint) || clip.inPoint < 0)
+        return [];
+      if (Math.max(clip.duration, span) >= 1 &&
+          (times.length < 3 || Math.min(...times) > clip.inPoint + span * 0.35 ||
+           Math.max(...times) < clip.inPoint + span * 0.65)) return [];
+    }
+    if (!videos) return [];
   }
   if (gaps.length)
     parts.push({

@@ -1,5 +1,6 @@
-import { expect, it, vi } from "vitest";
-import { planningStills } from "./planning-stills";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { canSampleTimeline, planningStills } from "./planning-stills";
+import { timelineThumbnails } from "./timeline-media";
 import type { EditProject, Asset } from "@contracts/workspace";
 const project = {
   clips: Array.from({ length: 7 }, (_, i) => ({
@@ -50,4 +51,296 @@ it("isolates a corrupt asset and propagates cancellation", async () => {
   await expect(
     planningStills(project, assets, abort.signal, read)
   ).rejects.toThrow();
+});
+
+const clip = {
+  ...project.clips[0],
+  inPoint: 0,
+  speed: 1,
+  outPoint: 10.76,
+  duration: 10.76,
+};
+const movie = {
+  ...assets[0],
+  duration: 10.76,
+  size: 4220539,
+  width: 1920,
+  height: 1080,
+};
+const single = { ...project, clips: [clip], duration: clip.duration };
+const jpeg = "data:image/jpeg;base64,/9j/2Q==";
+const reader = async (_asset: Asset, times: readonly number[]) =>
+  times.map(t => ({ sourceTime: t, url: jpeg }));
+const capture = (
+  p: EditProject = single,
+  source: Asset[] = [movie],
+  read: typeof timelineThumbnails = reader,
+  signal = new AbortController().signal
+) => planningStills(p, source, signal, read, "timed-frames");
+
+describe("explicit timed-frame recovery", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it("uses high-quality samples for an otherwise covered video and preserves actual presentation times", async () => {
+    const read = vi.fn(async (_: Asset, times: readonly number[]) =>
+      times.map(t => ({ sourceTime: Math.ceil(t * 25) / 25, url: jpeg }))
+    );
+    expect(canSampleTimeline(single, [movie])).toBe(true);
+    expect(
+      await planningStills(single, [movie], new AbortController().signal, read)
+    ).toEqual([]);
+    expect(read).not.toHaveBeenCalled();
+    const frames = await capture(single, [movie], read);
+    expect(read).toHaveBeenCalledWith(
+      movie,
+      expect.any(Array),
+      expect.any(AbortSignal),
+      "timed-frames"
+    );
+    expect(new Set(frames.map(f => f.sourceTime)).size).toBe(18);
+    expect(frames[0].sourceTime).toBe(0.08);
+    expect(frames.at(-1)?.sourceTime).toBe(10.64);
+    expect(frames[1].sourceTime).toBe(0.72);
+    expect(frames[1].sourceTime).not.toEqual(read.mock.calls[0][1][1]);
+  });
+
+  it("reserves each repeated take and photo, includes current evidence and omits hidden sources", async () => {
+    const photo = {
+      ...movie,
+      id: "photo",
+      kind: "image" as const,
+      contentType: "image/jpeg",
+    };
+    const run = {
+      ...single,
+      clips: [
+        { ...clip, id: "long", duration: 7.5, outPoint: 7.5 },
+        {
+          ...clip,
+          id: "tail",
+          start: 7.5,
+          duration: 1,
+          inPoint: 8,
+          outPoint: 10,
+          speed: 2,
+        },
+        {
+          ...clip,
+          id: "insert",
+          start: 3,
+          duration: 0.4,
+          inPoint: 2,
+          outPoint: 2.4,
+          track: "overlay" as const,
+        },
+        { ...clip, id: "frozen", assetId: "photo", start: 1, duration: 4 },
+        { ...clip, id: "other", assetId: "missing", hidden: true },
+        { ...clip, id: "handle", assetId: "missing", transitionHandle: true },
+        { ...clip, id: "sound", assetId: "missing", track: "audio" as const },
+        { ...clip, id: "outside", assetId: "missing", start: 11 },
+      ],
+      sourceReviews: [
+        {
+          assetId: movie.id,
+          reviewedAt: "2026-03-08",
+          moments: [
+            { start: 7.6, end: 7.8, note: "trimmed out" },
+            { start: 8.7, end: 8.9, note: "in take" },
+          ],
+        },
+      ],
+    } as EditProject;
+    const read = vi.fn(reader);
+    const frames = await capture(run, [movie, photo], read);
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(frames).toHaveLength(18);
+    const at = (id: string) =>
+      frames.filter(f => f.clipId === id).map(f => f.sourceTime);
+    expect(at("tail")).toHaveLength(3);
+    expect(at("tail")).toContain(8.8);
+    expect(at("tail").every(t => t >= 8 && t < 10)).toBe(true);
+    expect(at("long")).toHaveLength(13);
+    expect(at("long").every(t => t < 7.5)).toBe(true);
+    expect(at("insert")).toEqual([2.2]);
+    expect(at("frozen")).toEqual([0]);
+  });
+
+  it("matches the backend minimum on either clock and honors picture solo", async () => {
+    const run = {
+      ...single,
+      trackSettings: [{ kind: "video" as const, number: 1, soloPicture: true }],
+      clips: [
+        { ...clip, id: "a", duration: 1, speed: 0.5 },
+        { ...clip, id: "b", duration: 0.5, start: 1, speed: 2 },
+        { ...clip, id: "c", assetId: "absent", lane: 2 },
+      ],
+    };
+    const frames = await capture(run);
+    expect(frames.filter(f => f.clipId === "a")).toHaveLength(3);
+    expect(frames.filter(f => f.clipId === "b")).toHaveLength(3);
+    expect(frames.filter(f => f.clipId === "c")).toHaveLength(0);
+  });
+
+  it("refuses absent, oversized and over-budget sources before starting work", async () => {
+    const read = vi.fn(reader);
+    for (const input of [
+      [],
+      [{ ...movie, status: "failed" as const }],
+      [{ ...movie, size: 80 * 1024 * 1024 }],
+      [{ ...movie, kind: "image" as const }],
+    ]) {
+      expect(canSampleTimeline(single, input)).toBe(false);
+      expect(await capture(single, input, read)).toEqual([]);
+    }
+    const many = {
+      ...single,
+      clips: Array.from({ length: 7 }, (_, i) => ({
+        ...clip,
+        id: String(i),
+        start: i,
+        duration: 1,
+      })),
+    };
+    expect(canSampleTimeline(many, [movie])).toBe(false);
+    expect(await capture(many, [movie], read)).toEqual([]);
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it("rejects unseen takes, stale or duplicate frames and invalid payloads", async () => {
+    const run = {
+      ...single,
+      clips: [
+        { ...clip, duration: 1 },
+        { ...clip, id: "next", assetId: "1", start: 1, duration: 1 },
+      ],
+    };
+    const inputs = [movie, { ...movie, id: "1" }];
+    for (const bad of [
+      () => [],
+      () => {
+        throw Error("corrupt");
+      },
+      () => [0.08, 0.08, 0.86].map(sourceTime => ({ sourceTime, url: jpeg })),
+      () => [0.36, 0.51, 0.93].map(sourceTime => ({ sourceTime, url: jpeg })),
+      () => [0.09, 0.27, 0.64].map(sourceTime => ({ sourceTime, url: jpeg })),
+      () => [0.1, 0.5, 1].map(sourceTime => ({ sourceTime, url: jpeg })),
+      () =>
+        [0.1, 0.5, 0.8].map(sourceTime => ({
+          sourceTime,
+          url: "https://example.test/no",
+        })),
+      () =>
+        [0.1, 0.5, 0.8].map(sourceTime => ({
+          sourceTime,
+          url: jpeg + "0".repeat(160000),
+        })),
+    ]) {
+      const result = await capture(run, inputs, async (asset, times) =>
+        asset.id === movie.id ? bad() : reader(asset, times)
+      );
+      expect(result).toEqual([]);
+    }
+  });
+
+  it("enforces the full packet limit even on individually small enough frames", async () => {
+    expect(
+      await capture(single, [movie], async (_, times) =>
+        times.map(sourceTime => ({ sourceTime, url: jpeg + "0".repeat(51000) }))
+      )
+    ).toEqual([]);
+  });
+
+  it("uses the same decoder with separate planning limits, quality, cache and cleanup", async () => {
+    const remove = vi.fn();
+    class FakeVideo extends EventTarget {
+      style = {};
+      videoWidth = 1920;
+      videoHeight = 1080;
+      duration = 10.76;
+      setAttribute() {}
+      removeAttribute() {}
+      pause() {}
+      load() {}
+      remove = remove;
+      set src(_src: string) {
+        queueMicrotask(() => this.dispatchEvent(new Event("loadedmetadata")));
+      }
+      position = 0;
+      get currentTime() {
+        return this.position;
+      }
+      set currentTime(t: number) {
+        this.position = t;
+        queueMicrotask(() => this.dispatchEvent(new Event("seeked")));
+      }
+      requestVideoFrameCallback(report: VideoFrameRequestCallback) {
+        queueMicrotask(() =>
+          report(0, {
+            mediaTime: this.position + 0.002,
+          } as VideoFrameCallbackMetadata)
+        );
+        return 1;
+      }
+      cancelVideoFrameCallback() {}
+      async play() {}
+    }
+    const context = { imageSmoothingQuality: "low", drawImage: vi.fn() };
+    const canvas = {
+      width: 0,
+      height: 0,
+      getContext: () => context,
+      toDataURL: vi.fn(
+        (_type: string, quality: number) =>
+          jpeg + (quality === 0.9 ? "A".repeat(51000) : "")
+      ),
+    };
+    vi.stubGlobal("HTMLVideoElement", FakeVideo);
+    vi.stubGlobal("document", {
+      body: { appendChild: vi.fn() },
+      createElement: (tag: string) =>
+        tag === "video" ? new FakeVideo() : canvas,
+    });
+    const asset = { ...movie, id: "retry-media", url: "blob:offline" };
+    const run = { ...single, clips: [{ ...clip, assetId: asset.id }] };
+    const signal = new AbortController().signal;
+    const sampled = await planningStills(
+      run,
+      [asset],
+      signal,
+      undefined,
+      "timed-frames"
+    );
+    expect(sampled).toHaveLength(18);
+    expect(sampled[0].sourceTime).toBeCloseTo(0.082);
+    expect(canvas.width).toBe(240);
+    expect(canvas.height).toBe(135);
+    expect(context.imageSmoothingQuality).toBe("high");
+    expect(canvas.toDataURL).toHaveBeenNthCalledWith(1, "image/jpeg", 0.9);
+    expect(canvas.toDataURL).toHaveBeenNthCalledWith(2, "image/jpeg", 0.8);
+    expect(sampled.every(f => f.url === jpeg)).toBe(true);
+    const times = sampled.map(f => f.sourceTime - 0.002);
+    const normal = await timelineThumbnails(asset, times, signal);
+    expect(normal).toHaveLength(12);
+    expect(canvas.toDataURL).toHaveBeenLastCalledWith("image/jpeg", 0.6);
+    await timelineThumbnails(asset, times.slice(0, 12), signal, "timed-frames");
+    expect(canvas.toDataURL).toHaveBeenLastCalledWith("image/jpeg", 0.8);
+    expect(remove).toHaveBeenCalledTimes(3);
+  });
+
+  it("bounds a stalled decoder and propagates user cancellation", async () => {
+    const timer = new AbortController();
+    vi.spyOn(AbortSignal, "timeout").mockReturnValue(timer.signal);
+    const stall = () => new Promise<never>(() => {});
+    const pending = capture(single, [movie], stall);
+    timer.abort();
+    expect(await pending).toEqual([]);
+    vi.restoreAllMocks();
+    const owner = new AbortController();
+    const waiting = capture(single, [movie], stall, owner.signal);
+    owner.abort();
+    await expect(waiting).rejects.toMatchObject({ name: "AbortError" });
+  });
 });
