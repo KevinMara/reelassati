@@ -2115,6 +2115,38 @@ describe("foreground K3 auto-edit planning", () => {
     };
 
   it.each([
+    { direction: "", end: 30, expected: [1, 1.05, 1] },
+    { direction: "Hold the closer framing", end: 30, expected: [1, 1.05] },
+    { direction: "", end: 8, expected: [1, 1.05] },
+  ])("signs a continuous opening push only for a delegated full edit ($direction, $end)", async ({direction, end, expected}) => {
+    const original = nextOutput;
+    const body = await graphicInput();
+    nextOutput = {
+      summary: "Gentle opening emphasis",
+      changes: [
+        { type: "style", start: 0, end: 4.3, label: "Gentle push-in", targetClipIds: ["clip"],
+          parameters: { scaleMove: {from: 1, to: 1.05} } },
+      ],
+    };
+    try {
+      const response = await request("/api/ai/edit-plan", {
+        ...body, graphicRequest: direction, range: { start: 0, end }, contentReview: true,
+      });
+      const result = await response.json();
+      expect(response.status, JSON.stringify(result.validation)).toBe(200);
+      const [op] = result.changes;
+      expect(op.parameters.visual.keyframes.map((k: {scale: number}) => k.scale)).toEqual(expected);
+      expect(op.provenance).toBeDefined();
+      if (expected.length === 3) {
+        expect(result.qualityReview.repairedOperationIds).toContain(op.id);
+        expect(result.summary).toContain("original framing");
+      }
+    } finally {
+      nextOutput = original;
+    }
+  });
+
+  it.each([
     { requestText: "Fai tu!", reveal: true, end: 30 },
     { requestText: "Make it professional", reveal: true, end: 30 },
     { requestText: "Make it professional. Keep the existing timing.", reveal: false, end: 30 },

@@ -3,6 +3,7 @@ import { alignPictureBeats, pictureBeats } from "../contracts/picture-beats";
 import { reviewedDialogueForPlan, REVIEWED_DIALOGUE_GUIDANCE } from "../contracts/reviewed-dialogue";
 import { delegatesEditChoices } from "../contracts/automatic-direction";
 import { demonstrationInset } from "../contracts/demonstration-inset";
+import { settleAutomaticPush } from "../contracts/automatic-push";
 import { compileDeclaredScaleMotion, isGraphicLinkedSound } from "../contracts/edit-effect-evidence";
 import {
   cutRepairScope,
@@ -8133,6 +8134,40 @@ async function handleAi(
               checkpoint();
               if (!(error instanceof EditPlanValidationError)) throw error;
               // An optional close-up must never invalidate a usable original.
+            }
+          }
+          const settled = settleAutomaticPush(qualityProject, changes, input.graphicRequest);
+          if (settled) {
+            try {
+              assertExecutableEditPlan(settled);
+              assertPlannedAutonomousComposition(qualityProject, settled);
+              const reviewed = preflightAutonomousPlan(
+                qualityProject, settled, qualityAssets, checkpoint, {request: graphicRequest}
+              );
+              if (reviewed.changes.length === settled.length &&
+                  reviewed.changes.every((op, i) => op.id === settled[i].id) &&
+                  !reviewed.omittedSounds?.length && !reviewed.omitted.length) {
+                const repaired = settled.filter((op, i) => op !== changes[i]).map(op => op.id);
+                changes = settled;
+                const note = "Eased the camera back to its original framing within the continuous shot.";
+                summary += " " + note;
+                qualityReview = {
+                  withdrawn: [],
+                  ...qualityReview,
+                  repairedOperationIds: [...new Set([...(qualityReview?.repairedOperationIds ?? []), ...repaired])],
+                };
+                if (editorialCoverage) {
+                  editorialCoverage = reconcileEditorialCoverage({
+                    ...editorialCoverage,
+                    scenes: editorialCoverage.scenes.map(s => s.operationIds.some(id => repaired.includes(id))
+                      ? { ...s, reason: note } : s),
+                  }, changes);
+                }
+              }
+            } catch (error) {
+              checkpoint();
+              if (!(error instanceof EditPlanValidationError)) throw error;
+              // Leave the original approved plan intact if other layers conflict.
             }
           }
           const scored = balanceSoloScore(qualityProject, qualityAssets, changes, graphicRequest);
