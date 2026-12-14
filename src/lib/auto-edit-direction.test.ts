@@ -1,11 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { normalizeEditorChatState } from "@contracts/editor-chat-state";
 import { INTERFACE_LANGUAGE_CODES } from "@contracts/interface-language";
+import type { EditProject } from "@contracts/workspace";
 import { uiLocales } from "@/lib/i18n/locales/ui";
 import {
   autoEditDirectionInput,
   autoEditOptionInputs,
   autoEditRetryOptions,
+  autoEditStyleCanvasInput,
   autoEditRetryDirection,
   displayAutoEditInput,
 } from "./auto-edit-direction";
@@ -82,6 +84,115 @@ describe("Reopen the failed Auto-edit with the submitted scope", () => {
     stock: false,
     duration: { mode: "none" as const },
   };
+  const project = {
+    id: "portrait",
+    aspectRatio: "9:16",
+    frameRate: 30,
+    editStyleTemplate: {
+      id: "selected-id",
+      name: "Landscape",
+      source: "edit",
+      blueprint: { aspectRatio: "16:9", frameRate: 60 },
+    },
+  } as EditProject;
+  const style = project.editStyleTemplate!;
+  const canvas = autoEditStyleCanvasInput(project)!;
+
+  it("restores the explicit style canvas after normalization without exposing internal identities", () => {
+    const saved = normalizeEditorChatState(
+      JSON.parse(
+        JSON.stringify({
+          messages: [
+            {
+              id: "retry-input",
+              role: "user",
+              text: "AI auto-edit",
+              createdAt: "2026-12-14T10:00:00.000Z",
+              inputDetails: [
+                request,
+                { label: "Style", value: style.name },
+                canvas,
+                ...autoEditOptionInputs(off),
+              ],
+            },
+          ],
+        })
+      )
+    )!.messages[0].inputDetails!;
+    expect(autoEditRetryOptions(saved, project)).toEqual({
+      ...off,
+      useStyleCanvas: true,
+    });
+    expect(autoEditRetryOptions(saved)).toEqual(off);
+    for (const language of INTERFACE_LANGUAGE_CODES) {
+      const t = ui(language);
+      expect(displayAutoEditInput(saved[2], t)).toEqual({
+        label: `${t("Aspect ratio")} · ${t("Frame rate")}`,
+        value: `${t("Style")} · 16:9 · 60 fps`,
+      });
+    }
+  });
+
+  it("requires the same active style, target and original canvases on the same project", () => {
+    const saved = [request, canvas];
+    const blueprint = style.blueprint!;
+    for (const other of [
+      { ...project, id: "copy" },
+      { ...project, frameRate: 24 as const },
+      { ...project, aspectRatio: "1:1" as const },
+      { ...project, editStyleTemplate: undefined },
+      {
+        ...project,
+        editStyleTemplate: { ...style, id: "same-name-different-id" },
+      },
+      {
+        ...project,
+        editStyleTemplate: { ...style, source: "reference" as const },
+      },
+      { ...project, editStyleTemplate: { ...style, blueprint: undefined } },
+      {
+        ...project,
+        editStyleTemplate: {
+          ...style,
+          blueprint: { ...blueprint, frameRate: 50 as const },
+        },
+      },
+      {
+        ...project,
+        editStyleTemplate: {
+          ...style,
+          blueprint: { ...blueprint, aspectRatio: "1:1" as const },
+        },
+      },
+    ])
+      expect(autoEditRetryOptions(saved, other)).toEqual({});
+    expect(
+      autoEditStyleCanvasInput({
+        ...project,
+        aspectRatio: "16:9",
+        frameRate: 60,
+      })
+    ).toBeUndefined();
+    expect(
+      autoEditRetryOptions(saved, { ...project, frameRate: undefined })
+    ).toEqual({ useStyleCanvas: true });
+  });
+
+  it("never infers permission from an old localized display, an unrelated message or ambiguous details", () => {
+    const legacy = {
+      label: "Aspect ratio · Frame rate",
+      value: "Style · 16:9 · 60 fps",
+    };
+    for (const details of [
+      [request, { label: "Style", value: style.name }, legacy],
+      [request, { ...legacy, value: "Original · 9:16 · 30 fps" }],
+      [request, { ...canvas, value: legacy.value }],
+      [request, canvas, canvas],
+      [request, { ...canvas, value: canvas.value + "?" }],
+      [canvas],
+    ])
+      expect(autoEditRetryOptions(details, project)).toEqual({});
+  });
   it.each(INTERFACE_LANGUAGE_CODES)(
     "restores legacy %s options even when the editor language has changed",
     language => {
@@ -168,16 +279,28 @@ describe("Reopen the failed Auto-edit with the submitted scope", () => {
       ...autoEditOptionInputs({ ...off, reviewedDialogue: true }),
     ];
     const saved = normalizeEditorChatState({
-      messages: [{
-        id: "retry-input", role: "user", text: "AI auto-edit",
-        createdAt: "2026-12-13T10:00:00.000Z", inputDetails: inputs,
-      }],
+      messages: [
+        {
+          id: "retry-input",
+          role: "user",
+          text: "AI auto-edit",
+          createdAt: "2026-12-13T10:00:00.000Z",
+          inputDetails: inputs,
+        },
+      ],
     })!.messages[0].inputDetails;
-    expect(autoEditRetryOptions(saved)).toMatchObject({ reviewedDialogue: true });
+    expect(autoEditRetryOptions(saved)).toMatchObject({
+      reviewedDialogue: true,
+    });
     const row = saved!.find(d => d.label === "Reviewed dialogue (SRT/VTT)")!;
     expect(row.value).toBe("On");
-    expect(displayAutoEditInput(row, ui("it"))).toEqual({ label: ui("it")(row.label), value: ui("it")("On") });
-    expect(autoEditRetryOptions([inputs[0], { ...row, value: "private.srt" }])).toEqual({});
+    expect(displayAutoEditInput(row, ui("it"))).toEqual({
+      label: ui("it")(row.label),
+      value: ui("it")("On"),
+    });
+    expect(
+      autoEditRetryOptions([inputs[0], { ...row, value: "private.srt" }])
+    ).toEqual({});
     expect(autoEditRetryOptions([row])).toEqual({});
   });
 

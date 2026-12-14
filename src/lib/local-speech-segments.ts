@@ -2,6 +2,8 @@ import type { TranscriptSegment } from "@contracts/workspace";
 
 export interface LocalSpeechOutput {
   text: string;
+  /** Existing word clocks marking a recovered change of language or pause. */
+  phraseStarts?: number[];
   chunks?: Array<{ text: string; timestamp: [number | null, number | null] }>;
 }
 
@@ -116,15 +118,23 @@ export function localSpeechSegments(
     previous.end = pending.at(-1)!.end;
   }
   const segments: TranscriptSegment[] = [];
+  const starts = new Set(output.phraseStarts);
+  const newPhrase = (i: number) =>
+    i === words.length || starts.has(words[i].start) || /[.!?]$/.test(words[i - 1].text);
   for (let index = 0; index < words.length;) {
     let end = index + 1;
     while (
       end < words.length &&
       end - index < 7 &&
       words[end].end - words[index].start < 3.2 &&
-      !/[.!?]$/.test(words[end - 1].text)
+      !newPhrase(end)
     )
       end++;
+    // When the seven-word limit alone would leave a one-word flash, split
+    // the recovered phrase between two measured words instead.
+    if (starts.size && end - index === 7 && !newPhrase(end) &&
+        newPhrase(end + 1) && words[end].end - words[end].start < 0.75)
+      end = index + 4;
     const group = words.slice(index, end);
     segments.push({
       id: crypto.randomUUID(),

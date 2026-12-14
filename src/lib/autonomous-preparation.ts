@@ -1,5 +1,5 @@
 import type { Asset, EditProject } from "@contracts/workspace";
-import { savedSourceSpeech, type SourceSpeech } from "@contracts/source-speech";
+import { savedSourceSpeech, sourceSpeechEligibility, type SourceSpeech } from "@contracts/source-speech";
 import { isMeasuredSourceSilence } from "@contracts/analyzer-speech";
 import { mayNeedItalianSpeech, refreshBorrowedSpeech, sourceSpeechCache } from "./local-speech-cache";
 import {
@@ -311,7 +311,7 @@ export async function prepareAutonomousSources(input: {
   cache: AutonomousPreparationCache;
   checkpoint: () => void;
   review: (asset: Asset) => Promise<Review>;
-  transcribe: (asset: Asset) => Promise<Transcript>;
+  transcribe: (asset: Asset, observed?: SourceReview) => Promise<Transcript>;
   waveform?: (asset: Asset) => Promise<TimelineWaveform>;
 }) {
   const working = structuredClone(input.project);
@@ -443,15 +443,26 @@ export async function prepareAutonomousSources(input: {
         : autonomousTranscriptTargets(working, asset).length > 0) &&
       (review?.audio !== "absent" || savedTiming)
     ) {
+      // The transcript cache outlives a review decision made in this tab.
+      // A stale local copy must not restore rejected words on a manual retry.
+      const eligible = sourceSpeechEligibility(working, asset.id, input.workspaceProjects);
+      const cached = input.cache.transcripts.get(key);
+      if (cached && !eligible(cached)) input.cache.transcripts.delete(key);
+      const readSpeech = () =>
+        review?.captions === "present" && review.visualProtection?.coverage === "complete" &&
+        review.visualProtection.observedText.length >= 3
+          ? input.transcribe(asset, review)
+          : input.transcribe(asset);
       const result: Transcript =
         input.cache.transcripts.get(key) ??
         (refresh && (input.captions || (input.speechTiming && mayNeedItalianSpeech(savedSpeech)))
-          ? await refreshBorrowedSpeech(() => input.transcribe(asset), savedSpeech)
+          ? await refreshBorrowedSpeech(readSpeech, savedSpeech)
           : undefined) ??
         (savedTiming
           ? { ...structuredClone(savedTiming), transcript: "" }
-          : await input.transcribe(asset));
+          : await readSpeech());
       input.checkpoint();
+      if (!eligible(result)) throw new Error("The new speech timing could not be verified.");
       input.cache.transcripts.set(key, result);
       const measured = {
         assetId: asset.id,
@@ -521,7 +532,7 @@ export async function prepareAutonomousSources(input: {
       ? reconcileMeasuredSpeech(
           review,
           working.sourceSpeech?.find(
-            speech => speech.assetId === review.assetId
+            speech => speech.assetId === review.assetId && speech.provenance?.humanReview?.status !== "rejected"
           )?.segments ?? []
         )
       : review

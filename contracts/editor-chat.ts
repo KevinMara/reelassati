@@ -185,6 +185,8 @@ export interface EditorChatMessage {
   requestId?: string;
   /** Earliest explicit retry after a confirmed provider rejection. */
   rateLimitRetryAt?: number;
+  /** Receipt returned by this Auto-edit planner's own 504. Never a cooldown. */
+  releasedPlanTimeoutReceiptId?: string;
   references?: EditorChatReference[];
   plan?: EditorChatResponse;
   status?:

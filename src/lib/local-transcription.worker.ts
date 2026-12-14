@@ -2,8 +2,10 @@ import { loadLocalTransformers } from "./local-transformers";
 import { LOCAL_SPEECH_MODEL } from "@contracts/local-speech-model";
 import { detectLocalSpeechLanguage } from "./local-speech-language";
 import { transcribeWithSpeechConsensus } from "./local-speech-consensus";
+import { recoverSeparatedTurns } from "./local-speech-turns";
+import { confirmRepeatedSpeech, type transcriptionWitnesses } from "./local-speech-refrain";
 self.onmessage = async (
-  event: MessageEvent<{ audio: Float32Array; language?: string }>
+  event: MessageEvent<{ audio: Float32Array; language?: string; witnesses?: ReturnType<typeof transcriptionWitnesses> }>
 ) => {
   // Each foreground caller creates and owns exactly one disposable worker.
   self.onmessage = null;
@@ -38,13 +40,13 @@ self.onmessage = async (
       type: "stage",
       stage: event.data.language?.trim() ? "transcribing" : "detecting-language",
     });
-    const language =
-      event.data.language?.trim() ||
-      (await detectLocalSpeechLanguage(transcriber, Tensor, event.data.audio));
+    const detect = (audio: Float32Array) => detectLocalSpeechLanguage(transcriber, Tensor, audio);
+    const explicit = event.data.language?.trim();
+    const language = explicit || await detect(event.data.audio);
     if (import.meta.env.DEV) self.postMessage({ type: "language", language });
     self.postMessage({ type: "stage", stage: "transcribing" });
-    const output = await transcribeWithSpeechConsensus(
-      event.data.audio,
+    const recognize = (samples: Float32Array, language: string) => transcribeWithSpeechConsensus(
+      samples,
       language,
       async (audio, observe) => {
         const result = await transcriber(audio, {
@@ -78,7 +80,20 @@ self.onmessage = async (
         return text.startsWith(context + " ") ? text.slice(context.length) : "";
       }
     );
-    self.postMessage({ type: "result", output, language });
+    const first = await recognize(event.data.audio, language);
+    const output = explicit ? first : await confirmRepeatedSpeech(
+      first, event.data.audio, language, event.data.witnesses, async samples => {
+        const result = await transcriber(samples, {
+          chunk_length_s: 30, stride_length_s: 5, return_timestamps: "word",
+          task: "transcribe", language,
+        });
+        return Array.isArray(result) ? result[0] : result;
+      }
+    );
+    const turns = explicit ? undefined :
+      await recoverSeparatedTurns(event.data.audio, output, language, detect, recognize);
+    // A bilingual transcript cannot carry a single-language cache stamp.
+    self.postMessage(turns ? {type: "result", output: turns} : {type: "result", output, language});
   } catch (error) {
     self.postMessage({
       type: "error",

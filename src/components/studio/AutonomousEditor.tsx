@@ -1,4 +1,5 @@
 import { delegatesEditChoices } from "@contracts/automatic-direction";
+import { confirmedEndingNotes } from "@contracts/ending-offer";
 import { appliedEvidence, readDecisionEvidence } from "@contracts/edit-decision-evidence";
 import { sharedCatalogPlanningAssets } from "@contracts/shared-media-catalog";
 import {
@@ -6,6 +7,7 @@ import {
   autoEditOptionInputs,
   autoEditRetryDirection,
   autoEditRetryOptions,
+  autoEditStyleCanvasInput,
 } from "@/lib/auto-edit-direction";
 import { excludesStockMedia } from "@contracts/editorial-stock";
 import {
@@ -121,6 +123,7 @@ import { useWorkspace } from "@/providers/workspace";
 import {
   captureUploadRequestScope,
   platformApi,
+  PlatformApiError,
   verifyUploadRequestScope,
 } from "@/lib/platform-api";
 import { selectedBrand } from "@/lib/workspace-scope";
@@ -212,8 +215,12 @@ export function AutonomousEditor({
   );
   const [matching, setMatching] = useState(false);
   const [matchError, setMatchError] = useState("");
-  const [preferStyleCanvas, setUseStyleCanvas] = useState(false);
-  const useStyleCanvas = !gradeOnly && preferStyleCanvas;
+  const styleCanvasInput = autoEditStyleCanvasInput(project);
+  const [selectedCanvas, setSelectedCanvas] = useState<string>();
+  const activeCanvas = styleCanvasInput && JSON.stringify([runKey, styleCanvasInput.value]);
+  // A changed project, template or canvas invalidates even a mounted retry.
+  if (selectedCanvas && selectedCanvas !== activeCanvas) setSelectedCanvas(undefined);
+  const useStyleCanvas = !gradeOnly && Boolean(activeCanvas && selectedCanvas === activeCanvas);
   const styleCanvas = project.editStyleTemplate?.blueprint;
   const projectFrameRate = project.frameRate ?? 30;
   const canvasSettingLabel = `${ui("Aspect ratio")} · ${ui("Frame rate")}`;
@@ -221,10 +228,6 @@ export function AutonomousEditor({
   const styleCanvasOption = styleCanvas
     ? `${ui("Style")} · ${styleCanvas.aspectRatio} · ${styleCanvas.frameRate ?? 30} fps`
     : undefined;
-  const styleCanvasDiffers =
-    styleCanvas &&
-    (styleCanvas.aspectRatio !== project.aspectRatio ||
-      (styleCanvas.frameRate ?? 30) !== projectFrameRate);
   async function chooseMatch(mode: "style" | "reference" | null) {
     if (busy || matching) return;
     setMatchMode(mode);
@@ -251,7 +254,7 @@ export function AutonomousEditor({
         ),
       }));
       if (clearsReference) setReferenceBrief("");
-      if (clearsStyle) setUseStyleCanvas(false);
+      if (clearsStyle) setSelectedCanvas(undefined);
     } catch (error) {
       setMatchMode(matchMode);
       setMatchError(ui(workspaceSaveError(error)));
@@ -309,8 +312,11 @@ export function AutonomousEditor({
   if (restoredRetry !== retryKey) {
     setRestoredRetry(retryKey);
     setDialogueReminder(false);
+    setSelectedCanvas(undefined);
     if (retryKey && retryBrief !== undefined) {
-      const retry = autoEditRetryOptions(retryInputs);
+      const retry = autoEditRetryOptions(retryInputs, project);
+      if (retryActivity?.status === "failed" && retry.useStyleCanvas)
+        setSelectedCanvas(activeCanvas);
       if (retry.reviewedDialogue) setDialogueReminder(true);
       const oldName = retryInputs?.find(d => d.label === "Captions from the same recording")?.value;
       const matches = oldName ? sameRecordingCaptions(project, workspace.projects).filter(c => c.title === oldName) : [];
@@ -445,17 +451,22 @@ export function AutonomousEditor({
 
   const oversizedField = oversizedAutoEditField(style, referenceBrief);
 
-  // Only an explicit Retry of a provider-limited Build is eligible. Activity
+  // Only an explicit Retry of a rate-limited Build or released planner timeout. Activity
   // titles were saved in the language at submission, including for Estimate.
+  const timeoutReceipt = retryActivity?.creditReceipts?.at(-1);
+  const retryOrigin = retryActivity?.rateLimitRetryAt ||
+    (timeoutReceipt?.status === "released" &&
+      timeoutReceipt.id === retryActivity?.releasedPlanTimeoutReceiptId
+      ? timeoutReceipt.id : undefined);
   const frameRetryKey =
     ready && !busy && !retryTime &&
     capabilities.timedFramePlanningVersion === "frames-v1" &&
-    retryActivity?.status === "failed" && retryActivity.rateLimitRetryAt &&
+    retryActivity?.status === "failed" && retryOrigin &&
     Object.values(uiLocales).some(
       locale => (locale["AI auto-edit"] ?? "AI auto-edit") === retryInput?.text
     ) &&
     canSampleTimeline(project, workspace.assets)
-      ? JSON.stringify([runKey, retryActivity.id, retryActivity.rateLimitRetryAt, quoteKey])
+      ? JSON.stringify([runKey, retryActivity.id, retryOrigin, quoteKey])
       : undefined;
   const [frameChoice, setFrameChoice] = useState<string>();
   const sampled = Boolean(frameChoice && frameChoice === frameRetryKey);
@@ -537,9 +548,9 @@ export function AutonomousEditor({
           label: ui("Style"),
           value: project.editStyleTemplate?.name || ui("No style"),
         },
-        {
+        useStyleCanvas && styleCanvasInput ? styleCanvasInput : {
           label: canvasSettingLabel,
-          value: (useStyleCanvas && styleCanvasOption) || projectCanvasOption,
+          value: projectCanvasOption,
         },
         { label: ui("Reference"), value: referenceBrief || ui("None") },
         ...(chosenCaptions ? [{ label: "Captions from the same recording", value: chosenCaptions.title }] : []),
@@ -563,6 +574,7 @@ export function AutonomousEditor({
     let receipts: CreditReceipt[] = [];
     let receiptsComplete = true;
     let rateLimitRetryAt: number | undefined;
+    let releasedPlanTimeoutReceiptId: string | undefined;
     const savedSteps: string[] = [];
     let decisionEvidence: ReturnType<typeof readDecisionEvidence>;
     const saveActivity = async (
@@ -603,6 +615,7 @@ export function AutonomousEditor({
               text,
               status: state,
               ...(state === "failed" && rateLimitRetryAt !== undefined ? { rateLimitRetryAt } : {}),
+              ...(state === "failed" && releasedPlanTimeoutReceiptId ? { releasedPlanTimeoutReceiptId } : {}),
               createdAt: previous?.createdAt ?? new Date().toISOString(),
               activity: {
                 kind: "auto-edit" as const,
@@ -838,7 +851,7 @@ export function AutonomousEditor({
             );
             return review;
           },
-          transcribe: async asset => {
+          transcribe: async (asset, observed) => {
             diagnosticStage = "speech";
             setStage(ui("Captions"));
             setStatus(ui("Transcribing {{name}}…", { name: asset.name }));
@@ -852,7 +865,8 @@ export function AutonomousEditor({
               undefined,
               signal,
               scope,
-              captions
+              captions,
+              observed
             );
           },
         });
@@ -1058,7 +1072,9 @@ export function AutonomousEditor({
       }
       await preflightEditColorLuts(changesToApply, signal);
       checkpoint();
-      let editorialCoverage = reviewAppliedEditorialCoverage(
+      // The color-only contract deliberately requests no story decisions.
+      // Its validator above checks every requested range and target instead.
+      let editorialCoverage = gradeOnly ? undefined : reviewAppliedEditorialCoverage(
         result.editorialCoverage,
         working,
         currentPlanningContext,
@@ -1073,6 +1089,7 @@ export function AutonomousEditor({
         result.qualityReview?.withdrawn,
         result.qualityReview?.omittedSounds
       );
+      const endingNotes = confirmedEndingNotes(working, style, result.editorialNotes);
       // A fresh user-initiated run must not reuse a proposal that still failed
       // actual execution checks (including an older server response).
       if (pauses.held.length || graphicReview.omitted.length || graphicReview.omittedSounds?.length)
@@ -1108,7 +1125,7 @@ export function AutonomousEditor({
           undefined,
           pauses.held.length || receiptReview.omittedSounds?.some(c => c.missingGraphic) ? undefined : result.summary,
           previewReceipt.details,
-          pauses.held.length ? undefined : result.editorialNotes,
+          pauses.held.length ? endingNotes : result.editorialNotes,
           editorialCoverage,
           result.styleExampleUse
         );
@@ -1126,7 +1143,7 @@ export function AutonomousEditor({
       if (withheld.size && !changesToApply.length && !preparationCategories.length) {
         const receipt = autonomousResultReceipt("", [], receiptReview, ui, editorialCoverage, result.stockReview);
         decisionEvidence = appliedEvidence(decisionEvidence, working.clips, [], []);
-        await saveActivity(receipt.summary, receipt.status, [], undefined, receipt.details, undefined, editorialCoverage);
+        await saveActivity(receipt.summary, receipt.status, [], undefined, receipt.details, endingNotes, editorialCoverage);
         setFinished(true);
         setStatus(receipt.summary);
         onFinished(receipt.summary);
@@ -1349,7 +1366,7 @@ export function AutonomousEditor({
           receiptReview,
           catalogReview.omitted
         );
-        editorialCoverage = reviewAppliedEditorialCoverage(
+        editorialCoverage = gradeOnly ? undefined : reviewAppliedEditorialCoverage(
           result.editorialCoverage,
           working,
           buildEditPlanningContext(working, allAssets),
@@ -1427,7 +1444,7 @@ export function AutonomousEditor({
         ),
         receipt.planSummary,
         receipt.details,
-        pauses.held.length || withholdDraft ? undefined : result.editorialNotes,
+        pauses.held.length || withholdDraft ? endingNotes : result.editorialNotes,
         editorialCoverage,
         result.styleExampleUse
       );
@@ -1451,6 +1468,9 @@ export function AutonomousEditor({
         (coverageFailure ? frameCoverageError :
           e instanceof Error && e.message === gradeScopeError ? gradeScopeError : editorFailureMessage(e));
       rateLimitRetryAt = signal.aborted ? undefined : editorRateLimitRetryAt(e);
+      if (!signal.aborted && diagnosticStage === "planning" &&
+          e instanceof PlatformApiError && e.status === 504)
+        releasedPlanTimeoutReceiptId = e.releasedPlanTimeoutReceiptId;
       if (rateLimitRetryAt !== undefined) setLocalRetry({ key: runKey, at: rateLimitRetryAt });
       setFailure(stopReceipt?.summary ?? ui(failureText));
       await saveActivity(
@@ -1553,11 +1573,11 @@ export function AutonomousEditor({
                       disabled={busy || matching}
                       onSelect={() => {
                         setReferenceBrief("");
-                        setUseStyleCanvas(false);
+                        setSelectedCanvas(undefined);
                       }}
                       compact
                     />
-                    {styleCanvasDiffers && !gradeOnly && (
+                    {styleCanvasInput && !gradeOnly && (
                       <label className="mt-3 block text-xs">
                         {canvasSettingLabel}
                         <StudioSelect
@@ -1565,7 +1585,7 @@ export function AutonomousEditor({
                           value={useStyleCanvas ? "style" : "project"}
                           disabled={busy || matching}
                           onChange={event =>
-                            setUseStyleCanvas(event.target.value === "style")
+                            setSelectedCanvas(event.target.value === "style" ? activeCanvas : undefined)
                           }
                           className="mt-1 h-10 w-full rounded-lg border border-border bg-background px-2"
                         >

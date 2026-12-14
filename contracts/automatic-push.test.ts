@@ -6,6 +6,7 @@ import {
   preflightAutonomousPlan,
 } from "./autonomous-execution";
 import { assertExecutableEditPlan } from "./edit-planning-context";
+import { assertPlannedAutonomousComposition } from "./autonomous-operation-order";
 import { compileDeclaredScaleMotion } from "./edit-effect-evidence";
 import { visualRenderFilter } from "../src/lib/visual-rendering";
 import type { Asset, EditOperation, EditProject } from "./workspace";
@@ -70,18 +71,208 @@ const grade: EditOperation = {
   end: duration,
   parameters: { contrast: 1.02 },
 };
-const run = (ops: EditOperation[]) => {
+// Recreate the two unsigned proposals from the same 28.245 s portrait.
+// The accepted timeline and its provenance must never be rewritten.
+const portrait = {
+  ...project,
+  duration: 28.245,
+  clips: [{ ...project.clips[0], duration: 28.245, outPoint: 28.245 }],
+};
+const portraitGrade: EditOperation = {
+  ...grade,
+  end: portrait.duration,
+  parameters: { brightness: 0.025, contrast: 1.04, saturation: 1.03 },
+};
+const holds: EditOperation[] = [
+  { id: "hook", label: "Settling push-in on the hook", start: 0, end: 4.5 },
+  {
+    id: "payoff",
+    label: "Settling push-in on the payoff balloon",
+    start: 17,
+    end: 21,
+  },
+].map(range => ({
+  ...push,
+  ...range,
+  confidence: 0.6,
+  parameters: {
+    scaleMove: { from: 1, to: 1.05 },
+    visual: {
+      keyframes: [
+        {
+          at: 0,
+          scale: 1,
+          x: 0,
+          y: 0,
+          rotation: 0,
+          opacity: 1,
+          easing: "ease-out",
+        },
+        {
+          at: 0.25,
+          scale: 1.05,
+          x: 0,
+          y: 0,
+          rotation: 0,
+          opacity: 1,
+          easing: "hold",
+        },
+        {
+          at: 1,
+          scale: 1.05,
+          x: 0,
+          y: 0,
+          rotation: 0,
+          opacity: 1,
+          easing: "hold",
+        },
+      ],
+    },
+  },
+}));
+const run = (ops: EditOperation[], source = project) => {
   assertExecutableEditPlan(ops);
-  const review = preflightAutonomousPlan(project, ops, assets, undefined, {
+  assertPlannedAutonomousComposition(source, ops);
+  const review = preflightAutonomousPlan(source, ops, assets, undefined, {
     request: "",
   });
   expect(review.omitted).toEqual([]);
-  return executeAutonomousPlan(project, review.changes, assets).clips.sort(
+  return executeAutonomousPlan(source, review.changes, assets).clips.sort(
     (a, b) => a.start - b.start
   );
 };
 
 describe("automatic emphasis within a continuous shot", () => {
+  it("settles both separated portrait pushes without changing their rise, plateau, grade or source clock", () => {
+    const original = [portraitGrade, ...holds];
+    const snapshot = JSON.stringify(original);
+    const before = run(original, portrait);
+    const settled = settleAutomaticPush(portrait, original, "")!;
+    expect(JSON.stringify(original)).toBe(snapshot);
+    expect(settled.map(o => o.id)).toEqual(original.map(o => o.id));
+    expect(settled[0]).toBe(portraitGrade);
+    expect(settleAutomaticPush(portrait, settled, "")).toBeUndefined();
+    const after = run(JSON.parse(JSON.stringify(settled)), portrait);
+    expect(after.map(c => [c.start, c.inPoint, c.outPoint])).toEqual([
+      [0, 0, 4.5],
+      [4.5, 4.5, 17],
+      [17, 17, 21],
+      [21, 21, 28.245],
+    ]);
+    for (const clip of after)
+      expect(clip).toMatchObject(portraitGrade.parameters!);
+    for (const [i, op] of holds.entries()) {
+      const { start, end } = op;
+      const clip = after[i * 2],
+        tail = after[i * 2 + 1];
+      const repaired = settled[i + 1];
+      expect(repaired).toMatchObject({
+        start,
+        end,
+        targetClipIds: op.targetClipIds,
+      });
+      expect(repaired.parameters?.scaleMove).toBeUndefined();
+      const keys = repaired.parameters!.visual!.keyframes!;
+      expect(keys).toHaveLength(4);
+      expect(keys.slice(0, 2)).toEqual(
+        op.parameters!.visual!.keyframes!.slice(0, 2)
+      );
+      expect(keys[2].easing).toBe("ease-in-out");
+      expect(keys[3].at).toBeLessThan(1);
+      expect(visualFrame(before[i * 2], end - 1 / 30).scale).toBe(1.05);
+      for (const fraction of [0, 0.125, 0.25, 0.5, 0.65]) {
+        const time = start + (end - start) * fraction;
+        expect(visualFrame(clip, time).scale).toBe(
+          visualFrame(before[i * 2], time).scale
+        );
+      }
+      const mid = visualFrame(clip, end - 0.6).scale;
+      expect(mid).toBeGreaterThan(1);
+      expect(mid).toBeLessThan(1.05);
+      expect(visualFrame(clip, end - 1 / 30).scale).toBeCloseTo(1, 8);
+      expect(visualFrame(clip, end).scale).toBe(visualFrame(tail, end).scale);
+      expect(visualRenderFilter(clip, { width: 720, height: 1280 })).toContain(
+        "eval=frame"
+      );
+    }
+  });
+
+  it("does not settle touching or overlapping moves, authored edits or incompatible compositions", () => {
+    const [a, b] = holds;
+    for (const start of [3.5, 4.5, 4.51]) {
+      const neighbor = { ...b, start, end: start + 4 };
+      for (const ops of [
+        [a, neighbor],
+        [neighbor, a],
+      ])
+        expect(settleAutomaticPush(portrait, ops, "")).toBeUndefined();
+    }
+    for (const other of [
+      { ...b, status: "accepted" as const },
+      { ...b, provenance: {} as never },
+      {
+        ...b,
+        parameters: {
+          ...b.parameters,
+          styleSource: { exampleId: "s", layerId: "l" },
+        },
+      },
+      { ...b, parameters: { fit: "cover" as const } },
+      { ...b, type: "split" as const },
+      { ...b, type: "graphic" as const, start: 1, end: 2 },
+    ])
+      expect(settleAutomaticPush(portrait, [a, other], "")).toBeUndefined();
+    for (const patch of [
+      { locked: true },
+      { linkId: "av" },
+      { groupId: "pair" },
+      { hidden: true },
+      { graphic: {} as never },
+    ])
+      expect(
+        settleAutomaticPush(
+          { ...portrait, clips: [{ ...portrait.clips[0], ...patch }] },
+          holds,
+          ""
+        )
+      ).toBeUndefined();
+    expect(
+      settleAutomaticPush(
+        { ...portrait, referenceStyleBrief: "Use the supplied example" },
+        holds,
+        ""
+      )
+    ).toBeUndefined();
+    expect(settleAutomaticPush(portrait, holds, "solo colore")).toBeUndefined();
+    expect(
+      settleAutomaticPush(portrait, [{ ...b, end: portrait.duration }], "")
+    ).toBeUndefined();
+  });
+
+  it("rejects a moving, inconsistent or too brief plateau and a conflicting declared zoom", () => {
+    const op = holds[0],
+      [a, b, c] = op.parameters!.visual!.keyframes!;
+    for (const change of [
+      { x: 2 },
+      { y: -3 },
+      { rotation: 2 },
+      { opacity: 0.9 },
+      { scale: 1.04 },
+      { at: 0.98 },
+      { at: 0 },
+      { easing: "linear" as const },
+    ]) {
+      const visual = { keyframes: [a, { ...b, ...change }, c] };
+      expect(
+        settleAutomaticPush(portrait, [{ ...op, parameters: { visual } }], "")
+      ).toBeUndefined();
+    }
+    const parameters = { ...op.parameters, scaleMove: { from: 1, to: 1.08 } };
+    expect(
+      settleAutomaticPush(portrait, [{ ...op, parameters }], "")
+    ).toBeUndefined();
+  });
+
   it("preserves the peak and original clock while easing back before untreated footage", () => {
     const original = [grade, push];
     const [before] = run(original);

@@ -139,8 +139,16 @@ it.skipIf(!chrome)(
             export const TIMELINE_MEDIA_LIMITS={imageBytes:50000,videoBytes:50000,sourcePixels:1000000,videoSeconds:30};
             export const timelineThumbnails=async(_,times)=>window.scenario==="missing"?[]:
               times.map(sourceTime=>({sourceTime,url:"data:image/jpeg;base64,/9j/TEST"}));
-            export const platformApi={generateEditPlan:async req=>{
+            export class PlatformApiError extends Error {}
+            export const platformApi={generateEditPlan:async (req,options)=>{
               window.sent.push(req);
+              if(window.scenario==="released-timeout"||window.scenario==="unknown-timeout"){
+                const released=window.scenario==="released-timeout";
+                options.onCreditReceipt(released?{id:"plan-timeout",credits:0,status:"released"}:undefined);
+                throw Object.assign(new PlatformApiError("The edit plan is incomplete. No edit was applied."),{
+                  status:504,...(released?{releasedPlanTimeoutReceiptId:"plan-timeout"}:{})
+                });
+              }
               if(window.scenario.startsWith("grade")){
                 const changes=[{id:"color-only",label:"Selective exposure",reason:"Match this shot",type:"style",start:3,end:6,
                   targetClipIds:["clip"],status:"proposed",parameters:{exposure:0.25}}];
@@ -306,10 +314,28 @@ it.skipIf(!chrome)(
           expect(saved.proposedChanges).toEqual([]);
           expect(saved.editorChat?.messages.at(-1)?.text).toContain("The plan changed more");
         }else{
+          const activity = saved.editorChat?.messages.at(-1);
+          expect(activity?.status).toBe("completed");
+          expect(activity?.activity?.editorialCoverage).toBeUndefined();
+          expect(activity?.text).not.toContain("Partial edit");
           expect(saved.clips.map(c => [c.start, c.duration, c.exposure ?? 0, c.volume]),
             scenario + " " + saved.editorChat?.messages.at(-1)?.text)
             .toEqual([[0,3,0,1],[3,3,0.25,1],[6,2,0,1]]);
         }
+      }
+      for (const scenario of ["released-timeout", "unknown-timeout"]) {
+        await render("window.configure('" + scenario + "')");
+        await page.evaluate("window.clickAction('Build my edit')");
+        await waitDone(1);
+        const released = scenario === "released-timeout";
+        expect(await page.evaluate("window.messages().at(-1).status")).toBe("failed");
+        expect(await page.evaluate("window.messages().at(-1).rateLimitRetryAt")).toBeUndefined();
+        expect(await page.evaluate("window.messages().at(-1).releasedPlanTimeoutReceiptId"))
+          .toBe(released ? "plan-timeout" : undefined);
+        await render("window.retry=window.messages().at(-1).id; window.reopen()");
+        expect(await page.evaluate("Boolean(window.choice())")).toBe(released);
+        if (released) expect(await page.evaluate("window.choice().checked")).toBe(false);
+        expect(await page.evaluate("window.sent.map(req=>req.sourceMode??'full')")).toEqual(["full"]);
       }
       for (const scenario of ["missing", "server", "limit"]) {
         await render("window.configure('" + scenario + "')");

@@ -1,6 +1,7 @@
 import { ModelJsonError, parseModelObject } from "./model-json";
 import { alignPictureBeats, pictureBeats } from "../contracts/picture-beats";
 import { creativeDirection, DIRECTION_GUIDANCE } from "../contracts/creative-direction";
+import { guardEndingOffer } from "./ending-offer";
 import { reviewedDialogueForPlan, REVIEWED_DIALOGUE_GUIDANCE } from "../contracts/reviewed-dialogue";
 import { delegatesEditChoices } from "../contracts/automatic-direction";
 import {
@@ -9,6 +10,7 @@ import {
 import { planningEvidence, type SourceEvidence } from "../contracts/edit-decision-evidence";
 import { demonstrationInset } from "../contracts/demonstration-inset";
 import { settleAutomaticPush } from "../contracts/automatic-push";
+import { alignDemonstrationAccents } from "../contracts/demonstration-accents";
 import { compileDeclaredScaleMotion, isGraphicLinkedSound } from "../contracts/edit-effect-evidence";
 import {
   cutRepairScope,
@@ -7636,6 +7638,10 @@ async function handleAi(
             true
           );
           changes = alignPictureBeats(changes, measuredReveals, duration, raw);
+          if (automaticTreatment)
+            changes = alignDemonstrationAccents(
+              changes, project, input.measuredLabelChanges, raw, input.graphicRequest
+            );
           if (retainOriginalIndexes) originalCompiledChanges = changes;
           const checkedStock = reviewEditorialStockOperations(
             changes,
@@ -8410,7 +8416,10 @@ async function handleAi(
             }
           }
         }
-        return publishPlan(summary, changes, editorialCoverage, editorialNotes, captionTreatment, qualityReview);
+        const final = guardEndingOffer(automaticTreatment?.continuity.offerCheck, input.graphicRequest, {
+          summary, changes, editorialCoverage, editorialNotes, qualityReview,
+        });
+        return publishPlan(final.summary, final.changes, final.editorialCoverage, final.editorialNotes, captionTreatment, final.qualityReview);
       }
     );
   }

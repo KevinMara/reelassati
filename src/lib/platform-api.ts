@@ -54,6 +54,7 @@ interface ApiErrorBody {
 export class PlatformApiError extends Error {
   deliveryIssue?: EditDeliveryIssue;
   releasedEditorPlan = false;
+  releasedPlanTimeoutReceiptId?: string;
   retryAfterSeconds?: number;
   status: number;
   missing: string[];
@@ -269,6 +270,12 @@ async function requestJson<T>(
         path === "/api/ai/editor-chat" &&
         [422, 502, 503, 504].includes(response.status) &&
         readCreditReceipt(body.creditReceipt)?.status === "released";
+      // Transport deadlines can precede ledger cleanup. A 504 without this
+      // request's own final receipt is never evidence that credits were released.
+      if (path === "/api/ai/edit-plan" && response.status === 504) {
+        const receipt = readCreditReceipt(body.creditReceipt);
+        if (receipt?.status === "released") failure.releasedPlanTimeoutReceiptId = receipt.id;
+      }
       throw failure;
     }
 

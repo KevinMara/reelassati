@@ -19,6 +19,8 @@ import { autonomousSourceReviewCost } from "./autonomous-credit-estimate";
 import { AI_CREDIT_COSTS, timedCreditCost } from "@contracts/billing";
 import { LOCAL_SILENCE_CHECK } from "@contracts/local-speech-model";
 import type { SourceSpeech } from "@contracts/source-speech";
+import { savedSourceSpeech } from "@contracts/source-speech";
+import { buildEditorialSpeechEvidence } from "@contracts/editorial-evidence";
 
 const source = {
   id: "source",
@@ -314,6 +316,59 @@ describe("speech subtitles and instructional text", () => {
 });
 
 describe("saved paid review reuse", () => {
+  it("reuses approved speech after refresh but drops a later rejection from the same warm cache", async () => {
+    const input = fixture();
+    const row: SourceSpeech = {
+      assetId: source.id,
+      segments: [{ id: "s", start: 1, end: 2, text: "Saved words" }],
+      provenance: { recordId: "speech-receipt", humanReview: { status: "approved" } } as never,
+    };
+    const previous = {
+      ...project, id: "edit", duration: 4, sourceSpeech: [row],
+      clips: [{ ...project.clips[0], track: "video" as const }],
+    };
+    const savedReports = JSON.parse(JSON.stringify(checkpointAnalyzerReport([], savedReport())));
+    const reopened = JSON.parse(JSON.stringify(previous)) as EditProject;
+    const args = { ...input, project: reopened, speechTiming: true, savedReports };
+    const first = await prepareAutonomousSources(args);
+    expect(first.working.sourceSpeech?.[0].segments[0].text).toBe("Saved words");
+    expect(input.transcribe).not.toHaveBeenCalled();
+    reopened.sourceSpeech![0].provenance!.humanReview!.status = "rejected";
+    expect(buildEditorialSpeechEvidence(reopened)).toEqual([]);
+    // Even an older copy of the same receipt in another project is ineligible.
+    const donor = { ...previous, id: "donor" };
+    expect(savedSourceSpeech(reopened, source.id, [donor])).toBeUndefined();
+    expect(savedSourceSpeech({ ...previous, sourceSpeech: [] }, source.id,
+      [{ ...reopened, id: "rejected-donor" }])).toBeUndefined();
+    const retain = vi.fn();
+    const retry = await prepareAutonomousSources({
+      ...args, onSourceSpeech: retain, sourceMode: "timed-frames", workspaceProjects: [donor],
+    });
+    expect(input.review).not.toHaveBeenCalled();
+    expect(input.transcribe).toHaveBeenCalledTimes(1);
+    expect(retain).toHaveBeenCalledTimes(1);
+    expect(retry.working.sourceSpeech?.[0].segments[0].text).toBe("Actual speech");
+    expect(reopened.sourceSpeech?.[0].segments[0].text).toBe("Saved words");
+  });
+
+  it("never inserts rejected source words as captions on a cold retry", async () => {
+    const input = fixture();
+    const report = savedReport();
+    report.result.review!.captions = "absent";
+    const savedReports = checkpointAnalyzerReport([], report);
+    const sourceSpeech = [{
+      assetId: source.id,
+      segments: [{ id: "bad", start: 0, end: 1, text: "Rejected words" }],
+      provenance: { recordId: "old", humanReview: { status: "rejected" } } as never,
+    }];
+    const result = await prepareAutonomousSources({
+      ...input, project: { ...project, sourceSpeech }, savedReports, speechTiming: true,
+    });
+    expect(input.review).not.toHaveBeenCalled();
+    expect(input.transcribe).toHaveBeenCalledTimes(1);
+    expect(result.working.transcript.map(s => s.text)).toEqual(["Actual speech"]);
+  });
+
   it.each(["partial", "unknown"] as const)(
     "reopens a completed %s automatic review after a failed planner without buying it twice",
     async coverage => {

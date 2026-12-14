@@ -2,15 +2,36 @@ import type { Asset, EditProject } from "./workspace";
 
 export type SourceSpeech = NonNullable<EditProject["sourceSpeech"]>[number];
 
+/** Rejection applies to this recording's words wherever that same receipt
+ * was copied. A separate approval or fresh transcription stays eligible. */
+export function sourceSpeechEligibility(
+  project: EditProject,
+  assetId: string,
+  workspaceProjects: readonly EditProject[] = []
+) {
+  const rejected = new Set<string>();
+  for (const candidate of [project, ...workspaceProjects]) {
+    for (const row of candidate.sourceSpeech ?? []) {
+      if (row.assetId === assetId && row.provenance?.humanReview?.status === "rejected" &&
+          row.provenance.recordId) rejected.add(row.provenance.recordId);
+    }
+  }
+  return ({ provenance }: Pick<SourceSpeech, "provenance">) =>
+    provenance?.humanReview?.status !== "rejected" &&
+    !(provenance?.recordId && rejected.has(provenance.recordId));
+}
+
 export function savedSourceSpeech(
   project: EditProject,
   assetId: string,
   workspaceProjects: readonly EditProject[] = []
 ): SourceSpeech | undefined {
+  const eligible = sourceSpeechEligibility(project, assetId, workspaceProjects);
   const find = (candidate: EditProject, own = false) =>
     candidate.sourceSpeech?.find(
       item =>
         item.assetId === assetId &&
+        eligible(item) &&
         (!item.range || (own && project.clips.filter(c => c.assetId === assetId).every(c =>
           c.inPoint >= item.range!.start && c.outPoint <= item.range!.end
         ))) &&

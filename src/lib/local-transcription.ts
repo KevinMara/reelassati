@@ -1,5 +1,7 @@
 import { translateUi } from "./i18n/ui";
 import { localSpeechSource } from "./local-speech-source";
+import type { SourceReview } from "@contracts/source-review";
+import { transcriptionWitnesses } from "./local-speech-refrain";
 import type { Asset, TranscriptSegment } from "@contracts/workspace";
 import { LOCAL_SILENCE_CHECK, LOCAL_SPEECH_MODEL, LOCAL_WORD_RECOGNITION } from "@contracts/local-speech-model";
 import { LocalSpeechUnavailable } from "./local-speech-cache";
@@ -62,7 +64,8 @@ export async function transcribeMediaLocally(
   onProgress?: (message: string) => void,
   signal?: AbortSignal,
   requestScope?: UploadRequestScope,
-  measureCaptionWaveform = false
+  measureCaptionWaveform = false,
+  observed?: SourceReview
 ) {
   const abort = new AbortController();
   const current = AbortSignal.any([abort.signal, ...(signal ? [signal] : [])]);
@@ -230,7 +233,12 @@ export async function transcribeMediaLocally(
       try {
         current.throwIfAborted();
         activeWorker.postMessage(
-          { audio, language: language?.trim() || undefined },
+          {
+            audio, language: language?.trim() || undefined,
+            ...(observed?.assetId === asset.id && !language?.trim() &&
+              Math.abs((observed.visualProtection?.sourceDuration ?? -1) - decoded.duration) <= 0.1
+              ? { witnesses: transcriptionWitnesses(observed) } : {}),
+          },
           [audio.buffer]
         );
       } catch (error) {

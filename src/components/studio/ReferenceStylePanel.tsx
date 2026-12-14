@@ -363,7 +363,9 @@ function ReferenceStyleSession({
       }
       onChange(referenceEvidenceBrief(evidence));
       setDetail(
-        `${evidence.observations.length} valid source intervals. Exact technical parameters remain unknown.`
+        ui("Valid source intervals · {{intervals}}. Exact settings are unknown.", {
+          intervals: evidence.observations.length,
+        })
       );
     });
   }
@@ -497,7 +499,7 @@ function ReferenceStyleSession({
                       ? `${ui("Transitions")} · ${ui("Graphics")}`
                       : aspect === "Music mood and sound placement"
                         ? ui("Sound")
-                        : aspect}
+                        : ui(aspect)}
             </label>
           ))}
         </div>

@@ -3,6 +3,7 @@ import {
   type EditDurationTarget,
 } from "./edit-duration-target";
 import type { EditorChatMessage } from "@contracts/editor-chat";
+import type { EditProject } from "@contracts/workspace";
 import { uiLocales } from "@/lib/i18n/locales/ui";
 
 type Detail = NonNullable<EditorChatMessage["inputDetails"]>[number];
@@ -18,6 +19,37 @@ const optionLabels = {
   stock: "Stock media",
 } as const;
 const dialogueLabel = "Reviewed dialogue (SRT/VTT)";
+const styleCanvasLabel = "Auto-edit style canvas";
+type CanvasProject = Pick<
+  EditProject,
+  "id" | "aspectRatio" | "frameRate" | "editStyleTemplate"
+>;
+
+/** A translated style name cannot identify the template. Bind the explicit
+ * choice to the two canvases the editor offered at submission. */
+export function autoEditStyleCanvasInput(
+  project: CanvasProject
+): Detail | undefined {
+  const template = project.editStyleTemplate;
+  const canvas = template?.blueprint;
+  if (!project.id || !template?.id || template.source !== "edit" || !canvas)
+    return;
+  const rate = canvas.frameRate ?? 30;
+  const originalRate = project.frameRate ?? 30;
+  if (canvas.aspectRatio === project.aspectRatio && rate === originalRate)
+    return;
+  const identity = JSON.stringify([
+    project.id,
+    template.id,
+    project.aspectRatio,
+    originalRate,
+  ]);
+  return {
+    label: styleCanvasLabel,
+    value: `${canvas.aspectRatio} · ${rate} fps\n${identity}`,
+  };
+}
+
 const keys = ["ending", "captions", "stock"] as const;
 type Options = Record<(typeof keys)[number], boolean> & {
   duration: EditDurationTarget;
@@ -37,15 +69,25 @@ export function autoEditOptionInputs(options: Options): Detail[] {
       value: options[key] ? "On" : "Off",
     })),
     // Keep only the presence of a reference. Never persist its words or filename.
-    ...(options.reviewedDialogue ? [{ label: dialogueLabel, value: "On" }] : []),
+    ...(options.reviewedDialogue
+      ? [{ label: dialogueLabel, value: "On" }]
+      : []),
   ];
 }
 
 // Only read choices attached to this Auto-edit turn. The active project remains
 // authoritative for media, style, brand and spending permissions.
-export function autoEditRetryOptions(details?: Detail[]): Partial<Options> {
-  if (!details || autoEditRetryDirection(details[0]) === undefined) return {};
-  const result: Partial<Options> = {};
+export function autoEditRetryOptions(
+  details?: Detail[],
+  project?: CanvasProject
+) {
+  const result: Partial<Options> & { useStyleCanvas?: true } = {};
+  if (!details || autoEditRetryDirection(details[0]) === undefined)
+    return result;
+  const active = project && autoEditStyleCanvasInput(project);
+  const saved = details.filter(d => d.label === styleCanvasLabel);
+  if (active && saved.length === 1 && saved[0].value === active.value)
+    result.useStyleCanvas = true;
   for (const { label, value } of details.slice(1)) {
     if (label === dialogueLabel && value === "On") {
       result.reviewedDialogue = true;
@@ -101,6 +143,11 @@ export function displayAutoEditInput(
   detail: Detail,
   ui: (key: string) => string
 ) {
+  if (detail.label === styleCanvasLabel)
+    return {
+      label: `${ui("Aspect ratio")} · ${ui("Frame rate")}`,
+      value: `${ui("Style")} · ${detail.value.split("\n", 1)[0]}`,
+    };
   if (detail.label === dialogueLabel && detail.value === "On")
     return { label: ui(dialogueLabel), value: ui("On") };
   if (detail.label === "Captions from the same recording")

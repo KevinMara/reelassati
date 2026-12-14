@@ -5,6 +5,7 @@ import {
   STILL_PACKET,
 } from "@contracts/planning-footage";
 import { readDecodedFrame } from "./region-tracking";
+import { refineStateChange, statePixels } from "./planning-state-change";
 
 // Decorative timeline previews never launch a paid job or an unbounded decode.
 export const TIMELINE_MEDIA_LIMITS = {
@@ -482,14 +483,15 @@ export function timelineThumbnails(
   asset: Asset,
   sourceTimes: readonly number[],
   signal: AbortSignal,
-  mode?: "timed-frames"
+  mode?: "timed-frames",
+  refine?: "state-change"
 ) {
   const planning = mode === "timed-frames";
   const times = sourceTimes
     .slice(0, planning ? STILL_COUNT : TIMELINE_MEDIA_LIMITS.thumbnails)
     .map(time => Math.round(time * 1000) / 1000);
   return thumbnailCache.get(
-    `${planning ? "timed-frames:" : ""}${identity(asset)}:${JSON.stringify(times)}`,
+    `${planning ? "timed-frames:" : ""}${refine ? "state:" : ""}${identity(asset)}:${JSON.stringify(times)}`,
     outer =>
       limited(outer, () =>
         withDeadline(outer, 35_000, async shared => {
@@ -605,17 +607,17 @@ export function timelineThumbnails(
             const draw = () =>
               context.drawImage(media, 0, 0, canvas.width, canvas.height);
             const frames: TimelineThumbnail[] = [];
-            for (const time of image ? [0] : times) {
+            const readPicture = async (time: number, signal: AbortSignal) => {
               shared.throwIfAborted();
               let sourceTime = 0;
               if (video && typeof VideoFrame === "function") {
                 // A background editor need not present playback to the screen.
                 // Read pixels and PTS from the same paused, decoded picture.
                 // currentTime is a seek request, never evidence of a source PTS.
-                await waitMedia(video, "seeked", shared, () => {
+                await waitMedia(video, "seeked", signal, () => {
                   video.currentTime = time;
                 });
-                shared.throwIfAborted();
+                signal.throwIfAborted();
                 const frame = new VideoFrame(video);
                 try {
                   sourceTime = frame.timestamp / 1e6;
@@ -645,17 +647,80 @@ export function timelineThumbnails(
                     "The decoder did not present the requested source interval."
                   );
               } else draw();
+              return sourceTime;
+            };
+            const encode = (limit = STILL_PACKET / STILL_COUNT) => {
               // Spend the retry budget on detail without crowding out later clips.
               let url = canvas.toDataURL("image/jpeg", planning ? 0.9 : 0.6);
               if (planning) {
                 for (const quality of [0.8, 0.7, 0.6]) {
-                  if (url.length <= STILL_PACKET / STILL_COUNT) break;
+                  if (url.length <= limit) break;
                   url = canvas.toDataURL("image/jpeg", quality);
                 }
               }
               if (url.length > STILL_MAX)
                 throw new Error("The picture preview exceeds its cache limit.");
-              frames.push({ url, sourceTime });
+              return url;
+            };
+            // Only reuse an already local, small paused video. Optional
+            // probes cannot trigger a remote range request or another load.
+            let pixels: Uint8Array[] | undefined =
+              planning &&
+              refine &&
+              video &&
+              typeof VideoFrame === "function" &&
+              times.length >= 4 &&
+              times.length <= 8 &&
+              width * height <= 1280 * 720 &&
+              video.duration <= 12 &&
+              (objectUrl || /^(?:blob|data):/.test(asset.url))
+                ? []
+                : undefined;
+            for (const time of image ? [0] : times) {
+              const sourceTime = await readPicture(time, shared);
+              frames.push({ url: encode(), sourceTime });
+              if (pixels) {
+                try {
+                  pixels.push(statePixels(context));
+                } catch {
+                  pixels = undefined;
+                }
+              }
+            }
+            if (pixels) {
+              try {
+                const budget = AbortSignal.any([
+                  shared,
+                  AbortSignal.timeout(900),
+                ]);
+                const better = await refineStateChange(
+                  frames,
+                  pixels,
+                  times,
+                  async (time, index) => {
+                    budget.throwIfAborted();
+                    const sourceTime = await readPicture(time, budget);
+                    const limit = Math.min(
+                      frames[index].url.length,
+                      STILL_PACKET / STILL_COUNT
+                    );
+                    return {
+                      sourceTime,
+                      pixels: statePixels(context),
+                      encode: () => encode(limit),
+                    };
+                  }
+                );
+                if (
+                  better &&
+                  !budget.aborted &&
+                  better.frame.url.length <= frames[better.index].url.length
+                )
+                  frames[better.index] = better.frame;
+              } catch {
+                // Preserve all original samples if optional refinement fails.
+                shared.throwIfAborted();
+              }
             }
             return image ? times.map(() => frames[0]) : frames;
           } finally {

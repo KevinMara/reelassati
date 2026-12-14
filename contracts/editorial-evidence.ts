@@ -48,7 +48,7 @@ export function buildEditorialSpeechEvidence(project: EditProject) {
     const mapTime = (time: number) =>
       clip.start + (time - clip.inPoint) / speed;
     for (const segment of project.sourceSpeech?.find(
-      s => s.assetId === clip.assetId
+      s => s.assetId === clip.assetId && s.provenance?.humanReview?.status !== "rejected"
     )?.segments ?? []) {
       if (
         ![segment.start, segment.end].every(Number.isFinite) ||

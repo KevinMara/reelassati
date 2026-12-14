@@ -33,6 +33,7 @@ import { sharedCatalogUi } from "./locales/ui-shared-catalog";
 import { catalogImportUi } from "./locales/ui-catalog-import";
 import { exportRecoveryUi } from "./locales/ui-export-recovery";
 import { clippingUi } from "./locales/ui-clipping";
+import { referenceAspectUi } from "./locales/ui-reference-aspects";
 import type { InterfaceLanguage } from "@contracts/interface-language";
 
 type InterfaceCatalog = Record<string, string>;
@@ -164,6 +165,7 @@ export function loadUiLocale(
       ...catalogImportUi[code],
       ...exportRecoveryUi[code],
       ...clippingUi[code],
+      ...referenceAspectUi[code],
       ...sharedCatalogUi[code],
       ...editorRedesignUi[code],
       ...editorInteractionUi[code],

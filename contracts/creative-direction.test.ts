@@ -67,6 +67,47 @@ it("can keep a sparse input and does not invent a scene from filenames, absent f
   p.sourceReviews![0].observations![1].visualEvidence = "Clicca il pulsante";
   expect(creativeDirection(p).options.map(o => o.form)).toEqual(["preserve"]);
 });
+it("keeps a static call to action from outranking the observed reveal", () => {
+  for (const card of [
+    "Sfondo bianco, testo 'Scopri di più' e pulsante arancione 'Fai il test'.",
+    "Cartello finale con pulsante 'Clicca qui'.",
+    "A static card with a button marked ‘Click here’.",
+    "Fixed screen, interface, cursor and slider.",
+    "Un bouton sur une carte fixe.",
+    "Pantalla con botón.",
+    "Ein statischer Bildschirm.",
+    "光标在按钮旁边。",
+    "На экране курсор.",
+  ]) {
+    const project = makeProject("Solleva un oggetto.");
+    project.sourceReviews![0].observations!.push({
+      start: 13, end: 14, visualEvidence: card, audioEvidence: "", confidence: 1,
+    });
+    expect(creativeDirection(project).options.map(o => o.form), card).toEqual(["reveal", "preserve"]);
+  }
+});
+
+it("retains real input actions and screen changes, leaving unknowns to visual judgment", () => {
+  for (const action of [
+    "Una mano clicca sul pulsante. La schermata cambia.",
+    "Il cursore si sposta verso la casella.",
+    "A hand clicks the button.",
+    "The slider moves to the right.",
+    "Il appuie sur le bouton.",
+    "Pulsa el botón.",
+    "Die Nutzerin klickt auf die Schaltfläche.",
+    "点击右侧按钮",
+    "Курсор движется к кнопке.",
+  ]) {
+    const result = creativeDirection(makeProject(action));
+    expect(result.options[0], action).toMatchObject({
+      form: "demonstration", anchors: [{ clipId: "take", at: 4, until: 7.5 }],
+    });
+  }
+  for (const text of ["Il pulsante non viene premuto.", "The slider does not move.", "画面にボタン。", "…"])
+    expect(creativeDirection(makeProject(text)).options.map(o => o.form), text).toEqual(["preserve"]);
+});
+
 it("retains a specified visual constraint, protects spoken context and limits visual brand fields", () => {
   const p = makeProject("Clicca il pulsante della schermata");
   p.referenceStyleBrief = "paper";

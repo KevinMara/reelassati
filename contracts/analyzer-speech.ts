@@ -28,7 +28,7 @@ export function sourceRecognitionStamp(
   const { language, revision } = stamp;
   if (!whisperLanguages.has(language)) return {};
   const known = language === "it"
-    ? ["italian-range-v1", "italian-range-v2", "italian-speech-v3"].includes(revision)
+    ? ["italian-range-v1", "italian-range-v2", "italian-speech-v3", "italian-speech-v4"].includes(revision)
     : revision === LOCAL_WORD_RECOGNITION.revision;
   return known ? { localRecognition: { language, revision } } : {};
 }

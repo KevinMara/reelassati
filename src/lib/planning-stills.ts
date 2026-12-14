@@ -250,7 +250,17 @@ async function timedFrames(
       Promise.all(
         [...requests].map(async ([asset, requests]) => {
           const times = [...requests].sort((a, b) => a - b);
-          const frames = await read(asset, times, local, "timed-frames");
+          // A grade probe, reviewed moment or repeated visit already has a
+          // specific source clock. Never let a visual heuristic displace it.
+          const refine =
+            !gradeRange &&
+            times.length >= 4 &&
+            times.length <= 8 &&
+            groups.filter(g => g.asset === asset).length === 1 &&
+            !project.sourceReviews?.some(r => r.assetId === asset.id);
+          const frames = refine
+            ? await read(asset, times, local, "timed-frames", "state-change")
+            : await read(asset, times, local, "timed-frames");
           return [
             asset,
             new Map(times.map((time, i) => [time, frames[i]])),

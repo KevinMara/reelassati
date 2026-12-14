@@ -488,9 +488,11 @@ export function normalizeEditorChatState(
       !Number.isFinite(Date.parse(row.createdAt))
     )
       continue;
-    const receiptRows = Array.isArray(row.creditReceipts)
-      ? row.creditReceipts
-      : [];
+    const receipts = Array.isArray(row.creditReceipts)
+      ? row.creditReceipts.slice(-100).map(readCreditReceipt)
+          .filter((receipt): receipt is NonNullable<typeof receipt> => Boolean(receipt))
+      : undefined;
+    const latestReceipt = receipts?.at(-1);
     const message: EditorChatMessage = {
       id: string(row.id),
       role: row.role,
@@ -517,15 +519,12 @@ export function normalizeEditorChatState(
             }),
           }
         : {}),
-      ...(Array.isArray(row.creditReceipts)
-        ? {
-            creditReceipts: receiptRows
-              .slice(-100)
-              .map(readCreditReceipt)
-              .filter((receipt): receipt is NonNullable<typeof receipt> =>
-                Boolean(receipt)
-              ),
-          }
+      ...(receipts ? { creditReceipts: receipts } : {}),
+      ...(row.role === "assistant" && row.status === "failed" &&
+        record(row.activity)?.kind === "auto-edit" &&
+        latestReceipt?.status === "released" &&
+        row.releasedPlanTimeoutReceiptId === latestReceipt.id
+        ? { releasedPlanTimeoutReceiptId: latestReceipt.id }
         : {}),
       ...(typeof row.creditReceiptsComplete === "boolean"
         ? { creditReceiptsComplete: row.creditReceiptsComplete }

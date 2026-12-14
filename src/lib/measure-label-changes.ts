@@ -1,3 +1,4 @@
+import { demonstrationChanges } from "@contracts/demonstration-accents";
 import type { Asset, EditProject } from "@contracts/workspace";
 import {
   labelChanges,
@@ -9,8 +10,8 @@ import {
   TIMELINE_MEDIA_LIMITS,
 } from "./timeline-media";
 
-type Target = ReturnType<typeof labelChanges>[number];
-type Patch = { time: number; pixels: Uint8ClampedArray };
+type Target = ReturnType<typeof labelChanges>[number] & { demonstration?: true };
+type Patch = { time: number; pixels: Uint8ClampedArray; detail?: Patch };
 
 function contrast(a: Patch, b: Patch) {
   if (!a.pixels.length || a.pixels.length !== b.pixels.length) return NaN;
@@ -76,6 +77,32 @@ export function firstChangedFrame(
   return result;
 }
 
+// A field of moving items is not a static title. Require a clear, persistent
+// scene cut and the same abrupt replacement inside the shared object box.
+export function replacementEdge(frames: Patch[]) {
+  const edge = isolatedChange(frames);
+  if (!edge || contrast(edge.before, edge.after) < 15 ||
+      frames.some(f => !f.detail)) return;
+  const crop = frames.map(f => f.detail!);
+  const delta = contrast(edge.before.detail!, edge.after.detail!);
+  if (!(delta >= 24) || contrast(crop[0], crop.at(-1)!) < delta * 0.6 ||
+      crop.some((f, i) => i && f !== edge.after.detail &&
+        contrast(crop[i - 1], f) > delta * 0.6)) return;
+  return edge;
+}
+
+export function confirmedChange(
+  edge: { before: Patch; after: Patch }, frames: Patch[]
+) {
+  const first = firstChangedFrame(edge, frames);
+  if (edge.before.detail && first != null) {
+    if (!edge.after.detail || frames.some(f => !f.detail) ||
+        firstChangedFrame({ before: edge.before.detail, after: edge.after.detail },
+          frames.map(f => f.detail!)) !== first) return;
+  }
+  return first;
+}
+
 async function sample(
   asset: Asset,
   times: number[],
@@ -95,17 +122,22 @@ async function sample(
     canvas.width = image.naturalWidth;
     canvas.height = image.naturalHeight;
     ctx.drawImage(image, 0, 0);
-    targets.forEach(({ rect: r }, i) => {
+    targets.forEach(({ rect: r, demonstration }, i) => {
       const w = Math.ceil(canvas.width * r.width),
         h = Math.ceil(canvas.height * r.height);
-      if (w < 12 || h < 5 || w * h > canvas.width * canvas.height * 0.2) return;
+      if (w < 12 || h < 5 || (!demonstration && w * h > canvas.width * canvas.height * 0.2)) return;
       const pixels = ctx.getImageData(
         Math.floor(canvas.width * r.x),
         Math.floor(canvas.height * r.y),
         w,
         h
       ).data;
-      groups[i].push({ time: frame.sourceTime, pixels });
+      const patch = { time: frame.sourceTime, pixels };
+      groups[i].push(demonstration ? {
+        time: patch.time,
+        pixels: ctx.getImageData(0, 0, canvas.width, canvas.height).data,
+        detail: patch,
+      } : patch);
     });
   }
   return groups;
@@ -120,7 +152,7 @@ export async function measureLabelChanges(
 ) {
   const out: MeasuredLabelChange[] = [];
   const grouped = new Map<string, Target[]>();
-  for (const t of labelChanges(project)) {
+  for (const t of [...labelChanges(project), ...demonstrationChanges(project)]) {
     const k = JSON.stringify([t.clip.id, t.text.start]);
     const g = grouped.get(k) ?? [];
     g.push(t);
@@ -177,7 +209,9 @@ export async function measureLabelChanges(
           (_, i) => text.start + (i - 5.5) * 0.11
         );
         const coarse = await sample(asset, times, targets, local);
-        const edges = coarse.map(isolatedChange);
+        const edges = coarse.map((frames, i) =>
+          targets[i].demonstration ? replacementEdge(frames) : isolatedChange(frames)
+        );
         const measured = new Set<number>();
         for (const [i, edge] of edges.entries()) {
           if (!edge || measured.has(i)) continue;
@@ -203,7 +237,7 @@ export async function measureLabelChanges(
           );
           for (const [index, j] of peers.entries()) {
             measured.add(j);
-            const sourceTime = firstChangedFrame(edges[j]!, patches[index]);
+            const sourceTime = confirmedChange(edges[j]!, patches[index]);
             if (sourceTime != null && Math.abs(sourceTime - text.start) <= 0.5)
               out.push({
                 clipId: clip.id,

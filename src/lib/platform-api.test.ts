@@ -7,6 +7,7 @@ import {
 } from "./platform-api";
 import { supabase } from "@/lib/supabase/client";
 import { ANALYZER_STREAM_TYPE } from "@contracts/analyzer-transport";
+import { normalizeEditorChatState } from "@contracts/editor-chat-state";
 import { editorChatRetryAt, editorFailureMessage, manualEditorRetryRequest } from "@contracts/editor-errors";
 import { publicProviderFailure } from "../../sites/provider-failure";
 const planCapabilities = () =>
@@ -37,6 +38,56 @@ afterEach(() => {
 });
 
 describe("platform API transport", () => {
+  it.each([
+    [504, "released", true], [504, "settled", false], [504, "reserved", false],
+    [504, "absent", false], [504, "invalid", false],
+    [422, "released", false], [502, "released", false], [503, "released", false],
+  ] as const)("identifies a released Auto-edit timeout only from its own receipt (%s %s)",
+    async (status, ledger, eligible) => {
+      const fetchMock = vi.fn().mockResolvedValueOnce(planCapabilities()).mockResolvedValueOnce(
+        new Response(JSON.stringify({
+          type: "result", status,
+          body: JSON.stringify({
+            error: "The edit plan is incomplete. No edit was applied.",
+            ...(ledger !== "absent" && { creditReceipt: {
+              id: ledger === "invalid" ? "" : "planner", credits: 0,
+              status: ledger === "invalid" ? "released" : ledger,
+            } }),
+          }),
+        }) + "\n", { headers: { "Content-Type": ANALYZER_STREAM_TYPE } })
+      );
+      vi.stubGlobal("fetch", fetchMock);
+      const error = await platformApi.generateEditPlan({
+        project: {} as never, command: "Auto-edit", selectedClipIds: [],
+      }).catch(e => e);
+      expect(error).toBeInstanceOf(PlatformApiError);
+      expect(error.releasedPlanTimeoutReceiptId).toBe(eligible ? "planner" : undefined);
+      expect(error.releasedEditorPlan).toBe(false);
+      expect(editorChatRetryAt(error)).toBeUndefined();
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
+
+  it("preserves timeout recovery only on its failed Auto-edit and matching latest released receipt", () => {
+    const activity = {
+      role: "assistant", id: "retry", createdAt: new Date().toISOString(), status: "failed",
+      activity: { kind: "auto-edit", steps: [] }, text: "Failed",
+      releasedPlanTimeoutReceiptId: "planner",
+      creditReceipts: [{ id: "review", credits: 10, status: "settled" },
+        { id: "planner", credits: 0, status: "released" }],
+    };
+    const reload = (patch: object) => normalizeEditorChatState(JSON.parse(JSON.stringify({
+      messages: [{ ...activity, ...patch }],
+    })))?.messages[0];
+    expect(reload({})?.releasedPlanTimeoutReceiptId).toBe("planner");
+    expect(reload({})?.rateLimitRetryAt).toBeUndefined();
+    for (const patch of [
+      { releasedPlanTimeoutReceiptId: undefined }, { releasedPlanTimeoutReceiptId: "other" },
+      { status: "stopped" }, { role: "user" }, { activity: undefined }, { creditReceipts: [] },
+      { creditReceipts: [{ id: "planner", credits: 0, status: "reserved" }] },
+      { creditReceipts: [...activity.creditReceipts, { id: "other", credits: 0, status: "released" }] },
+    ]) expect(reload(patch)?.releasedPlanTimeoutReceiptId).toBeUndefined();
+  });
+
   it.each(["released", "settled", "reserved", "absent"])(
     "chooses a fresh manual retry only for a released chat failure (%s)",
     async status => {
