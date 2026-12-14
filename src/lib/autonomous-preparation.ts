@@ -12,6 +12,12 @@ import {
 } from "@contracts/source-review";
 import { mapChatTranscript } from "./editor-chat-execution";
 import type { TimelineWaveform } from "./timeline-media";
+import {
+  MAX_SPEECH_RESTARTS,
+  measureSpeechRestarts,
+  restartCandidates,
+  type SpeechRestart,
+} from "@contracts/planning-speech";
 import { captionOwner } from "@contracts/caption-ownership";
 import { automaticCaptionProtection } from "@contracts/automatic-caption-protection";
 import {
@@ -313,6 +319,7 @@ export async function prepareAutonomousSources(input: {
   review: (asset: Asset) => Promise<Review>;
   transcribe: (asset: Asset, observed?: SourceReview) => Promise<Transcript>;
   waveform?: (asset: Asset) => Promise<TimelineWaveform>;
+  onMeasuredWaveform?: (assetId: string, wave: TimelineWaveform) => void;
 }) {
   const working = structuredClone(input.project);
   const analysis: Array<{
@@ -322,6 +329,7 @@ export async function prepareAutonomousSources(input: {
   }> = [];
   const keys = new Map<string, string>();
   const unverifiedPictures: string[] = [];
+  const speechRestarts: SpeechRestart[] = [];
   for (const asset of input.sources) {
     input.checkpoint();
     const key = JSON.stringify([
@@ -502,17 +510,22 @@ export async function prepareAutonomousSources(input: {
               )
             : review
         );
-      if (!input.captions) continue;
       // Recheck the reconciled review and any linked picture, not the stale
       // status captured before this source's speech timing became available.
-      const targets = autonomousTranscriptTargets(working, asset);
-      if (!targets.length) continue;
+      const targets = input.captions ? autonomousTranscriptTargets(working, asset) : [];
+      const candidates = input.speechTiming && speechRestarts.length < MAX_SPEECH_RESTARTS
+        ? restartCandidates(measured) : [];
+      if (!targets.length && !candidates.length) continue;
       let waveform = result.waveform;
       if (!waveform && result.segments.some(segment => segment.words?.length)) {
         waveform = await input.waveform?.(asset).catch(() => undefined);
         input.checkpoint();
         if (waveform) input.cache.transcripts.set(key, { ...result, waveform });
       }
+      if (waveform && candidates.length)
+        speechRestarts.push(...measureSpeechRestarts(candidates, waveform)
+          .slice(0, MAX_SPEECH_RESTARTS - speechRestarts.length));
+      if (!targets.length) continue;
       // Check after source-to-timeline mapping. An overlay may obscure
       // only part of a recording. Never split a phrase or its word clocks.
       const protection = automaticCaptionProtection(working, unverifiedPictures);
@@ -545,6 +558,8 @@ export async function prepareAutonomousSources(input: {
       item => item.assetId === asset.id
     );
     if (!review) continue;
+    const wave = input.cache.transcripts.get(keys.get(asset.id)!)?.waveform;
+    if (wave) input.onMeasuredWaveform?.(asset.id, wave);
     analysis.push({
       assetId: asset.id,
       observations: normalizeSourceObservations(
@@ -556,5 +571,5 @@ export async function prepareAutonomousSources(input: {
     });
   }
   input.checkpoint();
-  return { working, analysis, unverifiedPictures };
+  return { working, analysis, unverifiedPictures, speechRestarts };
 }

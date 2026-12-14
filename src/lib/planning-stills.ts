@@ -255,7 +255,7 @@ async function timedFrames(
           const refine =
             !gradeRange &&
             times.length >= 4 &&
-            times.length <= 8 &&
+            times.length <= 18 &&
             groups.filter(g => g.asset === asset).length === 1 &&
             !project.sourceReviews?.some(r => r.assetId === asset.id);
           const frames = refine

@@ -501,7 +501,21 @@ export function normalizeEditorChatState(
       ...(row.role === "assistant" && row.status === "failed" &&
         typeof row.rateLimitRetryAt === "number" && Number.isSafeInteger(row.rateLimitRetryAt) &&
         row.rateLimitRetryAt > 0 && row.rateLimitRetryAt <= 8640000000000000
-        ? { rateLimitRetryAt: row.rateLimitRetryAt } : {}),
+        ? {
+            rateLimitRetryAt: row.rateLimitRetryAt,
+            ...(record(row.activity)?.kind === "auto-edit" && row.rateLimitAction !== undefined
+              ? { rateLimitAction: row.rateLimitAction === "source-review" || row.rateLimitAction === "planning"
+                  ? row.rateLimitAction : "other" as const }
+              : {}),
+          } : {}),
+      ...(row.role === "assistant" && row.status === "failed" &&
+        record(row.activity)?.kind === "auto-edit" &&
+        row.creditReceiptsComplete === true && Array.isArray(row.creditReceipts) &&
+        row.creditReceipts.length === 0 && row.rateLimitRetryAt === undefined &&
+        row.releasedPlanTimeoutReceiptId === undefined &&
+        typeof row.sampledRetryOf === "string" && row.sampledRetryOf &&
+        row.sampledRetryOf.length <= 160 && row.sampledRetryOf !== row.id
+        ? { sampledRetryOf: row.sampledRetryOf } : {}),
       ...(Array.isArray(row.inputDetails)
         ? {
             inputDetails: row.inputDetails.slice(0, 16).flatMap(item => {

@@ -17,14 +17,25 @@ export const STILL_PACKET = 900000;
 
 /** Leave room for the original edit request. Extra samples must never turn
  * a previously valid upload into a rejected 2 MB JSON body. */
-export function encodeEditRequest<T extends { sourceStills?: PlannerStill[] }>(
+export function encodeEditRequest<T extends { sourceStills?: PlannerStill[]; contactPeaks?: readonly unknown[]; speechRestarts?: readonly unknown[] }>(
   input: T,
   requestId: string
 ) {
-  const { sourceStills, ...rest } = input;
+  const { sourceStills, contactPeaks, speechRestarts, ...rest } = input;
   const body = JSON.stringify({ ...rest, requestId });
-  if (!sourceStills?.length) return body;
   const encoder = new TextEncoder();
+  // Give the original request and actual sampled pictures first claim
+  // on the packet. Optional measurements never displace either one.
+  const withObservations = (base: string) => {
+    let result = base;
+    for (const [field, values] of [["speechRestarts", speechRestarts], ["contactPeaks", contactPeaks]] as const) {
+      if (!values?.length) continue;
+      const extra = result.slice(0, -1) + ',"' + field + '":' + JSON.stringify(values) + '}';
+      if (encoder.encode(extra).length <= 2_000_000) result = extra;
+    }
+    return result;
+  };
+  if (!sourceStills?.length) return withObservations(body);
   let remaining = 2_000_000 - encoder.encode(body).length - 20;
   const kept: PlannerStill[] = [];
   for (const f of sourceStills) {
@@ -34,9 +45,9 @@ export function encodeEditRequest<T extends { sourceStills?: PlannerStill[] }>(
       remaining -= cost;
     }
   }
-  return kept.length
+  return withObservations(kept.length
     ? JSON.stringify({ ...rest, requestId, sourceStills: kept })
-    : body;
+    : body);
 }
 
 export function planningFootage(

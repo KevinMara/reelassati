@@ -4,6 +4,7 @@ import {
   type ScriptWritingPack,
 } from "@contracts/script-writing-pack";
 import type { ScriptDraft } from "@contracts/workspace";
+import { oneTakeGuide } from "./one-take-guide";
 
 type Shot = ScriptWritingPack["beats"][number];
 const words = (value: string) =>
@@ -40,7 +41,14 @@ export function scriptVisualPlan(script?: ScriptDraft) {
   )
     return;
   const pack = outline(script);
-  if (!pack) return;
+  if (!pack) {
+    const guide = oneTakeGuide(script);
+    if (!guide || !scriptShotDirection(guide.shot, script.duration)) return;
+    return {
+      opening: guide.opening, edited: false,
+      shots: [guide.shot], screenText: undefined, guide,
+    };
+  }
   const opening = withoutTextProvenanceMarker(script.hook).trim();
   const current = words(script.fullScript);
   const target = words(opening);

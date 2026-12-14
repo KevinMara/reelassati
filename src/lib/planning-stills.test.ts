@@ -280,7 +280,8 @@ describe("explicit timed-frame recovery", () => {
       movie,
       expect.any(Array),
       expect.any(AbortSignal),
-      "timed-frames"
+      "timed-frames",
+      "state-change"
     );
     expect(new Set(frames.map(f => f.sourceTime)).size).toBe(18);
     expect(frames[0].sourceTime).toBe(0.08);

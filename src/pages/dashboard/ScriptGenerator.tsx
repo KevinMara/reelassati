@@ -10,6 +10,7 @@ import { lazy, useLayoutEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { sameScriptSelection } from "@/lib/script-visual-plan";
+import { oneTakeGuide, scriptNarrationOutline } from "@/lib/one-take-guide";
 import {
   AlertCircle,
   ArrowRight,
@@ -448,6 +449,8 @@ function DirectScriptSession() {
     }
   };
 
+  const guide = oneTakeGuide(generatedScript);
+  const outline = guide ?? scriptNarrationOutline(generatedScript);
   return (
     <div className="creation-workspace mx-auto max-w-6xl">
       <div className="mb-5">
@@ -712,8 +715,9 @@ function DirectScriptSession() {
                       <PenLine className="h-4 w-4 text-primary" />
                     </div>
                     <div className="min-w-0">
-                      <input
+                    <textarea
                         aria-label={ui("Script title")}
+                      rows={2}
                         disabled={
                           saving || saveState === "saving" || generating
                         }
@@ -721,7 +725,7 @@ function DirectScriptSession() {
                         onChange={event =>
                           updateDraft("title", event.target.value)
                         }
-                        className="w-full border-0 bg-transparent p-0 font-medium outline-none"
+                      className="w-full resize-y break-words border-0 bg-transparent p-0 font-medium outline-none"
                       />
                       <p className="mt-1 text-xs text-foreground/65">
                         {generatedScript.duration}s · {generatedScript.platform}{" "}
@@ -768,7 +772,45 @@ function DirectScriptSession() {
                   </div>
                 </div>
 
-                {!generatedScript.writingPack ? (
+                {outline ? (
+                  <section className="mb-4 space-y-3 rounded-lg border border-border p-3 text-xs leading-relaxed">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h3 className="font-medium">
+                        {guide?.label ?? (ui("Draft") + " · " + ui("Spoken"))} · 0–{generatedScript.duration}s
+                      </h3>
+                      <span className="text-foreground/65">{ui("Free to use · no AI credits")}</span>
+                    </div>
+                    <p className="text-foreground/65">
+                      {guide
+                        ? ui("Planned seconds, spoken lines and production direction. Review the timings after recording.")
+                        : ui("Estimate") + " · " + ui("Spoken")}
+                    </p>
+                    {guide?.title && generatedScript.title !== guide.title && (
+                      <button
+                        type="button"
+                        disabled={saving || saveState === "saving" || generating}
+                        className="rounded border border-border px-2 py-1 text-left hover:border-primary"
+                        onClick={() => updateDraft("title", guide.title)}
+                      >
+                        {ui("Script title")} · {guide.title} · {ui("Use as starting point")}
+                      </button>
+                    )}
+                    <ol className="space-y-2">
+                      {outline.beats.map(beat => (
+                        <li key={beat.start} className="space-y-1 break-words border-t border-border pt-2">
+                          <button type="button" className="font-medium text-primary underline-offset-2 hover:underline"
+                            onClick={() => document.getElementById("generated-" + beat.field)?.focus()}>
+                            {ui("Planned time")} · {beat.start}–{beat.end}s · {" "}
+                            {beat.field === "hook" ? ui("Hook") : beat.field === "body" ? ui("Body") : ui("Call to action")}
+                          </button>
+                          {"visual" in beat && <p>{beat.visual}</p>}
+                          <p className="text-foreground/70">{beat.spoken}</p>
+                        </li>
+                      ))}
+                    </ol>
+                  </section>
+                ) : null}
+                {!generatedScript.writingPack && !guide ? (
                   <p className="mb-4 text-xs leading-relaxed text-foreground/60">
                     {ui(
                       "No writing plan is stored with this draft. You can still edit and save its script."

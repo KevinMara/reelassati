@@ -42,6 +42,7 @@ it.skipIf(!chrome)(
         import {createRoot} from "react-dom/client";
         import {AutonomousEditor} from "./src/components/studio/AutonomousEditor";
         import {VIDEO_ANALYSIS_SCHEMA_VERSION} from "./contracts/video-analysis";
+        import {normalizeEditorChatState} from "./contracts/editor-chat-state";
         import {autoEditDirectionInput,autoEditOptionInputs} from "./src/lib/auto-edit-direction";
         const root=createRoot(document.querySelector("main"));
         let session=0, open=true;
@@ -49,9 +50,15 @@ it.skipIf(!chrome)(
           retryActivityId={window.retry} onOpenChange={v=>{open=v;show()}} onBusyChange={busy=>{if(!busy)window.done++}}
           activityHost={null} onFinished={()=>{}}/>);
         window.reopen=()=>{open=true;show()};
+        window.retryLatest=()=>{
+          const project=window.ws.projects[0];
+          project.editorChat=normalizeEditorChatState(JSON.parse(JSON.stringify(project.editorChat)));
+          window.retry=project.editorChat.messages.at(-1).id;
+          session++;window.reopen();
+        };
         window.dismiss=()=>{open=false;show()};
         window.configure=(scenario="ok")=>{
-          window.done=0;window.sent=[];window.scenario=scenario;
+          window.done=0;window.sent=[];window.reviewCalls=0;window.scenario=scenario;
           window.retry=scenario==="new"?undefined:"failed";
           window.caps={ai:true,analysis:true,editingModel:"moonshotai/kimi-k3",
             analysisSchemaVersion:VIDEO_ANALYSIS_SCHEMA_VERSION,analysisTransportVersion:"foreground-v1",
@@ -64,7 +71,12 @@ it.skipIf(!chrome)(
               duration:{mode:"range",minimumSeconds:4,maximumSeconds:8},ending:grade,stock:grade,captions:grade||scenario==="unverified"})]};
           const failure={id:"failed",role:"assistant",createdAt,text:"Busy",status:"failed",
             rateLimitRetryAt:scenario==="other-error"?undefined:Date.now()+(scenario==="waiting"?60000:-5000),
+            creditReceipts:[{id:"old-review",status:"released",credits:0}],creditReceiptsComplete:true,
             activity:{kind:"auto-edit",steps:[]}};
+          if(scenario==="unconfirmed")failure.creditReceiptsComplete=false;
+          if(scenario==="no-receipt")failure.creditReceipts=[];
+          if(scenario==="reserved"||scenario==="settled")failure.creditReceipts[0].status=scenario;
+          if(scenario==="unrelated")failure.rateLimitAction="other";
           const asset={id:"asset",status:"ready",name:"Source",duration:8,width:640,height:360,
             kind:scenario==="photo"?"image":"video",size:500,contentType:"video/mp4",url:"blob:offline"};
           const clip={id:"clip",assetId:asset.id,label:"Source",start:0,inPoint:0,outPoint:8,duration:8,
@@ -131,13 +143,23 @@ it.skipIf(!chrome)(
             export const verifyUploadRequestScope=async()=>{};
             export const resolveAutonomousSourceMetadata=async()=>[],mergeAutonomousSourceMetadata=assets=>assets;
             export const createAutonomousPreparationCache=()=>({}),savedSourceSpeech=()=>undefined;
-            export const prepareAutonomousSources=async({project,sourceMode})=>{
+            export const prepareAutonomousSources=async({project,sourceMode,sources,transcribe,review})=>{
               window.preparedFrom=sourceMode??"full";
+              if(window.scenario==="review-limit"&&!sourceMode)await review(sources[0]);
+              if(window.scenario==="local-speech"||window.scenario==="swallowed"){
+                try{await transcribe(sources[0])}catch(e){if(window.scenario!=="swallowed")throw e}
+              }
               return {working:structuredClone(project),unverifiedPictures:window.scenario==="unverified"?["asset"]:[]};
+            };
+            export const transcribeMediaLocally=async()=>{throw new Error("Unusable speech timing")};
+            export const analyzeMedia=async(...args)=>{
+              window.reviewCalls++;
+              args.at(-1)({id:"released-review",status:"released",credits:0});
+              throw Object.assign(new PlatformApiError("Busy"),{status:429,reason:"provider_rate_limited"});
             };
             export const measureLabelChanges=async()=>[],measureShotLight=async()=>"";
             export const TIMELINE_MEDIA_LIMITS={imageBytes:50000,videoBytes:50000,sourcePixels:1000000,videoSeconds:30};
-            export const timelineThumbnails=async(_,times)=>window.scenario==="missing"?[]:
+            export const timelineThumbnails=async(_,times)=>["missing","swallowed"].includes(window.scenario)?[]:
               times.map(sourceTime=>({sourceTime,url:"data:image/jpeg;base64,/9j/TEST"}));
             export class PlatformApiError extends Error {}
             export const platformApi={generateEditPlan:async (req,options)=>{
@@ -200,6 +222,11 @@ it.skipIf(!chrome)(
         "new",
         "estimate",
         "other-error",
+        "unconfirmed",
+        "no-receipt",
+        "reserved",
+        "settled",
+        "unrelated",
         "waiting",
         "legacy",
         "photo",
@@ -323,6 +350,45 @@ it.skipIf(!chrome)(
             .toEqual([[0,3,0,1],[3,3,0.25,1],[6,2,0,1]]);
         }
       }
+      // Follow the failed activity's own Retry through a remount. The sampled
+      // choice is offered again after a local failure, never submitted for us.
+      await render("window.configure('review-limit')");
+      await page.evaluate("window.clickAction('Build my edit')");
+      await waitDone(1);
+      await render("window.retryLatest()");
+      expect(await page.evaluate("window.messages().at(-1).rateLimitAction")).toBe("source-review");
+      expect(await page.evaluate("window.choice().checked")).toBe(false);
+      await render("window.scenario='local-speech'; window.choice().click()");
+      await page.evaluate("window.clickAction('Build my edit')");
+      await waitDone(2);
+      expect(await page.evaluate("window.messages().at(-1).text")).toBe(
+        "Reel couldn't read the audio. Please try again."
+      );
+      await render("window.retryLatest()");
+      expect(await page.evaluate("Boolean(window.choice())")).toBe(true);
+      expect(await page.evaluate("window.choice().checked")).toBe(false);
+      expect(await page.evaluate("window.sent.length")).toBe(0);
+      expect(await page.evaluate("window.reviewCalls")).toBe(1);
+      // Repeated local failures refer directly to the released Build. Removing
+      // its receipt or losing its history must close the option after reload.
+      await render("window.choice().click()");
+      await page.evaluate("window.clickAction('Build my edit')");
+      await waitDone(3);
+      await render("window.retryLatest()");
+      expect(await page.evaluate("window.choice().checked")).toBe(false);
+      expect(await page.evaluate("window.messages().at(-1).sampledRetryOf===window.messages().at(-5).id")).toBe(true);
+      await render("window.historyCopy=structuredClone(window.ws.projects[0].editorChat);window.messages().at(-5).creditReceipts=[];window.retryLatest()");
+      expect(await page.evaluate("Boolean(window.choice())")).toBe(false);
+      await render("window.ws.projects[0].editorChat=structuredClone(window.historyCopy);window.messages().splice(-6,2);window.retryLatest()");
+      expect(await page.evaluate("Boolean(window.choice())")).toBe(false);
+      await render("window.ws.projects[0].editorChat=window.historyCopy;window.retryLatest()");
+      expect(await page.evaluate("window.choice().checked")).toBe(false);
+      expect(await page.evaluate("window.sent.length")).toBe(0);
+      await render("window.scenario='ok';window.choice().click()");
+      await page.evaluate("window.clickAction('Build my edit');window.clickAction('Build my edit')");
+      await waitDone(4);
+      expect(await page.evaluate("window.sent.map(req=>req.sourceMode)")).toEqual(["timed-frames"]);
+      expect(await page.evaluate("window.reviewCalls")).toBe(1);
       for (const scenario of ["released-timeout", "unknown-timeout"]) {
         await render("window.configure('" + scenario + "')");
         await page.evaluate("window.clickAction('Build my edit')");
@@ -337,13 +403,14 @@ it.skipIf(!chrome)(
         if (released) expect(await page.evaluate("window.choice().checked")).toBe(false);
         expect(await page.evaluate("window.sent.map(req=>req.sourceMode??'full')")).toEqual(["full"]);
       }
-      for (const scenario of ["missing", "server", "limit"]) {
+      for (const scenario of ["missing", "swallowed", "server", "limit"]) {
+        const preflight = scenario === "missing" || scenario === "swallowed";
         await render("window.configure('" + scenario + "')");
         await render("window.choice().click()");
         await page.evaluate("window.clickAction('Build my edit')");
         await waitDone(1);
         expect(await page.evaluate("window.sent.length")).toBe(
-          scenario === "missing" ? 0 : 1
+          preflight ? 0 : 1
         );
         if (scenario !== "limit")
           expect(await page.evaluate("window.messages().at(-1).text")).toBe(
@@ -352,8 +419,10 @@ it.skipIf(!chrome)(
         await render("window.reopen()");
         expect(await page.evaluate("window.choice().checked")).toBe(false);
         expect(await page.evaluate("window.sent.length")).toBe(
-          scenario === "missing" ? 0 : 1
+          preflight ? 0 : 1
         );
+        await render("window.retryLatest()");
+        expect(await page.evaluate("Boolean(window.choice())")).toBe(false);
       }
       expect(pageErrors).toEqual([]);
     } finally {

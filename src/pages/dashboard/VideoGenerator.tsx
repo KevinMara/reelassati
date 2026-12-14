@@ -38,6 +38,7 @@ import { videoCreditCost } from "@contracts/billing";
 import { withoutTextProvenanceMarker } from "@contracts/compliance";
 import { useAuth } from "@/hooks/useAuth";
 import { selectedBrand } from "@/lib/workspace-scope";
+import { scriptNarrationOutline } from "@/lib/one-take-guide";
 import {
   scriptShotDirection,
   scriptVisualPlan,
@@ -173,10 +174,14 @@ function VideoDirector({ requestedScript }: { requestedScript?: ScriptDraft }) {
     searchParams.get("template")?.trim() ?? ""
   );
   const [plan] = useState(() => scriptVisualPlan(requestedScript));
-  const initialTemplate = requestedTemplate ?? VIDEO_PROMPT_TEMPLATES[0];
+  const [outline] = useState(() => plan ? undefined : scriptNarrationOutline(requestedScript));
+  const fromDraft = Boolean(plan?.guide || outline);
+  // A local continuous-shot proposal carries no camera style or paid
+  // duration setting. Let the creator apply the complete shot explicitly.
+  const initialTemplate = requestedTemplate ?? (fromDraft ? undefined : VIDEO_PROMPT_TEMPLATES[0]);
   const initialSubject =
     searchParams.get("subject")?.trim().slice(0, 1200) ??
-    (requestedScript
+    (requestedScript && !fromDraft
       ? `Short-form visual concept for “${requestedScript.title}”`
       : "");
   const [selectedTemplate, setSelectedTemplate] = useState(
@@ -188,10 +193,10 @@ function VideoDirector({ requestedScript }: { requestedScript?: ScriptDraft }) {
   const [direction, setDirection] = useState<PromptDirection>(() => ({
     ...EMPTY_DIRECTION,
     subject: initialSubject,
-    action: requestedScript
+    action: requestedScript && !fromDraft
       ? "Create a coherent sequence that supports the supplied script"
       : "",
-    dialogue:
+    dialogue: fromDraft ? "" :
       plan?.opening ??
       withoutTextProvenanceMarker(
         requestedScript?.fullScript.slice(0, 1_200) ?? ""
@@ -622,10 +627,47 @@ function VideoDirector({ requestedScript }: { requestedScript?: ScriptDraft }) {
               <WandSparkles className="h-5 w-5 text-primary" />
             </div>
 
+            {outline && clipMode === "new" && (
+              <section className="mb-4 space-y-3 rounded-lg border border-border p-3 text-xs">
+                <h3 className="font-medium">
+                  {ui("Draft")} · {ui("Spoken")} · {ui("Estimate")} · {outline.duration}s
+                </h3>
+                {outline.beats.map(beat => (
+                  <p key={beat.field} className="break-words">
+                    <strong>{beat.start}–{beat.end}s</strong> · {beat.spoken}
+                  </p>
+                ))}
+                {(outline.duration <= 15 && outline.narration.length <= 1_200
+                  ? [{start: 0, end: outline.duration, spoken: outline.narration}]
+                  : outline.beats
+                ).map(line => {
+                  const target = Math.max(3, Math.ceil(line.end - line.start));
+                  if (target > 15 || line.spoken.length > 1_200) return null;
+                  return (
+                    <div className="space-y-1" key={line.start}>
+                      <p className="text-foreground/65">
+                        {ui("Estimate")} · {target}s · {ui("Generate video ·")} {videoCreditCost({
+                          duration: target, resolution, generateAudio, continuation: false,
+                        })} {ui("credits")}
+                      </p>
+                      <button type="button" disabled={submitting}
+                        className="rounded border border-border px-2 py-1 font-medium hover:border-primary"
+                        onClick={() => {
+                          setDuration(target);
+                          setDirection(current => ({ ...current, dialogue: line.spoken }));
+                          invalidateRightsAttestations();
+                        }}>
+                        {ui("Dialogue")} · {line.start}–{line.end}s · {ui("Use as starting point")} · {ui("Free to use · no AI credits")}
+                      </button>
+                    </div>
+                  );
+                })}
+              </section>
+            )}
             {plan && clipMode === "new" && (
-              <details className="mb-4 rounded-lg border border-border p-3 text-xs">
+              <details open={plan.guide ? true : undefined} className="mb-4 rounded-lg border border-border p-3 text-xs">
                 <summary className="cursor-pointer break-words font-medium">
-                  {ui("Beat plan")} · {plan.opening}
+                  {plan.guide?.label ?? ui("Beat plan")} · {plan.opening}
                 </summary>
                 {plan.screenText && (
                   <p className="mt-2 break-words">
@@ -643,7 +685,8 @@ function VideoDirector({ requestedScript }: { requestedScript?: ScriptDraft }) {
                 </p>
                 <ol className="max-h-64 space-y-3 overflow-y-auto">
                   {plan.shots.map(shot => {
-                    const fields = scriptShotDirection(shot, duration);
+                    const target = plan.guide ? shot.end : duration;
+                    const fields = scriptShotDirection(shot, target);
                     return (
                       <li
                         key={shot.start}
@@ -663,13 +706,23 @@ function VideoDirector({ requestedScript }: { requestedScript?: ScriptDraft }) {
                             {ui("On screen")} · {shot.screenText}
                           </p>
                         )}
+                        {fields && plan.guide && (
+                          <p className="text-foreground/65">
+                            {ui("Estimate")} · {target}s · {ui("Generate video ·")} {videoCreditCost({
+                              duration: target, resolution, generateAudio, continuation: false,
+                            })} {ui("credits")}
+                          </p>
+                        )}
                         {fields ? (
                           <button
                             type="button"
                             disabled={submitting}
                             onClick={() => {
+                              if (plan.guide) setDuration(target);
                               setDirection(current => ({
                                 ...current,
+                                ...(plan.guide && !current.subject.trim()
+                                  ? { subject: plan.guide.subject || plan.opening } : {}),
                                 ...fields,
                               }));
                               invalidateRightsAttestations();
@@ -678,6 +731,7 @@ function VideoDirector({ requestedScript }: { requestedScript?: ScriptDraft }) {
                           >
                             {ui("Use as starting point")} · {shot.start}–
                             {shot.end}s
+                            {plan.guide && <> · {ui("Free to use · no AI credits")}</>}
                           </button>
                         ) : (
                           <p className="text-foreground/65">

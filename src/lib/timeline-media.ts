@@ -162,6 +162,7 @@ function abortError() {
 
 interface CacheEntry<T> {
   promise: Promise<T>;
+  value?: T;
   controller: AbortController;
   users: number;
   settled: boolean;
@@ -184,6 +185,14 @@ export class TimelineMediaCache<T> {
     this.size = size;
     this.maxEntries = maxEntries;
     this.maxBytes = maxBytes;
+  }
+
+  /** Never start a decode, wait, extend cache life or revive stale data. */
+  peek(key: string) {
+    const entry = this.entries.get(key);
+    if (entry?.settled && !entry.failed && !entry.controller.signal.aborted &&
+        Date.now() - entry.touched < 300_000) return entry.value;
+    return undefined;
   }
 
   private prune() {
@@ -239,6 +248,7 @@ export class TimelineMediaCache<T> {
         .then(
           value => {
             next.bytes = this.size(value);
+            next.value = value;
             return value;
           },
           error => {
@@ -403,6 +413,10 @@ export async function boundedSource(
     if (!blob.size || blob.size > maximum) throw new Error("Source too large.");
     return blob;
   }
+}
+
+export function cachedTimelineWaveform(asset: Asset) {
+  return waveformCache.peek(identity(asset));
 }
 
 export function timelineWaveform(asset: Asset, signal: AbortSignal) {
@@ -670,7 +684,7 @@ export function timelineThumbnails(
               video &&
               typeof VideoFrame === "function" &&
               times.length >= 4 &&
-              times.length <= 8 &&
+              times.length <= 18 &&
               width * height <= 1280 * 720 &&
               video.duration <= 12 &&
               (objectUrl || /^(?:blob|data):/.test(asset.url))

@@ -61,11 +61,11 @@ interface WorkspaceContextValue {
   updateWorkspace: (
     updater:
       WorkspaceDocument | ((current: WorkspaceDocument) => WorkspaceDocument),
-    undoRejected?: (current: WorkspaceDocument) => WorkspaceDocument
+    undoRejected?: (current: WorkspaceDocument, cause?: unknown) => WorkspaceDocument
   ) => Promise<WorkspaceDocument>;
   adoptWorkspace: (workspace: WorkspaceDocument) => void;
   refresh: () => Promise<boolean>;
-  refreshProjectList: (signal: AbortSignal) => Promise<void>;
+  refreshProjectList: (signal: AbortSignal, purpose?: "library-import") => Promise<WorkspaceDocument | undefined>;
   retrySave: () => Promise<void>;
   canRetrySave: boolean;
 }
@@ -133,13 +133,15 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     setUnsaved(next);
   }, []);
 
-  const refreshProjectList = useCallback(async (signal: AbortSignal) => {
+  const refreshProjectList = useCallback(async (signal: AbortSignal, purpose?: "library-import") => {
     const mutation = mutationRef.current;
     const context = mediaRefreshContext.current;
     const clean = () =>
       !signal.aborted &&
       readyRef.current &&
       !unsavedRef.current &&
+      !saveConflictRef.current &&
+      !uncertainSave.current &&
       saveLifecycle.current.isIdle() &&
       mutationRef.current === mutation &&
       mediaRefreshContext.current === context;
@@ -153,13 +155,17 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         !clean() ||
         currentRef.current.profile.email.toLowerCase() !== scope.ownerEmail ||
         selectedBrand(scope.ownerEmail) !== scope.brandId ||
-        result.workspace.revision <= serverRevisionRef.current
+        result.workspace.profile.email.toLowerCase() !== scope.ownerEmail ||
+        !Number.isSafeInteger(result.workspace.revision) ||
+        result.workspace.revision < serverRevisionRef.current ||
+        (!purpose && result.workspace.revision === serverRevisionRef.current)
       ) return;
 
       currentRef.current = result.workspace;
       serverRevisionRef.current = result.workspace.revision;
       setWorkspace(result.workspace);
       setCapabilities(result.capabilities);
+      return result.workspace;
     } catch {
       // Keep the current list usable if a passive refresh fails.
     }
@@ -264,7 +270,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     async (
       updater:
         WorkspaceDocument | ((current: WorkspaceDocument) => WorkspaceDocument),
-      undoRejected?: (current: WorkspaceDocument) => WorkspaceDocument
+      undoRejected?: (current: WorkspaceDocument, cause?: unknown) => WorkspaceDocument
     ) => {
       if (!readyRef.current) {
         throw new Error(
@@ -365,8 +371,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
             // Later optimistic saves can already include the rejected request.
             // Remove only its change from both the visible and queued documents.
             for (const queued of queuedSnapshots.current)
-              if (queued.epoch === epoch) queued.workspace = undoRejected(queued.workspace);
-            currentRef.current = undoRejected(currentRef.current);
+              if (queued.epoch === epoch) queued.workspace = undoRejected(queued.workspace, cause);
+            currentRef.current = undoRejected(currentRef.current, cause);
             setWorkspace(currentRef.current);
           }
           if (cause instanceof PlatformApiError && cause.status === 409) {

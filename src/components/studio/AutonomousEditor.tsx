@@ -1,4 +1,6 @@
 import { delegatesEditChoices } from "@contracts/automatic-direction";
+import { measureSourceContacts } from "@contracts/source-contact";
+import { cachedTimelineWaveform, type TimelineWaveform } from "@/lib/timeline-media";
 import { confirmedEndingNotes } from "@contracts/ending-offer";
 import { appliedEvidence, readDecisionEvidence } from "@contracts/edit-decision-evidence";
 import { sharedCatalogPlanningAssets } from "@contracts/shared-media-catalog";
@@ -8,6 +10,7 @@ import {
   autoEditRetryDirection,
   autoEditRetryOptions,
   autoEditStyleCanvasInput,
+  sampledRetryOrigin,
 } from "@/lib/auto-edit-direction";
 import { excludesStockMedia } from "@contracts/editorial-stock";
 import {
@@ -29,7 +32,6 @@ import { measureLabelChanges } from "@/lib/measure-label-changes";
 import { ReviewedDialogueFile, useReviewedDialogue } from "./ReviewedDialogueFile";
 import { measureShotLight } from "@/lib/shot-light";
 import { canSampleTimeline, planningStills } from "@/lib/planning-stills";
-import { uiLocales } from "@/lib/i18n/locales/ui";
 import { sameRecordingCaptions, withSelectedCaptions } from "@/lib/reuse-source-captions";
 import { preflightEditColorLuts } from "@/lib/catalog-color-lut-preflight";
 import {
@@ -124,6 +126,7 @@ import {
   captureUploadRequestScope,
   platformApi,
   PlatformApiError,
+  type UploadRequestOptions,
   verifyUploadRequestScope,
 } from "@/lib/platform-api";
 import { selectedBrand } from "@/lib/workspace-scope";
@@ -158,18 +161,54 @@ function checkGrade(project: EditProject, range: GradeOnlyRange, ops: readonly E
   catch { throw new Error(gradeScopeError); }
 }
 
+/** Recheck the deadline and claim the project synchronously on the actual click. */
+function claimBuild(runKey: string, retryAt: number) {
+  if (activeEditorProjects.has(runKey) || Date.now() < retryAt) return false;
+  activeEditorProjects.add(runKey);
+  return true;
+}
+
+async function waitForSupportingVideo(
+  jobId: string,
+  options: UploadRequestOptions,
+  checkpoint: () => void,
+  ui: ReturnType<typeof useUiText>
+) {
+  const deadline = Date.now() + 20 * 60_000;
+  while (Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 5000));
+    checkpoint();
+    const polled = await platformApi.videoJob(jobId, options);
+    checkpoint();
+    if (polled.job.status === "failed")
+      throw new Error(
+        ui(
+          "A supporting video failed. Completed assets are saved; retry from your Library."
+        )
+      );
+    if (polled.asset) return polled.asset;
+  }
+  throw new Error(
+    ui(
+      "The video is still generating. It will remain available in your Library; your timeline is unchanged."
+    )
+  );
+}
+
 export function AutonomousEditor({
   project,
   onFinished,
   open,
   onOpenChange,
   onBusyChange,
+  onReviewedTranscription,
   activityHost,
   retryActivityId,
 }: {
   activityHost: HTMLElement | null;
   retryActivityId?: string;
   onBusyChange: (busy: boolean) => void;
+  onReviewedTranscription?: (runKey: string, assetId: string) => void;
   open: boolean;
   onOpenChange: (value: boolean) => void;
   project: EditProject;
@@ -297,6 +336,7 @@ export function AutonomousEditor({
   const dialogueBlocked = !gradeOnly && (missingDialogue || Boolean(dialogue.choice && !reviewedDialogue));
   const captions = !gradeOnly && captionPreference && !dialogue.choice;
   const [captionChoice, setCaptionChoice] = useState("");
+  if (!open && captionChoice) setCaptionChoice("");
   const captionSources = open && captions ? sameRecordingCaptions(project, workspace.projects) : [];
   const chosenCaptions = captionSources.find(c => c.id === captionChoice);
   const [stockOverride, setStockOverride] = useState<boolean>();
@@ -341,7 +381,9 @@ export function AutonomousEditor({
   const lastActivity = project.editorChat?.messages.slice().reverse().find(
     message => message.activity?.kind === "auto-edit"
   );
+  const frameOrigin = sampledRetryOrigin(project.editorChat?.messages, retryActivity);
   const retryAt = Math.max(
+    frameOrigin?.retryAt ?? 0,
     localRetry?.key === runKey ? localRetry.at : 0,
     lastActivity?.status === "failed" ? lastActivity.rateLimitRetryAt ?? 0 : 0,
     retryActivity?.status === "failed" ? retryActivity.rateLimitRetryAt ?? 0 : 0
@@ -370,9 +412,6 @@ export function AutonomousEditor({
       cache.clear();
     };
   }, [referenceOwner, referenceBrand, project.id, planCache]);
-  useEffect(() => {
-    if (!open) setCaptionChoice("");
-  }, [open]);
   const sources = workspace.assets.filter(
     a =>
       project.clips.some(c => c.assetId === a.id) &&
@@ -451,22 +490,13 @@ export function AutonomousEditor({
 
   const oversizedField = oversizedAutoEditField(style, referenceBrief);
 
-  // Only an explicit Retry of a rate-limited Build or released planner timeout. Activity
-  // titles were saved in the language at submission, including for Estimate.
-  const timeoutReceipt = retryActivity?.creditReceipts?.at(-1);
-  const retryOrigin = retryActivity?.rateLimitRetryAt ||
-    (timeoutReceipt?.status === "released" &&
-      timeoutReceipt.id === retryActivity?.releasedPlanTimeoutReceiptId
-      ? timeoutReceipt.id : undefined);
+  // A cooldown on its own says nothing about a charge or the failed operation.
   const frameRetryKey =
     ready && !busy && !retryTime &&
     capabilities.timedFramePlanningVersion === "frames-v1" &&
-    retryActivity?.status === "failed" && retryOrigin &&
-    Object.values(uiLocales).some(
-      locale => (locale["AI auto-edit"] ?? "AI auto-edit") === retryInput?.text
-    ) &&
+    retryActivity && frameOrigin &&
     canSampleTimeline(project, workspace.assets)
-      ? JSON.stringify([runKey, retryActivity.id, retryOrigin, quoteKey])
+      ? JSON.stringify([runKey, retryActivity.id, frameOrigin, quoteKey])
       : undefined;
   const [frameChoice, setFrameChoice] = useState<string>();
   const sampled = Boolean(frameChoice && frameChoice === frameRetryKey);
@@ -476,8 +506,7 @@ export function AutonomousEditor({
   async function run(quoteOnly = false) {
     if (quoteOnly && sampled) return;
     if (oversizedField || dialogueBlocked || grade === null) return;
-    if (matching || activeEditorProjects.has(runKey) || runController.current || Date.now() < retryAt)
-      return;
+    if (matching || runController.current) return;
     // Validate before scope capture, paid preparation, or any provider request.
     if (!durationTarget) {
       setFailure(
@@ -487,11 +516,11 @@ export function AutonomousEditor({
       );
       return;
     }
+    if (!claimBuild(runKey, retryAt)) return;
     // The checkbox is consumed by one Build. Neither restoring a retry nor
     // estimating credits can opt the user into a different planning input.
     const useFrames = sampled && !quoteOnly;
     setFrameChoice(undefined);
-    activeEditorProjects.add(runKey);
     stopped.current = false;
     const controller = new AbortController();
     runController.current = controller;
@@ -574,6 +603,9 @@ export function AutonomousEditor({
     let receipts: CreditReceipt[] = [];
     let receiptsComplete = true;
     let rateLimitRetryAt: number | undefined;
+    let activeSourceRequest: "source-review" | "planning" | undefined;
+    let localSpeechFailure: Error | undefined;
+    let sampledRetryOf: string | undefined;
     let releasedPlanTimeoutReceiptId: string | undefined;
     const savedSteps: string[] = [];
     let decisionEvidence: ReturnType<typeof readDecisionEvidence>;
@@ -614,7 +646,12 @@ export function AutonomousEditor({
               role: "assistant" as const,
               text,
               status: state,
-              ...(state === "failed" && rateLimitRetryAt !== undefined ? { rateLimitRetryAt } : {}),
+              ...(state === "failed" && rateLimitRetryAt !== undefined
+                ? { rateLimitRetryAt, rateLimitAction: activeSourceRequest ?? "other" as const }
+                : {}),
+              ...(state === "failed" && sampledRetryOf && receiptsComplete &&
+                receipts.length === 0 && rateLimitRetryAt === undefined
+                ? { sampledRetryOf } : {}),
               ...(state === "failed" && releasedPlanTimeoutReceiptId ? { releasedPlanTimeoutReceiptId } : {}),
               createdAt: previous?.createdAt ?? new Date().toISOString(),
               activity: {
@@ -748,7 +785,8 @@ export function AutonomousEditor({
         planCache.clear();
         // A picture-only correction does not require new transcription, layout
         // analysis or style-example purchases. Retain the existing evidence.
-        const prepared = gradeOnly ? { working, unverifiedPictures: [] } : await prepareAutonomousSources({
+        const readyWaves = new Map<string, TimelineWaveform>();
+        const prepared = gradeOnly ? { working, unverifiedPictures: [], speechRestarts: [] } : await prepareAutonomousSources({
           project,
           ...(useFrames ? { sourceMode: "timed-frames" as const } : {}),
           sources: sources.map(source =>
@@ -763,6 +801,7 @@ export function AutonomousEditor({
             getUiLocale(),
           ]),
           cache: preparationCache.current,
+          onMeasuredWaveform: (assetId, wave) => { readyWaves.set(assetId, wave); },
           runId: messageId,
           savedReports: workspace.analyzerReports,
           workspaceProjects: runWorkspace.projects,
@@ -807,6 +846,7 @@ export function AutonomousEditor({
             setStatus(ui("Reviewing {{name}}…", { name: asset.name }));
             const { analyzeMedia } = await import("@/lib/analyze-media");
             checkpoint();
+            activeSourceRequest = "source-review";
             const review = await analyzeMedia(
               asset,
               project.platform,
@@ -818,6 +858,7 @@ export function AutonomousEditor({
               false,
               onCreditReceipt
             );
+            activeSourceRequest = undefined;
             checkpoint();
             const report: SavedAnalyzerReport = {
               assetId: asset.id,
@@ -858,6 +899,8 @@ export function AutonomousEditor({
             const { transcribeMediaLocally } =
               await import("@/lib/local-transcription");
             checkpoint();
+            if (observed?.assetId === asset.id)
+              onReviewedTranscription?.(runKey, asset.id);
             return transcribeMediaLocally(
               asset,
               undefined,
@@ -867,7 +910,13 @@ export function AutonomousEditor({
               scope,
               captions,
               observed
-            );
+            ).catch((cause: unknown) => {
+              // A failed refresh may reuse existing words. Only the very same
+              // error reaching this Build's failure handler can carry the link.
+              if (useFrames && cause instanceof Error && !(cause instanceof PlatformApiError))
+                localSpeechFailure = cause;
+              throw cause;
+            });
           },
         });
         unverifiedPictures = prepared.unverifiedPictures ?? [];
@@ -962,11 +1011,19 @@ export function AutonomousEditor({
         ]);
         checkpoint();
         if (useFrames && !sourceStills.length) throw new Error(frameCoverageError);
+        const contactPeaks = automaticChoices && !referenceBrief && !reviewedDialogue
+          ? measureSourceContacts(working, runWorkspace.assets, style, a =>
+              readyWaves.get(a.id) ?? cachedTimelineWaveform(a))
+          : [];
+        activeSourceRequest = "planning";
         result = await platformApi.generateEditPlan(
           {
             project: working,
             ...(useFrames ? { sourceMode: "timed-frames" as const } : {}),
             ...(measuredLabelChanges.length ? { measuredLabelChanges } : {}),
+            ...(contactPeaks.length ? { contactPeaks } : {}),
+            ...(!reviewedDialogue && prepared.speechRestarts?.length
+              ? { speechRestarts: prepared.speechRestarts } : {}),
             ...(titleSurfaces ? { titleSurfaces } : {}),
             ...(sourceStills.length ? { sourceStills } : {}),
             ...(reviewedDialogue ? { reviewedDialogue } : {}),
@@ -988,6 +1045,7 @@ export function AutonomousEditor({
           },
           requestOptions
         );
+        activeSourceRequest = undefined;
         checkpoint();
         if (useFrames) savedSteps.push(ui("K3 planned from sampled frames."));
         else if (inputsStillCurrent()) planCache.write(cacheKey, working, result);
@@ -1277,29 +1335,7 @@ export function AutonomousEditor({
             requestOptions
           );
           checkpoint();
-          const deadline = Date.now() + 20 * 60_000;
-          while (!asset && Date.now() < deadline) {
-            await new Promise(resolve => setTimeout(resolve, 5000));
-            checkpoint();
-            const polled = await platformApi.videoJob(
-              created.job.id,
-              requestOptions
-            );
-            checkpoint();
-            if (polled.job.status === "failed")
-              throw new Error(
-                ui(
-                  "A supporting video failed. Completed assets are saved; retry from your Library."
-                )
-              );
-            asset = polled.asset;
-          }
-          if (!asset)
-            throw new Error(
-              ui(
-                "The video is still generating. It will remain available in your Library; your timeline is unchanged."
-              )
-            );
+          asset = await waitForSupportingVideo(created.job.id, requestOptions, checkpoint, ui);
         } else if (op.parameters.mediaKind !== "video" && imagesUsed < images) {
           imagesUsed++;
           setStatus(ui("Generating supporting image {{current}}/{{total}}…", { current: imagesUsed, total: images }));
@@ -1468,6 +1504,8 @@ export function AutonomousEditor({
         (coverageFailure ? frameCoverageError :
           e instanceof Error && e.message === gradeScopeError ? gradeScopeError : editorFailureMessage(e));
       rateLimitRetryAt = signal.aborted ? undefined : editorRateLimitRetryAt(e);
+        if (!signal.aborted && localSpeechFailure && e === localSpeechFailure)
+          sampledRetryOf = frameOrigin?.id;
       if (!signal.aborted && diagnosticStage === "planning" &&
           e instanceof PlatformApiError && e.status === 504)
         releasedPlanTimeoutReceiptId = e.releasedPlanTimeoutReceiptId;

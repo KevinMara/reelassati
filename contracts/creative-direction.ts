@@ -4,11 +4,18 @@ import { buildEditorialSpeechEvidence } from "./editorial-evidence";
 import { isPrimaryFootage } from "./timeline-layers";
 import { sourceReviewFacts } from "./source-review";
 import { endingOfferCheck } from "./ending-offer";
+import type { SourceContact } from "./source-contact";
 
 /** These are competing ways to cut a particular moment, never a classification
  * of the entire project. We keep the original clocks and put competing cues
  * next to the image. No predicted performance scores enter the planner. */
 const treatments = {
+  contact: {
+    opening: "Show enough approach to read which objects meet. Compare the complete gesture against a tighter entrance.",
+    cut: "Protect the contact and its decay. Check sync against the action, since the largest motion can be a retreat. A client peak is a review point, not the onset or proof of its cause.",
+    finish: "Compare the original sound with an extra accent. If the recorded event carries the beat, leave room for it. Preserve authored cues and directions. Do not claim to hear sampled pictures.",
+    share: "A recognizable action with a satisfying audible result, if confirmed.",
+  },
   demonstration: {
     opening:
       "Compare a legible result-first preview with the first necessary action.",
@@ -190,7 +197,8 @@ function signals(text: string) {
 export function creativeDirection(
   project: EditProject,
   brand?: Partial<BrandKit>,
-  measured = buildEditorialSpeechEvidence(project)
+  measured = buildEditorialSpeechEvidence(project),
+  contacts: readonly SourceContact[] = []
 ) {
   const visible = effectiveTimelineClips(project);
   const clips = visible
@@ -290,6 +298,11 @@ export function creativeDirection(
     }
     if (review.captions === "present") captioned.push(clip.id);
   }
+  for (const c of contacts)
+    put("contact", {
+      clipId: c.clipId, at: round(c.at), until: round(c.until),
+      basis: "reviewed action and sound + client waveform peak", weight: 0.98,
+    });
   const speakers = new Set<string>();
   // Use the very same audible occurrences and IDs as the planner, even
   // when separate captions are disabled. Keep a legacy caption only when
@@ -435,6 +448,11 @@ export function creativeDirection(
     primaryShots: clips.length,
     speakerLabels: speakers.size,
     continuity: {
+      ...(contacts.length && options.some(o => o.form === "contact")
+        ? { sourceContacts: contacts.map(c => ({
+            clipId: c.clipId, observation: c.observation, peakAt: round(c.peakAt),
+          })) }
+        : {}),
       openingText,
       closingText,
       ...(closingTextGroup && closingTextGroup.length > 1

@@ -53,6 +53,20 @@ function normalizedWords(value: string): string {
   return value.normalize("NFKC").replace(/\s+/gu, " ").trim();
 }
 
+/** Leave supplied titles intact. A topic fallback must never look like a
+ * complete generated title when a sentence has been cut short. */
+export function scriptTitleFallback(topic: string) {
+  const text = topic.replace(/\s+/gu, " ").trim();
+  if (text.length <= 72) return text;
+  const prefix = text.slice(0, 72);
+  const sentence = prefix.match(/^.*?[.!?。！？](?=\s)/u)?.[0];
+  if (sentence) return sentence;
+  const whole = text.slice(0, 71).replace(/\s+\S*$/u, "").trim();
+  if (whole && whole.length < 71) return whole + "…";
+  // A single unbroken label may contain a surrogate pair at the limit.
+  return text.slice(0, 71).replace(/[\uD800-\uDBFF]$/u, "") + "…";
+}
+
 /** Invalid packs are omitted whole; no made-up hooks or corrected timecodes. */
 export function normalizeScriptWritingPack(
   value: unknown,
@@ -181,7 +195,16 @@ Return the legacy title, hook, body, cta and fullScript fields, plus writingPack
 {version:1,clock:"planned",hooks:[{rank,spoken,screenText,reason}],
 beats:[{start,end,spoken,screenText,visual}],alternateCtas:[string,string]}.
 Provide exactly ten distinct opening options ranked 1 through 10 by editorial
-fit to this brief. Use varied appropriate approaches, such as a specific
+fit to this brief. Supply a short complete title. For each hook, rank is an
+integer, spoken is a unique line up to 160 characters, screenText is a unique
+nonempty line up to 80 and reason is a nonempty line up to 280. Use numeric
+start and end in seconds and all five fields on each beat. Keep spoken under
+1200, screenText under 240 and visual under 600 characters per beat. Include
+two unique alternateCtas up to 320 characters each. Check the plan against
+the chosen narration before returning it. For a continuous take use a single
+visual setup throughout. For a proof-first request put the proof in frame
+before the explanation.
+Use varied appropriate approaches, such as a specific
 question, honest contrast, supported result, useful mistake, curiosity or
 demonstration. Aim for at most twelve spoken words and concise on-screen text
 per hook; adapt naturally to the requested language. Explain each selection

@@ -1352,6 +1352,8 @@ export const platformApi = {
       sourceStills?: import("@contracts/planning-footage").PlannerStill[];
       sourceMode?: "timed-frames";
       measuredLabelChanges?: import("@contracts/picture-beats").MeasuredLabelChange[];
+      contactPeaks?: import("@contracts/source-contact").ContactPeak[];
+      speechRestarts?: import("@contracts/planning-speech").SpeechRestart[];
       reviewedDialogue?: import("@contracts/reviewed-dialogue").ReviewedDialogue;
       transitionPlanning?: boolean;
     },

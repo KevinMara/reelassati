@@ -185,3 +185,40 @@ export function autoEditRetryDirection(detail?: Detail) {
   if (!locale) return undefined;
   return detail.value === (locale.Automatic ?? "Automatic") ? "" : detail.value;
 }
+
+/** Reopen a choice, never the consent. Only follow a zero-cost speech failure
+ * directly to its original failed Build, in this project's saved history. */
+export function sampledRetryOrigin(
+  messages: EditorChatMessage[] | undefined,
+  retry: EditorChatMessage | undefined
+) {
+  if (!messages || !retry) return;
+  const isFailedBuild = (activity: EditorChatMessage) => {
+    const input = messages.find(
+      m => m.role === "user" && m.id === activity.id + "-input"
+    );
+    return activity.role === "assistant" && activity.status === "failed" &&
+      activity.activity?.kind === "auto-edit" && activity.creditReceiptsComplete === true &&
+      autoEditRetryDirection(input?.inputDetails?.[0]) !== undefined &&
+      Object.values(uiLocales).some(
+        locale => (locale["AI auto-edit"] ?? "AI auto-edit") === input?.text
+      );
+  };
+  if (!isFailedBuild(retry)) return;
+  let origin = retry;
+  if (retry.sampledRetryOf) {
+    if (retry.creditReceipts?.length !== 0 || retry.rateLimitRetryAt ||
+        retry.releasedPlanTimeoutReceiptId) return;
+    const parent = messages.find(m => m.id === retry.sampledRetryOf);
+    if (!parent || messages.indexOf(parent) >= messages.indexOf(retry) ||
+        parent.sampledRetryOf || !isFailedBuild(parent)) return;
+    origin = parent;
+  }
+  const receipt = origin.creditReceipts?.at(-1);
+  if (receipt?.status !== "released" ||
+      origin.creditReceipts?.some(r => r.status === "reserved")) return;
+  // Earlier releases recorded no action. Retain their confirmed 429 recovery.
+  const limited = origin.rateLimitRetryAt && origin.rateLimitAction !== "other";
+  if (!limited && origin.releasedPlanTimeoutReceiptId !== receipt.id) return;
+  return { id: origin.id, receiptId: receipt.id, retryAt: origin.rateLimitRetryAt };
+}

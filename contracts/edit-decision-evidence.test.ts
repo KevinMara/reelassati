@@ -86,3 +86,49 @@ it("does not preserve unknown keys, URLs, invalid identifiers or unverified inse
   expect(JSON.stringify(normalized)).not.toContain(unsafe);
   expect(readDecisionEvidence(undefined)).toBeUndefined();
 });
+
+it("joins a built-in cue to its actual insert, preserving the original plan clock", () => {
+  const sound = (id: string, item: string) =>
+    ({ ...op(id, item), type: "sound", parameters: { assetId: item } }) as EditOperation;
+  const approved = [sound("1", "catalog:zen-check"), sound("2", "catalog:chill-lofi")];
+  const planned = planningEvidence([], catalog,
+    [sound("1", "catalog:zen-achievement"), approved[1]], approved);
+  expect(planned?.events.map(e => [e.phase, e.sound])).toEqual([
+    ["withdrawn", "sfx"], ["planned", "sfx"], ["planned", "music"],
+  ]);
+  const old = { id: "original", assetId: "a", start: 0, duration: 1 } as TimelineClip;
+  const added = { ...old, id: "cue", start: 1.75, duration: 0.5 };
+  const assets = [
+    { id: "a", kind: "audio", status: "ready", variantGroupId: "builtin-audio:zen-check" } as Asset,
+  ];
+  const after = appliedEvidence(planned, [old],
+    [{ operation: "1", clips: [old, added] }, { operation: "2", clips: [old, added] }], assets);
+  expect(after?.events[1]).toEqual({
+    item: "catalog:zen-check", sound: "sfx", operation: "1", phase: "applied",
+    from: 2, to: 4, clips: ["cue"], placed: [{ clip: "cue", from: 1.75, to: 2.25 }],
+  });
+  expect(after?.events[2]).toMatchObject({ phase: "omitted", sound: "music" });
+  expect(after?.catalog).toEqual(catalog);
+  expect(readDecisionEvidence(JSON.parse(JSON.stringify(after)))).toEqual(after);
+  const same = appliedEvidence(planned, [old], [{ operation: "1", clips: [old] }], assets);
+  expect(same?.events[1].phase).toBe("omitted");
+  expect(planned?.events[1].phase).toBe("planned");
+});
+
+it("strips unknown sound IDs, spoofed stock, URLs and foreign or reversed spans", () => {
+  const fixed = { operation: "k", from: 0, to: 1, phase: "applied",
+    clips: ["clip"], sound: "music", placed: [
+      { clip: "other", from: 0, to: 1 },
+      { clip: "clip", from: 1, to: 0 },
+      { clip: "https://invalid.example", from: 0, to: 1 },
+    ] };
+  const events = ["catalog:missing", "https://invalid.example", "catalog:zen-check"].map(
+    item => ({ ...fixed, item })
+  );
+  expect(readDecisionEvidence({ ...receipt, events })?.events).toEqual([
+    { operation: "k", from: 0, to: 1, phase: "applied", clips: ["clip"],
+      item: "catalog:zen-check", sound: "sfx" },
+  ]);
+  const fake = op("k", "catalog:zen-check");
+  expect(planningEvidence([], catalog, [fake], [fake])?.events).toEqual([]);
+});

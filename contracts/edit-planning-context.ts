@@ -18,6 +18,7 @@ import {
   type SharedMediaCatalogItem,
 } from "./shared-media-catalog";
 import { buildEditorialSpeechEvidence } from "./editorial-evidence";
+import { planningSpeech } from "./planning-speech";
 import { editPlanningMedia } from "./edit-planning-media";
 import { editStyleSourceAssetIds } from "./edit-style-template";
 import { editSourceAssetIds } from "./media-attribution";
@@ -59,9 +60,12 @@ export function buildEditPlanningContext(
   soundObservations: Readonly<
     Record<string, CatalogSoundPlanningObservation>
   > = {},
-  personalTransitions: TransitionPreset[] = []
+  personalTransitions: TransitionPreset[] = [],
+  speechRestarts?: unknown
 ) {
-  const speechEvidence = buildEditorialSpeechEvidence(project).map(
+  const speechEvidence = planningSpeech(
+    project, buildEditorialSpeechEvidence(project), speechRestarts
+  ).map(
     (speech, index) => ({ ...speech, id: `speech:${index}` })
   );
   const byAsset = new Map(assets.map(asset => [asset.id, asset]));

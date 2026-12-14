@@ -114,6 +114,25 @@ describe("script workspace bootstrap ownership", () => {
     expect(html).toContain("Owner A private CTA");
     expect(html).toContain("Save edits");
     expect(html).toContain("No writing plan is stored with this draft.");
+    expect(html).toContain("Draft · Spoken");
+    expect(html).toContain("Planned time");
+    expect(html).not.toContain("Shooting proposal from the draft");
     expect(html).not.toContain("Opening your script workspace…");
+  });
+
+  it("shows a separate one-shot proposal on an eligible saved script at no generation cost", () => {
+    const draft = state.workspace!.scripts[0];
+    Object.assign(draft, {
+      title:"Una foglia gialla", language:"it", duration:15,
+      hook:"Ecco il risultato: piano unico, foglia gialla, senza tagli.",
+      body:"La foglia esce di scena.", cta:"Prova anche tu.",
+    });
+    draft.fullScript = [draft.hook, draft.body, draft.cta].join(" ");
+    const html = render();
+    expect(html).toContain("Proposta di ripresa ricavata dal testo");
+    expect(html).toContain("Foglia gialla in piano sequenza");
+    expect(html).toContain("Free to use · no AI credits");
+    expect(html).not.toContain("No writing plan is stored");
+    expect(draft.writingPack).toBeUndefined();
   });
 });

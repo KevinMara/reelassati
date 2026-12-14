@@ -1,6 +1,7 @@
 import { ModelJsonError, parseModelObject } from "./model-json";
 import { alignPictureBeats, pictureBeats } from "../contracts/picture-beats";
 import { creativeDirection, DIRECTION_GUIDANCE } from "../contracts/creative-direction";
+import { plannerSourceContacts } from "../contracts/source-contact";
 import { guardEndingOffer } from "./ending-offer";
 import { reviewedDialogueForPlan, REVIEWED_DIALOGUE_GUIDANCE } from "../contracts/reviewed-dialogue";
 import { delegatesEditChoices } from "../contracts/automatic-direction";
@@ -214,6 +215,7 @@ import {
 } from "../contracts/editorial-notes";
 import {
   normalizeScriptWritingPack,
+  scriptTitleFallback,
   SCRIPT_WRITING_PACK_GUIDANCE,
 } from "../contracts/script-writing-pack";
 import {
@@ -6918,7 +6920,7 @@ async function handleAi(
         );
         const canonicalScript: ScriptDraft = {
           id: scriptId,
-          title: stringValue(output.title, topic.slice(0, 72)),
+          title: stringValue(output.title) || scriptTitleFallback(topic),
           hook,
           body,
           cta,
@@ -6943,7 +6945,12 @@ async function handleAi(
           model: invocation.model,
           content: fullScript,
           textToken: true,
-          metadata: { ...metadata },
+          metadata: {
+            ...metadata,
+            titleSource: stringValue(output.title) ? "generated" : "topic",
+            writingPackStatus: writingPack ? "accepted" :
+              output.writingPack == null ? "missing" : "invalid",
+          },
         });
         const script: ScriptDraft = {
           ...canonicalScript,
@@ -6975,6 +6982,8 @@ async function handleAi(
       contentReview?: boolean;
       graphicRequest?: string;
       measuredLabelChanges?: unknown;
+      contactPeaks?: unknown;
+      speechRestarts?: unknown;
       titleSurfaces?: unknown;
       sourceStills?: unknown;
       sourceMode?: unknown;
@@ -7132,7 +7141,10 @@ async function handleAi(
       presetWorkspace.projects,
       sharedCatalog,
       catalogEvidence.soundObservations,
-      presetWorkspace.transitionPresets
+      presetWorkspace.transitionPresets,
+      !grade && !reviewedDialogue && input.contentReview === true && !input.localOnly &&
+        !input.selectedClipIds?.length && input.range?.start === 0 && input.range.end === duration
+        ? input.speechRestarts : undefined
     );
     const presetCatalog = plannerPresetPayload(
       editorPresetCatalog(
@@ -7146,7 +7158,11 @@ async function handleAi(
     );
     // transitionPresets below already contains the full built-in and personal
     // catalog. Do not repeat every design description in each model request.
-    const { transitions: _builtIn, personalTransitions: _personal, ...designCatalog } = presetCatalog;
+    const designCatalog = Object.fromEntries(
+      Object.entries(presetCatalog).filter(
+        ([key]) => key !== "transitions" && key !== "personalTransitions"
+      )
+    );
     const automaticPictureChoices =
       input.contentReview === true && delegatesEditChoices(input.graphicRequest) &&
       !input.localOnly && !input.selectedClipIds?.length &&
@@ -7155,12 +7171,9 @@ async function handleAi(
         Array.isArray(input.measuredLabelChanges) && input.measuredLabelChanges.length
       ? pictureBeats(project, input.measuredLabelChanges)
       : [];
-    const automaticTreatment = automaticPictureChoices && !stringValue(input.command).includes("ANALYZER OPTIMIZATION BRIEF")
-      ? creativeDirection(project, presetWorkspace.brandKit, planningContext.speechEvidence)
-      : undefined;
+    const inferDirection = automaticPictureChoices && !stringValue(input.command).includes("ANALYZER OPTIMIZATION BRIEF");
     const baseProjectContext = grade ? gradeOnlyContext(project, grade, frameRetry) : {
       title: input.project.title,
-      ...(automaticTreatment ? { creativeDirection: automaticTreatment } : {}),
       ...(measuredReveals.length ? { measuredReveals } : {}),
       ...(reviewedDialogue ? { reviewedDialogue } : {}),
       duration,
@@ -7232,7 +7245,7 @@ async function handleAi(
         : "No video review is available for this plan. In the summary, attribute picture evidence only to sampled frames. Never claim a source review, playback or listening. Any supplied speech timing or browser measurement is separate evidence.",
     ].join(" ") : "";
     const baseCaptionDirection = [
-      automaticTreatment ? DIRECTION_GUIDANCE : "",
+      inferDirection ? DIRECTION_GUIDANCE : "",
       sampledDirection,
       autonomousCaptionDirection(project, captionStyling),
       reviewedDialogue ? REVIEWED_DIALOGUE_GUIDANCE : "",
@@ -7283,6 +7296,12 @@ async function handleAi(
           )),
           ...catalogEvidence.parts,
         ];
+        const contacts = inferDirection && !reviewedDialogue
+          ? plannerSourceContacts(project, presetWorkspace.assets, input.graphicRequest, sourceEvidence, input.contactPeaks)
+          : [];
+        const automaticTreatment = inferDirection
+          ? creativeDirection(project, presetWorkspace.brandKit, planningContext.speechEvidence, contacts)
+          : undefined;
         const sourceSilence = automaticTreatment && !reviewedDialogue &&
           !planningContext.speechEvidence.length && input.range?.end === project.duration
           ? await plannerSourceSilence(project, presetWorkspace.assets, sourceEvidence, async ids => {
@@ -7300,9 +7319,11 @@ async function handleAi(
               return rows.results;
             })
           : undefined;
-        const projectContext = sourceSilence
-          ? { ...baseProjectContext, sourceSilence }
-          : baseProjectContext;
+        const projectContext = {
+          ...baseProjectContext,
+          ...(automaticTreatment ? { creativeDirection: automaticTreatment } : {}),
+          ...(sourceSilence ? { sourceSilence } : {}),
+        };
         const captionDirection = sourceSilence
           ? baseCaptionDirection + "\n" + SOURCE_SILENCE_DIRECTION
           : baseCaptionDirection;
@@ -15565,7 +15586,12 @@ async function handleApi(
         output.sounds.length !== inspected.length
       )
         throw new Error("Incomplete sound observations.");
-      const byId = new Map(output.sounds.map((v: any) => [v?.id, v]));
+      const byId = new Map(output.sounds.map((value: unknown) => {
+        if (!value || typeof value !== "object" || !("id" in value) ||
+            typeof value.id !== "string")
+          throw new Error("Sound observation identities do not match.");
+        return [value.id, value] as const;
+      }));
       if (byId.size !== inspected.length)
         throw new Error("Duplicate sound observations.");
       const results = inspected.map(packet => ({

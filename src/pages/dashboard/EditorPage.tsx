@@ -199,6 +199,7 @@ import type {
   EditRevision,
   TimelineClip,
   TranscriptSegment,
+  WorkspaceDocument,
 } from "@contracts/workspace";
 import {
   exportFrameRates,
@@ -213,7 +214,9 @@ import {
   captureUploadRequestScope,
   verifyUploadRequestScope,
   platformApi,
+  PlatformApiError,
 } from "@/lib/platform-api";
+import { stageLibraryProject } from "@/lib/library-project-append";
 import { useWorkspace } from "@/providers/workspace";
 import { useFileDropZone } from "@/hooks/useFileDropZone";
 import type { ContentProvenance } from "@contracts/compliance";
@@ -317,6 +320,7 @@ export default function EditorPage() {
     canRetrySave,
     updateWorkspace,
     getWorkspaceSnapshot,
+    refreshProjectList,
     capabilities,
   } = useWorkspace();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -337,6 +341,16 @@ export default function EditorPage() {
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [snapping, setSnapping] = useState(true);
   const localSpeechController = useRef<AbortController | null>(null);
+  // Only an automatic insertion read may yield to the same source's reviewed
+  // foreground pass. Manual transcription uses its own controller.
+  const insertionSpeech = useRef<{
+    runKey: string; assetId: string; controller: AbortController;
+  } | null>(null);
+  const deferInsertionSpeech = (key: string, assetId: string) => {
+    const pending = insertionSpeech.current;
+    if (pending?.runKey === key && pending.assetId === assetId)
+      pending.controller.abort();
+  };
   const shortPreparation = useRef<AbortController | null>(null);
   const projectCopy = useRef<AbortController | null>(null);
   const mediaAdditionView = useRef<AbortController | null>(null);
@@ -398,22 +412,6 @@ export default function EditorPage() {
   } | null>(null);
   const [autoEditOpen, setAutoEditOpen] = useState(false);
   const [autoEditRetryActivity, setAutoEditRetryActivity] = useState<string>();
-  const optimizationOpenedFor = useRef<string | null>(null);
-  useEffect(() => {
-    if (
-      searchParams.get("optimize") !== "1" ||
-      !requestedProject?.analyzerOptimization ||
-      optimizationOpenedFor.current === requestedProject.id
-    )
-      return;
-    optimizationOpenedFor.current = requestedProject.id;
-    setSelectedProjectId(requestedProject.id);
-    setAutoEditOpen(true);
-  }, [
-    requestedProject?.id,
-    requestedProject?.analyzerOptimization,
-    searchParams,
-  ]);
   const [autoEditSummary, setAutoEditSummary] = useState("");
   const [saveTemplateOpen, setSaveTemplateOpen] = useState(false);
   const [autoEditing, setAutoEditing] = useState(false);
@@ -427,8 +425,12 @@ export default function EditorPage() {
     searchParams.get("panel") === "styles"
   );
   const styleDestination = searchParams.get("savedStyle") ?? undefined;
-  const styleRoute = useRef("");
-  const openedProjectRoute = useRef(requestedProject?.id);
+  const [openedRoute, setOpenedRoute] = useState<{
+    id?: string;
+    styles?: string;
+    optimize?: string;
+    switched?: boolean;
+  }>({ id: requestedProject?.id });
   const libraryInsertLock = useRef(false);
   const [chatSeed, setChatSeed] = useState<{
     text: string;
@@ -606,16 +608,8 @@ export default function EditorPage() {
     [playbackClock, project?.duration]
   );
 
-  const openProject = (item: EditProject) => {
-    playbackClock.stop();
-    playbackClock.setDuration(item.duration);
-    playbackClock.seek(item.playhead);
+  const selectProject = (item: EditProject) => {
     setPlaying(false);
-    stopLocalSpeech();
-    transcriptBase.current = {
-      projectId: item.id,
-      value: JSON.stringify(item.transcript),
-    };
     setTranscriptConflict(false);
     setSelectedProjectId(item.id);
     if (!autoEditing) setAutoEditProjectId(item.id);
@@ -629,18 +623,45 @@ export default function EditorPage() {
     setClipDraft(null);
   };
 
-  // On a fresh link the account workspace can arrive after the editor mounts.
-  useEffect(() => {
-    if (!requestedProject) {
-      openedProjectRoute.current = undefined;
-      return;
+  const openProject = (item: EditProject) => {
+    playbackClock.stop();
+    playbackClock.setDuration(item.duration);
+    playbackClock.seek(item.playhead);
+    stopLocalSpeech();
+    transcriptBase.current = {
+      projectId: item.id,
+      value: JSON.stringify(item.transcript),
+    };
+    selectProject(item);
+  };
+
+  // Resolve a link when its project arrives. A workspace save or a different
+  // panel on the same project must not reinitialize an editable draft.
+  const routeId = requestedProject?.id;
+  const styles = routeId && searchParams.get("panel") === "styles"
+    ? JSON.stringify([routeId, styleDestination]) : undefined;
+  const optimize = requestedProject?.analyzerOptimization && searchParams.get("optimize") === "1"
+    ? routeId : undefined;
+  if (openedRoute.id !== routeId || openedRoute.styles !== styles ||
+      openedRoute.optimize !== optimize) {
+    const showStyles = !!styles && openedRoute.styles !== styles;
+    const showOptimize = !!optimize && openedRoute.optimize !== optimize;
+    const switched = !!requestedProject && selectedProjectId !== routeId &&
+      (openedRoute.id !== routeId || showStyles || showOptimize);
+    setOpenedRoute({ id: routeId, styles, optimize, switched });
+    if (switched && requestedProject) selectProject(requestedProject);
+    if (showStyles) {
+      setMediaHidden(false);
+      setStylesOpen(true);
     }
-    if (openedProjectRoute.current === requestedProject.id) return;
-    openedProjectRoute.current = requestedProject.id;
-    if (selectedProjectId !== requestedProject.id) openProject(requestedProject);
-    // Reconcile navigation once, without reinitializing the user's editable draft on save.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [requestedProject?.id]);
+    if (showOptimize) setAutoEditOpen(true);
+  }
+  // The playback layout effect already moves the clock on a project change.
+  // Explicit opens stop the old work immediately and can start the next
+  // import before React commits. Only cancel here for a route-driven switch.
+  useLayoutEffect(() => {
+    if (openedRoute.switched) stopLocalSpeech();
+  }, [openedRoute, stopLocalSpeech]);
 
   async function openShortForEditing(short: EditProject, autoEdit: boolean) {
     if (busyAction || shortPreparation.current) return;
@@ -688,27 +709,9 @@ export default function EditorPage() {
   );
 
   useEffect(() => {
-    const target = searchParams.get("project");
-    if (
-      searchParams.get("panel") !== "styles" ||
-      !target ||
-      !requestedProject ||
-      styleRoute.current === searchParams.toString()
-    )
-      return;
-    styleRoute.current = searchParams.toString();
-    openProject(requestedProject);
-    setMediaHidden(false);
-    setStylesOpen(true);
-    const frame = requestAnimationFrame(() =>
-      document
-        .getElementById("saved-editor-styles")
-        ?.scrollIntoView({ block: "nearest" })
-    );
-    return () => cancelAnimationFrame(frame);
-    // Navigation chooses the saved snapshot once; subsequent editor changes must not reset drafts.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [requestedProject?.id, searchParams]);
+    if (styles && !loading)
+      document.getElementById("saved-editor-styles")?.scrollIntoView({ block: "nearest" });
+  }, [styles, loading]);
 
   useEffect(() => {
     if (!recentlyAddedAssetId) return;
@@ -826,6 +829,41 @@ export default function EditorPage() {
         revisions: [snapshotProject(initial, "Project created")],
         revisionIndex: 0,
       };
+      const [first] = media;
+      if (view && !sequence && template === "blank" && media.length === 1 && "kind" in first) {
+        const measured = measurements?.metadata.get(first);
+        const duration = await resolveMediaDuration({ ...first, ...measured });
+        if (view.signal.aborted) return null;
+        const fresh = await refreshProjectList(view.signal, "library-import");
+        if (view.signal.aborted) return null;
+        const changed = () => new Error(ui("The destination workspace changed. Start the import again."));
+        if (!fresh || fresh.profile.email.toLowerCase() !== owner || selectedBrand(owner) !== brand)
+          throw changed();
+        const staged = stageLibraryProject(
+          fresh, nextProject, first, { ...measured, duration }, createId, snapshotProject
+        );
+        if (!staged) throw changed();
+        const saved = await updateWorkspace(current => {
+          if (current !== fresh || selectedBrand(owner) !== brand || view.signal.aborted)
+            throw changed();
+          return staged.next;
+        }, (current, cause) =>
+          cause instanceof PlatformApiError && cause.status === 409
+            ? staged.undoConflict(current) : current
+        );
+        if (view.signal.aborted) return null;
+        const accepted = saved.projects.find(p => p.id === nextProject.id);
+        if (!accepted?.clips.some(c => c.assetId === first.id) ||
+            getWorkspaceSnapshot().profile.email.toLowerCase() !== owner ||
+            selectedBrand(owner) !== brand)
+          throw changed();
+        openProject(accepted);
+        setRecentlyAddedAssetId(first.id);
+        clearPendingAsset();
+        setBusyAction("library-handoff");
+        await saveSpeechForInsertedAsset(saved, staged.asset, accepted.id, owner, brand);
+        return { id: accepted.id, metadata: measurements?.metadata };
+      }
       const importedAssets = [...imported.values()];
       await updateWorkspace(current => {
         if (
@@ -864,9 +902,9 @@ export default function EditorPage() {
     } catch (cause) {
       if (view?.signal.aborted) return null;
       setLocalError(
-        cause instanceof Error
-          ? cause.message
-          : "The project could not be created."
+        cause instanceof PlatformApiError && cause.status === 409
+          ? ui("A newer workspace copy exists.")
+          : cause instanceof Error ? cause.message : ui("The project could not be created.")
       );
       return null;
     } finally {
@@ -1250,9 +1288,23 @@ export default function EditorPage() {
         ],
       };
     });
+    await saveSpeechForInsertedAsset(added, asset, targetProjectId, owner, brand, view);
+  };
+
+  const saveSpeechForInsertedAsset = async (
+    added: WorkspaceDocument,
+    asset: Asset,
+    targetProjectId: string,
+    owner: string,
+    brand: string,
+    view = mediaAdditionView.current ??= new AbortController()
+  ) => {
     const target = added.projects.find(item => item.id === targetProjectId);
     if (!target || view.signal.aborted) return;
     const controller = new AbortController();
+    insertionSpeech.current = {
+      runKey: editorRunKey(owner, brand, targetProjectId), assetId: asset.id, controller,
+    };
     const signal = AbortSignal.any([controller.signal, view.signal]);
     try {
       const speech = await speechForAddedMedia(asset, target, added.projects, async () => {
@@ -1284,8 +1336,11 @@ export default function EditorPage() {
       });
     } catch (error) {
       if (!signal.aborted)
-        setLocalError(error instanceof Error ? error.message : "Local transcription failed. Your media is saved.");
+        setLocalError(error instanceof PlatformApiError && error.status === 409
+          ? ui("A newer workspace copy exists.")
+          : error instanceof Error ? error.message : "Local transcription failed. Your media is saved.");
     } finally {
+      if (insertionSpeech.current?.controller === controller) insertionSpeech.current = null;
       if (localSpeechController.current === controller) localSpeechController.current = null;
     }
   };
@@ -1394,29 +1449,13 @@ export default function EditorPage() {
     }
   };
 
-  const createProjectWithPendingAsset = async (template = "blank") => {
-    if (!pendingAsset) return;
-    const asset = pendingAsset;
-    const created = await createProject(template, [asset]);
-    if (!created) return;
-    setBusyAction("library-handoff");
+  const createProjectWithPendingAsset = async () => {
+    if (!pendingAsset || busyAction || saving || canRetrySave || libraryInsertLock.current) return;
+    libraryInsertLock.current = true;
     try {
-      await addAssetToTimeline(
-        { ...asset, ...created.metadata?.get(asset) },
-        created.id,
-        "Library media added",
-        0
-      );
-      setRecentlyAddedAssetId(asset.id);
-      clearPendingAsset();
-    } catch (cause) {
-      setLocalError(
-        cause instanceof Error
-          ? cause.message
-          : "The library asset could not be added."
-      );
+      await createProject("blank", [pendingAsset]);
     } finally {
-      setBusyAction(null);
+      libraryInsertLock.current = false;
     }
   };
 
@@ -2243,6 +2282,7 @@ export default function EditorPage() {
           retryActivityId={autoEditRetryActivity}
           open={autoEditOpen && runningProject.id === selectedProjectId}
           onBusyChange={setAutoEditing}
+          onReviewedTranscription={deferInsertionSpeech}
           onOpenChange={open => {
             if (!open) setAutoEditRetryActivity(undefined);
             setAutoEditOpen(open);
@@ -2348,7 +2388,7 @@ export default function EditorPage() {
                 <button
                   type="button"
                   onClick={() => void createProjectWithPendingAsset()}
-                  disabled={Boolean(busyAction)}
+                  disabled={Boolean(busyAction) || saving || canRetrySave}
                   className="rounded-lg bg-primary px-4 py-2.5 text-sm font-medium text-primary-foreground transition-transform hover:-translate-y-0.5 disabled:opacity-45"
                 >
                   {busyAction === "library-handoff"

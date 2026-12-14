@@ -1,4 +1,11 @@
 import type { Asset, EditOperation, TimelineClip } from "./workspace";
+import { editorAudioCatalog } from "./editor-audio-catalog";
+
+// Keep built-in sound IDs distinct from reviewed shared stock. Resolve their
+// type from the shipped catalog, never from free text in a model response.
+const soundKinds = new Map(
+  editorAudioCatalog.map(entry => ["catalog:" + entry.id, entry.type])
+);
 
 export type SourceEvidence = {
   assetId: string;
@@ -18,6 +25,8 @@ type Event = {
   to: number;
   phase: "planned" | "withdrawn" | "applied" | "omitted";
   clips?: string[];
+  sound?: "music" | "sfx";
+  placed?: { clip: string; from: number; to: number }[];
 };
 export type EditDecisionEvidence = {
   version: 1;
@@ -82,11 +91,12 @@ export function readDecisionEvidence(
   });
   const events: Event[] = [];
   for (const raw of list(v.events, 128)) {
-    const { operation, item, from, to, phase, clips } = object(raw);
+    const { operation, item, from, to, phase, clips, placed } = object(raw);
+    const sound = key(item) ? soundKinds.get(item) : undefined;
     if (
       !key(operation) ||
-      !stock(item) ||
-      !candidates.has(item) ||
+      !key(item) ||
+      (!sound && !(stock(item) && candidates.has(item))) ||
       !time(from) ||
       !time(to) ||
       to < from ||
@@ -96,15 +106,25 @@ export function readDecisionEvidence(
         phase !== "applied")
     )
       continue;
+    const ids = phase === "applied" ? distinct(list(clips, 32).filter(key)) : [];
+    const positions = sound && phase === "applied"
+      ? list(placed, 32).flatMap(p => {
+          const entry = object(p);
+          return key(entry.clip) && ids.includes(entry.clip) &&
+            time(entry.from) && time(entry.to) && entry.from < entry.to
+            ? [{ clip: entry.clip, from: entry.from, to: entry.to }]
+            : [];
+        })
+      : [];
     events.push({
       operation,
       item,
       from,
       to,
       phase,
-      ...(phase === "applied"
-        ? { clips: distinct(list(clips, 32).filter(key)) }
-        : {}),
+      ...(sound ? { sound } : {}),
+      ...(phase === "applied" ? { clips: ids } : {}),
+      ...(positions.length ? { placed: positions } : {}),
     });
   }
   return {
@@ -122,11 +142,13 @@ export function planningEvidence(
   approved: EditOperation[]
 ) {
   const events: Event[] = [];
-  const facts = (op: EditOperation) =>
-    op.parameters?.colorLut?.id ??
-    (op.parameters?.assetId?.startsWith("shared:")
-      ? op.parameters.assetId.slice(7)
-      : undefined);
+  const facts = (op: EditOperation) => {
+    const id = op.parameters?.assetId;
+    if (op.type === "sound" && id && soundKinds.has(id)) return id;
+    const lut = op.parameters?.colorLut?.id;
+    return stock(lut) ? lut :
+      id?.startsWith("shared:") && stock(id.slice(7)) ? id.slice(7) : undefined;
+  };
   const add = (op: EditOperation, phase: Event["phase"]) => {
     const item = facts(op);
     if (item)
@@ -155,7 +177,14 @@ export function appliedEvidence(
 ) {
   const receipt = readDecisionEvidence(input);
   if (!receipt) return;
-  const items = new Map(assets.map(a => [a.id, a.catalog?.id]));
+  const items = new Map(assets.map(a => {
+    const group = a.variantGroupId;
+    if (a.kind === "audio" && a.status === "ready" && group?.startsWith("builtin-audio:")) {
+      const item = "catalog:" + group.slice("builtin-audio:".length);
+      if (soundKinds.has(item)) return [a.id, item] as const;
+    }
+    return [a.id, stock(a.catalog?.id) ? a.catalog.id : undefined] as const;
+  }));
   for (const e of receipt.events) {
     if (e.phase !== "planned") continue;
     const i = steps.findIndex(s => s.operation === e.operation);
@@ -164,13 +193,12 @@ export function appliedEvidence(
       continue;
     }
     const carries = (c: TimelineClip) =>
-      c.colorLut?.id === e.item ||
+      (!e.sound && c.colorLut?.id === e.item) ||
       (c.assetId && items.get(c.assetId) === e.item);
     const previous = new Map(
       (steps[i - 1]?.clips ?? before).map(c => [c.id, c])
     );
-    e.phase = "applied";
-    e.clips = steps[i].clips
+    const changed = steps[i].clips
       .filter(c => {
         if (!carries(c)) return false;
         const prior = previous.get(c.id);
@@ -181,8 +209,17 @@ export function appliedEvidence(
           c.duration !== prior.duration ||
           JSON.stringify(c.colorLut) !== JSON.stringify(prior.colorLut)
         );
-      })
-      .map(c => c.id);
+      });
+    if (!changed.length) {
+      e.phase = "omitted";
+      continue;
+    }
+    e.phase = "applied";
+    e.clips = changed.map(c => c.id);
+    if (e.sound)
+      e.placed = changed.map(c => ({
+        clip: c.id, from: c.start, to: c.start + c.duration,
+      }));
   }
   return readDecisionEvidence(receipt);
 }

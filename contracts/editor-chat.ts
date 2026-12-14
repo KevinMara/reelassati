@@ -185,6 +185,10 @@ export interface EditorChatMessage {
   requestId?: string;
   /** Earliest explicit retry after a confirmed provider rejection. */
   rateLimitRetryAt?: number;
+  /** Cooldowns apply to every rate limit. Only source review and planning can use frames. */
+  rateLimitAction?: "source-review" | "planning" | "other";
+  /** Parent Build with a released receipt. A local speech failure carries no consent. */
+  sampledRetryOf?: string;
   /** Receipt returned by this Auto-edit planner's own 504. Never a cooldown. */
   releasedPlanTimeoutReceiptId?: string;
   references?: EditorChatReference[];

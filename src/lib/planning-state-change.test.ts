@@ -125,6 +125,26 @@ it("keeps all 18 slots and excludes grade, repeated placements and source eviden
   expect(await sample(run)).toHaveLength(18);
   expect(requests).toEqual(["0", "4"]);
   requests.length = 0;
+  const single = {
+    ...run,
+    duration: 11.52,
+    clips: [{ ...run.clips[0], duration: 11.52, outPoint: 11.52 }],
+  };
+  const longer = [{ ...assets[0], duration: 11.52 }];
+  const full = await planningStills(
+    single, longer, new AbortController().signal,
+    async (a, ts, _signal, _mode, refine) => {
+      if (refine) requests.push(a.id);
+      return ts.map(t => ({
+        sourceTime: Math.floor(t * 25) / 25,
+        url: "data:image/jpeg;base64,/9j/2Q==",
+      }));
+    },
+    "timed-frames"
+  );
+  expect(full).toHaveLength(18);
+  expect(requests).toEqual(["0"]);
+  requests.length = 0;
   const graded = await sample(run, { start: 12.75, end: 12.85 });
   expect(graded).toHaveLength(18);
   expect(
