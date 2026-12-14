@@ -12,17 +12,21 @@ export function settleAutomaticPush(
   operations: EditOperation[],
   request: unknown
 ): EditOperation[] | undefined {
+  const ripples = operations.filter(op => op.type === "silence");
   if (
     !delegatesEditChoices(request) ||
     project.editStyleTemplate ||
     project.referenceStyleBrief?.trim() ||
+    ripples.some(cut =>
+      cut.status !== "proposed" || cut.provenance ||
+      !(cut.start >= 0 && cut.start < cut.end && cut.end <= project.duration)
+    ) ||
     operations.some(op =>
       [
         "trim",
         "delete",
         "split",
         "transition",
-        "silence",
         "move",
         "pacing",
       ].includes(op.type)
@@ -32,6 +36,7 @@ export function settleAutomaticPush(
 
   const frame = 1 / (project.frameRate || 30);
   const clips = effectiveTimelineClips(project);
+  const terminal = new Set<EditOperation>();
   const candidates = operations.map((op): EditOperation => {
     const params = op.parameters;
     const patch = params?.visual;
@@ -49,13 +54,18 @@ export function settleAutomaticPush(
       !Number.isFinite(op.start) ||
       !Number.isFinite(op.end) ||
       op.end - op.start < 1 ||
-      /\b(?:snap|punch|jump|whip|hard cut|smash cut|hold|freeze)\b/i.test(
+      /\b(?:snap|punch|jump|whip|hard cut|smash cut|freeze)\b/i.test(
         op.label
       )
     )
       return op;
     const id = op.targetClipIds[0];
     const clip = clips.find(c => c.id === id);
+    // Ripples run after the original-clock motion. Only a cut removing the
+    // entire remaining tail can end exactly on a separate final push.
+    const tail = ripples.find(cut =>
+      cut.start === op.end && cut.end === project.duration
+    );
     if (
       !clip?.assetId ||
       !isPrimaryFootage(clip) ||
@@ -65,6 +75,10 @@ export function settleAutomaticPush(
       clip.linkId ||
       clip.groupId ||
       op.start < clip.start ||
+      (!tail && /\bhold\b/i.test(op.label)) ||
+      ripples.some(cut =>
+        cut !== tail && cut.start < op.end + frame && cut.end > op.start - frame
+      ) ||
       // At a physical cut there is no untreated continuation to match.
       op.end + frame > Math.min(project.duration, clip.start + clip.duration) ||
       clips.some(
@@ -132,6 +146,13 @@ export function settleAutomaticPush(
     )
       return op;
 
+    // This compatible move has no surviving untreated continuation. Leave it
+    // untouched without vetoing an independent earlier return on this source.
+    if (tail) {
+      terminal.add(op);
+      return op;
+    }
+
     // Keep an authored rise and at least half the available hold. Reserve
     // one frame at the original scale before the same shot continues.
     const duration = op.end - op.start;
@@ -163,8 +184,8 @@ export function settleAutomaticPush(
       parameters: next,
     };
   });
-  // Only another independently eligible push with a full untreated frame
-  // between the moves can share this source. Reject both sides of a conflict.
+  // Separate compatible moves by a full untreated frame. A final hold at
+  // the retained ending stays unchanged. Reject both sides of a conflict.
   let changed = false;
   const result = operations.map((op, index) => {
     if (candidates[index] === op) return op;
@@ -177,7 +198,7 @@ export function settleAutomaticPush(
           (other.parameters?.visual ||
             other.parameters?.fit ||
             other.parameters?.scaleMove) &&
-          (candidates[i] === other ||
+          ((candidates[i] === other && !terminal.has(other)) ||
             (other.start < op.end + frame && op.start < other.end + frame))
       )
     )

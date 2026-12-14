@@ -176,8 +176,7 @@ function VideoDirector({ requestedScript }: { requestedScript?: ScriptDraft }) {
   const [plan] = useState(() => scriptVisualPlan(requestedScript));
   const [outline] = useState(() => plan ? undefined : scriptNarrationOutline(requestedScript));
   const fromDraft = Boolean(plan?.guide || outline);
-  // A local continuous-shot proposal carries no camera style or paid
-  // duration setting. Let the creator apply the complete shot explicitly.
+  // Keep the proposal separate until the creator chooses the shot.
   const initialTemplate = requestedTemplate ?? (fromDraft ? undefined : VIDEO_PROMPT_TEMPLATES[0]);
   const initialSubject =
     searchParams.get("subject")?.trim().slice(0, 1200) ??
@@ -701,6 +700,9 @@ function VideoDirector({ requestedScript }: { requestedScript?: ScriptDraft }) {
                         <p>
                           {ui("Visual")} · {shot.visual}
                         </p>
+                        {plan.guide?.camera && (
+                          <p>{ui("Camera movement")} · {plan.guide.camera}</p>
+                        )}
                         {shot.screenText && (
                           <p>
                             {ui("On screen")} · {shot.screenText}
@@ -723,6 +725,8 @@ function VideoDirector({ requestedScript }: { requestedScript?: ScriptDraft }) {
                                 ...current,
                                 ...(plan.guide && !current.subject.trim()
                                   ? { subject: plan.guide.subject || plan.opening } : {}),
+                                ...(plan.guide?.camera && !current.camera.trim()
+                                  ? { camera: plan.guide.camera } : {}),
                                 ...fields,
                               }));
                               invalidateRightsAttestations();

@@ -11,22 +11,35 @@ import {
   type EditorialNote,
 } from "../contracts/editorial-notes";
 import { endingNote, type EndingOffer } from "../contracts/ending-offer";
-import type { EditOperation } from "../contracts/workspace";
+import { claimAccents } from "./claim-accents";
+import type { EditOperation, EditProject } from "../contracts/workspace";
 
-/** Before signing, withhold only new decorative catalog cues placed on the
- * card itself. Leave authored audio, scoring, graphics and dialogue alone. */
+type AccentPlan = {
+  changes: EditOperation[];
+  summary: string;
+  editorialNotes: EditorialNote[];
+  qualityReview?: EditPlanQualityReview;
+  editorialCoverage?: EditorialCoverageReview;
+};
+
+/** Before signing an automatic plan only. Preserve authored sound. */
 export function guardEndingOffer(
   check: EndingOffer | undefined,
   request: unknown,
-  plan: {
-    changes: EditOperation[];
-    summary: string;
-    editorialNotes: EditorialNote[];
-    qualityReview?: EditPlanQualityReview;
-    editorialCoverage?: EditorialCoverageReview;
-  }
+  plan: AccentPlan,
+  automaticProject?: EditProject
 ) {
-  if (!check || !delegatesEditChoices(request)) return plan;
+  if (!delegatesEditChoices(request)) return plan;
+  const claim =
+    automaticProject && claimAccents(automaticProject, plan.changes);
+  if (claim)
+    plan = withoutAccents(
+      plan,
+      claim.omitted,
+      { kind: "limitation", text: claim.text },
+      claim.text
+    );
+  if (!check) return plan;
   const note = endingNote(check);
   const omitted = plan.changes.filter(
     op =>
@@ -48,15 +61,28 @@ export function guardEndingOffer(
       ...plan,
       editorialNotes: normalizeEditorialNotes([note, ...plan.editorialNotes]),
     };
+  return withoutAccents(
+    plan,
+    omitted,
+    note,
+    check.language === "it"
+      ? "Ho escluso l’enfasi sonora proposta sul cartello finale."
+      : "The proposed sound accent on the end card was left out."
+  );
+}
+
+function withoutAccents(
+  plan: AccentPlan,
+  omitted: EditOperation[],
+  note: EditorialNote,
+  summary: string
+): AccentPlan {
   const ids = new Set(omitted.map(op => op.id));
   const changes = plan.changes.filter(op => !ids.has(op.id));
   const coverage = plan.editorialCoverage;
   return {
     changes,
-    summary:
-      check.language === "it"
-        ? "Ho escluso l’enfasi sonora proposta sul cartello finale."
-        : "The proposed sound accent on the end card was left out.",
+    summary,
     editorialNotes: normalizeEditorialNotes([
       note,
       ...plan.editorialNotes.filter(n => n.kind === "limitation"),

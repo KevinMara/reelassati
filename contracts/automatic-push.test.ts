@@ -8,6 +8,7 @@ import {
 import { assertExecutableEditPlan } from "./edit-planning-context";
 import { assertPlannedAutonomousComposition } from "./autonomous-operation-order";
 import { compileDeclaredScaleMotion } from "./edit-effect-evidence";
+import { editPlanQualityAssets } from "./edit-plan-quality";
 import { visualRenderFilter } from "../src/lib/visual-rendering";
 import type { Asset, EditOperation, EditProject } from "./workspace";
 
@@ -143,6 +144,101 @@ const run = (ops: EditOperation[], source = project) => {
 };
 
 describe("automatic emphasis within a continuous shot", () => {
+  it("settles the opening before a separate closing hold and a trailing ripple", () => {
+    const length = 15.833333;
+    const video = {
+      ...project, duration: length, aspectRatio: "16:9" as const,
+      clips: [{ ...project.clips[0], duration: length, outPoint: length }],
+    };
+    const opening: EditOperation = {
+      ...push, label: "Push-in on opening card", end: 3.28,
+      parameters: {
+        scaleMove: { from: 1, to: 1.05 },
+        visual: { scale: 1, keyframes: [1, 1.05].map((scale, at) => ({
+          x: 0, y: 0, rotation: 0, scale, at, opacity: 1, easing: "ease-in-out" as const,
+        })) },
+      },
+    };
+    const close = {
+      ...opening, id: "closer", label: "Push-in on closing card hold", start: 11.06, end: 15.26,
+    };
+    const tail: EditOperation = {
+      ...grade, id: "tail", type: "silence", start: 15.26, end: length,
+      label: "Trim trailing dead air after final word", parameters: undefined,
+    };
+    const mix: EditOperation = {
+      ...grade, id: "mix", type: "sound", start: 0, end: tail.start,
+      targetClipIds: [], label: "Quiet lofi bed under tutorial",
+      parameters: { volume: 0.12, fadeIn: 0.25, fadeOut: 0.75, assetId: "catalog:chill-lofi" },
+    };
+    const color = { ...grade, end: length,
+      parameters: { brightness: 0.02, contrast: 1.04, saturation: 1.03 } };
+    const ops = [tail, color, opening, close, mix];
+    const original = JSON.stringify(ops);
+    const media = editPlanQualityAssets(assets, []);
+    const replay = (plan: EditOperation[]) => {
+      assertExecutableEditPlan(plan);
+      assertPlannedAutonomousComposition(video, plan);
+      const checked = preflightAutonomousPlan(video, plan, media, undefined, { request: "" }, [], true);
+      expect(checked.omitted).toEqual([]);
+      expect(checked.omittedSounds ?? []).toEqual([]);
+      expect(checked.changes.map(op => op.id)).toEqual(ops.map(op => op.id));
+      return executeAutonomousPlan(video, checked.changes, media);
+    };
+    const before = replay(ops);
+    const result = settleAutomaticPush(video, ops, "")!;
+    expect(result).toBeDefined();
+    expect(JSON.stringify(ops)).toEqual(original);
+    expect(result.filter((op, i) => op !== ops[i]).map(op => op.id)).toEqual([opening.id]);
+    expect(settleAutomaticPush(video, result, "")).toBeUndefined();
+    const after = replay(JSON.parse(JSON.stringify(result)));
+    expect(after.duration).toBeCloseTo(15.26);
+    const pictures = (p: EditProject) => p.clips.filter(c => c.track === "video")
+      .sort((a, b) => a.start - b.start);
+    const [first, middle, last] = pictures(after);
+    expect(visualFrame(pictures(before)[0], 98 / 30).scale).toBeGreaterThan(1.049);
+    expect(visualFrame(first, 98 / 30).scale).toBeCloseTo(1, 4);
+    expect(visualFrame(first, 3.28).scale).toBe(visualFrame(middle, 3.28).scale);
+    expect(visualFrame(last, 15.25).scale).toBeGreaterThan(1.049);
+    expect(after.clips.filter(c => c.id !== first.id))
+      .toEqual(before.clips.filter(c => c.id !== first.id));
+    for (const blocked of [
+      { ...tail, start: 3.28 }, { ...tail, end: length - 0.01 },
+      { ...tail, provenance: {} as never }, { ...tail, status: "accepted" as const },
+      { ...close, provenance: {} as never }, { ...close, status: "accepted" as const },
+      { ...close, start: 3.29 }, { ...close, end: 15.27 },
+      { ...close, label: "Snap zoom" },
+    ]) {
+      const copy = ops.map(op => op.id === blocked.id ? blocked : op);
+      expect(settleAutomaticPush(video, copy, "")).toBeUndefined();
+    }
+    expect(settleAutomaticPush(video, ops, "hold all pushes")).toBeUndefined();
+  });
+
+  it("keeps a full frame between an automatic move and any ripple", () => {
+    const motion = { ...push, start: 2, end: 6 };
+    const cut = (start: number, end: number): EditOperation =>
+      ({ ...grade, id: "cut", type: "silence", parameters: undefined, start, end });
+    for (const op of [cut(1, 2), cut(1, 1.99), cut(2, 4), cut(5, 6), cut(6, 8), cut(6.01, 8)])
+      expect(settleAutomaticPush(project, [motion, op], "")).toBeUndefined();
+    for (const op of [cut(0.5, 1), cut(7, 8), cut(9, duration)]) {
+      const result = settleAutomaticPush(project, [motion, op], "")!;
+      expect(result?.[1]).toBe(op);
+      const clip = run(result).find(c => c.inPoint === motion.start)!;
+      expect(clip.start).toBe(motion.start - (op.end < motion.start ? op.end - op.start : 0));
+      expect(visualFrame(clip, clip.start + clip.duration).scale).toBe(1);
+    }
+    const early = cut(0.5, 1);
+    const late = { ...cut(7, 8), id: "later" };
+    const plateau = { ...holds[0], start: 2, end: 6 };
+    const settled = settleAutomaticPush(project, [early, plateau, late], "")!;
+    const [opening, selected] = run(settled).filter(c => c.inPoint >= 1);
+    expect(opening.outPoint).toBe(2);
+    expect(selected).toMatchObject({ start: 1.5, inPoint: 2, duration: 4, outPoint: 6 });
+    expect(visualFrame(selected, 3.5).scale).toBe(1.05);
+    expect(visualFrame(selected, 5.5 - 1 / 30).scale).toBeCloseTo(1, 8);
+  });
+
   it("settles both separated portrait pushes without changing their rise, plateau, grade or source clock", () => {
     const original = [portraitGrade, ...holds];
     const snapshot = JSON.stringify(original);

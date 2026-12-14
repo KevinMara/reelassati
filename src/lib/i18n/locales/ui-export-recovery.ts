@@ -235,6 +235,38 @@ const verifyExportRows: Record<string, string> = {
   th: "กำลังตรวจสอบไฟล์ที่ส่งออก…",
 };
 
+const freshTabKey = "Try in a new tab";
+const freshTab: Record<string, string> = {
+  en: freshTabKey,
+  it: "Riprova in una nuova scheda",
+  es: "Reintentar en una pestaña nueva",
+  fr: "Réessayer dans un nouvel onglet",
+  de: "In einem neuen Tab erneut versuchen",
+  pt: "Tentar em uma nova aba",
+  nl: "Opnieuw proberen in een nieuw tabblad",
+  pl: "Spróbuj w nowej karcie",
+  ro: "Reîncearcă într-o filă nouă",
+  tr: "Yeni sekmede tekrar dene",
+  uk: "Спробувати в новій вкладці",
+  ru: "Повторить в новой вкладке",
+  ar: "إعادة المحاولة في علامة تبويب جديدة",
+  hi: "नए टैब में फिर से कोशिश करें",
+  ja: "新しいタブで再試行",
+  ko: "새 탭에서 다시 시도",
+  zh: "在新标签页中重试",
+  vi: "Thử lại trong thẻ mới",
+  da: "Prøv igen i en ny fane",
+  sv: "Försök igen i en ny flik",
+  no: "Prøv igjen i en ny fane",
+  fi: "Yritä uudelleen uudessa välilehdessä",
+  cs: "Zkusit znovu na nové kartě",
+  hu: "Újrapróbálkozás új lapon",
+  el: "Δοκιμή σε νέα καρτέλα",
+  he: "ניסיון נוסף בכרטיסייה חדשה",
+  id: "Coba lagi di tab baru",
+  th: "ลองอีกครั้งในแท็บใหม่",
+};
+
 const pageLoadFailureKey = "This page could not load.";
 const pageLoadFailure: Record<string, string> = {
   en: pageLoadFailureKey,
@@ -272,6 +304,7 @@ export const exportRecoveryUi = Object.fromEntries(
     language,
     Object.fromEntries([
       [pageLoadFailureKey, pageLoadFailure[language]],
+      [freshTabKey, freshTab[language]],
       [verifyExportKey, verifyExportRows[language] ?? verifyExportKey],
       ...keys.map((key, index) => [key, values[index]]),
       ...audioKeys.map((key, index) => [

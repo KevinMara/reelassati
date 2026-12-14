@@ -64,7 +64,7 @@ export function autonomousQuoteKey(planKey: string): string {
  * requests or retries. Clear before media/publishing side effects and on success. */
 export function createAutonomousPlanCache() {
   let entry:
-    | { key: string; working: EditProject; result: AutonomousPlanResult }
+    | { key: string; working: EditProject; result: AutonomousPlanResult; verifiedRepeat?: boolean }
     | undefined;
   return {
     has(key: string) {
@@ -77,8 +77,8 @@ export function createAutonomousPlanCache() {
       }
       return structuredClone(entry);
     },
-    write(key: string, working: EditProject, result: AutonomousPlanResult) {
-      entry = structuredClone({ key, working, result });
+    write(key: string, working: EditProject, result: AutonomousPlanResult, verifiedRepeat = false) {
+      entry = structuredClone({ key, working, result, ...(verifiedRepeat && { verifiedRepeat }) });
     },
     clear() {
       entry = undefined;

@@ -35,6 +35,9 @@ it("turns proof first into three planned narration cues in one take, without alt
     const fields = scriptShotDirection(guide.shot,15)!;
     expect(fields.dialogue).toBe([script.hook,script.body,script.cta].join(" "));
     expect(fields.action).toContain(script.language === "it" ? "fino all’uscita" : "leave the frame");
+    expect(guide.camera).toMatch(script.language === "it" ? /Camera fissa/ : /camera still/);
+    expect(guide.beats[1].visual).toContain(guide.camera);
+    expect(fields.action).not.toContain(guide.camera);
     expect(JSON.stringify(script)).toBe(before);
   }
 });

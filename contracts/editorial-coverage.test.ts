@@ -17,15 +17,25 @@ const asset = {
   status: "ready",
   duration: 10,
 } as Asset;
-const project = {
+const project: EditProject = {
   id: "edit",
+  title: "Test",
+  template: "",
+  status: "draft",
+  platform: "instagram",
+  playhead: 0,
+  createdAt: "",
+  updatedAt: "",
+  proposedChanges: [],
+  qualitySignals: [],
+  revisions: [],
   duration: 10,
   aspectRatio: "9:16",
   transcript: [],
   clips: [0, 5].map((start, index) => ({
     id: `clip-${index}`,
     assetId: asset.id,
-    track: "video",
+    track: "video" as const,
     label: "Speech",
     start,
     duration: 5,
@@ -77,7 +87,7 @@ const project = {
       ],
     },
   ],
-} as EditProject;
+};
 const context = buildEditPlanningContext(project, [asset]);
 const preserve = () =>
   context.scenes.map((scene, index) => ({
@@ -120,6 +130,44 @@ const cosmetic = [
 ];
 
 describe("source-linked editorial coverage", () => {
+  it("checks a take selection on the original scene clock, including the discarded tail", () => {
+    const single = {
+      ...project,
+      clips: [{ ...project.clips[0], duration: 10, outPoint: 10 }],
+    };
+    const observed = buildEditPlanningContext(single, [asset]);
+    expect(observed.scenes.map(s => s.start)).toEqual([0, 5]);
+    const keep = (sourceIn: number) =>
+      operation("keep", "trim", { parameters: { sourceIn } });
+    const review = (index: number, change: EditOperation) => {
+      const decisions = preserve();
+      decisions[index] = {
+        ...decisions[index],
+        decision: "improve",
+        reason: "Remove the abandoned take and keep its complete replacement.",
+        operationIndexes: [0],
+      };
+      return reviewEditorialCoverage(decisions, single, observed, [change]);
+    };
+    for (const [sourceIn, discarded] of [[0, 1], [5, 0]]) {
+      const change = keep(sourceIn);
+      const report = review(discarded, change);
+      expect(report.status).toBe("accounted");
+      expect(reviewAppliedEditorialCoverage(report, single, observed, [change]).status)
+        .toBe("accounted");
+      expect(preflightAutonomousPlan(single, [change], [asset], undefined, "automatic",
+        preservedSourceScenes(report, observed, [change])).changes).toEqual([change]);
+      expect(reviewAppliedEditorialCoverage(report, single, observed, []).status)
+        .toBe("partial");
+    }
+    // Dropping a later take cannot improve an unchanged earlier scene.
+    expect(review(0, keep(0)).scenes[0].issues).toContain("unchanged-operation");
+    expect(review(1, { ...keep(0), targetClipIds: ["elsewhere"] }).scenes[1].issues)
+      .toContain("unrelated-operation");
+    // A retained later take is now at the beginning of the program.
+    expect(review(1, keep(5)).scenes[1].issues).toEqual([]);
+  });
+
   it("prevents a preserved shot from becoming a one-frame flash without vetoing a directed removal", () => {
     const prepared = { ...project, proposedChanges: [] };
     const cut = operation("drop-outro", "silence", { start: 5 + 1 / 30, end: 10, targetClipIds: ["clip-1"] });

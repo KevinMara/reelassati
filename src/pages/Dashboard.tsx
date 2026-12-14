@@ -1,3 +1,4 @@
+import { pairedRoutes } from "@/lib/paired-routes";
 import { getUiLocale, translateUi, useUiText } from "@/lib/i18n/ui";
 import { RouteLoadBoundary } from "@/components/RouteLoadBoundary";
 import { WorkspaceMomentum } from "@/components/studio/WorkspaceMomentum";
@@ -89,7 +90,11 @@ const ScriptGenerator = lazy(() => import("./dashboard/ScriptGenerator"));
 const VideoAnalyzer = lazy(() => import("./dashboard/VideoAnalyzer"));
 const EditorPage = lazy(() => import("./dashboard/EditorPage"));
 const PublisherPage = lazy(() => import("./dashboard/PublisherPage"));
-const AnalyticsPage = lazy(() => import("./dashboard/AnalyticsPage"));
+const reports = pairedRoutes(
+  () => import("./dashboard/AnalyticsPage"),
+  () => import("./dashboard/CoachingPage")
+);
+const AnalyticsPage = lazy(reports.loadPrimary);
 const ContentLibrary = lazy(() => import("./dashboard/ContentLibrary"));
 const ClientsPage = lazy(() => import("./dashboard/ClientsPage"));
 const CalendarPage = lazy(() => import("./dashboard/CalendarPage"));
@@ -100,7 +105,7 @@ const VideoGenerator = lazy(() => import("./dashboard/VideoGenerator"));
 const ImageGenerator = lazy(() => import("./dashboard/ImageGenerator"));
 const VoiceNotes = lazy(() => import("./dashboard/VoiceNotes"));
 const GoalTracker = lazy(() => import("./dashboard/GoalTracker"));
-const CoachingPage = lazy(() => import("./dashboard/CoachingPage"));
+const CoachingPage = lazy(reports.loadCompanion);
 const ReferralPage = lazy(() => import("./dashboard/ReferralPage"));
 const FeedbackPage = lazy(() => import("./dashboard/FeedbackPage"));
 const BillingPage = lazy(() => import("./dashboard/BillingPage"));

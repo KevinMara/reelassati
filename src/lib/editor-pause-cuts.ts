@@ -59,6 +59,47 @@ export function exactRemoval(prompt: string, operation: EditOperation) {
   return exactRange(prompt, removal, operation);
 }
 
+// A moved trim with local finishing is planned as original-clock ripples.
+// Recognize a literal keep order only when the complete set of cuts removes
+// exactly its two outside ranges (or the single one at an edge).
+function exactRetainedTake(
+  project: EditProject,
+  operations: EditOperation[],
+  prompt: string
+) {
+  const [clip] = project.clips;
+  if (
+    !prompt ||
+    project.clips.length !== 1 ||
+    clip.track !== "video" ||
+    !clip.assetId ||
+    clip.locked ||
+    clip.hidden ||
+    clip.graphic ||
+    clip.transitionHandle ||
+    clip.start !== 0 ||
+    clip.duration !== project.duration ||
+    operations.some(op =>
+      !["silence", "style", "audio", "sound", "caption", "graphic", "broll"].includes(op.type)
+    )
+  )
+    return false;
+  const request = prompt.trimStart();
+  const matches = Array.from(request.matchAll(retention));
+  if (matches.length !== 1 || matches[0].index !== 0 || request.match(removal))
+    return false;
+  const cuts = operations.filter(op => op.type === "silence");
+  if (!cuts.length || cuts.length > 2 || cuts.some(cut =>
+    cut.targetClipIds.some(id => id !== clip.id) || !(cut.end > cut.start)
+  )) return false;
+  const head = cuts.find(cut => cut.start === 0);
+  const tail = cuts.find(cut => cut.end === project.duration);
+  if (cuts.some(cut => cut !== head && cut !== tail)) return false;
+  const start = head?.end ?? 0;
+  const end = tail?.start ?? project.duration;
+  return start < end && exactRange(request, retention, { start, end });
+}
+
 function deliberateTrim(
   prompt: string,
   { clip, retained }: ReturnType<typeof speechTrimEdges>[number]
@@ -157,6 +198,7 @@ export async function reviewPauseCuts(
   };
   const held: EditOperation[] = [];
   const pictureHolds = new Set<string>();
+  const retainedTake = exactRetainedTake(project, operations, prompt);
   for (const op of operations) {
     if (op.type === "trim") {
       signal.throwIfAborted();
@@ -182,6 +224,7 @@ export async function reviewPauseCuts(
     }
     if (op.type !== "silence" || exactRemoval(prompt, op)) continue;
     signal.throwIfAborted();
+    if (retainedTake) continue;
     if (erasesPicture(project, op)) {
       held.push(op);
       pictureHolds.add(op.id);

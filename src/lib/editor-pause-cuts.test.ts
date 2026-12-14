@@ -8,6 +8,9 @@ import {
 } from "./autonomous-execution";
 import { autonomousResultReceipt } from "./autonomous-result-receipt";
 import { editorReceiptUi } from "./i18n/locales/ui-editor-receipts";
+import { buildRenderPlan } from "./render-plan";
+import { assertExecutableEditPlan } from "@contracts/edit-planning-context";
+import { assertPlannedAutonomousComposition } from "@contracts/autonomous-operation-order";
 import {
   checkChatPause,
   exactRemoval,
@@ -80,6 +83,86 @@ function action(
 }
 
 const gaps = [cut(4.9, 5.2), cut(9.78, 10.08), cut(22.88, 23.28)];
+describe("keeping one take with original-clock finishing", () => {
+  const picture = { ...source, duration: 10, outPoint: 10 };
+  const single = { ...project, duration: 10, clips: [picture] };
+  const grade: EditOperation = {
+    ...cut(2, 6), type: "style", label: "Finish the selected take",
+    parameters: { contrast: 1.05 },
+  };
+  const before = cut(0, 2), after = cut(6, 10);
+  const plan = [before, grade, after];
+  const read = async () => ({ peaks: new Float32Array(500).fill(0.25), duration: 10 });
+  const review = (request: string, ops = plan, input: EditProject = single) =>
+    reviewPauseCuts(input, ops, [original], signal, request, read);
+
+  it("honors both outside ripples of an exact keep order, including grade in the render plan", async () => {
+    assertExecutableEditPlan(plan);
+    assertPlannedAutonomousComposition(single, plan);
+    const checked = preflightAutonomousPlan(single, plan, [original]);
+    const { changes, held } = await review("Keep 2–6 seconds. Add contrast.", checked.changes);
+    expect(held).toEqual([]);
+    const result = executeAutonomousPlan(single, changes, [original]);
+    expect(result.duration).toBeCloseTo(4);
+    expect(result.clips).toMatchObject([
+      { start: 0, duration: 4, inPoint: 2, outPoint: 6, contrast: 1.05 },
+    ]);
+    const exported = buildRenderPlan(result, [original], new Set([original.id]));
+    expect(exported.duration).toBe(4);
+    expect(exported.args.join(" ")).toContain("]atrim=start=2:end=6");
+    // The picture maps source PTS relative to the selected onset before
+    // converting to the output frame rate. Audio uses atrim directly.
+    expect(exported.args.join(" ")).toContain("settb=1/12000000,setpts=round((PTS-(24000000))/1)");
+    expect(exported.args.join(" ")).toContain("trim=end_frame=120");
+    expect((await review("Tieni da 0:02 a 0:06.", [after, before])).held).toEqual([]);
+    expect((await review("Keep 2–10.", [before])).held).toEqual([]);
+    expect((await review("Keep 0–6.", [after])).held).toEqual([]);
+  });
+
+  it("keeps the normal audible-material guard for absent, conditional or incomplete authority", async () => {
+    for (const prompt of [
+      "", "Use the best take.", "Do not keep 2–6.", "Keep 2–6 only if silent.",
+      "Keep 2–6. Keep 7–8.", "Keep 2–6.1.", "ANALYZER OPTIMIZATION BRIEF\nKeep 2–6.",
+    ]) expect((await review(prompt)).held).toEqual([before, after]);
+    for (const cuts of [
+      [before], [after], [before, cut(5.9, 10)], [before, cut(4, 5), after],
+      [before, after, cut(6, 10)], [before, after, { ...grade, type: "move" as const }],
+    ]) expect((await review("Keep 2–6.", cuts)).held).toEqual(cuts.filter(c => c.type === "silence"));
+    const layered = { ...single, clips: [picture, { ...picture, id: "extra" }] };
+    expect((await review("Keep 2–6.", plan, layered)).held).toEqual([before, after]);
+    const wrongTarget = { ...before, targetClipIds: ["not-the-source"] };
+    expect((await review("Keep 2–6.", [wrongTarget, after])).held).toEqual([wrongTarget, after]);
+    const speech = {
+      ...single,
+      sourceSpeech: [{
+        assetId: original.id,
+        segments: [{ id: "word", text: "whole", start: 1.8, end: 2.2,
+          words: [{ text: "whole", start: 1.8, end: 2.2 }] }],
+      }],
+    } as EditProject;
+    expect(() => preflightAutonomousPlan(speech, plan, [original]))
+      .toThrow(/crosses a spoken word/);
+  });
+
+  it("can keep a complete clean take without a prompt or a false silence claim", async () => {
+    const take: EditOperation = {
+      ...cut(0, 4), type: "trim", parameters: { sourceIn: 6 },
+      label: "Keep the completed take", reason: "The second take contains the whole action.",
+    };
+    assertExecutableEditPlan([take]);
+    assertPlannedAutonomousComposition(single, [take]);
+    const checked = preflightAutonomousPlan(single, [take], [original]);
+    const accepted = await review("", checked.changes);
+    const result = executeAutonomousPlan(single, accepted.changes, [original]);
+    expect(result.clips).toMatchObject([
+      { start: 0, duration: 4, inPoint: 6, outPoint: 10 },
+    ]);
+    const render = buildRenderPlan(result, [original], new Set([original.id]));
+    expect(render.args.join(" ")).toContain("]atrim=start=6:end=10");
+    expect(render.duration).toBe(4);
+  });
+});
+
 function runFive() {
   // 8 kHz stereo envelope for the three exact Run Five intervals. Rounded
   // bins only, no source media. Unrelated samples intentionally zeroed.

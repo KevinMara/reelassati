@@ -8439,7 +8439,7 @@ async function handleAi(
         }
         const final = guardEndingOffer(automaticTreatment?.continuity.offerCheck, input.graphicRequest, {
           summary, changes, editorialCoverage, editorialNotes, qualityReview,
-        });
+        }, automaticTreatment ? project : undefined);
         return publishPlan(final.summary, final.changes, final.editorialCoverage, final.editorialNotes, captionTreatment, final.qualityReview);
       }
     );

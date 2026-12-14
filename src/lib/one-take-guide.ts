@@ -66,15 +66,18 @@ export function oneTakeGuide(script?: ScriptDraft | null) {
   const label = it ? "Proposta di ripresa ricavata dal testo" : "Shooting proposal from the draft";
   const exits = !/\b(?:non|mai|not|never|doesn't|doesn’t)\b/iu.test(body) &&
     /\b(?:esce (?:di scena|dal quadro|dall['’]inquadratura)|fuori campo|(?:exits?|leaves?) (?:the )?(?:frame|shot))\b/iu.test(body);
+  const camera = exits
+    ? (it ? "Camera fissa per tutta la ripresa." : "Keep the camera still throughout the take.")
+    : "";
   const visuals = it ? [
     "Mostra subito il risultato con il soggetto già in quadro.",
-    exits ? "Mantieni la camera fissa e lascia che il soggetto attraversi il quadro fino all’uscita, senza stacchi."
+    exits ? "Lascia che il soggetto attraversi il quadro fino all’uscita, senza stacchi."
       : "Segui l’azione nell’ordine del racconto in un’unica ripresa senza inserti né stacchi.",
     exits ? "Resta sullo spazio lasciato libero per tutto l’invito finale, nella stessa ripresa."
       : "Mantieni visibile l’esito durante l’invito finale, nella stessa ripresa.",
   ] : [
     "Show the result immediately with the subject already in frame.",
-    exits ? "Keep the camera still and let the subject cross and leave the frame without a cut."
+    exits ? "Let the subject cross and leave the frame without a cut."
       : "Follow the narrated action in sequence in one continuous shot without inserts or cuts.",
     exits ? "Hold on the space the subject left through the final invitation in the same take."
       : "Hold the outcome in the same take through the final invitation.",
@@ -83,8 +86,10 @@ export function oneTakeGuide(script?: ScriptDraft | null) {
     ? subject[0].toUpperCase() + subject.slice(1) + (it ? " in piano sequenza" : " in one take")
     : "";
   return {
-    label, subject, title, opening,
-    beats: beats.map((beat, i) => ({...beat, visual: visuals[i]})),
+    label, subject, title, opening, camera,
+    beats: beats.map((beat, i) => ({
+      ...beat, visual: i === 1 && camera ? camera + " " + visuals[i] : visuals[i],
+    })),
     // One production clip with three narration cues, never three shots.
     shot: {
       start: 0, end: script.duration, spoken: narration,

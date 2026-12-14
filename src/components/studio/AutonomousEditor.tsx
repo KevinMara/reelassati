@@ -39,6 +39,7 @@ import {
   type GradeOnlyRange,
 } from "@contracts/grade-only";
 import { reviewPauseCuts } from "@/lib/editor-pause-cuts";
+import { prepareVerifiedRepeat } from "@/lib/verified-repeat";
 import { preflightAutonomousCatalogMedia } from "@/lib/autonomous-catalog-preflight";
 import {
   resolveAutonomousSourceMetadata,
@@ -776,6 +777,7 @@ export function AutonomousEditor({
         return Boolean(base && keyFor(current, base) === cacheKey);
       };
       const cached = useFrames ? undefined : planCache.read(cacheKey);
+      let verifiedRepeat = cached?.verifiedRepeat ?? false;
       let unverifiedPictures: string[] = [];
       let result: AutonomousPlanResult;
       if (cached && inputsStillCurrent()) {
@@ -987,6 +989,17 @@ export function AutonomousEditor({
           );
         }
         checkpoint();
+        // Plan against the actual retained occurrences. All subsequent audio,
+        // pictures and cue times refer to this edit. A directed range wins.
+        if (automaticDuration && durationMode === "none" && !reviewedDialogue) {
+          const retained = await prepareVerifiedRepeat(project, working, runWorkspace.assets, {
+            direction: style, automaticDuration,
+            reference: Boolean(referenceBrief), selectedCaptions: Boolean(chosenCaptions),
+          }, signal);
+          checkpoint();
+          verifiedRepeat = retained !== working;
+          working = retained;
+        }
         if (automaticDuration)
           working = trimObservedEnding(working, runWorkspace.assets);
         const durationDirection = editDurationDirection(
@@ -1029,7 +1042,7 @@ export function AutonomousEditor({
             ...(reviewedDialogue ? { reviewedDialogue } : {}),
             command: gradeOnly && grade
               ? `Selective color correction only. The user's entire direction is: ${style.trim()}. Use a numeric style operation on ${gradeOnly.start}–${gradeOnly.end} timeline seconds. Cover that interval exactly once, with targetClipIds covering ${JSON.stringify(grade.targets)}. Aligned linked audio IDs serve only to preserve sync across splits. Use only exposure, temperature, tint, highlights, shadows, whites, blacks, brightness, contrast or saturation. Keep the existing visual style where possible. Do not change duration, composition, motion, audio, transcript, captions or other time ranges. No LUTs, media or additional changes.`
-              : `AUTONOMOUS COMPLETE EDIT. Style: ${style.trim() || AUTOMATIC_EDIT_DIRECTION}. Reference style evidence: ${referenceBrief || "No reference supplied"}. ${durationDirection} Brand: ${workspace.brandKit.name}; voice: ${workspace.brandKit.voice}; audience: ${workspace.brandKit.audience}. Review observations in project.sourceReviews use SOURCE timestamps; map them through each clip inPoint/start/speed before editing. Use project.sourceReviews for the recorded footage evidence and project.libraryMedia for eligible Library sources. Build the story form that fits this footage and brief; deliver its opening promise and meaningful ending without forcing an advertising structure. Remove only evidenced dead space, preserve speech meaning and all locked clips. ${captions ? "Use existing/transcribed words for captions; never fabricate spoken dialogue." : "Do not add captions."} Use editable graphic operations for motivated text, callouts, counters, arrows and highlights. Keep them clear of faces and existing source captions. Do not duplicate burned-in captions. Reuse appropriate library media. Choose supporting images and video shots from the story and actual coverage gaps, subject to every explicit user restriction. Use broll operations with parameters.prompt and parameters.mediaKind. Each generated image is 1K and each generated video is 5 seconds; fit the requested insert to its usable length. Prefer relevant licensed stock or owned footage when it achieves the intended picture. The user brief controls generation permission. If it excludes paid or generated media, use existing media and editable graphics only. Never treat these general editing instructions as overriding that restriction. Mark a generated shot parameters.optional=true only if the core story remains complete without it; required coverage is optional=false. This distinction informs the estimate, never a media quota. Do not add decorative filler just to spend credits. No new voiceover or unpriced generation. For audio, duck existing music under speech. Include executable parameters for every operation.${shotLight}`,
+              : `AUTONOMOUS COMPLETE EDIT. Style: ${style.trim() || AUTOMATIC_EDIT_DIRECTION}. Reference style evidence: ${referenceBrief || "No reference supplied"}. ${durationDirection} Brand: ${workspace.brandKit.name}; voice: ${workspace.brandKit.voice}; audience: ${workspace.brandKit.audience}. Review observations in project.sourceReviews use SOURCE timestamps; map them through each clip inPoint/start/speed before editing. Use project.sourceReviews for the recorded footage evidence and project.libraryMedia for eligible Library sources. Build the story form that fits this footage and brief; deliver its opening promise and meaningful ending without forcing an advertising structure. Remove only verified dead space or a demonstrably redundant take. Preserve complete speech, intentional repetition, meaningful pauses and every locked clip. Never call speech silence. Evaluate each retained occurrence on the supplied current timeline and do not cut an already removed passage again. ${captions ? "Use existing/transcribed words for captions; never fabricate spoken dialogue." : "Do not add captions."} Use editable graphic operations for motivated text, callouts, counters, arrows and highlights. Keep them clear of faces and existing source captions. Do not duplicate burned-in captions. Reuse appropriate library media. Choose supporting images and video shots from the story and actual coverage gaps, subject to every explicit user restriction. Use broll operations with parameters.prompt and parameters.mediaKind. Each generated image is 1K and each generated video is 5 seconds; fit the requested insert to its usable length. Prefer relevant licensed stock or owned footage when it achieves the intended picture. The user brief controls generation permission. If it excludes paid or generated media, use existing media and editable graphics only. Never treat these general editing instructions as overriding that restriction. Mark a generated shot parameters.optional=true only if the core story remains complete without it; required coverage is optional=false. This distinction informs the estimate, never a media quota. Do not add decorative filler just to spend credits. No new voiceover or unpriced generation. For audio, duck existing music under speech. Include executable parameters for every operation.${shotLight}`,
             model,
             stock: stockMedia,
             catalogMedia: stockMedia,
@@ -1048,7 +1061,7 @@ export function AutonomousEditor({
         activeSourceRequest = undefined;
         checkpoint();
         if (useFrames) savedSteps.push(ui("K3 planned from sampled frames."));
-        else if (inputsStillCurrent()) planCache.write(cacheKey, working, result);
+        else if (inputsStillCurrent()) planCache.write(cacheKey, working, result, verifiedRepeat);
         if (useFrames && captions && !chosenCaptions && unverifiedPictures.length)
           savedSteps.push(ui("Automatic captions are skipped where existing text cannot be checked."));
       }
@@ -1470,6 +1483,7 @@ export function AutonomousEditor({
       });
       checkpoint();
       planCache.clear();
+      if (verifiedRepeat) savedSteps.push(ui("Removed one duplicate recording of the same sentence."));
       setCompletedSteps([...savedSteps]);
       decisionEvidence = appliedEvidence(decisionEvidence, beforeExecution, events, allAssets);
       await saveActivity(

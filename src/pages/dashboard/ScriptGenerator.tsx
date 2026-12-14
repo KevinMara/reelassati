@@ -892,7 +892,7 @@ function DirectScriptSession() {
                   >
                     <Film className="h-4 w-4" />
                     {saveState !== "saved" && ui("Save edits") + " · "}
-                    {ui("Create visuals")}
+                    {ui("Video Generator")}
                     <ArrowRight className="h-3.5 w-3.5 transition-transform group-hover:translate-x-0.5" />
                   </button>
                   <button

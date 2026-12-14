@@ -507,7 +507,8 @@ describe("platform-wide functional invariants", () => {
     const voice = source("./pages/dashboard/VoiceNotes.tsx");
     const library = source("./pages/dashboard/ContentLibrary.tsx");
 
-    expect(script).toContain("Create visuals");
+    expect(script).toContain('ui("Video Generator")');
+    expect(script).toContain('saveEdits("video")');
     expect(script).toContain("Make voiceover");
     expect(video).toContain('searchParams.get("script")');
     expect(video).toContain("requestedScript?.fullScript.slice(0, 1_200)");

@@ -113,7 +113,8 @@ const review = (scenes: EditorialSceneDecision[]): EditorialCoverageReview => ({
 
 function actuallyChangesContent(
   project: EditProject,
-  operation: EditOperation
+  operation: EditOperation,
+  scene: EditPlanningContext["scenes"][number]
 ) {
   const targets = project.clips.filter(clip =>
     operation.targetClipIds.includes(clip.id)
@@ -121,14 +122,20 @@ function actuallyChangesContent(
   const parameters = operation.parameters ?? {};
   switch (operation.type) {
     case "trim":
-      return targets.some(
-        clip =>
-          Math.abs(operation.start - clip.start) > 0.000001 ||
-          Math.abs(operation.end - operation.start - clip.duration) >
-            0.000001 ||
-          Math.abs((parameters.sourceIn ?? clip.inPoint) - clip.inPoint) >
-            0.000001
-      );
+      // The operation spans the new output. Compare the original scene with
+      // the removed source samples and any shift of the surviving take.
+      return scene.sources.some(source => {
+        const clip = targets.find(item => item.id === source.clipId);
+        if (!clip) return false;
+        const from = parameters.sourceIn ?? clip.inPoint;
+        const to = from + (operation.end - operation.start) * source.speed;
+        const priorStart = clip.start + (from - clip.inPoint) / source.speed;
+        return (
+          source.sourceStart < from - 0.000001 ||
+          source.sourceEnd > to + 0.000001 ||
+          Math.abs(priorStart - operation.start) > 0.000001
+        );
+      });
     case "move":
       return targets.some(
         clip =>
@@ -277,7 +284,7 @@ export function reviewEditorialCoverage(
           if (!substantive.length) issues.push("cosmetic-only");
           const related = substantive.filter(
             operation =>
-              overlaps(operation, scene) &&
+              (operation.type === "trim" || overlaps(operation, scene)) &&
               (["broll", "graphic", "caption", "silence"].includes(
                 operation.type
               ) ||
@@ -290,7 +297,7 @@ export function reviewEditorialCoverage(
           if (
             related.length &&
             !related.some(operation =>
-              actuallyChangesContent(project, operation)
+              actuallyChangesContent(project, operation, scene)
             )
           )
             issues.push("unchanged-operation");
@@ -482,6 +489,13 @@ preserve|improve|blocked,reason,evidence:{speechIds:[],observationIndexes:[]},
 operationIndexes:[]}. sceneId and speechIds must match the supplied scene exactly;
 observationIndexes are zero-based indexes in THAT scene's observations.
 operationIndexes are zero-based positions in your final changes array.
+Compare any apparent restart with the complete take. Repeated words alone do
+not establish a discard. Protect corrections that change meaning, intentional
+pauses, unique setup and proof. When one verified continuous take fully replaces
+an abandoned attempt and choosing it solves the edit, use one retained trim.
+Mark the ORIGINAL scenes losing unwanted material as improve and link that trim,
+even when its output interval is elsewhere. Keep a complete surviving scene as
+preserve if its content already works. Never call audible outtakes silence.
 Explain the scene's role in the coherent story and whether its existing source
 already delivers the needed meaning, demonstration or context. Cite the actual
 evidence and give a specific reason. Preserve is a first-class decision when the

@@ -199,9 +199,43 @@ const rows: Record<InterfaceLanguage, [string, string, string, string, string]> 
   ],
 };
 
+const duplicate: Record<InterfaceLanguage, string> = {
+  en: "Removed one duplicate recording of the same sentence.",
+  it: "Ho rimosso una copia identica della stessa frase registrata.",
+  es: "Se quitó una copia idéntica de la frase grabada.",
+  fr: "Une copie identique de la phrase enregistrée a été retirée.",
+  de: "Eine identische Kopie des aufgenommenen Satzes wurde entfernt.",
+  pt: "Foi removida uma cópia idêntica da frase gravada.",
+  nl: "Een identieke kopie van de opgenomen zin is verwijderd.",
+  pl: "Usunięto identyczną kopię nagranego zdania.",
+  ro: "Am eliminat o copie identică a propoziției înregistrate.",
+  tr: "Kaydedilen cümlenin birebir kopyası kaldırıldı.",
+  uk: "Вилучено ідентичну копію записаного речення.",
+  ru: "Удалена точная копия записанного предложения.",
+  ar: "أُزيلت نسخة مطابقة من الجملة المسجّلة.",
+  hi: "रिकॉर्ड किए गए वाक्य की एक हूबहू प्रति हटा दी गई।",
+  ja: "同じ文の録音の重複を1か所削除しました。",
+  ko: "같은 문장의 중복 녹음 한 개를 삭제했습니다.",
+  zh: "已移除一段完全重复的句子录音。",
+  vi: "Đã xóa một bản sao giống hệt của câu đã ghi âm.",
+  da: "En identisk kopi af den optagede sætning blev fjernet.",
+  sv: "En identisk kopia av den inspelade meningen togs bort.",
+  no: "En identisk kopi av den innspilte setningen ble fjernet.",
+  fi: "Äänitetyn lauseen identtinen kopio poistettiin.",
+  cs: "Byla odstraněna přesná kopie nahrané věty.",
+  hu: "A felvett mondat egy azonos másolatát eltávolítottuk.",
+  el: "Αφαιρέθηκε ένα πανομοιότυπο αντίγραφο της ηχογραφημένης πρότασης.",
+  he: "הוסר עותק זהה של המשפט המוקלט.",
+  id: "Satu salinan identik dari kalimat yang direkam telah dihapus.",
+  th: "นำสำเนาเสียงประโยคที่บันทึกไว้ซ้ำกันออกหนึ่งรายการแล้ว",
+};
+
 export const frameRetryUi = Object.fromEntries(
   Object.entries(rows).map(([code, labels]) => [
     code,
-    Object.fromEntries(rows.en.map((key, index) => [key, labels[index]])),
+    {
+      ...Object.fromEntries(rows.en.map((key, index) => [key, labels[index]])),
+      [duplicate.en]: duplicate[code as InterfaceLanguage],
+    },
   ])
 );
