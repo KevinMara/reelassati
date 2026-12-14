@@ -85,6 +85,41 @@ it("retains a specified visual constraint, protects spoken context and limits vi
     expect.arrayContaining(["demonstration", "exchange", "preserve"])
   );
 });
+it("protects the timing of an observed reaction without inventing one in a static portrait", () => {
+  const options = (text: string) => creativeDirection(makeProject(text)).options;
+  for (const text of ["A presenter flinches and suppresses a laugh.", "La persona trattiene una risata.", "他捂嘴"]) {
+    expect(options(text).find(option => option.form === "reaction")?.anchors[0])
+      .toMatchObject({at:4,until:7.5,clipId:"take",basis:"picture"});
+  }
+  for (const text of ["A presenter waits in silence.", "The title reads “double take”", "She does not flinch."])
+    expect(options(text).map(row => row.form)).not.toContain("reaction");
+});
+it("keeps an audible bilingual exchange without captions and drops silent labels", () => {
+  const p = makeProject("Presenter in a quiet room.");
+  p.clips[0].outPoint = 14;
+  p.sourceSpeech = [{
+    assetId: "a", segments: [
+      {id: "off", start: 0, end: 3, speaker:"outside", text:"out"},
+      {id: "q", start: 4, end: 8, speaker:"A", text:"Perché?"},
+      {id: "a", start: 7.6, end: 12, speaker:"B", text:"It works."},
+    ],
+  }];
+  const d = creativeDirection(p);
+  expect(d.continuity.inspectExchanges).toEqual([
+    {from:"speech:0", to:"speech:1", at:4.8, gap:-0.2},
+  ]);
+  expect(d.options.map(o => o.form)).toContain("exchange");
+  p.transcript = [
+    {id:"q",start:3,end:5,text:"Perché?",sourceClipId:"take",speaker:"A"},
+    {id:"a",start:4.8,end:7,text:"It works.",sourceClipId:"take",speaker:"B"},
+  ];
+  expect(creativeDirection(p).continuity.speakerChanges).toBe(1);
+  p.trackSettings = [{kind:"video", number:1, gain:0}];
+  expect(creativeDirection(p).speakerLabels).toBe(0);
+  p.trackSettings = [];
+  p.clips[0].volume = 0;
+  expect(creativeDirection(p).continuity.openingSpeech).toBeUndefined();
+});
 it("includes a late demonstration, an opening and the ending in a crowded packet while respecting explicit scope", () => {
   const p = makeProject("");
   p.duration = 40;

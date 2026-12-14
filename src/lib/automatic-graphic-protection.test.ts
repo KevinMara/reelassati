@@ -142,6 +142,136 @@ const operation = (clip = graphic()): EditOperation => ({
 const reasons = (p: EditProject, g = graphic(), a = [asset]) =>
   automaticGraphicProblems(p, g, a).map(item => item.reason);
 
+describe("meaning and repetition of automatic titles", () => {
+  const cue = (text: string, start = 1) =>
+    graphic({
+      id: "cue-" + start, start, duration: 1.6, outPoint: 1.6,
+      graphic: normalizeGraphic({ ...graphic().graphic, text, animation: "pop" }),
+    });
+  const scene = (text: string, starts = [1]) => {
+    const p = project();
+    p.sourceSpeech![0].segments = starts.map(start => ({
+      id: "speech-" + start, start, end: start + 1.2, text,
+    }));
+    return p;
+  };
+
+  it.each([
+    ["Not approved", "Approved"],
+    ["It wasn't yet approved", "Approved"],
+    ["Non è ancora confermato", "Confermato"],
+    ["Ce produit n'est pas validé", "Validé"],
+    ["No está confirmado", "Confirmado"],
+    ["Nicht erlaubt", "Erlaubt"],
+  ])("does not turn %s into %s", (sourceText, excerpt) => {
+    const p = scene(sourceText);
+    expect(reasons(p, cue(excerpt))).toContain("unsupported-source-copy");
+    expect(reasons(p, cue(sourceText))).not.toContain("unsupported-source-copy");
+  });
+
+  it("uses an immediate lead-in only to veto, never to supply out-of-window words", () => {
+    const p = scene("Not approved");
+    p.sourceSpeech![0].segments[0].words = [
+      { text: "Not", start: 1, end: 1.2 },
+      { text: "approved", start: 1.3, end: 2.2 },
+    ];
+    expect(reasons(p, cue("Approved", 1.21))).toContain("unsupported-source-copy");
+    expect(reasons(p, cue("Not approved", 1.21))).toContain("unsupported-source-copy");
+    expect(reasons(p, cue("Not approved", 1.19))).not.toContain("unsupported-source-copy");
+    p.clips[0] = { ...source, inPoint: 1.21, duration: 8.79 };
+    expect(reasons(p, cue("Approved", 0))).not.toContain("unsupported-source-copy");
+  });
+
+  it("joins a split negation only for the same speaker, including at the title boundary", () => {
+    const p = scene("Approved");
+    p.sourceSpeech![0].segments = [
+      { id: "a", start: 0.6, end: 1, speaker: "A", text: "Not" },
+      { id: "b", start: 1, end: 2, speaker: "A", text: "approved" },
+    ];
+    expect(reasons(p, cue("Approved"))).toContain("unsupported-source-copy");
+    expect(reasons(p, cue("Approved", 0.5))).toContain("unsupported-source-copy");
+    expect(reasons(p, cue("Not approved", 0.5))).not.toContain("unsupported-source-copy");
+    p.sourceSpeech![0].segments[1].speaker = "B";
+    expect(reasons(p, cue("Approved"))).not.toContain("unsupported-source-copy");
+    expect(reasons(p, cue("Not approved", 0.5))).toContain("unsupported-source-copy");
+  });
+
+  it("permits independent positive mentions and checks on-picture wording", () => {
+    expect(reasons(scene("No. Approved."), cue("Approved"))).not.toContain("unsupported-source-copy");
+    expect(reasons(scene("Not approved then, approved now."), cue("Approved")))
+      .not.toContain("unsupported-source-copy");
+    const p = project(evidence({
+      observedText: [{ id: "a", start: 1, end: 2, text: "Not approved", confidence: 1 }],
+    }));
+    expect(automaticGraphicProblems(p, cue("Approved"), [asset], "source-design")
+      .map(i => i.reason)).toContain("unsupported-source-copy");
+  });
+
+  it("distinguishes authored copy from a negative instruction and an open design brief", () => {
+    const p = scene("Not approved");
+    const review = (request: string, text = "Approved") =>
+      filterAutonomousGraphics(p, [operation(cue(text))], [asset], { request });
+    for (const request of ["", "Add graphics", "Don't add a title “Approved”", "Add the title “Not approved”"])
+      expect(review(request).changes).toHaveLength(0);
+    expect(review("Add the title “Approved”").changes).toHaveLength(1);
+    expect(automaticGraphicIntent("Add the title “Not approved”", cue("Not approved").graphic))
+      .toBe("requested");
+  });
+
+  const starts = [0.1, 2.3, 4.5, 6.7];
+  const repeated = (times = starts) => ({
+    p: scene("Check the size", times),
+    ops: times.map(start => operation(cue("Check the size", start))),
+  });
+
+  it("keeps the first entrance in final timeline order, without mutating signed operations", () => {
+    const { p, ops } = repeated();
+    ops.reverse();
+    const before = JSON.stringify(ops);
+    const review = filterAutonomousGraphics(p, ops, [asset], { request: "" });
+    expect(review.changes.map(op => op.start)).toEqual([0.1]);
+    expect(review.omitted.map(d => d.issues[0].reason)).toEqual(Array(3).fill("repeated-source-text"));
+    expect(JSON.stringify(ops)).toEqual(before);
+  });
+
+  it("keeps requested repeats and approved or saved graphics", () => {
+    const { p, ops } = repeated();
+    for (const request of [
+      "Show the title “Check the size” for every mention.",
+      "Repeat the graphic each time.",
+      "Ripeti la grafica ogni volta.",
+    ]) expect(filterAutonomousGraphics(p, ops, [asset], { request }).changes).toEqual(ops);
+    expect(filterAutonomousGraphics(p, ops, [asset], { request: "Make the graphics elegant" }).changes)
+      .toHaveLength(1);
+    expect(filterAutonomousGraphics({ ...p, referenceStyleBrief: "Reuse the recurring pop" }, ops, [asset])
+      .changes).toEqual(ops);
+    const accepted = ops.map(op => ({ ...op, status: "accepted" as const }));
+    expect(filterAutonomousGraphics(p, accepted, [asset]).changes).toEqual(accepted);
+  });
+
+  it("resets on a callback, changed treatment or a new shot, even with repeated source media", () => {
+    const { p, ops } = repeated([0.1, 2.3, 5.2, 7.4]);
+    expect(filterAutonomousGraphics(p, ops, [asset]).changes).toEqual(ops);
+    const dense = repeated();
+    dense.p.clips = [
+      { ...source, outPoint: 4, duration: 4 },
+      { ...source, id: "take-2", inPoint: 4, start: 4, duration: 6 },
+    ];
+    expect(filterAutonomousGraphics(dense.p, dense.ops, [asset]).changes).toEqual(dense.ops);
+    dense.p.clips = [source];
+    dense.ops[1].parameters!.graphic!.animation = "slide";
+    expect(filterAutonomousGraphics(dense.p, dense.ops, [asset]).changes).toEqual(dense.ops);
+  });
+
+  it("removes an unsafe opening card before choosing the first usable entrance", () => {
+    const { p, ops } = repeated();
+    p.sourceReviews![0].visualProtection = evidence({ regions: [region(0, 1.8)] });
+    const result = filterAutonomousGraphics(p, ops, [asset]);
+    expect(result.changes.map(op => op.start)).toEqual([2.3]);
+    expect(result.omitted.find(d => d.operationId === ops[0].id)?.issues[0].reason).toBe("source-overlap");
+  });
+});
+
 describe("editorial roles explicitly named in a cue instruction", () => {
   const brief = "Use a short neutral cue for the first take and a distinct confirmation cue when the corrected details are spoken.";
 

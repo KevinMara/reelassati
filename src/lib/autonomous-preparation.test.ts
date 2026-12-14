@@ -1097,6 +1097,55 @@ describe("saved paid review reuse", () => {
   });
 });
 describe("auto-edit source preparation recovery", () => {
+  it("holds only mapped phrases under an actual subtitle and keeps the full speech record", async () => {
+    const input = fixture();
+    input.project = {
+      ...project, duration: 7,
+      clips: [
+        { ...project.clips[0], track: "video", start: 3, duration: 2, speed: 2 },
+        { ...project.clips[0], id: "inset", track: "overlay", assetId: "inset",
+          muted: true, start: 3.5, duration: 1, outPoint: 1 },
+      ],
+      sourceReviews: [{ assetId: "inset", captions: "present" }] as EditProject["sourceReviews"],
+    };
+    const segments = ["Before", "During", "Still covered", "After"].map((text, i) => ({
+      id: String(i), text, start: i, end: i + 1,
+    }));
+    input.transcribe.mockResolvedValue({ transcript: "Script", segments } as never);
+    const { working } = await prepareAutonomousSources(input);
+    expect(working.transcript.map(c => [c.text, c.start, c.end])).toEqual([
+      ["Before", 3, 3.5], ["After", 4.5, 5],
+    ]);
+    expect(working.sourceSpeech?.[0].segments).toEqual(segments);
+    const solo = await prepareAutonomousSources({
+      ...input, project: { ...input.project, trackSettings: [{ kind: "video", number: 1, soloPicture: true }] },
+    });
+    expect(solo.working.transcript).toHaveLength(4);
+  });
+  it("separates audible linked speech from hidden picture and silent lanes", async () => {
+    const input = fixture();
+    input.sources = [{ ...source, id: "sound", kind: "audio" }];
+    input.project = {
+      ...project,
+      clips: [
+        { ...project.clips[0], track: "video", linkId: "av", hidden: true },
+        { ...project.clips[0], id: "sound", assetId: "sound", track: "audio", linkId: "av" },
+      ],
+      sourceReviews: [{ assetId: "source", captions: "present" }] as EditProject["sourceReviews"],
+    };
+    for (const trackSettings of [
+      [{ kind: "audio" as const, number: 1, gain: 0 }],
+      [{ kind: "video" as const, number: 1, soloSound: true }],
+    ]) {
+      const { working } = await prepareAutonomousSources({
+        ...input, speechTiming: true, project: { ...input.project, trackSettings },
+      });
+      expect(working.transcript).toHaveLength(0);
+      expect(input.transcribe).not.toHaveBeenCalled();
+    }
+    const { working } = await prepareAutonomousSources(input);
+    expect(working.transcript.map(t => t.sourceClipId)).toEqual(["sound"]);
+  });
   it("reconciles unavailable interval audio with overlapping timed words and rebuilds the final command facts", async () => {
     const input = fixture();
     const observations = [

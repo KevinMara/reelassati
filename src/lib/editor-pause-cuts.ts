@@ -1,6 +1,7 @@
 import type { Asset, EditOperation, EditProject } from "@contracts/workspace";
 import type { EditorChatAction } from "@contracts/editor-chat";
-import { PAUSE_HELD, SPEECH_TRIM_HELD } from "@contracts/editor-errors";
+import { PAUSE_HELD, SPEECH_TRIM_HELD, VISUAL_PAUSE_HELD } from "@contracts/editor-errors";
+import { effectiveTimelineClips } from "@contracts/timeline-mixer";
 import { SPEECH_HANDLE, speechTrimEdges } from "./speech-cut-safety";
 import type { TimelineWaveform } from "./timeline-media";
 import { projectChatRippleEdit } from "./editor-chat-ripple";
@@ -103,6 +104,35 @@ function uniformLevel(
   return true;
 }
 
+/** A gap between spoken words can carry the only visible proof. Limit
+ * protection to a reliably located event that the ripple would erase or
+ * reduce to an unreadable flash. A long-lived label is not a veto. */
+function erasesPicture(project: EditProject, op: EditOperation) {
+  for (const clip of effectiveTimelineClips(project)) {
+    if (clip.hidden || clip.locked || !clip.assetId || clip.transitionHandle ||
+        !["video","overlay"].includes(clip.track) || clip.start >= op.end ||
+        clip.start + clip.duration <= op.start) continue;
+    const speed = clip.speed ?? 1;
+    if (!(speed > 0)) continue;
+    const picture = project.sourceReviews?.filter(r => r.assetId === clip.assetId)
+      .sort((a,b) => b.reviewedAt.localeCompare(a.reviewedAt))[0]?.visualProtection;
+    if (!picture) continue;
+    const events = [
+      ...picture.observedText.filter(t => t.text.trim()),
+      ...picture.regions.filter(r => r.kind === "demonstration" || r.kind === "text"),
+    ];
+    for (const event of events) {
+      if (!(event.confidence >= 0.7)) continue;
+      const start = clip.start + Math.max(0, (event.start - clip.inPoint) / speed);
+      const end = clip.start + Math.min(clip.duration, (event.end - clip.inPoint) / speed);
+      const overlap = Math.min(end, op.end) - Math.max(start, op.start);
+      if (overlap > 0 && overlap >= (end - start) * 0.5 &&
+          end - start - overlap < 0.4) return true;
+    }
+  }
+  return false;
+}
+
 /** Check the original clock before Build prices a plan or executes any ripple.
  * Keep operations immutable: dropping an unsafe cut must not move later cues. */
 export async function reviewPauseCuts(
@@ -126,6 +156,7 @@ export async function reviewPauseCuts(
     return waves.get(asset.id);
   };
   const held: EditOperation[] = [];
+  const pictureHolds = new Set<string>();
   for (const op of operations) {
     if (op.type === "trim") {
       signal.throwIfAborted();
@@ -151,6 +182,11 @@ export async function reviewPauseCuts(
     }
     if (op.type !== "silence" || exactRemoval(prompt, op)) continue;
     signal.throwIfAborted();
+    if (erasesPicture(project, op)) {
+      held.push(op);
+      pictureHolds.add(op.id);
+      continue;
+    }
     // A ripple removes material on every unlocked track, not just its named clip.
     for (const clip of project.clips) {
       const finish = clip.start + clip.duration;
@@ -184,7 +220,8 @@ export async function reviewPauseCuts(
       }
     }
   }
-  return { changes: operations.filter(op => !held.includes(op)), held };
+  return { changes: operations.filter(op => !held.includes(op)), held,
+    ...(pictureHolds.size ? { pictureHolds } : {}) };
 }
 
 /** A chat operation is authored on the original timeline. Check the surviving
@@ -209,6 +246,8 @@ export async function checkChatPause(
     JSON.stringify([
       timelineFingerprint(p),
       p.sourceSpeech,
+      p.sourceReviews,
+      p.trackSettings,
       projectChatRippleEdit(p, action),
       p.clips.map(c => {
         const a = items.find(item => item.id === c.assetId);
@@ -225,7 +264,8 @@ export async function checkChatPause(
     read
   );
   if (review.held.length)
-    throw new Error(op.type === "trim" ? SPEECH_TRIM_HELD : PAUSE_HELD);
+    throw new Error(op.type === "trim" ? SPEECH_TRIM_HELD :
+      review.pictureHolds?.size ? VISUAL_PAUSE_HELD : PAUSE_HELD);
   return (current: EditProject, media: Asset[]) => {
     signal.throwIfAborted();
     if (identity(current, media) !== key)

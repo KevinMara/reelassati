@@ -110,6 +110,41 @@ function runFive() {
 }
 
 describe("source audio before automatic ripple removals", () => {
+  it("distinguishes a cue in a caption gap from a redundant silent hold on the same clock", async () => {
+    const gap = cut(8.258, 9.884);
+    const compare = async (cue: boolean) => {
+      const peaks = new Float32Array(2835);
+      if (cue) peaks.fill(0.65, 873, 913);
+      return reviewPauseCuts(project, [gap], [original], signal, "",
+        async () => ({ peaks, duration: original.duration! }));
+    };
+    expect((await compare(true)).held).toEqual([gap]);
+    expect((await compare(false)).changes).toEqual([gap]);
+  });
+  it("preserves a silent demonstration or a readable change across speech gaps, even on a muted shot", async () => {
+    const scene: EditProject = {
+      ...project, duration: 12, clips: [{ ...source, start: 5, inPoint: 2, outPoint: 16, speed: 2,
+        duration: 7, muted: true }],
+      sourceReviews: [{
+        assetId: original.id, reviewedAt: "2026-12-14", summary: "A silent reveal.",
+        captions: "absent", captionNote: "", audio: "absent", audioNote: "", moments: [],
+        visualProtection: {version: 1, sourceDuration: 28, coverage: "partial", reviewedRanges: [],
+          regions: [{id:"leaf", start:10.18,end:11.2,kind:"demonstration",confidence:0.95,
+            rect:{x:10,y:15,width:32,height:20}}],
+          observedText:[{id:"reveal",text:"Finished",start:6,end:7,confidence:0.92}]},
+      }],
+    };
+    const reveal = cut(8.258, 9.884), text = cut(7, 7.5), gap = cut(8, 8.15);
+    const plan = [reveal, text, gap];
+    const result = await reviewPauseCuts(scene, plan, [original], signal);
+    expect(result.held).toEqual([reveal, text]);
+    expect(result.changes).toEqual([gap]);
+    expect([...result.pictureHolds!]).toEqual([reveal.id, text.id]);
+    expect((await reviewPauseCuts(scene, [reveal], [original], signal,
+      "Remove 8.258 to 9.884")).held).toHaveLength(0);
+    scene.clips[0].hidden = true;
+    expect((await reviewPauseCuts(scene, plan, [original], signal)).held).toHaveLength(0);
+  });
   it("preserves all three Run Five joins even though none overlaps a transcript word", async () => {
     const read = vi.fn(async () => runFive());
     const grade: EditOperation = {

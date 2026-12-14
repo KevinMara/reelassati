@@ -22,6 +22,7 @@ import {
   retainEditorChatMessages,
 } from "@contracts/editor-chat-state";
 import { applyAutonomousCaptionTreatment } from "@contracts/editorial-captions";
+import { automaticCaptionProtection } from "@contracts/automatic-caption-protection";
 import { measureLabelChanges } from "@/lib/measure-label-changes";
 import { ReviewedDialogueFile, useReviewedDialogue } from "./ReviewedDialogueFile";
 import { measureShotLight } from "@/lib/shot-light";
@@ -883,10 +884,10 @@ export function AutonomousEditor({
               appearance: blueprint.captionAppearance,
             }
           : working.editStyleTemplate?.profile.captionTreatment;
-        if (
-          captionTreatment &&
-          !working.sourceReviews?.some(r => r.captions === "present")
-        ) {
+        const protection = automaticCaptionProtection(working);
+        if (captionTreatment && (working.transcript.length
+          ? !working.transcript.some(protection.overlaps)
+          : !protection.active)) {
           working.captionStyle = captionTreatment.preset;
           working.captionAppearance = structuredClone(
             captionTreatment.appearance
@@ -970,18 +971,10 @@ export function AutonomousEditor({
         preparationCategories.push({ type: "caption" });
       assertAutonomousMediaBudget(result.changes);
       decisionEvidence = readDecisionEvidence(result.decisionEvidence);
+      const protectedCaptions = automaticCaptionProtection(working);
       let changesToApply = result.changes.filter(
-        op =>
-          op.type !== "caption" ||
-          (captions &&
-            !project.clips.some(
-              c =>
-                c.start < op.end &&
-                c.start + c.duration > op.start &&
-                working.sourceReviews?.some(
-                  r => r.assetId === c.assetId && r.captions === "present"
-                )
-            ))
+        op => op.type !== "caption" ||
+          (captions && !protectedCaptions.overlaps(op))
       );
       // Check cached proposals and fresh plans alike, before any supporting
       // media is acquired. An ASR gap can still contain the end of a word.
@@ -1016,7 +1009,8 @@ export function AutonomousEditor({
       );
       changesToApply = graphicReview.changes;
       if (pauses.held.length) {
-        graphicReview.omittedPauses = pauses.held.filter(op => op.type === "silence").map(op => op.id);
+        graphicReview.omittedPauses = pauses.held.filter(op => op.type === "silence" && !pauses.pictureHolds?.has(op.id)).map(op => op.id);
+        if (pauses.pictureHolds?.size) graphicReview.omittedPictureCuts = [...pauses.pictureHolds];
         graphicReview.omittedSpeechTrims = pauses.held.filter(op => op.type === "trim").map(op => op.id);
       }
       await preflightEditColorLuts(changesToApply, signal);

@@ -13,6 +13,11 @@ import {
 import { mapChatTranscript } from "./editor-chat-execution";
 import type { TimelineWaveform } from "./timeline-media";
 import { captionOwner } from "@contracts/caption-ownership";
+import { automaticCaptionProtection } from "@contracts/automatic-caption-protection";
+import {
+  effectiveTimelineClips,
+  timelineTrackGain,
+} from "@contracts/timeline-mixer";
 import {
   normalizeSavedAnalyzerReports,
   type AutonomousReviewOrigin,
@@ -33,30 +38,32 @@ export function isAutonomousSpeechSource(asset: Asset) {
 
 export { savedSourceSpeech } from "@contracts/source-speech";
 
-/** Captions on another source are not evidence that this source was transcribed.
- * Linked picture/sound share a speech clock; do not buy it twice. */
+function audiblePlacements(project: EditProject, asset: Asset) {
+  return effectiveTimelineClips(project).filter(
+    clip =>
+      clip.assetId === asset.id &&
+      !clip.muted &&
+      clip.volume !== 0 &&
+      timelineTrackGain(project, clip) > 0 &&
+      !clip.graphic &&
+      !clip.transitionHandle &&
+      clip.track !== "captions"
+  );
+}
+
+/** Linked picture and sound can share a clock, but picture solo and sound
+ * solo are independent. Only actual visible text protects a time range. */
 export function autonomousTranscriptTargets(
   project: EditProject,
   asset: Asset
 ) {
   const review = project.sourceReviews?.find(r => r.assetId === asset.id);
   if (!isAutonomousSpeechSource(asset)) return [];
-  if (review?.captions === "present" || review?.audio === "absent") return [];
-  return project.clips.filter(
+  if (review?.audio === "absent") return [];
+  const protection = automaticCaptionProtection(project);
+  return audiblePlacements(project, asset).filter(
     clip =>
-      clip.assetId === asset.id &&
-      !clip.muted &&
-      clip.volume !== 0 &&
-      !clip.graphic &&
-      !clip.transitionHandle &&
-      !project.clips.some(
-        peer =>
-          peer.linkId &&
-          peer.linkId === clip.linkId &&
-          project.sourceReviews?.some(
-            r => r.assetId === peer.assetId && r.captions === "present"
-          )
-      ) &&
+      !protection.covers(clip.start, clip.start + clip.duration) &&
       !project.transcript.some(segment => {
         const owner = captionOwner(project, segment);
         return (
@@ -420,14 +427,7 @@ export async function prepareAutonomousSources(input: {
       isAutonomousSpeechSource(asset) &&
       (input.speechTiming || input.captions) &&
       (input.speechTiming
-        ? working.clips.some(
-            c =>
-              c.assetId === asset.id &&
-              !c.muted &&
-              c.volume !== 0 &&
-              !c.graphic &&
-              !c.transitionHandle
-          )
+        ? audiblePlacements(working, asset).length > 0
         : autonomousTranscriptTargets(working, asset).length > 0) &&
       (review?.audio !== "absent" || savedTiming)
     ) {
@@ -490,15 +490,18 @@ export async function prepareAutonomousSources(input: {
         input.checkpoint();
         if (waveform) input.cache.transcripts.set(key, { ...result, waveform });
       }
-      if (result.provenance) working.transcriptProvenance = result.provenance;
-      working.transcript.push(
-        ...mapChatTranscript(
-          { ...working, clips: targets },
-          asset.id,
-          result.segments,
-          waveform
-        )
-      );
+      // Check after source-to-timeline mapping. An overlay may obscure
+      // only part of a recording. Never split a phrase or its word clocks.
+      const protection = automaticCaptionProtection(working);
+      const cues = mapChatTranscript(
+        { ...working, clips: targets },
+        asset.id,
+        result.segments,
+        waveform
+      ).filter(cue => !protection.overlaps(cue));
+      if (cues.length && result.provenance)
+        working.transcriptProvenance = result.provenance;
+      working.transcript.push(...cues);
     }
   }
   working.sourceReviews = working.sourceReviews?.map(review =>

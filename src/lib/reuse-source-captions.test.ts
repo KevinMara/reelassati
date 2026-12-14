@@ -43,6 +43,26 @@ const saved = {
 };
 const [choice] = sameRecordingCaptions(base, [saved]);
 describe("caption selection in Auto-edit", () => {
+  it("rechecks the actual picture under chosen lines without blocking a hidden or later inset", () => {
+    const inset = {
+      ...base.clips[0], id: "inset", assetId: "old", lane: 2, muted: true,
+    };
+    const visible = {
+      ...base, clips: [...base.clips, inset],
+      sourceReviews: [{ assetId: "old", captions: "present" }] as EditProject["sourceReviews"],
+    };
+    expect(sameRecordingCaptions(visible, [saved])).toHaveLength(0);
+    expect(() => withSelectedCaptions(visible, choice, () => "new")).toThrow();
+    for (const safe of [
+      { ...visible, clips: [base.clips[0], { ...inset, hidden: true }] },
+      { ...visible, clips: [base.clips[0], { ...inset, start: 1.9 }] },
+      { ...visible, trackSettings: [{ kind: "video" as const, number: 1, soloPicture: true }] },
+    ]) {
+      expect(sameRecordingCaptions(safe, [saved])).toHaveLength(1);
+      expect(withSelectedCaptions(safe, choice, () => "new").transcript[0].text)
+        .toBe("Manual correction");
+    }
+  });
   it("copies only selected display lines and retains independent audio evidence", () => {
     const ready = withSelectedCaptions(base, choice, () => "new");
     expect(ready.transcript).toEqual([

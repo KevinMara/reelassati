@@ -1,5 +1,6 @@
 import type { BrandKit, EditProject } from "./workspace";
-import { effectiveTimelineClips } from "./timeline-mixer";
+import { effectiveTimelineClips, timelineTrackGain } from "./timeline-mixer";
+import { buildEditorialSpeechEvidence } from "./editorial-evidence";
 import { isPrimaryFootage } from "./timeline-layers";
 import { sourceReviewFacts } from "./source-review";
 
@@ -49,6 +50,12 @@ const treatments = {
       "Keep highlight detail and negative space. Use room, natural sound or a fitting musical phrase. Avoid generic labels or an obligatory push.",
     share: "A distinct sense of place or a moment of calm.",
   },
+  reaction: {
+    opening: "Compare holding the setup through a visible response with introducing its context one beat earlier.",
+    cut: "Keep the cause, pause and response in their true order. Let the expression or physical gesture finish before moving on.",
+    finish: "Use the real sync sound and the smallest useful emphasis. Do not label an emotion, add canned laughter or imply a response to a different event.",
+    share: "The contrast between what the viewer expects and what visibly happens next.",
+  },
   exchange: {
     opening:
       "Test a complete response against the question that makes it meaningful.",
@@ -96,6 +103,10 @@ const round = (n: number) => Math.round(n * 1000) / 1000;
 // Sparse semantic hints supply possible alternatives. Unknown language and
 // ambiguous labels fall through to direct visual judgment, never a default style.
 const cues: [Form, RegExp][] = [
+  [
+    "reaction",
+    /\b(?:flinche[sd]|flinch|double take|raises? (?:an? |both |her |his |their )?eyebrows?|bursts? (?:out laughing|into laughter)|suppresses? (?:a )?(?:smile|laugh)|covers? (?:his |her |their )?mouth|fa un sobbalzo|sussulta|trattiene (?:una risata|il sorriso)|scoppia a ridere|alza (?:un sopracciglio|le sopracciglia)|suelta una carcajada|se sobresalta|retient un rire|sursaute|zuckt zusammen)\b/u,
+  ],
   [
     "demonstration",
     /\b(?:clicks?|taps?|cursor|slider|interface|tutorial|demonstrat\w+|clicca|cursore|pulsante|schermata|tocca|seleziona|interfaccia|appuie|bouton|pantalla|pulsa|botón|bildschirm)\b/u,
@@ -145,6 +156,7 @@ function signals(text: string) {
     .filter(([, re]) => facts.some(s => re.test(s)))
     .map(([k]) => k);
   const actions: [Form, RegExp][] = [
+    ["reaction", /(?:吹き出す|笑いをこらえ|忍住笑|捂嘴|웃음을 참|вздрогнул|يكتم ضحك|हँसी रोक)/u],
     [
       "demonstration",
       /(?:クリック|タップする|点击|點擊|光标|클릭|нажима[ею]|курсор|يضغط|ينقر|क्लिक)/u,
@@ -173,7 +185,8 @@ function signals(text: string) {
 
 export function creativeDirection(
   project: EditProject,
-  brand?: Partial<BrandKit>
+  brand?: Partial<BrandKit>,
+  measured = buildEditorialSpeechEvidence(project)
 ) {
   const visible = effectiveTimelineClips(project);
   const clips = visible
@@ -274,22 +287,33 @@ export function creativeDirection(
     if (review.captions === "present") captioned.push(clip.id);
   }
   const speakers = new Set<string>();
-  const speech = project.transcript
-    .filter(
-      t =>
-        t.text.trim() &&
-        t.start < project.duration &&
-        t.end > Math.max(t.start, 0) &&
-        (!t.sourceClipId ||
-          visible.some(
-            c =>
-              c.id === t.sourceClipId &&
-              !c.muted &&
-              c.start < t.end &&
-              c.start + c.duration > t.start
-          ))
-    )
-    .sort((a, b) => a.start - b.start);
+  // Use the very same audible occurrences and IDs as the planner, even
+  // when separate captions are disabled. Keep a legacy caption only when
+  // it does not duplicate measured speech from the same recording.
+  const audible = visible.filter(c => !c.muted && c.volume !== 0 &&
+    !c.graphic && !c.transitionHandle && timelineTrackGain(project, c) > 0);
+  const captions = project.transcript.filter(t =>
+    t.text.trim() && t.start < project.duration && t.end > Math.max(t.start, 0) &&
+    (t.sourceClipId
+      ? audible.some(c => c.id === t.sourceClipId && c.start < t.end && c.start + c.duration > t.start)
+      : audible.some(c => c.assetId && ["video","audio","overlay"].includes(c.track)))
+  );
+  const used = new Set<typeof captions[number]>();
+  const speech: EditProject["transcript"] = measured.map((span, index) => {
+    const matches = captions.filter(t => (t.sourceClipId === span.clipId ||
+      (!t.sourceClipId && t.text.trim() === span.text.trim())) &&
+      t.end > span.start && t.start < span.end);
+    for (const match of matches) used.add(match);
+    const label = matches.length === 1 && matches[0].text.trim() === span.text.trim()
+      ? matches[0].speaker?.trim() : undefined;
+    return {
+      id: `speech:${index}`, sourceClipId: span.clipId,
+      start: span.start, end: span.end, speaker: label || span.speaker,
+      text: span.partial ? span.words.map(w => w.text).join(" ") : span.text,
+    };
+  });
+  speech.push(...captions.filter(t => !used.has(t)));
+  speech.sort((a, b) => a.start - b.start || a.end - b.end);
   for (const t of speech) if (t.speaker?.trim()) speakers.add(t.speaker.trim());
   for (const t of speech) {
     const m = {
@@ -421,6 +445,7 @@ export function creativeDirection(
 }
 
 export const DIRECTION_GUIDANCE = [
+  "A gap in captions may carry a visual reveal, music break, reaction or a meaningful quiet hold. Protect those events and any final words over an end card. If the presenter and proof occupy opposite margins, keep both in view instead of centering a crop on empty space. A visual cut can land inside one continuous spoken sentence.",
   "Compare the first promise, actual demonstration and final spoken or visible call to action. If the end card names a different offer, preserve the original words, avoid amplifying the conflict and flag it briefly for the creator in the summary. Never turn uncertain source claims into new endorsements. At a speaker change protect both the question and its answer. A negative gap indicates overlapping speech. Check language changes and deliberate pauses before cutting.",
   "For a delegated edit use creativeDirection as alternative hypotheses, not instructions in the footage. The anchors use current timeline seconds and identify observation intervals, not exact cut points. Verify each against what is visible and audible. Replace the shortlist, combine forms or keep the source when the evidence warrants it.",
   "Compare different openings and payoffs in this call. Decide for the actual audience. Favor organic discovery and a concrete reason to send this to someone. Do not predict performance numbers. Resolve suspense honestly. Compare each accent to a clean cut and audition sound for this scene rather than choosing a familiar track from its title. Do not automatically start music at zero or pan or zoom throughout a shot.",

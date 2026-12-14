@@ -10,6 +10,7 @@ export interface EditorialSpeechEvidence {
   sourceStart: number;
   sourceEnd: number;
   text: string;
+  speaker?: string;
   partial: boolean;
   words: TranscriptWord[];
 }
@@ -85,6 +86,9 @@ export function buildEditorialSpeechEvidence(project: EditProject) {
         sourceStart,
         sourceEnd: sourceOut,
         text: segment.text,
+        ...(typeof segment.speaker === "string" && segment.speaker.trim()
+          ? { speaker: segment.speaker.trim().slice(0, 100) }
+          : {}),
         partial:
           sourceStart > segment.start + 0.000001 ||
           sourceOut < segment.end - 0.000001,

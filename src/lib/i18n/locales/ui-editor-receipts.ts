@@ -1,7 +1,7 @@
 import { editorCoverageUi } from "./ui-editor-coverage";
 import { frameRetryUi } from "./ui-frame-retry";
 import { editorialStockUi } from "./ui-editorial-stock";
-import { PAUSE_HELD, SPEECH_TRIM_HELD } from "@contracts/editor-errors";
+import { PAUSE_HELD, SPEECH_TRIM_HELD, VISUAL_PAUSE_HELD } from "@contracts/editor-errors";
 
 const speechCutCopy: Record<string, [string, string, string]> = {
   en: [
@@ -144,6 +144,37 @@ const speechCutCopy: Record<string, [string, string, string]> = {
     "คำอยู่ใกล้กันมาก การตัดนี้อาจทำให้เสียงขาดกลางพยางค์",
     "ฟังตัวอย่างรอยตัดจากเสียงต้นฉบับ",
   ],
+};
+
+const keptPicture: Record<string, string> = {
+  en: VISUAL_PAUSE_HELD,
+  it: "Ho mantenuto l’inquadratura per conservare il testo a schermo o la dimostrazione.",
+  es: "Conservé el plano para mantener el texto en pantalla o la demostración.",
+  fr: "J’ai gardé le plan pour préserver le texte à l’écran ou la démonstration.",
+  de: "Die Einstellung bleibt erhalten, damit der Text oder die Vorführung sichtbar bleibt.",
+  pt: "Mantive o plano para preservar o texto na tela ou a demonstração.",
+  nl: "Het shot is behouden om de tekst in beeld of de demonstratie te laten zien.",
+  pl: "Ujęcie zostało zachowane, aby nie stracić tekstu na ekranie lub demonstracji.",
+  ro: "Am păstrat cadrul pentru a menține textul de pe ecran sau demonstrația.",
+  tr: "Ekrandaki metni veya gösterimi korumak için görüntüyü tuttum.",
+  uk: "Кадр збережено, щоб залишити текст на екрані або демонстрацію.",
+  ru: "Кадр сохранён, чтобы не потерять текст на экране или демонстрацию.",
+  ar: "أبقيت اللقطة للحفاظ على النص الظاهر على الشاشة أو العرض التوضيحي.",
+  hi: "स्क्रीन का टेक्स्ट या प्रदर्शन दिखाने के लिए शॉट रखा गया।",
+  ja: "画面上の文字や実演を残すため、このショットを維持しました。",
+  ko: "화면의 텍스트나 시연을 보존하기 위해 장면을 유지했습니다.",
+  zh: "保留了该镜头，以免丢失画面文字或演示内容。",
+  vi: "Đã giữ cảnh quay để bảo toàn chữ trên màn hình hoặc phần minh họa.",
+  da: "Klippet er bevaret for at vise teksten på skærmen eller demonstrationen.",
+  sv: "Bilden behölls för att visa texten på skärmen eller demonstrationen.",
+  no: "Opptaket ble beholdt for å vise teksten på skjermen eller demonstrasjonen.",
+  fi: "Otos säilytettiin, jotta näytöllä oleva teksti tai esittely näkyy.",
+  cs: "Záběr zůstal zachován kvůli textu na obrazovce nebo ukázce.",
+  hu: "A felvétel megmaradt, hogy a képernyőn látható szöveg vagy bemutató ne vesszen el.",
+  el: "Το πλάνο διατηρήθηκε ώστε να φαίνεται το κείμενο στην οθόνη ή η επίδειξη.",
+  he: "השוט נשמר כדי להציג את הטקסט שעל המסך או את ההדגמה.",
+  id: "Adegan dipertahankan agar teks di layar atau demonstrasi tetap terlihat.",
+  th: "เก็บช็อตนี้ไว้เพื่อรักษาข้อความบนหน้าจอหรือการสาธิต",
 };
 
 const keptPause: Record<string, string> = {
@@ -1231,6 +1262,7 @@ export const editorReceiptUi = Object.fromEntries(
       ...editorialStockUi[language],
       "Credits used": translation,
       [PAUSE_HELD]: keptPause[language],
+      [VISUAL_PAUSE_HELD]: keptPicture[language],
       [SPEECH_TRIM_HELD]: speechCutCopy[language][0],
       [speechCutCopy.en[1]]: speechCutCopy[language][1],
       [speechCutCopy.en[2]]: speechCutCopy[language][2],

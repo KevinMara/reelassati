@@ -1,5 +1,5 @@
 import { editorReceiptUi } from "./i18n/locales/ui-editor-receipts";
-import { PAUSE_HELD, SPEECH_TRIM_HELD } from "@contracts/editor-errors";
+import { PAUSE_HELD, SPEECH_TRIM_HELD, VISUAL_PAUSE_HELD } from "@contracts/editor-errors";
 import type { AutonomousGraphicReview } from "./autonomous-execution";
 import type { EditOperation, EditProject } from "@contracts/workspace";
 import type { EditorChatMessage } from "@contracts/editor-chat";
@@ -158,7 +158,8 @@ export function autonomousResultReceipt(
     String(review.omitted.length)
   );
   const details: string[] = [];
-  const keptSpeech = Boolean(review.omittedPauses?.length || review.omittedSpeechTrims?.length);
+  const keptSpeech = Boolean(review.omittedPauses?.length || review.omittedSpeechTrims?.length || review.omittedPictureCuts?.length);
+  if (review.omittedPictureCuts?.length) details.push(ui(VISUAL_PAUSE_HELD));
   if (review.omittedPauses?.length) details.push(ui(PAUSE_HELD));
   if (review.omittedSpeechTrims?.length) details.push(ui(SPEECH_TRIM_HELD));
   if (stockReview?.omitted.length)

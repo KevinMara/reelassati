@@ -161,6 +161,7 @@ export interface AutonomousGraphicReview {
   changes: EditOperation[];
   /** Client-side source audio checks may withhold proposed pause removals. */
   omittedPauses?: string[];
+  omittedPictureCuts?: string[];
   omittedSpeechTrims?: string[];
   omitted: AutonomousGraphicDecision[];
   warnings: AutonomousGraphicDecision[];
@@ -216,6 +217,66 @@ function soundExecution(
   return end < operation.end ? { ...operation, end } : operation;
 }
 
+/** Collapse only dense runs of identical entrance effects on one uninterrupted
+ * picture. Two uses can be a callback. A new shot, a pause, another graphic or
+ * a different treatment starts a new run. Leave authored designs intact. */
+function repeatedReveals(
+  draft: EditProject,
+  operations: EditOperation[],
+  automatic: Set<string>,
+  policy: AutomaticGraphicPolicy
+): AutonomousGraphicDecision[] {
+  if (automatic.size < 3 || draft.editStyleTemplate || draft.referenceStyleBrief?.trim())
+    return [];
+  if (typeof policy === "object" && policy.request.split(/[.!?;\n]/u).some(part =>
+    /\b(?:repeat|recurring|each|every|ripeti|ripet[ia]|ogni|chaque|cada|jede[sn]?)\b/iu.test(part) &&
+    /\b(?:graphics?|overlays?|titles?|labels?|callouts?|cues?|grafic[aohe]+|titol[oi]|testo|etichette?|segnal[ei]|titres?|títulos?|titel)\b/iu.test(part) &&
+    !/\b(?:no|not|never|avoid|don['’]t|non|senza|evita|pas|nunca|kein|ohne)\b/iu.test(part)
+  )) return [];
+  const created = new Map(operations.filter(op =>
+    automatic.has(op.id) && op.type === "graphic" && op.status === "proposed" &&
+    op.parameters?.graphicMode !== "update" && !op.parameters?.styleSource
+  ).map(op => [op.id, op]));
+  const visible = effectiveTimelineClips(draft).filter(clip => !clip.hidden);
+  const pictures = visible.filter(clip =>
+    !clip.graphic && clip.track !== "audio" && clip.track !== "captions"
+  );
+  const rejected: AutonomousGraphicDecision[] = [];
+  let run: TimelineClip[] = [];
+  for (const clip of visible.filter(c => c.graphic).sort((a, b) => a.start - b.start)) {
+    const graphic = clip.graphic!;
+    if (!created.has(clip.id) || graphic.native || graphic.motion?.length ||
+        !["callout", "text"].includes(graphic.kind) ||
+        !["pop", "slide"].includes(graphic.animation) ||
+        (graphic.composition && graphic.composition !== "plain")) {
+      run = [];
+      continue;
+    }
+    const last = run.at(-1);
+    if (last) {
+      const gap = clip.start - last.start - last.duration;
+      const end = clip.start + clip.duration;
+      const sources = pictures.filter(p => p.start < end && p.start + p.duration > run[0].start);
+      if (gap < -0.000001 || gap > 1 || JSON.stringify(last.graphic) !== JSON.stringify(graphic) ||
+          sources.length !== 1 || sources[0].start > run[0].start || sources[0].start + sources[0].duration < end)
+        run = [];
+    }
+    run.push(clip);
+    if (run.length < 3) continue;
+    for (const duplicate of run.length === 3 ? run.slice(1) : [clip]) {
+      rejected.push({
+        operationId: duplicate.id,
+        label: created.get(duplicate.id)!.label,
+        issues: [{
+          reason: "repeated-source-text",
+          detail: "The same animated title repeats in quick succession over one shot.",
+        }],
+      });
+    }
+  }
+  return rejected;
+}
+
 /** Validate the final composed draft, not the proposal's pre-cut clock. Omit
  * unsafe unsolicited graphics without discarding other useful paid planning.
  * Signed proposals stay unchanged; omissions are a separate execution receipt. */
@@ -250,6 +311,7 @@ export function filterAutonomousGraphics(
       string,
       { issues: GraphicProtectionIssue[]; requested: boolean; exactBadge: boolean }
     >();
+    const automatic = new Set<string>();
     for (const clip of draft.clips) {
       const operationId = graphicOwners.get(clip.id);
       if (!operationId || !clip.graphic) continue;
@@ -259,6 +321,7 @@ export function filterAutonomousGraphics(
         clip.graphic,
         policy
       );
+      if (intent === "automatic" || intent === "source-design") automatic.add(operationId);
       const issues = automaticGraphicProblems(
         draft,
         clip,
@@ -295,6 +358,10 @@ export function filterAutonomousGraphics(
         warnings.push(decision);
       else rejected.push(decision);
     }
+    // Only the stable, post-cut draft can establish a sequence. An unsafe
+    // opening card must not suppress the first usable entrance after it.
+    if (!rejected.length)
+      rejected.push(...repeatedReveals(draft, changes, automatic, policy));
     if (!rejected.length) return { changes, omitted, warnings };
     omitted.push(...rejected);
     const excluded = new Set(rejected.map(decision => decision.operationId));

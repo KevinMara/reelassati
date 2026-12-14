@@ -4,6 +4,7 @@ import {
   type CaptionAppearance,
 } from "./editor-presets";
 import { normalizeTranscriptWords } from "./transcript-timing";
+import { automaticCaptionProtection } from "./automatic-caption-protection";
 import { EditPlanValidationError } from "./edit-plan-validation";
 import {
   normalizeEditorSavedStyles,
@@ -73,12 +74,18 @@ export function resolveCaptionPresetAliases(
 export function canStyleAutonomousCaptions(
   project: EditProject,
   enabled: boolean,
-  addedWords = false
+  addedWords: boolean | { start: number; end: number }[] = false
 ) {
+  const protection = automaticCaptionProtection(project);
+  const additions = Array.isArray(addedWords)
+    ? addedWords.some(cue => !protection.overlaps(cue))
+    : addedWords && !protection.active;
+  // One preset affects every existing cue. Never restyle an overlapping
+  // manual layer just because a different sentence can be styled safely.
   return (
     enabled &&
-    (project.transcript.length > 0 || addedWords) &&
-    !project.sourceReviews?.some(review => review.captions === "present") &&
+    (project.transcript.length > 0 || additions) &&
+    !project.transcript.some(protection.overlaps) &&
     !project.editStyleTemplate?.blueprint?.captionStyle &&
     !project.editStyleTemplate?.profile.captionTreatment
   );
@@ -92,19 +99,22 @@ export function normalizeAutonomousCaptionTreatment(
 ): AutonomousCaptionTreatment | undefined {
   // Newly supplied text has no measured word clocks. Repeated prepared
   // captions keep their original clocks and do not create a second layer.
-  const additions: string[] = [];
+  const additions: { text: string; start: number; end: number }[] = [];
+  const protection = automaticCaptionProtection(project);
   if (Array.isArray(changes)) {
     for (const change of changes) {
       if (change?.type !== "caption") continue;
       const text = change.parameters?.text;
       if (typeof text !== "string" || !text.trim()) continue;
+      if (!Number.isFinite(change.start) || !Number.isFinite(change.end) ||
+          change.end <= change.start || protection.overlaps(change)) continue;
       if (!project.transcript.some(s =>
         s.text === text && s.start <= change.start + 0.001 && s.end >= change.end - 0.001
-      )) additions.push(text);
+      )) additions.push({ text, start: change.start, end: change.end });
     }
   }
   if (
-    !canStyleAutonomousCaptions(project, true, additions.length > 0) ||
+    !canStyleAutonomousCaptions(project, true, additions) ||
     !value ||
     typeof value !== "object" ||
     Array.isArray(value)
@@ -124,7 +134,7 @@ export function normalizeAutonomousCaptionTreatment(
       : undefined;
   const p = getCaptionPreset(row.preset, appearance);
   if (
-    [...project.transcript.map(s => s.text), ...additions].some(
+    [...project.transcript, ...additions].map(s => s.text).some(
       text =>
         missingEditorFontCharacters(
           p.fontId,

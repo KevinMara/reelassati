@@ -56,6 +56,8 @@ export function manualEditorRetryRequest(
   };
 }
 
+export const VISUAL_PAUSE_HELD =
+  "Kept the shot to preserve on-screen text or a demonstration.";
 export const PAUSE_HELD =
   "Kept the original audio because the pause could not be verified.";
 export const SPEECH_TRIM_HELD =
@@ -85,6 +87,7 @@ export function editorFailureMessage(error: unknown): string {
   const publicMessages = [
     "The sampled frames did not cover this timeline. Retry with full video.",
     PAUSE_HELD,
+    VISUAL_PAUSE_HELD,
     SPEECH_TRIM_HELD,
     "Please sign in again to continue.",
     "You need more credits to continue.",

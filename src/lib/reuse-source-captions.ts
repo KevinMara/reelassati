@@ -6,6 +6,7 @@ import type {
 } from "@contracts/workspace";
 import { isPrimaryFootage } from "@contracts/timeline-layers";
 import { savedSourceSpeech } from "@contracts/source-speech";
+import { automaticCaptionProtection } from "@contracts/automatic-caption-protection";
 import { normalizeTranscriptWords } from "@contracts/transcript-timing";
 import {
   effectiveTimelineClips,
@@ -17,7 +18,7 @@ import {
 function source(project: EditProject) {
   const clips = effectiveTimelineClips(project);
   const pictures = clips.filter(
-    c => c.track === "video" && isPrimaryFootage(c)
+    c => c.track === "video" && !c.hidden && isPrimaryFootage(c)
   );
   const c = pictures[0];
   if (
@@ -51,6 +52,13 @@ function source(project: EditProject) {
   return c;
 }
 
+function extraSound(project: EditProject) {
+  return effectiveTimelineClips(project).filter(
+    c => c.track === "audio" && !c.muted && c.volume !== 0 &&
+      timelineTrackGain(project, c) > 0
+  );
+}
+
 function sourceClock(clip: TimelineClip) {
   return JSON.stringify([
     clip.assetId,
@@ -66,29 +74,18 @@ export function sameRecordingCaptions(
   current: EditProject,
   projects: EditProject[]
 ) {
-  if (
-    current.transcript.length ||
-    current.clips.some(c => c.track === "audio" && !c.muted && c.volume !== 0)
-  )
+  if (current.transcript.length || extraSound(current).length)
     return [];
   const clip = source(current);
-  if (
-    !clip ||
-    clip.locked ||
-    current.sourceReviews?.some(
-      r => r.assetId === clip.assetId && r.captions === "present"
-    )
-  )
-    return [];
+  if (!clip || clip.locked) return [];
+  const protection = automaticCaptionProtection(current);
   return projects.flatMap(project => {
     if (project.id === current.id || !project.transcript.length) return [];
     const other = source(project);
     if (!other || sourceClock(other) !== sourceClock(clip)) return [];
     // A catalog sound effect does not change the voice. Do not copy dialogue
     // from a separate voice recording.
-    const extra = project.clips.filter(
-      c => c.track === "audio" && !c.muted && c.volume !== 0
-    );
+    const extra = extraSound(project);
     if (
       extra.some(
         c =>
@@ -103,6 +100,7 @@ export function sameRecordingCaptions(
     for (const row of project.transcript) {
       if (
         (row.sourceClipId && row.sourceClipId !== other.id) ||
+        protection.overlaps(row) ||
         !row.text.trim() ||
         !(
           row.end > row.start &&
@@ -208,13 +206,9 @@ export function withSelectedCaptions(
           (!i || l.start >= choice.lines[i - 1].end)
         )
     ) ||
-    prepared.clips.some(
-      c => c.track === "audio" && !c.muted && c.volume !== 0
-    ) ||
+    extraSound(prepared).length ||
     choice.lines.some(l => l.sourceClipId !== clip.id) ||
-    prepared.sourceReviews?.some(
-      r => r.assetId === clip.assetId && r.captions === "present"
-    )
+    choice.lines.some(automaticCaptionProtection(prepared).overlaps)
   )
     throw new Error(
       "Your edit changed. Please try again with the current timeline."

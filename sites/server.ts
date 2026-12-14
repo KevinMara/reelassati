@@ -7136,7 +7136,7 @@ async function handleAi(
       ? pictureBeats(project, input.measuredLabelChanges)
       : [];
     const automaticTreatment = automaticPictureChoices && !stringValue(input.command).includes("ANALYZER OPTIMIZATION BRIEF")
-      ? creativeDirection(project, presetWorkspace.brandKit)
+      ? creativeDirection(project, presetWorkspace.brandKit, planningContext.speechEvidence)
       : undefined;
     const projectContext = {
       title: input.project.title,

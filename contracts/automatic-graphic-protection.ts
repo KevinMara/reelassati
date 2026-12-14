@@ -118,71 +118,76 @@ function paintIntersects(a: PaintArea, b: PaintArea): boolean {
     });
   });
 }
+const copyTokens = /[\p{L}\p{M}]+|\p{N}+(?:[.,]\p{N}+)*|[%+-]/gu;
+const normalizeCopy = (text: string) =>
+  text.normalize("NFKC").toLocaleLowerCase("en").replace(/[–—−]/gu, "-");
 const copyKey = (text: string) =>
-  (
-    text
-      .normalize("NFKC")
-      .toLocaleLowerCase("en")
-      .replace(/[–—−]/gu, "-")
-      .match(/[\p{L}\p{M}]+|\p{N}+(?:[.,]\p{N}+)*|[%+-]/gu) ?? []
-  ).join(" ");
+  (normalizeCopy(text).match(copyTokens) ?? []).join(" ");
+
+type CopyEvidence = { text: string; before: string };
+
+// A token match alone can turn "not yet approved" into "Approved". Only check
+// an immediate negator and short auxiliaries. A clause boundary, different
+// speaker, or a later independent positive mention is a separate witness.
+const negatedPrefix =
+  /(?:^|[\s,;:])(?:no|not|never|cannot|[a-z]+n['’]t|without|non|mai|senza|pas|jamais|sans|nunca|sin|nicht|kein(?:e|en|er|es)?|não|sem|niet)(?:\s+(?:yet|even|been|be|being|get|got|currently|necessarily|fully|è|più|ancora|mai|stato|stata|sono|ha|ya|es|está|est|été|encore|mehr|bereits|foi)){0,3}\s+$/u;
+function supportsCopy({ text, before }: CopyEvidence, part: string) {
+  const raw = normalizeCopy(text);
+  const tokens = [...raw.matchAll(copyTokens)];
+  const wanted = part.split(" ");
+  return tokens.some((token, i) => {
+    if (!wanted.every((word, j) => tokens[i + j]?.[0] === word)) return false;
+    const prefix = normalizeCopy(before) + " " + raw.slice(0, token.index);
+    return !negatedPrefix.test(prefix.slice(-100));
+  });
+}
 
 function timedSpeechPhrases(
   segments: readonly TranscriptSegment[],
   start: number,
   end: number,
   retained: { start: number; end: number }
-) {
-  const phrases = segments
-    .flatMap(segment => {
-      if (segment.start >= end || segment.end <= start) return [];
-      const words = normalizeTranscriptWords(
-        segment.text,
-        segment.words
-      )?.filter(
-        // An overlay may enter or leave during a spoken word. Its visual
-        // window does not trim the source audio: overlapping measured words
-        // still support exact copy. Actual source trims remain hard limits.
-        word =>
-          word.start < end - 0.000001 &&
-          word.end > start + 0.000001 &&
-          word.start >= retained.start - 0.000001 &&
-          word.end <= retained.end + 0.000001
-      );
-      if (words)
-        return words.length
-          ? [
-              {
-                start: words[0].start,
-                end: words.at(-1)!.end,
-                text: words.map(word => word.text).join(" "),
-              },
-            ]
-          : [];
-      // Without word clocks a partially intersecting phrase cannot prove which
-      // words occur inside the proposed graphic interval.
-      return segment.start >= start - 0.000001 && segment.end <= end + 0.000001
-        ? [segment]
-        : [];
-    })
+): CopyEvidence[] {
+  const phrases: (CopyEvidence & { end: number; speaker?: string; sourceClipId?: string })[] = [];
+  const nearby = segments
+    .filter(segment => segment.start < end && segment.end >= start - 0.35)
     .sort((a, b) => a.start - b.start);
-  const joined: Array<{ start: number; end: number; text: string }> = [];
-  for (const phrase of phrases) {
-    const previous = joined.at(-1);
-    if (
-      previous &&
-      phrase.start >= previous.end - 0.000001 &&
-      phrase.start - previous.end <= 0.15
-    ) {
-      previous.text += ` ${phrase.text}`;
-      previous.end = phrase.end;
-    } else
-      joined.push({ start: phrase.start, end: phrase.end, text: phrase.text });
+  for (const [index, segment] of nearby.entries()) {
+    if (segment.end <= start) continue;
+    const retainedWords = normalizeTranscriptWords(segment.text, segment.words)
+      ?.filter(word => word.start >= retained.start - 0.000001 && word.end <= retained.end + 0.000001);
+    // The title window does not trim audio. Overlapping measured words can
+    // support exact copy, but words outside a source trim never qualify.
+    const words = retainedWords?.filter(
+      word => word.start < end - 0.000001 && word.end > start + 0.000001
+    );
+    if (words ? !words.length : segment.start < start - 0.000001 || segment.end > end + 0.000001)
+      continue;
+    const first = words?.[0]?.start ?? segment.start;
+    const last = words?.at(-1)?.end ?? segment.end;
+    const text = words ? words.map(word => word.text).join(" ") : segment.text;
+    const sameVoice = (other: { speaker?: string; sourceClipId?: string }) =>
+      other.speaker === segment.speaker && other.sourceClipId === segment.sourceClipId;
+    const previous = phrases.at(-1);
+    if (previous && sameVoice(previous) && first >= previous.end - 0.000001 && first - previous.end <= 0.15) {
+      previous.text += " " + text;
+      previous.end = last;
+      continue;
+    }
+    // A title entering one frame after "not" still needs its context. This
+    // lead-in may veto a match but can never supply an out-of-window word.
+    const prior = nearby[index - 1];
+    const head = prior && sameVoice(prior) && prior.start >= retained.start &&
+      prior.end <= segment.start && segment.start - prior.end <= 0.35
+      ? prior.text : "";
+    const lead = retainedWords?.filter(word => word.end <= start + 0.000001 && word.end >= first - 1)
+      .map(word => word.text).join(" ") ?? "";
+    phrases.push({
+      text, end: last, speaker: segment.speaker, sourceClipId: segment.sourceClipId,
+      before: (head + " " + lead).trim(),
+    });
   }
-  return [
-    ...phrases.map(phrase => phrase.text),
-    ...joined.map(phrase => phrase.text),
-  ];
+  return phrases;
 }
 
 /** Only the human's actual request belongs here, never the generated planner
@@ -232,14 +237,14 @@ export function automaticGraphicIntent(
   const sentences = text
     // A handle/domain or decimal is not a sentence boundary.
     .split(/[!?;\n]|\.(?=\s|$)/u)
-    .filter(
-      part =>
-        actions.test(part) &&
+    .filter(part => {
+      // "Add the title “Not approved”" is affirmative. "Don't add the
+      // title “Approved”" is not. Permission still requires exact copy below.
+      const instruction = part.replace(/["“«][^"”»]+["”»]|(?:^|\s)'[^']+'/gu, " ");
+      return actions.test(instruction) &&
         (graphic.test(part) || general.test(part) || namesTemplate(part)) &&
-        !/\b(?:no|not|never|without|avoid|non|senza|evita|nessun[ao]|pas|sans|sin|nunca|kein|keine|ohne|nao)\b/u.test(
-          part
-        )
-    );
+        !/\b(?:no|not|never|without|avoid|don['’]t|non|senza|evita|nessun[ao]|pas|sans|sin|nunca|kein|keine|ohne|nao)\b/u.test(instruction);
+    });
   // Social templates use a handle, not a spoken title. Accept only an exact
   // handle supplied in an affirmative request for that platform/template.
   // This grants copy permission only; source-overlap checks still apply.
@@ -760,7 +765,7 @@ export function automaticGraphicProblems(
       sourceCopy.push(
         ...evidence.observedText
           .filter(text => text.start < end && text.end > start)
-          .map(text => text.text)
+          .map(text => ({ text: text.text, before: "" }))
       );
       sourceCopy.push(
         ...timedSpeechPhrases(
@@ -775,7 +780,7 @@ export function automaticGraphicProblems(
         )
       );
     }
-    const observed = sourceCopy.map(copyKey);
+
     const primaryIsVisible = ![
       "arrow",
       "highlight",
@@ -821,15 +826,11 @@ export function automaticGraphicProblems(
     ]
       .map(copyKey)
       .filter(Boolean);
-    if (
-      parts.some(
-        part => !observed.some(text => ` ${text} `.includes(` ${part} `))
-      )
-    )
+    if (parts.some(part => !sourceCopy.some(witness => supportsCopy(witness, part))))
       record({
         reason: "unsupported-source-copy",
         detail:
-          "Automatic graphic copy was not found in the source's timed text or speech evidence.",
+          "Timed source text or speech did not support the automatic graphic wording in context.",
       });
   }
   const displayCaptions = projectDisplayCaptions(project);
