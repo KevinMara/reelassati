@@ -17,6 +17,7 @@ import { normalizeSourceVisualEvidence } from "@contracts/source-visual-evidence
 import { protectedSourceBounds } from "@contracts/automatic-graphic-protection";
 import {
   inspectSupportingMediaFrame,
+  SUPPORTING_MEDIA_POLICY,
   supportsPixelProtection,
   type DecodedProtectionLayer,
   type ProtectedMediaRegion,
@@ -264,6 +265,66 @@ export function overlayChunkArguments(
   ];
 }
 
+/** Every supported blend preserves at least 1 - alpha of lower-layer
+ * contrast. With just ONE layer above each protected region we can prove
+ * the whole canvas is clear by testing every delivered alpha byte. This
+ * avoids staging high-entropy RGB (e.g. grain) or decoding it back into JS.
+ * The chosen opacity is only a hint to try this test. Never accept on that
+ * setting alone: motion, mattes and actual decoded alpha are authoritative. */
+async function verifySingleLayerAlpha(
+  engine: OverlayPixelEngine,
+  stage: string[],
+  canvas: CatalogOverlayPreflightResult["canvas"],
+  clip: TimelineClip
+) {
+  const filter = stage.indexOf("-vf");
+  if (filter < 0) return false;
+  const count =
+    firstFrame(clip.start + clip.duration, canvas.frameRate) -
+    firstFrame(clip.start, canvas.frameRate);
+  if (count < 1) return false;
+  const boundary = Math.ceil(
+    255 * (1 - SUPPORTING_MEDIA_POLICY.minimumRetainedContrast)
+  );
+  const file = "overlay-alpha.raw";
+  try {
+    // blackframe scans the entire 8-bit plane. Its integer percentage can
+    // reach 100 only when EVERY pixel is strictly below the threshold.
+    // Strip any input metadata first. Keep a single byte as the receipt for
+    // each passing frame *after* classification, with no frame duplication.
+    const status = await engine.exec([
+      ...stage.slice(0, filter + 1),
+      [
+        stage[filter + 1],
+        "format=rgba",
+        "alphaextract",
+        "format=gray",
+        "metadata=mode=delete:key=lavfi.blackframe.pblack",
+        `blackframe=amount=100:threshold=${boundary}`,
+        "metadata=mode=select:key=lavfi.blackframe.pblack:value=100:function=equal",
+        "crop=1:1:0:0",
+        "format=gray",
+      ].join(","),
+      "-frames:v",
+      String(count),
+      "-vsync",
+      "0",
+      "-f",
+      "rawvideo",
+      file,
+    ]);
+    if (status !== 0) return false;
+    const receipt = await engine.readFile(file);
+    return (
+      typeof receipt !== "string" &&
+      receipt.length === count &&
+      receipt.every(value => value < boundary)
+    );
+  } finally {
+    await engine.deleteFile(file).catch(() => false);
+  }
+}
+
 export async function preflightCatalogOverlays(
   options: CatalogOverlayPreflightOptions
 ): Promise<CatalogOverlayPreflightResult> {
@@ -397,6 +458,11 @@ async function runPreflight(
     });
     const regionsByFrame = new Map<number, ProtectedMediaRegion[]>();
     let examinedPixels = 0;
+    let singleLayer = targets.every(
+      clip =>
+        normalizeVisual(clip.visual).opacity <
+        1 - SUPPORTING_MEDIA_POLICY.minimumRetainedContrast
+    );
     for (const frame of frames) {
       checkpoint();
       const time = frame / canvas.frameRate;
@@ -407,6 +473,14 @@ async function runPreflight(
           c => active(c, time) && clips.indexOf(c) > source.order
         );
         if (!above.length) continue;
+        if (
+          singleLayer &&
+          clips.some(
+            (layer, order) =>
+              order > source.order && layer !== above[0] && active(layer, time)
+          )
+        )
+          singleLayer = false;
         const sourceTime =
           source.clip.inPoint +
           (time - source.clip.start) * (source.clip.speed ?? 1);
@@ -455,7 +529,10 @@ async function runPreflight(
                   Math.max(0, rect.y)
               )
             );
-          if (examinedPixels > OVERLAY_PREFLIGHT_LIMITS.regionPixels)
+          if (
+            !singleLayer &&
+            examinedPixels > OVERLAY_PREFLIGHT_LIMITS.regionPixels
+          )
             throw new RangeError("Pixel limit");
           regions.push({
             sourceClipId: source.clip.id,
@@ -469,6 +546,8 @@ async function runPreflight(
       if (regions.length) regionsByFrame.set(frame, regions);
     }
     if (!regionsByFrame.size) return result();
+    if (!singleLayer && examinedPixels > OVERLAY_PREFLIGHT_LIMITS.regionPixels)
+      throw new RangeError("Pixel limit");
     const needed = clips.filter((clip, order) =>
       [...regionsByFrame].some(
         ([frame, regions]) =>
@@ -502,6 +581,7 @@ async function runPreflight(
       { path: string; metadata: RenderSourceMetadata }
     >();
     const staged = new Map<string, string>();
+    const verifiedLayers = new Set<string>();
     const luts = new Map<string, CubeLut>();
     let inputBytes = 0,
       stagedBytes = 0;
@@ -570,19 +650,27 @@ async function runPreflight(
       }
       const source = mounted.get(asset.id)!;
       const file = `overlay-stage-${index}.mkv`;
+      const stage = overlayStageArguments(
+        clip,
+        asset,
+        source.path,
+        file,
+        canvas,
+        source.metadata,
+        luts
+      );
       if (
-        (await engine.exec(
-          overlayStageArguments(
-            clip,
-            asset,
-            source.path,
-            file,
-            canvas,
-            source.metadata,
-            luts
-          )
-        )) !== 0
-      )
+        singleLayer &&
+        (await verifySingleLayerAlpha(engine, stage, canvas, clip))
+      ) {
+        checkpoint();
+        verifiedLayers.add(clip.id);
+        continue;
+      }
+      checkpoint();
+      if (examinedPixels > OVERLAY_PREFLIGHT_LIMITS.regionPixels)
+        throw new RangeError("Pixel limit");
+      if ((await engine.exec(stage)) !== 0)
         throw new Error("Overlay render failed");
       checkpoint();
       const encoded = await engine.readFile(file);
@@ -604,7 +692,18 @@ async function runPreflight(
         OVERLAY_PREFLIGHT_LIMITS.chunkBytes / (bytesPerFrame * needed.length)
       )
     );
-    const requiredFrames = [...regionsByFrame.keys()];
+    const requiredFrames = [...regionsByFrame.keys()].filter(
+      frame =>
+        !verifiedLayers.size ||
+        !needed.some(
+          clip =>
+            verifiedLayers.has(clip.id) &&
+            active(clip, frame / canvas.frameRate) &&
+            regionsByFrame
+              .get(frame)!
+              .every(region => clips.indexOf(clip) > region.sourceOrder)
+        )
+    );
     for (let offset = 0; offset < requiredFrames.length;) {
       checkpoint();
       const start = requiredFrames[offset];
@@ -619,6 +718,7 @@ async function runPreflight(
         { bytes: Uint8Array; globalStart: number }
       >();
       for (const clip of needed) {
+        if (verifiedLayers.has(clip.id)) continue;
         const begin = Math.max(start, firstFrame(clip.start, canvas.frameRate));
         const end = Math.min(
           start + count,

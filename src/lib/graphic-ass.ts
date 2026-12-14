@@ -5,6 +5,7 @@ import {
   graphicCardLayout,
 } from "@contracts/graphic-layout";
 import type { TimelineClip } from "@contracts/workspace";
+import { editorFont, editorFontMetrics } from "@contracts/editor-fonts";
 import { graphicFrame, normalizeGraphic } from "@contracts/motion-graphics";
 import {
   isSpatialGraphic,
@@ -37,6 +38,13 @@ export function graphicAssEvents(
       clip.duration <= 0
     )
       continue;
+    // libass uses the OS/2 Win height. The preview expresses sizes in em.
+    // Only canonical bundled families can enter the ASS override block.
+    const face = editorFont(g.fontId);
+    const heightFactor = editorFontMetrics(g.fontId)?.height ?? 1;
+    const fontTags = face
+      ? `\\q2\\fn${face.family}\\b${face.bold ? 1 : 0}\\i${face.italic ? 1 : 0}`
+      : "";
     const end = Math.min(duration, clip.start + clip.duration);
     const layer =
       (clipLaneKind(clip) === "text" ? 2000 : 1000) + clipLaneNumber(clip);
@@ -119,8 +127,8 @@ export function graphicAssEvents(
       const alpha = Math.round((1 - f.opacity) * 255)
         .toString(16)
         .padStart(2, "0");
-      let tags = `\\an5\\pos(${Math.round((f.x * width) / 100)},${Math.round((f.y * height) / 100)})\\frz${-Math.round(f.rotation * 1000) / 1000}\\fs${Math.round((width * g.size) / 100)}\\fscx${Math.round(f.scale * 100)}\\fscy${Math.round(f.scale * 100)}\\1c${assColor(g.color)}\\alpha&H${alpha}&\\shad0`;
-      let text = escapeAss(graphicTextLines(f.text, g.size));
+      let tags = `\\an5\\pos(${Math.round((f.x * width) / 100)},${Math.round((f.y * height) / 100)})\\frz${-Math.round(f.rotation * 1000) / 1000}${fontTags}\\fs${face ? ((width * g.size * heightFactor) / 100).toFixed(3) : Math.round((width * g.size) / 100)}\\fscx${Math.round(f.scale * 100)}\\fscy${Math.round(f.scale * 100)}\\1c${assColor(g.color)}\\alpha&H${alpha}&\\shad0`;
+      let text = escapeAss(graphicTextLines(f.text, g.size, g.fontId));
       if (g.kind === "arrow") {
         const w = Math.round(width * 0.25),
           h = Math.round(width * 0.12);
@@ -157,13 +165,14 @@ export function graphicAssEvents(
           f.text,
           g.size,
           g.padding,
-          g.secondaryText
+          g.secondaryText,
+          g.fontId
         );
         const offset =
           layout.secondaryY +
-          (layout.secondaryLines.length - 1) * g.size * 0.36;
+          ((layout.secondaryLines.length - 1) * layout.secondaryLineHeight) / 2;
         const [[x, y]] = graphicShapePixels([[0, offset]], f, width, height);
-        secondary = `{\\an5\\pos(${x.toFixed(2)},${y.toFixed(2)})\\frz${-f.rotation}\\fs${width * g.size * 0.006}\\fscx${f.scale * 100}\\fscy${f.scale * 100}\\b0\\bord0\\shad0\\1c${assColor(g.accent ?? g.color)}\\alpha&H${alpha}&}${escapeAss(layout.secondaryLines.join("\n"))}`;
+        secondary = `{\\an5\\pos(${x.toFixed(2)},${y.toFixed(2)})\\frz${-f.rotation}${fontTags}\\fs${width * g.size * 0.006 * heightFactor}\\fscx${f.scale * 100}\\fscy${f.scale * 100}${face ? "" : "\\b0"}\\bord0\\shad0\\1c${assColor(g.accent ?? g.color)}\\alpha&H${alpha}&}${escapeAss(layout.secondaryLines.join("\n"))}`;
       }
       if (
         payload !== previous ||

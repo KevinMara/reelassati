@@ -21,6 +21,7 @@ import { automaticResearchDisabled } from "./locales/ui-manual-only";
 import { editingTemplateUi } from "./locales/ui-edit-templates";
 import { editingTraitUi } from "./locales/ui-edit-template-traits";
 import { analyzerUi } from "./locales/ui-analyzer";
+import { comparisonUi } from "./locales/ui-post-comparison";
 import { editDurationUi } from "./locales/ui-edit-duration";
 import { editorRedesignUi } from "./locales/ui-editor-redesign";
 import { editorInteractionUi } from "./locales/ui-editor-interactions";
@@ -169,6 +170,7 @@ export function loadUiLocale(
       "Automatic research is disabled.": automaticResearchDisabled[code],
       ...editingTemplateUi[code],
       ...analyzerUi[code],
+      ...comparisonUi(code),
       ...stylesWorkspaceUi[code],
       ...brandSettingsUi(code),
       ...serviceSettingsUi(code),

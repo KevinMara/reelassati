@@ -1,0 +1,265 @@
+import {
+  MAX_COHORT_BYTES,
+  comparePostOutcomes,
+  cohortTemplate,
+  type CohortMetric,
+  type CohortReport,
+} from "@contracts/post-outcomes";
+import type { SocialPostMetrics } from "@contracts/social-analytics";
+import { useState, useRef } from "react";
+import { Link } from "react-router-dom";
+import { getUiLocale, useUiText } from "@/lib/i18n/ui";
+import { StudioSelect } from "@/components/ui/studio-select";
+import { ExperimentTitle } from "./ExperimentNote";
+
+function download(posts: readonly SocialPostMetrics[]) {
+  const blob = new Blob(["\uFEFF", cohortTemplate(posts)], {
+    type: "text/csv;charset=utf-8",
+  });
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(blob);
+  link.download = "reelassati-post-comparison.csv";
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+}
+function ComparisonRow({
+  label,
+  metric,
+  measured = metric?.measured,
+}: {
+  label: string;
+  metric?: CohortMetric;
+  measured?: number | null;
+}) {
+  const locale = getUiLocale();
+  const number = (n: number) =>
+    n.toLocaleString(locale, { maximumFractionDigits: 2 });
+  const marker =
+    metric?.direction === "higher"
+      ? "↑"
+      : metric?.direction === "lower"
+        ? "↓"
+        : "";
+  return (
+    <tr className="border-t border-border">
+      <th scope="row" className="py-2 pe-2 text-start font-normal">
+        {label}
+      </th>
+      <td className="px-1 text-end">
+        {measured != null ? number(measured) : "—"} {marker}
+      </td>
+      <td className="ps-2 text-end">
+        {metric ? (
+          <>
+            {number(metric.median)}{" "}
+            <span className="text-muted-foreground">
+              ({number(metric.peers)})
+            </span>
+          </>
+        ) : (
+          "—"
+        )}
+      </td>
+    </tr>
+  );
+}
+
+export function PostComparison({
+  posts = [],
+}: {
+  posts?: readonly SocialPostMetrics[];
+}) {
+  const ui = useUiText();
+  const locale = getUiLocale();
+  const [report, setReport] = useState<CohortReport>();
+  const [invalid, setInvalid] = useState(false);
+  const [index, setIndex] = useState(0);
+  const [reading, setReading] = useState(false);
+  const input = useRef<HTMLInputElement>(null);
+  const comparison = report?.comparisons[index];
+  const experiment = comparison?.experiment ?? "opening";
+
+  async function load(file: File) {
+    setReading(true);
+    setInvalid(false);
+    setReport(undefined);
+    try {
+      const result =
+        file.size <= MAX_COHORT_BYTES
+          ? comparePostOutcomes(await file.text())
+          : undefined;
+      setIndex(0);
+      setReport(result);
+      setInvalid(!result);
+    } catch {
+      setInvalid(true);
+    } finally {
+      setReading(false);
+    }
+  }
+
+  return (
+    <details className="mt-4 rounded-xl border border-border bg-surface p-4 text-sm">
+      <summary className="cursor-pointer font-semibold">
+        {ui("Compare similar posts")}
+      </summary>
+      <div className="mt-3 space-y-3">
+        <p className="text-xs leading-relaxed text-muted-foreground">
+          {ui(
+            "Use your own organic posts, including weak results. Your CSV stays on this page."
+          )}
+        </p>
+        <p className="text-xs leading-relaxed text-muted-foreground">
+          {ui(
+            "Match at least five earlier posts by creator, topic, format, language, length and platform. Measure after 24 hours or 7 days."
+          )}
+        </p>
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            className="rounded-lg border border-border px-3 py-2 text-xs hover:bg-muted"
+            onClick={() => download(posts)}
+          >
+            {ui("Download CSV template")}
+          </button>
+          <button
+            type="button"
+            className="rounded-lg border border-border px-3 py-2 text-xs hover:bg-muted disabled:opacity-50"
+            onClick={() => input.current?.click()}
+            disabled={reading}
+          >
+            {ui("Compare CSV")}
+          </button>
+          <input
+            hidden
+            ref={input}
+            type="file"
+            accept=".csv,text/csv"
+            onChange={event => {
+              const file = event.target.files?.[0];
+              event.target.value = "";
+              if (file) void load(file);
+            }}
+          />
+          {(report || invalid) && (
+            <button
+              type="button"
+              className="text-xs text-primary hover:underline"
+              onClick={() => {
+                setReport(undefined);
+                setInvalid(false);
+                setIndex(0);
+              }}
+            >
+              {ui("Clear")}
+            </button>
+          )}
+        </div>
+        <p
+          dir="ltr"
+          className="break-words font-mono text-[11px] leading-relaxed text-muted-foreground"
+        >
+          {
+            "distribution = organic · permission = yes · 2026-01-15T12:00:00Z · ≤ 2 MB"
+          }
+        </p>
+        {invalid && (
+          <p role="alert" className="text-xs text-destructive">
+            {ui("Check the CSV headers, size and rows.")}
+          </p>
+        )}
+        {report && (
+          <div
+            role="status"
+            className="space-y-2 text-xs text-muted-foreground"
+          >
+            <p>
+              {ui("Comparisons {{n}} · Skipped {{s}} · Too few matches {{m}}", {
+                n: report.comparisons.length,
+                s: report.invalid + report.excluded + report.repeated,
+                m: report.insufficient,
+              })}
+            </p>
+            {report.invalid > 0 && (
+              <p>{ui("Check the CSV headers, size and rows.")}</p>
+            )}
+          </div>
+        )}
+        {report && comparison && (
+          <>
+            <StudioSelect
+              value={index}
+              onChange={event => setIndex(Number(event.target.value))}
+              aria-label={ui("Post")}
+              className="w-full min-w-0 max-w-full rounded-lg border border-border bg-background p-2 text-xs"
+            >
+              {report.comparisons.map((row, i) => (
+                <option key={i} value={i}>
+                  {row.platform} · {row.post} ·{" "}
+                  {new Date(row.published).toLocaleDateString(locale, {
+                    timeZone: "UTC",
+                  })}{" "}
+                  · {row.age} h
+                </option>
+              ))}
+            </StudioSelect>
+            <table className="w-full text-xs tabular-nums">
+              <thead>
+                <tr>
+                  <th scope="col" className="py-2 text-start">
+                    {ui("Post")}
+                  </th>
+                  <th scope="col" className="px-1 text-end">
+                    {ui("Result")}
+                  </th>
+                  <th scope="col" className="ps-2 text-end">
+                    {ui("Median (posts)")}
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                <ComparisonRow label={ui("Reach")} metric={comparison.reach} />
+                <ComparisonRow
+                  label={ui("Non-follower reach")}
+                  metric={comparison.nonFollowers}
+                  measured={comparison.measuredNonFollowers}
+                />
+                <ComparisonRow
+                  label={ui("Shares per 1,000 reached")}
+                  metric={comparison.sharesPerThousand}
+                  measured={comparison.measuredSharesPerThousand}
+                />
+              </tbody>
+            </table>
+            <p className="text-xs text-muted-foreground">
+              {ui("Shares")} ·{" "}
+              {comparison.rawShares?.toLocaleString(locale) ?? "—"}
+            </p>
+            <p className="text-xs text-muted-foreground">
+              {ui("Differences suggest a test. They do not prove a cause.")}
+            </p>
+          </>
+        )}
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-3">
+          <span className="text-sm font-medium">
+            <ExperimentTitle experiment={experiment} />
+          </span>
+          <div className="flex flex-wrap gap-4 text-xs font-medium text-primary">
+            <Link
+              className="hover:underline"
+              to={`/dashboard/script?experiment=${experiment}`}
+            >
+              {ui("Script")}
+            </Link>
+            <Link
+              className="hover:underline"
+              to={`/dashboard/analyze?experiment=${experiment}`}
+            >
+              {ui("Analyze video")}
+            </Link>
+          </div>
+        </div>
+      </div>
+    </details>
+  );
+}

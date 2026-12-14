@@ -1,4 +1,8 @@
-import { graphicCardLayout, graphicShapePixels } from "./graphic-layout";
+import {
+  graphicCardLayout,
+  graphicShapePixels,
+  graphicShapes,
+} from "./graphic-layout";
 import { graphicFrame, normalizeGraphic } from "./motion-graphics";
 import {
   nativeGraphicTextProblems,
@@ -206,7 +210,8 @@ export function graphicReadabilityProblems(
       frame.text,
       g.size,
       g.kind === "callout" ? g.padding : 0,
-      g.secondaryText
+      g.secondaryText,
+      g.fontId
     );
     const corners = graphicShapePixels(
       [
@@ -214,6 +219,12 @@ export function graphicReadabilityProblems(
         [layout.width / 2, layout.centerY - layout.height / 2],
         [layout.width / 2, layout.centerY + layout.height / 2],
         [-layout.width / 2, layout.centerY + layout.height / 2],
+        ...(g.fontId &&
+        (g.composition === "quote" || g.composition === "progress")
+          ? graphicShapes(g, elapsed, graphicDuration, height / 100).flatMap(
+              s => s.points
+            )
+          : []),
       ],
       frame,
       100,

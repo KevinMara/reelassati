@@ -4,6 +4,8 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ReferenceStylePanel } from "@/components/studio/ReferenceStylePanel";
 import { ScriptWritingPack } from "@/components/studio/ScriptWritingPack";
 import { normalizeScriptWritingPack } from "@contracts/script-writing-pack";
+import { editorialExperiment, scriptExperiment } from "@contracts/editorial-experiments";
+import { ExperimentNote } from "@/components/analytics/ExperimentNote";
 import { lazy, useLayoutEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { Link, useSearchParams } from "react-router-dom";
@@ -179,6 +181,7 @@ function DirectScriptSession() {
     };
   }, []);
   const [searchParams] = useSearchParams();
+  const experiment = editorialExperiment(searchParams.get("experiment"));
   const requestedScriptId = searchParams.get("script") ?? "";
   const requestedScript = workspace.scripts.find(
     script => script.id === requestedScriptId
@@ -316,6 +319,7 @@ function DirectScriptSession() {
         ? `Audience: ${workspace.brandKit.audience}`
         : "",
       resolvedHook ? `Preferred opening direction: ${resolvedHook}` : "",
+      scriptExperiment(experiment),
       referenceBrief
         ? `Reference structure: ${referenceBrief}. Write original wording using this structure; do not copy claims or dialogue.`
         : "",
@@ -476,6 +480,7 @@ function DirectScriptSession() {
               className="w-full resize-none rounded-lg border border-border bg-background px-4 py-3 text-sm focus:outline-none focus:ring-2 focus:ring-primary/30"
             />
 
+            {experiment && <ExperimentNote experiment={experiment} disabled={generating} />}
             <fieldset className="mt-4 rounded-lg border border-primary/15 bg-primary/[0.035] p-3">
               <legend className="flex items-center gap-2 px-1 text-sm font-medium">
                 <MessageSquareText className="h-4 w-4 text-primary" />

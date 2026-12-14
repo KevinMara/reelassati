@@ -9,6 +9,8 @@ import {
 } from "lucide-react";
 import { Link } from "react-router-dom";
 import { AnalyticsNavigation } from "@/components/analytics/AnalyticsNavigation";
+import { PostComparison } from "@/components/analytics/PostComparison";
+import { selectedBrand } from "@/lib/workspace-scope";
 import { getUiLocale, useUiText } from "@/lib/i18n/ui";
 import { buildWeeklyReview } from "@/lib/weekly-review";
 import { useWorkspace } from "@/providers/workspace";
@@ -179,6 +181,9 @@ export default function CoachingPage() {
                 </div>
               </article>
             ))}
+          </div>
+          <div className="px-4 pb-4">
+            <PostComparison key={JSON.stringify([workspace.profile.email,selectedBrand(workspace.profile.email)])}/>
           </div>
         </section>
         <aside className="rounded-xl border border-border bg-surface p-5">

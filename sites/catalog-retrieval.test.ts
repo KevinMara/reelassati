@@ -1,0 +1,371 @@
+import { describe, expect, it } from "vitest";
+import { DatabaseSync } from "node:sqlite";
+import type { EditProject } from "../contracts/workspace";
+import type { SharedMediaCatalogItem } from "../contracts/shared-media-catalog";
+import {
+  catalogCandidateContext,
+  sharedCatalogPool,
+  type CatalogEnvironment,
+} from "./shared-media-catalog";
+import { catalogVisualEvidence } from "./catalog-visual-evidence";
+import {
+  catalogIntent,
+  candidateScore,
+  colorPenalty,
+} from "./catalog-retrieval";
+
+const context = (source: string, style = "") => ({
+  sourceText: [source],
+  styleText: [style],
+  aspectRatio: "9:16",
+});
+const luts = [
+  "Night color",
+  "Sport color",
+  "Travel",
+  "Nature color",
+  "Cool color",
+  "Clean commercial looks",
+  "Cinematic contrast",
+  "Warm",
+  "Street color",
+  "Retro tones",
+  "Black and white",
+];
+function ranked(source: string, style = "", direction = "") {
+  const intent = catalogIntent(direction, context(source, style));
+  return luts
+    .map(group => ({
+      group,
+      ...candidateScore(
+        intent,
+        "lut",
+        group + " 001",
+        group,
+        group + " 001 color lut"
+      ),
+    }))
+    .filter(a => a.priority >= 0)
+    .sort((a, b) => b.score - a.score)
+    .map(a => a.group);
+}
+describe("creative intent", () => {
+  it("finds scene-specific treatments despite language, without inferring denied objects", () => {
+    for (const text of [
+      "montagne in mezzo alle nuvole; nessun testo, volto o dimostrazione.",
+      "mountains surrounded by clouds, no faces or demonstration",
+      "montañas con nubes",
+    ]) {
+      const picks = ranked(text);
+      expect(picks.slice(0, 2)).toContain("Nature color");
+      expect(picks.slice(0, 2)).not.toContain("Clean commercial looks");
+      expect(catalogIntent("", context(text)).color.face).toBe(false);
+    }
+    expect(
+      ranked("Intervista in primo piano con un volto ben illuminato")[0]
+    ).toBe("Clean commercial looks");
+    expect(ranked("Tre auto d'epoca in strada").slice(0, 3)).toEqual(
+      expect.arrayContaining(["Street color", "Retro tones"])
+    );
+    expect(ranked("A running athlete in a stadium").slice(0, 2)).toContain(
+      "Sport color"
+    );
+    expect(ranked("Fresh snow falling at night").slice(0, 4)).toContain(
+      "Cool color"
+    );
+    expect(ranked("")).toEqual(
+      ranked("Source footage. Audio not verified. No mountain, night or face.")
+    );
+  });
+  it("prioritizes actual instructions and style over scene hints, names and denials use token boundaries", () => {
+    expect(ranked("Interview", "bianco e nero")[0]).toBe("Black and white");
+    expect(ranked("sunny mountain", "cool", "Warm 001")[0]).toBe("Warm");
+    expect(
+      ranked("night", "", "Avoid Night color; use Cool color")
+    ).not.toContain("Night color");
+    expect(
+      candidateScore(
+        catalogIntent("Film grain 0230"),
+        "video",
+        "Film grain 023",
+        "Film grain",
+        "grain"
+      ).priority
+    ).not.toBe(3);
+    const intent = catalogIntent("", context("Intervista", "warm"));
+    expect(intent.color.temperature).toBe(1);
+    expect(
+      candidateScore(intent, "lut", "Warmth 001", "Warmth", "warmth").priority
+    ).toBe(0);
+  });
+  it("uses bilingual preview and listening evidence, even late in a long project", () => {
+    const intent = catalogIntent(
+      "",
+      context("clip ".repeat(1200) + "palloncino. Suona un campanello.")
+    );
+    for (const [kind, text] of [
+      ["image", "blue balloon diagram"],
+      ["audio", "soft bell ring"],
+    ] as const) {
+      const hit = candidateScore(intent, kind, "Variant", "Examples", text);
+      expect(hit.score).toBeGreaterThan(
+        candidateScore(intent, kind, "Variant", "Examples", "loud impact").score
+      );
+      expect(hit.score).toBe(
+        candidateScore(
+          intent,
+          kind,
+          "Variant",
+          "Examples",
+          (text + " ").repeat(20)
+        ).score
+      );
+    }
+  });
+  it("ignores unobserved, cut, muted and hidden content separately and honors the selected timeline range", () => {
+    const obs = (
+      start: number,
+      end: number,
+      visualEvidence: string,
+      audioEvidence: string,
+      confidence: number | null = 0.9
+    ) => ({ start, end, visualEvidence, audioEvidence, confidence });
+    const clip = {
+      id: "cut",
+      track: "video",
+      assetId: "a",
+      start: 0,
+      duration: 3,
+      inPoint: 4,
+      outPoint: 10,
+      speed: 2,
+      muted: true,
+    };
+    const p = {
+      clips: [
+        clip,
+        { ...clip, id: "b", assetId: "b", hidden: true, muted: false, lane: 2 },
+      ],
+      duration: 3,
+      aspectRatio: "9:16",
+      sourceReviews: [
+        {
+          assetId: "a",
+          reviewedAt: "2026-01",
+          observations: [obs(6, 8, "old", "")],
+        },
+        {
+          assetId: "a",
+          reviewedAt: "2026-02",
+          observations: [
+            obs(0, 4, "out", ""),
+            obs(4, 6, "early", ""),
+            obs(6, 8, "picture", "muted", null),
+            obs(6, 8, "guess", "", 0.1),
+            obs(8, 10, "late", ""),
+          ],
+        },
+        {
+          assetId: "b",
+          reviewedAt: "2026-02",
+          observations: [obs(6, 8, "hidden", "heard")],
+        },
+        {
+          assetId: "deleted",
+          reviewedAt: "2026-02",
+          observations: [obs(6, 8, "detached", "")],
+        },
+      ],
+      sourceSpeech: [
+        {
+          assetId: "b",
+          segments: [
+            {
+              start: 4,
+              end: 10,
+              text: "before voice after",
+              words: [
+                { text: "before", start: 4, end: 5 },
+                { text: "voice", start: 6, end: 7 },
+                { text: "after", start: 8, end: 9 },
+              ],
+            },
+          ],
+        },
+      ],
+      transcript: [
+        { id: "t", start: 1, end: 2, sourceClipId: "cut", text: "muted words" },
+      ],
+    } as unknown as EditProject;
+    const window = { start: 1, end: 2 };
+    expect(catalogCandidateContext(p, window).sourceText).toEqual([
+      "picture",
+      "heard",
+      "voice",
+    ]);
+    p.trackSettings = [{ kind: "video", number: 2, gain: 0 }];
+    expect(catalogCandidateContext(p, window).sourceText).toEqual(["picture"]);
+    p.trackSettings = [
+      { kind: "video", number: 2, soloPicture: true },
+      { kind: "video", number: 1, soloSound: true },
+    ];
+    expect(catalogCandidateContext(p, window).sourceText).toEqual([]);
+  });
+});
+
+const makeLook = (id: number, group: string) => {
+  const h = id.toString(16).padStart(24, "0").padEnd(64, "0");
+  return {
+    id: "stock-" + h.slice(0, 24),
+    name: group + " " + String(id).padStart(3, "0"),
+    designId: "design-" + id,
+    group,
+    tags: ["lut"],
+    kind: "lut",
+    variant: "3D",
+    duration: 0,
+    media: {
+      file: "media/" + h + ".cube",
+      sha256: h,
+      bytes: 8,
+      contentType: "application/x-cube",
+    },
+    lut: { dimension: 3, size: 2, domainMin: [0, 0, 0], domainMax: [1, 1, 1] },
+    license: "platform-licensed",
+    credits: 0,
+  } as SharedMediaCatalogItem;
+};
+function measured(l: SharedMediaCatalogItem, extreme: boolean) {
+  const lut = {
+    neutralCurve: Array.from({ length: 17 }, (_, i) => [
+      i / 16,
+      i / 16,
+      i / 16,
+    ]),
+    colorSamples: Array.from({ length: 9 }, () => ({
+      input: [0.72, 0.48, 0.35],
+      output: extreme ? [0.01, 0.1, 0.9] : [0.72, 0.48, 0.35],
+    })),
+    clippedSamples: 0,
+    gridSamples: 8,
+    coverage: "measured-lut" as const,
+    domainMin: [0, 0, 0],
+    domainMax: [1, 1, 1],
+  };
+  return {
+    schemaVersion: 1,
+    catalogId: l.id,
+    mediaSha256: l.media.sha256,
+    kind: l.kind,
+    duration: 0,
+    lut,
+  };
+}
+describe("verified catalog choices", () => {
+  it("retains a precise request while avoiding an extreme measured skin shift in automatic mode", () => {
+    const c = catalogIntent("", context("A presenter")).color;
+    const bad = measured(makeLook(1, "Natural"), true).lut;
+    const ok = measured(makeLook(2, "Warm"), false).lut;
+    expect(colorPenalty(c, bad)).toBeGreaterThan(colorPenalty(c, ok));
+    expect(colorPenalty(catalogIntent("").color, bad)).toBe(0);
+  });
+  it("refills failed evidence from the same ranked family and excludes invalid IDs from model input", async () => {
+    const db = new DatabaseSync(":memory:");
+    try {
+      db.exec(
+        "CREATE TABLE shared_media_catalog(id TEXT PRIMARY KEY,name,group_name,design_id,kind,search_text,payload,status); CREATE TABLE shared_catalog_evidence(id TEXT PRIMARY KEY,media_sha,sample_sha,evidence_ready,sound_reviewed)"
+      );
+      const insert = db.prepare(
+        "INSERT INTO shared_media_catalog VALUES(?,?,?,?,?,?,?,'ready')"
+      );
+      for (let i = 1; i <= 86; i++) {
+        const l = makeLook(i, luts[i % luts.length]);
+        insert.run(
+          l.id,
+          l.name,
+          l.group,
+          l.designId,
+          l.kind,
+          l.name.toLowerCase(),
+          JSON.stringify(l)
+        );
+      }
+      const objects = new Map<string, string>();
+      const env = {
+        DB: {
+          prepare: (query: string) => ({
+            bind: (...args: string[]) => ({
+              all: async () => ({ results: db.prepare(query).all(...args) }),
+            }),
+          }),
+        },
+        BUCKET: {
+          get: async (key: string) => {
+            const s = objects.get(key);
+            return s ? { size: s.length, body: new Response(s).body } : null;
+          },
+        },
+      } as unknown as CatalogEnvironment;
+      const pool = await sharedCatalogPool(
+        env,
+        "",
+        [],
+        context("Intervista a un atleta")
+      );
+      expect(pool.candidates).toHaveLength(60);
+      expect(pool.reserve).toHaveLength(12);
+      const put = (item: SharedMediaCatalogItem, extreme = false) =>
+        objects.set(
+          "catalog-evidence/v1/" + item.media.sha256 + ".json",
+          JSON.stringify(measured(item, extreme))
+        );
+      for (const [i, l] of pool.candidates.entries())
+        if (i !== 3) put(l, i === 0);
+      put(pool.reserve[1]);
+      const result = await catalogVisualEvidence(
+        env,
+        pool,
+        new AbortController().signal
+      );
+      expect(result.items).toHaveLength(60);
+      expect(result.items[0].id).toBe(pool.candidates[1].id);
+      expect(result.retrieval.unavailable).toEqual([
+        pool.candidates[3].id,
+        pool.reserve[0].id,
+      ]);
+      expect(result.retrieval.replacements).toEqual([
+        { rejected: pool.candidates[3].id, selected: pool.reserve[1].id },
+      ]);
+      expect(result.retrieval.considered).toHaveLength(62);
+      expect(JSON.stringify(result.parts)).not.toContain(pool.candidates[3].id);
+      expect(JSON.stringify(result.parts)).not.toContain(pool.reserve[0].id);
+      expect(JSON.stringify(result.parts)).toContain(pool.reserve[1].id);
+      const named = await sharedCatalogPool(
+        env,
+        pool.candidates[0].name,
+        [],
+        context("Intervista")
+      );
+      const selected = await catalogVisualEvidence(
+        env,
+        named,
+        new AbortController().signal
+      );
+      expect(selected.items[0].id).toBe(pool.candidates[0].id);
+      const family = await sharedCatalogPool(env, pool.candidates[0].group);
+      expect(family.pinned.size).toBe(0);
+      expect(named.pinned.has(pool.candidates[0].id)).toBe(true);
+      const off = await sharedCatalogPool(env, "", [pool.candidates[3].id], {
+        ...context(""),
+        includeCatalogMedia: false,
+      });
+      expect(off.reserve).toHaveLength(0);
+      expect(
+        (await catalogVisualEvidence(env, off, new AbortController().signal))
+          .items
+      ).toHaveLength(0);
+    } finally {
+      db.close();
+    }
+  });
+});

@@ -66,6 +66,17 @@ function render(path = "/dashboard/scripts?script=private-draft-a") {
 }
 
 describe("script workspace bootstrap ownership", () => {
+  it("only exposes explicit editorial experiments from analytics", () => {
+    expect(render("/dashboard/script?experiment=payoff")).toContain(
+      "Test a new ending. Keep the opening."
+    );
+    expect(render("/dashboard/script?experiment=opening")).toContain(
+      "Test a new opening. Keep the ending."
+    );
+    expect(
+      render("/dashboard/script?experiment=unexpectedMeter")
+    ).not.toContain("unexpectedMeter");
+  });
   it("starts a new brief with Instagram and readable tone labels", () => {
     const html = render("/dashboard/script");
     expect(html).toContain(

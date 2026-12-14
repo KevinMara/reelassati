@@ -38,6 +38,7 @@ export type AutomaticGraphicPolicy =
 export type GraphicProtectionReason =
   | "source-overlap"
   | "unknown-source-layout"
+  | "overlay-check-failed"
   | "repeated-source-text"
   | "competing-text"
   | "reading-time"

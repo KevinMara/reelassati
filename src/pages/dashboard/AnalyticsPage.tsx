@@ -29,6 +29,7 @@ import {
   type AnalyticsMetricKey,
 } from "@/lib/analytics";
 import { useWorkspace } from "@/providers/workspace";
+import { selectedBrand } from "@/lib/workspace-scope";
 
 const PLATFORM_LABELS: Record<Platform, string> = {
   tiktok: "TikTok",
@@ -309,7 +310,7 @@ export default function AnalyticsPage() {
         ))}
       </div>
 
-      <SocialPerformance />
+      <SocialPerformance key={JSON.stringify([workspace.profile.email,selectedBrand(workspace.profile.email)])} />
       <section className="mb-6 rounded-xl border border-border bg-surface p-5 sm:p-6">
         <div className="relative mb-5 flex flex-wrap items-start justify-between gap-4">
           <div>

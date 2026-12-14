@@ -1190,6 +1190,37 @@ const unverifiedGraphicSource: Record<string, string> = {
   th: "ไม่สามารถยืนยันได้ว่ากราฟิกใช้ดีไซน์จากตัวอย่างที่บันทึกไว้ตามที่ขอ",
 };
 
+const overlayCheckFailed: Record<string, string> = {
+  en: "Reel could not verify every frame of the overlay.",
+  it: "Reel non ha potuto verificare tutti i fotogrammi della sovrapposizione.",
+  es: "Reel no pudo comprobar todos los fotogramas de la superposición.",
+  fr: "Reel n’a pas pu vérifier chaque image de la superposition.",
+  de: "Reel konnte nicht jedes Einzelbild der Einblendung prüfen.",
+  pt: "O Reel não conseguiu verificar todos os fotogramas da sobreposição.",
+  nl: "Reel kon niet elk frame van de overlay controleren.",
+  pl: "Reel nie mógł sprawdzić wszystkich klatek nakładki.",
+  ro: "Reel nu a putut verifica toate cadrele suprapunerii.",
+  tr: "Reel, kaplamanın her karesini doğrulayamadı.",
+  uk: "Reel не вдалося перевірити кожен кадр накладання.",
+  ru: "Reel не удалось проверить каждый кадр наложения.",
+  ar: "تعذّر على Reel التحقق من كل إطارات الطبقة المتراكبة.",
+  hi: "Reel ओवरले के हर फ़्रेम की जाँच नहीं कर सका।",
+  ja: "Reel はオーバーレイの全フレームを確認できませんでした。",
+  ko: "Reel이 오버레이의 모든 프레임을 확인하지 못했습니다.",
+  zh: "Reel 未能检查叠加层的每一帧。",
+  vi: "Reel không thể kiểm tra mọi khung hình của lớp phủ.",
+  da: "Reel kunne ikke kontrollere alle billeder i overlejringen.",
+  sv: "Reel kunde inte kontrollera varje bildruta i överlägget.",
+  no: "Reel kunne ikke kontrollere alle bildene i overlegget.",
+  fi: "Reel ei voinut tarkistaa peittokuvan kaikkia ruutuja.",
+  cs: "Reel nemohl ověřit každý snímek překryvné vrstvy.",
+  hu: "A Reel nem tudta ellenőrizni a fedőréteg minden képkockáját.",
+  el: "Το Reel δεν μπόρεσε να ελέγξει κάθε καρέ της επικάλυψης.",
+  he: "לא ניתן היה לבדוק ב־Reel כל פריים בשכבת העל.",
+  id: "Reel tidak dapat memeriksa setiap bingkai lapisan.",
+  th: "Reel ไม่สามารถตรวจสอบเลเยอร์ซ้อนทับได้ครบทุกเฟรม",
+};
+
 export const editorReceiptUi = Object.fromEntries(
   Object.entries(usedCredits).map(([language, translation]) => [
     language,
@@ -1202,6 +1233,7 @@ export const editorReceiptUi = Object.fromEntries(
       [speechCutCopy.en[1]]: speechCutCopy[language][1],
       [speechCutCopy.en[2]]: speechCutCopy[language][2],
       [unverifiedGraphicSource.en]: unverifiedGraphicSource[language],
+      [overlayCheckFailed.en]: overlayCheckFailed[language],
       "Overlay text is not readable.": graphicReceiptCopy[language][0],
       [graphicFollowupKey]: graphicReceiptCopy[language][1],
       "Editorial notes": editorialNotesLabel[language],

@@ -5,6 +5,83 @@ import {
   type AudienceResponse,
 } from "./analyzer-report";
 
+describe("owner-directed Optimize", () => {
+  const action = {
+    id: "start",
+    start: 0,
+    end: 2,
+    label: "First scene",
+    observation: "Crowded introduction",
+    action: "Simplify the opening.",
+    reason: "One focus.",
+    priority: "high" as const,
+    confidence: 0.85,
+  };
+  const section = {
+    start: 0,
+    end: 2,
+    role: "hook" as const,
+    roleReason: "Question",
+    label: "Introduction",
+    attention: 80,
+    clarity: 80,
+    processingLoad: 30,
+    stimulation: 20,
+    confidence: 0.8,
+    visualEvidence: "The presenter holds a tool.",
+    audioEvidence: "No verified audio.",
+    strength: "Tool visible.",
+    improvement: "Unrelated instruction",
+    rationale: "More contrast.",
+  };
+  const source = {
+    assetId: "media-only",
+    sourceName: "Tutorial",
+    platform: "instagram",
+    duration: 6,
+    summary: "Review summary with proposals",
+    insights: [
+      section,
+      { ...section, start: 2, end: 6, role: "payoff" as const },
+    ],
+    recommendations: [
+      action,
+      {
+        ...action,
+        id: "finish",
+        start: 2,
+        end: 6,
+        action: "Keep the result longer.",
+      },
+    ],
+  };
+  it("passes only selected actions and retains observed source context", () => {
+    const brief = buildAnalyzerOptimization({
+      ...source,
+      selectedRecommendationIds: ["finish"],
+    }).brief;
+    expect(brief).toContain("2.00–6.00s");
+    expect(brief).toContain("Keep the result longer.");
+    expect(brief).toContain("The presenter holds a tool.");
+    expect(brief).not.toContain("Simplify the opening.");
+    expect(brief).not.toContain("Unrelated instruction");
+    expect(brief).not.toContain("Review summary with proposals");
+    const full = buildAnalyzerOptimization(source).brief;
+    expect(full).toContain("Simplify the opening.");
+    expect(full).toContain("Unrelated instruction");
+  });
+  it("keeps a test direction separate from imported audience evidence", () => {
+    const brief = buildAnalyzerOptimization({
+      ...source,
+      experiment: "payoff",
+    }).brief;
+    expect(brief).toContain("EDITORIAL TEST at 2.00–6.00s");
+    expect(brief).toContain("AUDIENCE MEASUREMENTS: unavailable");
+    expect(brief).not.toContain("Simplify the opening.");
+    expect(brief).not.toContain("Keep the result longer.");
+  });
+});
+
 function measuredBrief(points: AudienceResponse["points"]) {
   const response = parseAudienceResponse(
     "time_seconds,retention_percent\n" +

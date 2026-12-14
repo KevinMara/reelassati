@@ -405,7 +405,8 @@ export function preflightAutonomousPlan(
   assets: Asset[],
   checkpoint: () => void = () => undefined,
   graphicIntent?: AutomaticGraphicPolicy,
-  preservedScenes: PreservedSourceScene[] = []
+  preservedScenes: PreservedSourceScene[] = [],
+  protectContinuity = false
 ): AutonomousGraphicReview {
   const omittedSounds: NonNullable<AutonomousGraphicReview["omittedSounds"]> =
     [];
@@ -484,7 +485,7 @@ export function preflightAutonomousPlan(
     .map(roleBadgeAuditKey);
   const problems = auditAutomatedEdit(project, draft, allAssets, reason => {
     if (auditReason === "validation_failed") auditReason = reason;
-  }, preservedRoleBadges);
+  }, preservedRoleBadges, protectContinuity);
   if (problems.length)
     throw new EditPlanValidationError(
       auditReason,

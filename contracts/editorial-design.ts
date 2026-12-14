@@ -1,3 +1,5 @@
+import { GRAPHIC_FONTS } from "./motion-graphics";
+
 /** Original production direction. This describes decisions using executable
  * controls and observed material; it is not a fixed edit or performance promise. */
 export const EDITORIAL_DESIGN_GUIDANCE = `
@@ -98,6 +100,13 @@ labels already visible on a prop. A graphic must explain, compare, locate or
 quantify something grounded in the source. Match one coherent type, color and
 motion system; use restrained easing and a readable hold. Use the editable
 geometry and keyframes below before requesting raster video generation.
+For non-native text, callout, counter and countdown only, optional
+parameters.graphic.fontId must be one of these exact IDs:
+${GRAPHIC_FONTS.map(f=>f.id).join(", ")}.
+Use one legible face for the whole title family. Select it for the brand,
+lettering and density of this piece. Preserve supplied accents, punctuation
+and numbers. Omit fontId for unsupported lettering, a locked design or an
+already suitable default. Caption font choices and native templates are separate.
 For a new graphic use graphicMode=create in parameters. Give targetClipIds as
 an empty array for a timed overlay, or use an exact underlying timeline clip ID
 from clipTargets. The executor creates the graphic's new ID. Asset, scene,

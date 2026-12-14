@@ -1,10 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { NativeGraphicLayer } from "./NativeGraphicLayer";
-import {
-  graphicTextLines,
-  graphicShapes,
-  graphicCardLayout,
-} from "@contracts/graphic-layout";
+import { editorFontCssFamily } from "@contracts/editor-fonts";
+import { loadEditorFont } from "@/lib/editor-fonts";
+import { useUiText } from "@/lib/i18n/ui";
+import { graphicShapes, graphicCardLayout } from "@contracts/graphic-layout";
 import { graphicFrame, normalizeGraphic } from "@contracts/motion-graphics";
 import type { TimelineClip } from "@contracts/workspace";
 import {
@@ -19,6 +18,30 @@ export function MotionGraphicLayer({
   clip: TimelineClip;
   time: number;
 }) {
+  const ui = useUiText();
+  const g = normalizeGraphic(clip.graphic);
+  const fontId = g?.fontId;
+  const [loaded, setLoaded] = useState<string>();
+  const [failed, setFailed] = useState<string>();
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    if (!fontId) return;
+    let active = true;
+    void loadEditorFont(fontId).then(
+      () => {
+        if (active) {
+          setLoaded(fontId);
+          setFailed(undefined);
+        }
+      },
+      () => {
+        if (active) setFailed(fontId);
+      }
+    );
+    return () => {
+      active = false;
+    };
+  }, [fontId, attempt]);
   const canvasRef = useRef<HTMLDivElement>(null);
   const [ratio, setRatio] = useState(1);
   useEffect(() => {
@@ -33,7 +56,6 @@ export function MotionGraphicLayer({
     observer.observe(node);
     return () => observer.disconnect();
   }, [clip.graphic?.kind]);
-  const g = normalizeGraphic(clip.graphic);
   if (!g) return null;
   if (g.native) return <NativeGraphicLayer clip={clip} time={time} />;
   const elapsed = clip.inPoint + (time - clip.start) * (clip.speed ?? 1);
@@ -70,8 +92,18 @@ export function MotionGraphicLayer({
   }
   const f = graphicFrame(g, elapsed, graphicDuration);
   const shapes = graphicShapes(g, elapsed, graphicDuration, ratio);
-  const lines = graphicTextLines(f.text, g.size).split("\n");
-  const layout = graphicCardLayout(f.text, g.size, g.padding, g.secondaryText);
+  const layout = graphicCardLayout(
+    f.text,
+    g.size,
+    g.padding,
+    g.secondaryText,
+    fontId
+  );
+  const { lines } = layout;
+  const family = fontId
+    ? editorFontCssFamily(fontId)
+    : "Editor Sans, DejaVu Sans, sans-serif";
+  const waiting = !!fontId && loaded !== fontId;
   const primary = ![
     "rectangle",
     "ellipse",
@@ -82,7 +114,20 @@ export function MotionGraphicLayer({
   ].includes(g.kind);
   return (
     <div ref={canvasRef} className="pointer-events-none absolute inset-0 z-10">
+      {waiting && failed === fontId && (
+        <button
+          type="button"
+          className="pointer-events-auto absolute inset-0 m-auto h-fit w-fit rounded-lg border border-border bg-background px-3 py-2 text-xs"
+          onClick={() => {
+            setFailed(undefined);
+            setAttempt(n => n + 1);
+          }}
+        >
+          {ui("Retry font")}
+        </button>
+      )}
       <svg
+        visibility={waiting ? "hidden" : undefined}
         viewBox={`0 0 1000 ${1000 * ratio}`}
         className="h-full w-full overflow-visible"
         aria-label={g.text || g.kind}
@@ -109,17 +154,21 @@ export function MotionGraphicLayer({
           {primary && (
             <text
               fill={g.color}
-              fontFamily="Editor Sans, DejaVu Sans, sans-serif"
-              fontWeight={700}
+              fontFamily={family}
+              fontWeight={fontId ? 400 : 700}
               fontSize={g.size * 10}
               textAnchor="middle"
-              dominantBaseline="central"
+              dominantBaseline={fontId ? "alphabetic" : "central"}
             >
               {lines.map((line, index) => (
                 <tspan
                   key={index}
                   x={0}
-                  y={(index - (lines.length - 1) / 2) * g.size * 12}
+                  y={
+                    ((index - (lines.length - 1) / 2) * layout.lineHeight +
+                      layout.baseline) *
+                    10
+                  }
                 >
                   {line}
                 </tspan>
@@ -129,17 +178,22 @@ export function MotionGraphicLayer({
           {g.secondaryText && (
             <text
               fill={g.accent ?? g.color}
-              fontFamily="Editor Sans, DejaVu Sans, sans-serif"
+              fontFamily={family}
               fontWeight={400}
               fontSize={g.size * 6}
               textAnchor="middle"
-              dominantBaseline="central"
+              dominantBaseline={fontId ? "alphabetic" : "central"}
             >
               {layout.secondaryLines.map((line, i) => (
                 <tspan
                   key={i}
                   x={0}
-                  y={(layout.secondaryY + i * g.size * 0.72) * 10}
+                  y={
+                    (layout.secondaryY +
+                      i * layout.secondaryLineHeight +
+                      layout.baseline * 0.6) *
+                    10
+                  }
                 >
                   {line}
                 </tspan>

@@ -50,6 +50,17 @@ const proposed = {
 const score = (p = project, op = proposed, request = "") =>
   balanceSoloScore(p, [original], [op], request)?.[0];
 describe("music as the sole audio", () => {
+  it("balances one score over a silent shot with approved muted stock and leaves uncertain inserts alone",()=>{
+    const grain={id:"shared:grain",kind:"video",catalog:{id:"grain",kind:"video"},status:"ready"} as Asset;
+    const broll={type:"broll",parameters:{assetId:grain.id}} as EditOperation;
+    const edit=[broll,proposed];
+    const out=balanceSoloScore(project,[original,grain],edit,"");
+    expect(out?.[0]).toBe(broll);
+    expect(out?.[1].parameters?.volume).toBeGreaterThan(.25);
+    expect(balanceSoloScore(project,[original],edit,"")).toBeUndefined();
+    expect(balanceSoloScore(project,[original,{...grain,catalog:undefined}],edit,"")).toBeUndefined();
+    expect(balanceSoloScore(project,[original,grain],edit,"Keep music quiet")).toBeUndefined();
+  });
   it.each([
     "chill-lofi",
     "lofi-hip-hop",

@@ -1,4 +1,5 @@
 import { normalizeStyleExampleUse } from "./edit-style-template";
+import { readDecisionEvidence } from "./edit-decision-evidence";
 import { readGraphicSoundCue } from "./graphic-sound-cues";
 import {
   catalogAudioPlacement,
@@ -533,6 +534,7 @@ export function normalizeEditorChatState(
         ? {
             activity: {
               kind: "auto-edit" as const,
+              ...(record(row.activity)?.decisionEvidence ? {decisionEvidence: readDecisionEvidence(record(row.activity)?.decisionEvidence)} : {}),
               styleExampleUse: normalizeStyleExampleUse(record(row.activity)?.styleExampleUse),
               ...(normalizeEditorialCoverage(
                 record(row.activity)?.editorialCoverage

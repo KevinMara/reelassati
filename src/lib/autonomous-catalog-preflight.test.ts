@@ -154,6 +154,33 @@ describe("automatic catalog insertion acceptance", () => {
     }
   );
 
+  it.each(["resource-limit", "unverified-pixels"] as const)(
+    "keeps a failed overlay check separate from missing source geometry (%s)",
+    async reason => {
+      const result = await preflightAutonomousCatalogMedia({
+        ...options([op("clear")]),
+        inspect: async request => ({
+          ...response(request),
+          checkedOperationIds: [],
+          unverifiedOperationIds: ["clear"],
+          findings: [
+            {
+              operationId: "clear",
+              clipId: "clear",
+              reason,
+              detail: "Check failed",
+            },
+          ],
+        }),
+      });
+      expect(result.changes).toEqual([]);
+      expect(result.omitted[0].issues[0]).toMatchObject({
+        reason: "overlay-check-failed",
+        uncertain: true,
+      });
+    }
+  );
+
   it("stops after the awaited check when the project changes", async () => {
     let changed = false;
     await expect(

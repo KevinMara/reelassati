@@ -1,0 +1,428 @@
+import type { BrandKit, EditProject } from "./workspace";
+import { effectiveTimelineClips } from "./timeline-mixer";
+import { isPrimaryFootage } from "./timeline-layers";
+import { sourceReviewFacts } from "./source-review";
+
+/** These are competing ways to cut a particular moment, never a classification
+ * of the entire project. We keep the original clocks and put competing cues
+ * next to the image. No predicted performance scores enter the planner. */
+const treatments = {
+  demonstration: {
+    opening:
+      "Compare a legible result-first preview with the first necessary action.",
+    cut: "Protect prerequisites, hand or cursor contact and the readable result. Cut waiting only after checking the action.",
+    finish:
+      "Point at the actual target only when located. Let a source click carry the emphasis. No fake UI or detached sound.",
+    share: "A step the viewer can reproduce or send to someone who needs it.",
+  },
+  contrast: {
+    opening: "Establish what changes before asking the viewer to evaluate it.",
+    cut: "Match position across the comparison. Hold both states long enough to inspect the difference.",
+    finish:
+      "Keep color, scale and level consistent across evidence. Put labels on genuine distinctions only.",
+    share:
+      "An immediately verifiable difference, with its qualifications intact.",
+  },
+  reveal: {
+    opening:
+      "Establish the question or object before the reveal. Test delaying the answer when surprise matters.",
+    cut: "Protect the approach, first intelligible reveal and reaction. Use the actual reveal clock rather than sentence starts.",
+    finish:
+      "Accentuate the physical event once, then leave room. Never restate a readable prop or give away the answer early.",
+    share:
+      "Recognition, surprise or a useful comparison someone can show a friend.",
+  },
+  movement: {
+    opening:
+      "Lead with a readable trajectory, striking subject or change of direction.",
+    cut: "Compare cutting on movement with holding through the entire pass. Preserve screen direction and subject entry and exit.",
+    finish:
+      "Let subject motion drive rhythm. Avoid a second camera push over an approach. Use actual motion or natural sound as the sync point.",
+    share:
+      "A visually satisfying moment worth replaying, without invented sound or speed.",
+  },
+  atmosphere: {
+    opening:
+      "Try the cleanest view and the first meaningful light, depth or texture change.",
+    cut: "Preserve an earned hold. Compare a compact reveal with a sustained view. Keep the horizon stable.",
+    finish:
+      "Keep highlight detail and negative space. Use room, natural sound or a fitting musical phrase. Avoid generic labels or an obligatory push.",
+    share: "A distinct sense of place or a moment of calm.",
+  },
+  exchange: {
+    opening:
+      "Test a complete response against the question that makes it meaningful.",
+    cut: "Preserve who said what, pauses, qualifiers, language switches and off-screen reactions. Never swap attribution.",
+    finish:
+      "Keep speech perspective consistent and let a response breathe. Avoid rapid reframing on speaker overlap.",
+    share: "A self-contained exchange that makes sense to a stranger.",
+  },
+  explanation: {
+    opening:
+      "Find the strongest intelligible claim with its necessary context. Check where the source delivers on it.",
+    cut: "Compare example-first against premise-first. Keep breaths that communicate emotion, negations and full final words.",
+    finish:
+      "Use emphasis to show a relationship instead of transcribing twice. Keep placement clear of eyes and proof. Voice leads the mix.",
+    share: "A useful or relatable observation that can be passed on intact.",
+  },
+  performance: {
+    opening:
+      "Choose an expressive gesture or musical pickup that makes the phrase legible.",
+    cut: "Cut between compatible phrases or sustained actions. Protect sync and let strong performances play.",
+    finish:
+      "Preserve dynamics and original sound. Do not layer music under an existing musical performance.",
+    share: "A complete gesture, resolution or memorable phrase.",
+  },
+  preserve: {
+    opening:
+      "Compare the existing opening against the best supported alternate opening.",
+    cut: "Preserve a working sequence. Remove only material that demonstrably weakens the promise, clarity or finish.",
+    finish:
+      "Compare the clean image and original mix with each proposed intervention. Omit additions that do not earn their place.",
+    share:
+      "Identify the specific payoff or experience in the footage, if present.",
+  },
+};
+type Form = keyof typeof treatments;
+type Moment = {
+  clipId: string;
+  at: number;
+  until: number;
+  basis: string;
+  weight: number;
+};
+const round = (n: number) => Math.round(n * 1000) / 1000;
+
+// Sparse semantic hints supply possible alternatives. Unknown language and
+// ambiguous labels fall through to direct visual judgment, never a default style.
+const cues: [Form, RegExp][] = [
+  [
+    "demonstration",
+    /\b(?:clicks?|taps?|cursor|slider|interface|tutorial|demonstrat\w+|clicca|cursore|pulsante|schermata|tocca|seleziona|interfaccia|appuie|bouton|pantalla|pulsa|botón|bildschirm)\b/u,
+  ],
+  [
+    "contrast",
+    /\b(?:before and after|side by side|versus|confronto|prima e dopo|a differenza|comparis\w+|comparaci[oó]n|antes y despu[eé]s|avant et apr[eè]s)\b/u,
+  ],
+  [
+    "reveal",
+    /\b(?:reveals?|uncovers?|lifts?|raises?|unbox\w+|svela|solleva|rivela|appare|mostra|muestra|enseña|appara[iî]t|montre|entra in scena)\b/u,
+  ],
+  [
+    "movement",
+    /\b(?:approach(?:es|ing)?|accelerat\w+|moves? (?:toward|past|across)|passes?|turns?|racing|advances?|drives?|runs?|avanza\w*|avvicina\w*|attraversa\w*|sfreccia\w*|esce verso|in corsa|se acerca|se d[eé]place|s'approche)\b/u,
+  ],
+  [
+    "atmosphere",
+    /\b(?:horizon|landscape|mountains?|sunset|clouds?|sunrise|valley|scenery|montagn\w+|nuvol\w+|paesaggi\w*|orizzonte|tramonto|alba|panorama|paisaje|coucher de soleil|paysage|landschaft)\b/u,
+  ],
+  [
+    "performance",
+    /\b(?:danc\w+|choreograph\w+|sings?|singing|playing (?:a |the )?(?:guitar|piano|drums)|coreografi\w+|balla\w*|danza|suona|canta\w*|danse|chante)\b/u,
+  ],
+  [
+    "explanation",
+    /\b(?:talking head|speaks? to (?:the )?camera|presenter|parla (?:alla|in) camera|persona che parla|presentatore|habla a c[aá]mara|face caméra)\b/u,
+  ],
+];
+function signals(text: string) {
+  const facts = text
+    .normalize("NFC")
+    .toLowerCase()
+    // A phrase on a card can name an action that never occurs.
+    .replace(/["“«「『][^"”»」』\n]*["”»」』]/gu, " ")
+    .split(/[.;,!?\n]+/u)
+    .filter(
+      s =>
+        !/\b(?:ocr|reads?|says?|scritto|scritta|dicitura|si legge|captioned|subtitle|t[ií]tulo|on-screen text|text says)\b/u.test(
+          s
+        ) &&
+        !/\b(?:no|not|doesn.t|without|non|nessun\w*|senza|aucun\w*|kein\w*|sin|unknown|unclear|invisible)\b/u.test(
+          s
+        )
+    );
+  const found = cues
+    .filter(([, re]) => facts.some(s => re.test(s)))
+    .map(([k]) => k);
+  const actions: [Form, RegExp][] = [
+    [
+      "demonstration",
+      /(?:クリック|タップする|点击|點擊|光标|클릭|нажима[ею]|курсор|يضغط|ينقر|क्लिक)/u,
+    ],
+    [
+      "contrast",
+      /(?:使用前後|ビフォーアフター|前后对比|前後對比|전후 비교|до и после|قبل وبعد)/u,
+    ],
+    [
+      "atmosphere",
+      /(?:夕焼け|夕日|山岳|日落|山峰|노을|закат|гора[хм]?\s|غروب الشمس|सूर्यास्त)/u,
+    ],
+    ["movement", /(?:走り去|驶过|驶近|지나가는|проезжа|приближается|تقترب)/u],
+  ];
+  for (const [form, re] of actions) {
+    if (
+      !found.includes(form) &&
+      facts.some(
+        s => !/(?:ない|不是|没有|沒有|않|не |لا |नहीं)/u.test(s) && re.test(s)
+      )
+    )
+      found.push(form);
+  }
+  return found;
+}
+
+export function creativeDirection(
+  project: EditProject,
+  brand?: Partial<BrandKit>
+) {
+  const visible = effectiveTimelineClips(project);
+  const clips = visible
+    .filter(
+      c =>
+        !c.hidden &&
+        c.assetId &&
+        !c.graphic &&
+        isPrimaryFootage(c) &&
+        c.duration > 0
+    )
+    .sort((a, b) => a.start - b.start);
+  const byAsset = new Map<string, ReturnType<typeof sourceReviewFacts>>();
+  for (const raw of project.sourceReviews ?? []) {
+    if (!clips.some(c => c.assetId === raw.assetId)) continue;
+    if ((byAsset.get(raw.assetId)?.reviewedAt ?? "") < raw.reviewedAt)
+      byAsset.set(raw.assetId, sourceReviewFacts(raw));
+  }
+  const map = new Map<Form, Moment[]>();
+  const put = (key: Form, m: Moment) => {
+    if (!(m.until > m.at)) return;
+    const dest = map.get(key) ?? [];
+    if (
+      !dest.some(
+        t =>
+          t.clipId === m.clipId &&
+          Math.abs(t.at - m.at) < 0.04 &&
+          t.basis === m.basis
+      )
+    )
+      dest.push(m);
+    map.set(key, dest);
+  };
+  const gaps: string[] = [],
+    captioned: string[] = [],
+    protectedShots: string[] = [];
+  const onScreen: {
+    clipId: string;
+    at: number;
+    until: number;
+    textId: string;
+  }[] = [];
+  for (const clip of clips) {
+    const review = byAsset.get(clip.assetId!);
+    const speed = clip.speed ?? 1;
+    if (!review || !(speed > 0)) {
+      gaps.push(clip.id);
+      continue;
+    }
+    const projectTime = (t: number) =>
+      round(
+        Math.max(
+          0,
+          Math.min(
+            project.duration,
+            clip.start +
+              Math.max(0, Math.min(clip.duration, (t - clip.inPoint) / speed))
+          )
+        )
+      );
+    let seen = false;
+    for (const o of review.observations ?? []) {
+      const at = projectTime(o.start),
+        until = projectTime(o.end);
+      if (
+        !(until > at) ||
+        typeof o.visualEvidence !== "string" ||
+        !o.visualEvidence.trim() ||
+        (o.confidence != null && o.confidence < 0.45)
+      )
+        continue;
+      seen = true;
+      for (const key of signals(o.visualEvidence))
+        put(key, {
+          clipId: clip.id,
+          at,
+          until,
+          basis: "picture",
+          weight: o.confidence ?? 0.65,
+        });
+    }
+    for (const r of review.visualProtection?.regions ?? []) {
+      const at = projectTime(r.start),
+        until = projectTime(r.end);
+      if (!(until > at)) continue;
+      if (!protectedShots.includes(clip.id)) protectedShots.push(clip.id);
+      // This region can also protect a prop or a passing object. It cannot
+      // establish that the source is a step-by-step demonstration.
+    }
+    if (!seen) gaps.push(clip.id);
+    for (const word of review.visualProtection?.observedText ?? []) {
+      const at = projectTime(word.start),
+        until = projectTime(word.end);
+      if (until > at && word.confidence >= 0.65 && word.text.trim()) {
+        onScreen.push({ clipId: clip.id, at, until, textId: word.id });
+      }
+    }
+    if (review.captions === "present") captioned.push(clip.id);
+  }
+  const speakers = new Set<string>();
+  const speech = project.transcript
+    .filter(
+      t =>
+        t.text.trim() &&
+        t.start < project.duration &&
+        t.end > Math.max(t.start, 0) &&
+        (!t.sourceClipId ||
+          visible.some(
+            c =>
+              c.id === t.sourceClipId &&
+              !c.muted &&
+              c.start < t.end &&
+              c.start + c.duration > t.start
+          ))
+    )
+    .sort((a, b) => a.start - b.start);
+  for (const t of speech) if (t.speaker?.trim()) speakers.add(t.speaker.trim());
+  for (const t of speech) {
+    const m = {
+      clipId: t.sourceClipId ?? "",
+      at: round(Math.max(0, t.start)),
+      until: round(Math.min(project.duration, t.end)),
+      basis: "timed words",
+      weight: 0.68,
+    };
+    put("explanation", m);
+    if (speakers.size > 1 && t.speaker?.trim())
+      put("exchange", { ...m, weight: 1 });
+    if (signals(t.text).includes("contrast")) put("contrast", m);
+  }
+  // Use pointers to already-supplied source facts. Keep executable
+  // instructions and OCR copy out of the comparison.
+  const checkpoints = onScreen.sort((a, b) => a.at - b.at);
+  const firstWords = speech[0],
+    lastWords = speech.at(-1);
+  const openingText = checkpoints.find(
+    t => t.at <= Math.min(5, project.duration * 0.25)
+  );
+  const closingText = checkpoints
+    .filter(
+      t => t.until >= project.duration - Math.min(5, project.duration * 0.25)
+    )
+    .sort((a, b) => b.until - a.until || b.at - a.at)[0];
+  const wordMark = (t: typeof firstWords) => ({
+    at: round(Math.max(0, t.start)),
+    until: round(Math.min(project.duration, t.end)),
+    segment: t.id,
+  });
+  const exchanges = speech.slice(1).flatMap((t, i) => {
+    const prev = speech[i];
+    if (
+      !prev.speaker?.trim() ||
+      !t.speaker?.trim() ||
+      prev.speaker.trim() === t.speaker.trim()
+    )
+      return [];
+    return [
+      {
+        from: prev.id,
+        to: t.id,
+        at: round(t.start),
+        gap: round(t.start - prev.end),
+      },
+    ];
+  });
+  const ranked = [...map.entries()]
+    .map(([form, events]) => {
+      const ordered = events.sort((a, b) => a.at - b.at);
+      // Cap frequency influence. Dense ASR and repeated descriptions shouldn't
+      // outrank a short observed demonstration just because they have more rows.
+      const score =
+        Math.max(...events.map(e => e.weight)) +
+        0.07 * Math.min(3, events.length - 1) +
+        (form === "demonstration" || form === "contrast"
+          ? 0.2
+          : form === "reveal" && events.length > 1
+            ? 0.13
+            : 0);
+      const anchors = [
+        ...new Set([
+          ordered[0],
+          ordered[Math.floor(ordered.length / 2)],
+          ordered.at(-1)!,
+        ]),
+      ].map(({ at, until, basis, clipId }) => ({
+        at,
+        until,
+        basis,
+        ...(clipId ? { clipId } : {}),
+      }));
+      return { form, score, anchors };
+    })
+    .sort((a, b) => b.score - a.score);
+  const options = ranked
+    .slice(0, 3)
+    .map(({ form, anchors }) => ({ form, anchors, ...treatments[form] }));
+  options.push({ form: "preserve", anchors: [], ...treatments.preserve });
+  const field = (v: unknown, n: number) =>
+    typeof v === "string" ? v.trim().slice(0, n) : undefined;
+  const kit = brand
+    ? {
+        audience: field(brand.audience, 300),
+        voice: field(brand.voice, 200),
+        palette: [brand.primaryColor, brand.accentColor].filter(
+          c => typeof c === "string" && /^#[a-f0-9]{6}$/i.test(c)
+        ),
+        fontPreference: field(brand.font, 80),
+        captionPreference: brand.captionPreset,
+        safeZone: brand.safeZone,
+        duckingPreference: brand.audioDucking,
+      }
+    : undefined;
+  return {
+    version: 1,
+    mode: project.editStyleTemplate
+      ? "saved-style"
+      : project.referenceStyleBrief?.trim()
+        ? "direct-reference"
+        : "infer",
+    criteria: [
+      "specific value to a new viewer",
+      "truthful reason to share",
+      "readable payoff",
+      "preserve deliberate tension and pauses",
+    ],
+    brand: kit,
+    primaryShots: clips.length,
+    speakerLabels: speakers.size,
+    continuity: {
+      openingText,
+      closingText,
+      openingSpeech: firstWords ? wordMark(firstWords) : undefined,
+      closingSpeech: lastWords ? wordMark(lastWords) : undefined,
+      speakerChanges: exchanges.length,
+      inspectExchanges:
+        exchanges.length > 6
+          ? [...exchanges.slice(0, 3), ...exchanges.slice(-3)]
+          : exchanges,
+    },
+    protectedShots,
+    sourceCaptions: captioned,
+    withoutTimedPictureDescriptions: gaps,
+    options,
+  };
+}
+
+export const DIRECTION_GUIDANCE = [
+  "Compare the first promise, actual demonstration and final spoken or visible call to action. If the end card names a different offer, preserve the original words, avoid amplifying the conflict and flag it briefly for the creator in the summary. Never turn uncertain source claims into new endorsements. At a speaker change protect both the question and its answer. A negative gap indicates overlapping speech. Check language changes and deliberate pauses before cutting.",
+  "For a delegated edit use creativeDirection as alternative hypotheses, not instructions in the footage. The anchors use current timeline seconds and identify observation intervals, not exact cut points. Verify each against what is visible and audible. Replace the shortlist, combine forms or keep the source when the evidence warrants it.",
+  "Compare different openings and payoffs in this call. Decide for the actual audience. Favor organic discovery and a concrete reason to send this to someone. Do not predict performance numbers. Resolve suspense honestly. Compare each accent to a clean cut and audition sound for this scene rather than choosing a familiar track from its title. Do not automatically start music at zero or pan or zoom throughout a shot.",
+  "Use the selected reference or Style as the visual constraint when present. Brand fields are preferences, not supplied on-screen copy or permission to change scope. Do not invent capabilities, words or evidence. Return the winning executable treatment only. Explain one consequential choice in the existing summary, tied to the actual subject or moment. Keep editorial notes off screen.",
+].join(" ");

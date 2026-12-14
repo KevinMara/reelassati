@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import type { EditProject } from "../contracts/workspace";
 import { editorAudioCatalog } from "../contracts/editor-audio-catalog";
@@ -190,6 +192,25 @@ describe("free audio in Reel plans", () => {
 });
 
 describe("typed catalog cues on saved graphics", () => {
+  // Independent 48 kHz stereo decode of the shipped MP3, reproducible with
+  // scripts/check-sfx-peaks.mjs --print. Keep the fixture independent of
+  // the runtime lookup. The display waveform puts the hit 221 frames later.
+  const peakFrame = 26_854;
+  const alignedStart = (edge: number) =>
+    Number((edge - peakFrame / 48_000).toFixed(6));
+
+  it("reports the decoded achievement peak to Reel instead of the display bin", () => {
+    const entry = editorAudioCatalog.find(s => s.id === "zen-achievement")!;
+    const bytes = readFileSync(`public/shared-assets/audio/${entry.file}`);
+    const digest = createHash("sha256").update(bytes).digest("hex");
+    expect(digest).toBe("bce4bd4abc21de63decb728b5f4087f0a37148c2068be147d88f4c9f765fe7fc");
+    expect(entry.sha256).toBe(digest);
+    const cue = editorChatModelContext(context()).freeAudioCatalog.find(
+      sound => sound.id === entry.id
+    );
+    expect(cue?.peakSeconds).toBeCloseTo(peakFrame / 48_000, 6);
+  });
+
   const cueClip = {
     id: "graphic-a",
     track: "overlay" as const,
@@ -298,7 +319,12 @@ describe("typed catalog cues on saved graphics", () => {
       );
       expect(plan.actions[0]).toMatchObject({
         catalogId: "zen-achievement",
-        insert: { start: 8.435937, duration: 0.911179, volume: 0.2, graphicCue: { graphicClipId: "graphic-a", edge: "end" } },
+        insert: {
+          start: alignedStart(cueClip.start + cueClip.duration),
+          duration: 0.911179,
+          volume: 0.2,
+          graphicCue: { graphicClipId: "graphic-a", edge: "end" },
+        },
       });
     }
   );
@@ -307,7 +333,7 @@ describe("typed catalog cues on saved graphics", () => {
       "Allinea il picco misurato all’inizio della grafica selezionata.";
     expect(
       prepare(prompt, { selected: ["graphic-a"] }).actions[0]
-    ).toMatchObject({ insert: { start: 6.435937 } });
+    ).toMatchObject({ insert: { start: alignedStart(cueClip.start) } });
     expect(
       prepare(prompt, { selected: ["graphic-a", "graphic-b"], duplicate: true })
         .actions
@@ -323,7 +349,7 @@ describe("typed catalog cues on saved graphics", () => {
       requestExcerpt: prompt,
     };
     expect(prepare(prompt, { cue }).actions[0]).toMatchObject({
-      insert: { start: 6.435937 },
+      insert: { start: alignedStart(cueClip.start) },
     });
     expect(
       prepare(prompt, { cue: { ...cue, graphicClipId: "graphic-b" } }).actions
@@ -364,7 +390,7 @@ describe("typed catalog cues on saved graphics", () => {
     expect(prepare(prompt, { library: "trusted" }).actions[0]).toMatchObject({
       kind: "insert",
       assetId: "library-file",
-      start: 6.435937,
+      start: alignedStart(cueClip.start),
       graphicCue: { graphicClipId: "graphic-a", edge: "start" },
       duration: 0.911179,
       volume: 0.2,

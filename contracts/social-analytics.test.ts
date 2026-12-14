@@ -1,5 +1,16 @@
 import { describe, it, expect } from "vitest";
-import { parseSocialPost, topSocialPosts } from "./social-analytics";
+import {
+  parseSocialPost,
+  socialPagination,
+  topSocialPosts,
+} from "./social-analytics";
+it("follows pagination over short and empty intermediate pages", () => {
+  expect(socialPagination({ pages: 4 }, 2, 0).hasMore).toBe(true);
+  expect(socialPagination({ pages: 4 }, 3, 5).hasMore).toBe(true);
+  expect(socialPagination({ pages: 4 }, 4, 100).hasMore).toBe(false);
+  expect(socialPagination(null, 1, 100).hasMore).toBe(true);
+  expect(socialPagination({ pages: "nan" }, 1, 3).hasMore).toBe(false);
+});
 describe("social performance evidence", () => {
   it("preserves zero and missing metrics as different states", () => {
     const p = parseSocialPost({

@@ -46,6 +46,10 @@ const sentenceBreak = new Intl.Segmenter(undefined, {
 });
 const terminal = /[.!?…。！？؟।][”’»"'）)\]]*$/u;
 const question = /[?？؟][”’»"'）)\]]*$/u;
+// In connected source speech these starts usually depend on the preceding
+// thought. Only join an adjacent, timed statement in the same context.
+const continuation = /^(?:and that|which is why|that's why|as a result|because|so that|per questo|ed è per questo|e quindi|perché|por eso|porque|c'est pourquoi|parce que|deshalb|weil)(?![\p{L}\d])/iu;
+const setup = /(?:here(?:'s| is) (?:the )?(?:result|answer|reason|difference|trick)|watch (?:this|what happens)|ecco (?:il (?:risultato|motivo|trucco)|la (?:risposta|differenza))|guarda (?:qui|cosa succede)|mira (?:esto|lo que pasa)|voici le résultat)[:.!…]*$/iu;
 const settings = {
   interview: { target: 42, maximum: 75, gap: 2.8 },
   general: { target: 26, maximum: 60, gap: 2.0 },
@@ -155,6 +159,10 @@ function speechCandidates(
   const result: Scored[] = [];
   for (let i = 0; i < units.length; i++) {
     const first = units[i];
+    if (i && first.start-units[i-1].end<=gap &&
+        first.end-units[i-1].start<=maximum &&
+        !question.test(first.text) &&
+        (question.test(units[i-1].text) || setup.test(units[i-1].text) || continuation.test(first.text))) continue;
     let bestEnd = -1,
       bestScore = -Infinity;
     for (let j = i; j < units.length && j < i + 90; j++) {
@@ -171,9 +179,13 @@ function speechCandidates(
       )
         break;
       // A question without its answer is a poor standalone interview cut.
-      if (preset === "interview" && question.test(current.text)) continue;
-      const answer =
-        preset === "interview" && question.test(first.text) && j > i;
+      const next = units[j+1];
+      const nearby = next && next.start-current.end<=gap;
+      if (question.test(current.text) && (preset==="interview" || nearby)) continue;
+      // Avoid ending on the enticing lead-in when the very next sentence
+      // contains the explanation. If it won't fit, try another complete beat.
+      if (nearby && (setup.test(current.text) || continuation.test(next.text))) continue;
+      const answer = question.test(first.text) && j > i;
       const speakerChange =
         answer &&
         first.speaker &&
@@ -188,7 +200,7 @@ function speechCandidates(
         (terminal.test(current.text) ? 0.65 : 0) +
         (cleanOpening ? 0.4 : 0) +
         (cleanEnding ? 0.6 : 0) +
-        (answer ? 1.8 : 0) +
+        (answer ? (preset === "interview" ? 1.8 : .45) : 0) +
         (speakerChange ? 0.5 : 0);
       if (score > bestScore) {
         bestEnd = j;
@@ -225,6 +237,26 @@ function containing(units: Utterance[], time: number) {
   return span && span.end > time ? span : undefined;
 }
 
+/** An observation of a reaction, answer, or setup can be very short.
+ * Expand it through the timed dependency, without inventing word clocks. */
+function completeObservation(units: Utterance[],start:number,end:number,preset:ShortClipPreset){
+  const {gap}=settings[preset];
+  let lo=0, hi=units.length;
+  while(lo<hi){
+    const mid=(lo+hi)>>>1;
+    if(units[mid].end<=start)lo=mid+1; else hi=mid;
+  }
+  if(lo>=units.length || units[lo].start>=end)return {start,end};
+  let last=lo;
+  while(last+1<units.length&&units[last+1].start<end)last++;
+  while(lo>0 && units[lo].start-units[lo-1].end<=gap &&
+   (question.test(units[lo-1].text)||setup.test(units[lo-1].text)||continuation.test(units[lo].text))) lo--;
+  while(last+1<units.length && units[last+1].start-units[last].end<=gap &&
+   (question.test(units[last].text)||setup.test(units[last].text)||continuation.test(units[last+1].text))) last++;
+  if(preset==="interview"&&question.test(units[last].text)) return;
+  return {start:Math.min(start,units[lo].start),end:Math.max(end,units[last].end)};
+}
+
 export function discoverShortClips(
   input: ShortClipDiscoveryInput
 ): ShortClipCandidate[] {
@@ -241,8 +273,10 @@ export function discoverShortClips(
     const text = scene.text?.trim();
     if (!text || !validShortClipRange(scene.start, scene.end, duration))
       continue;
-    const start = containing(units, scene.start)?.start ?? scene.start;
-    const end = containing(units, scene.end)?.end ?? scene.end;
+    const extent=completeObservation(units,containing(units, scene.start)?.start ?? scene.start,
+      containing(units, scene.end)?.end ?? scene.end,preset);
+    if(!extent)continue;
+    const {start,end}=extent;
     if (end - start <= maximum)
       scored.push(
         candidate(

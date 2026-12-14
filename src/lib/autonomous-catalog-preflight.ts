@@ -78,16 +78,31 @@ export async function preflightAutonomousCatalogMedia(options: {
     if (!removed.length) return { changes, omitted };
     for (const operation of removed) {
       const obstructs = blocked.has(operation.id);
+      const finding =
+        review.draftBinding === binding
+          ? review.findings.find(item => item.operationId === operation.id)
+          : undefined;
+      const failedCheck =
+        finding?.reason === "resource-limit" ||
+        finding?.reason === "unverified-pixels";
       omitted.push({
         operationId: operation.id,
         label: operation.label,
         issues: [
           {
-            reason: obstructs ? "source-overlap" : "unknown-source-layout",
+            reason: obstructs
+              ? "source-overlap"
+              : failedCheck
+                ? "overlay-check-failed"
+                : "unknown-source-layout",
             uncertain: !obstructs,
             detail: obstructs
               ? "The selected overlay would obscure protected source content. Its file is available in Library."
-              : "This overlay could not be fully checked against the source. Its file is available in Library.",
+              : failedCheck
+                ? finding.reason === "resource-limit"
+                  ? "The overlay exceeded the frame check limit. Its file is available in Library."
+                  : "The overlay pixels could not be verified. Its file is available in Library."
+                : "This overlay could not be fully checked against the source. Its file is available in Library.",
           },
         ],
       });

@@ -1,0 +1,102 @@
+import type { EditProject, TimelineClip } from "./workspace";
+import { effectiveTimelineClips } from "./timeline-mixer";
+import { isPrimaryFootage } from "./timeline-layers";
+
+export type FootageSelection = Pick<
+  EditProject,
+  "clips" | "trackSettings" | "sourceReviews"
+>;
+export interface PlannerStill {
+  clipId: string;
+  sourceTime: number;
+  url: string;
+}
+export const STILL_COUNT = 18;
+export const STILL_MAX = 160000;
+export const STILL_PACKET = 900000;
+
+/** Leave room for the original edit request. Extra samples must never turn
+ * a previously valid upload into a rejected 2 MB JSON body. */
+export function encodeEditRequest<T extends { sourceStills?: PlannerStill[] }>(
+  input: T,
+  requestId: string
+) {
+  const { sourceStills, ...rest } = input;
+  const body = JSON.stringify({ ...rest, requestId });
+  if (!sourceStills?.length) return body;
+  const encoder = new TextEncoder();
+  let remaining = 2_000_000 - encoder.encode(body).length - 20;
+  const kept: PlannerStill[] = [];
+  for (const f of sourceStills) {
+    const cost = encoder.encode(JSON.stringify(f)).length + 1;
+    if (cost <= remaining) {
+      kept.push(f);
+      remaining -= cost;
+    }
+  }
+  return kept.length
+    ? JSON.stringify({ ...rest, requestId, sourceStills: kept })
+    : body;
+}
+
+export function planningFootage(
+  project: FootageSelection,
+  selected: string[] = [],
+  range?: { start: number; end: number }
+) {
+  const clips = effectiveTimelineClips(project as EditProject)
+    .filter(
+      c =>
+        c.assetId &&
+        !c.graphic &&
+        !c.hidden &&
+        !c.transitionHandle &&
+        ["video", "overlay"].includes(c.track) &&
+        c.duration > 0 &&
+        (c.speed ?? 1) > 0 &&
+        (!range || (c.start < range.end && c.start + c.duration > range.start))
+    )
+    .sort(
+      (a, b) =>
+        Number(selected.includes(b.id)) - Number(selected.includes(a.id)) ||
+        Number(isPrimaryFootage(b)) - Number(isPrimaryFootage(a)) ||
+        a.start - b.start
+    );
+
+  const byAsset = new Map<string, TimelineClip>();
+  for (const c of clips)
+    if (!byAsset.has(c.assetId!)) byAsset.set(c.assetId!, c);
+  const ordered = [...byAsset.values()];
+  // Preserve explicit scope and small projects. In longer sequences sample
+  // different parts of the story before taking a fourth consecutive opening.
+  if (selected.length || ordered.length <= 4) return { clips, ordered };
+  const main = ordered.filter(isPrimaryFootage);
+  if (main.length <= 4) return { clips, ordered };
+  const proof = main.filter(c => {
+    const review = project.sourceReviews
+      ?.filter(r => r.assetId === c.assetId)
+      .sort((a, b) => b.reviewedAt.localeCompare(a.reviewedAt))[0];
+    return review?.visualProtection?.regions?.some(
+      r =>
+        r.kind === "demonstration" &&
+        r.confidence >= 0.65 &&
+        r.start < c.inPoint + c.duration * (c.speed ?? 1) &&
+        r.end > c.inPoint
+    );
+  });
+  const priority = new Set([
+    main[0],
+    main[main.length - 1],
+    ...proof.slice(-1),
+    main[Math.floor(main.length / 2)],
+  ]);
+  // Fill gaps by time rather than prioritizing the first clips at every tie.
+  while (priority.size < 4) {
+    const gap = (c: TimelineClip) =>
+      Math.min(...[...priority].map(x => Math.abs(x.start - c.start)));
+    priority.add(
+      main.filter(c => !priority.has(c)).sort((a, b) => gap(b) - gap(a))[0]
+    );
+  }
+  return { clips, ordered: [...new Set([...priority, ...ordered])] };
+}

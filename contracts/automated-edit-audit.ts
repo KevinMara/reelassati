@@ -4,13 +4,25 @@ import { normalizeGraphic } from "./motion-graphics";
 import { graphicReadabilityProblems, roleBadgeAuditKey, roleBadgeContrastWarning } from "./graphic-readability";
 import type { EditPlanValidationReason } from "./edit-plan-validation";
 
+// Use the union of visible intervals. Ignore a late start and a trailing
+// audio tail here. Opening loss has its own check below.
+function interiorGap(clips: EditProject["clips"], frameRate: number) {
+  let through: number | undefined;
+  for (const clip of [...clips].sort((a, b) => a.start - b.start)) {
+    if (through !== undefined && clip.start - through > 1 / frameRate + 1e-6)
+      return { from: through, to: clip.start };
+    through = Math.max(through ?? 0, clip.start + clip.duration);
+  }
+}
+
 /** Deterministic checks before an automated edit may replace the user's timeline. */
 export function auditAutomatedEdit(
   before: EditProject,
   after: EditProject,
   assets: Asset[],
   onProblem?: (reason: EditPlanValidationReason) => void,
-  preservedRoleBadges?: readonly string[]
+  preservedRoleBadges?: readonly string[],
+  protectContinuity = false
 ): string[] {
   const problems: string[] = [];
   const report = (reason: EditPlanValidationReason, ...messages: string[]) => {
@@ -50,6 +62,14 @@ export function auditAutomatedEdit(
     !afterPicture.some(clip => clip.start <= 0.001)
   )
     report("audit_blank_opening", "The edit introduced a blank opening");
+  if (protectContinuity && beforePicture.length) {
+    const fps = after.frameRate ?? before.frameRate ?? 30;
+    const gap = interiorGap(afterPicture, fps);
+    if (gap && !interiorGap(beforePicture, fps)) {
+      report("audit_picture_gap",
+        `The edit leaves no picture from ${gap.from.toFixed(3)}s to ${gap.to.toFixed(3)}s. Close the gap or retain the underlying footage.`);
+    }
+  }
   for (const locked of before.clips.filter(c => c.locked)) {
     if (
       JSON.stringify(after.clips.find(c => c.id === locked.id)) !==

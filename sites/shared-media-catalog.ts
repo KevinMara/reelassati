@@ -1,7 +1,27 @@
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
-import type { EditProject } from "../contracts/workspace";
-import { sourceReviewFacts } from "../contracts/source-review";
+import type {
+  EditProject,
+  TimelineClip,
+  TranscriptWord,
+} from "../contracts/workspace";
+import {
+  sourceReviewFacts,
+  type SourceReview,
+} from "../contracts/source-review";
+import {
+  effectiveTimelineClips,
+  timelineTrackGain,
+} from "../contracts/timeline-mixer";
+import { captionOwner } from "../contracts/caption-ownership";
+import { buildEditorialSpeechEvidence } from "../contracts/editorial-evidence";
+import {
+  catalogIntent,
+  candidateScore,
+  labelMatch,
+  type CatalogIntent,
+  type ColorIntent,
+} from "./catalog-retrieval";
 import { uploadCatalogEvidence } from "./catalog-evidence";
 import { indexBundledStock, materializeBundledObject } from "./bundled-stock";
 import {
@@ -288,73 +308,124 @@ export async function searchSharedCatalog(
 }
 export interface CatalogCandidateContext {
   sourceText: string[];
+  /** Dialogue may suggest a subject. It cannot outweigh observed footage. */
+  observationCount?: number;
   styleText: string[];
   aspectRatio: string;
   includeCatalogMedia?: boolean;
 }
 
-/** Source observations rank candidates; they never establish events inside
- * retrieved material. Editing boilerplate and recommendations are not facts. */
+/** Project source times through the same cuts and mixer as the exported film.
+ * A hidden shot can still be heard, and muting it shouldn't hide its picture. */
 export function catalogCandidateContext(
-  project: EditProject
+  project: EditProject,
+  range?: { start: number; end: number }
 ): CatalogCandidateContext {
+  const active = project.clips && effectiveTimelineClips(project);
+  const from = Math.max(0, range?.start ?? 0);
+  const to = Math.min(project.duration ?? Infinity, range?.end ?? Infinity);
+  const audible = (clip: TimelineClip) =>
+    !clip.muted &&
+    clip.volume !== 0 &&
+    timelineTrackGain(project, clip) > 0 &&
+    !clip.transitionHandle &&
+    !clip.graphic;
+  const reviews = new Map<string, SourceReview>();
+  for (const review of project.sourceReviews ?? []) {
+    const previous = reviews.get(review.assetId);
+    if (!previous || previous.reviewedAt < review.reviewedAt)
+      reviews.set(review.assetId, review);
+  }
+  const observations = new Set<string>();
+  for (const review of reviews.values()) {
+    const windows = active?.flatMap(c => {
+      const speed = c.speed ?? 1;
+      if (
+        c.assetId !== review.assetId ||
+        c.graphic ||
+        c.transitionHandle ||
+        speed <= 0
+      )
+        return [];
+      const start = c.inPoint + Math.max(0, from - c.start) * speed;
+      const end = Math.min(
+        c.outPoint,
+        c.inPoint + Math.min(c.duration, to - c.start) * speed
+      );
+      return start < end
+        ? [
+            {
+              start,
+              end,
+              visual: !c.hidden && ["video", "overlay"].includes(c.track),
+              sound: audible(c),
+            },
+          ]
+        : [];
+    });
+    if (windows && !windows.length) continue;
+    for (const row of sourceReviewFacts(review).observations ?? []) {
+      if (row.confidence !== null && row.confidence < 0.5) continue;
+      // Reduced read-only diagnostic snapshots may predate clip data.
+      const overlaps = windows?.filter(
+        w => row.start < w.end && row.end > w.start
+      );
+      if (row.visualEvidence && (!overlaps || overlaps.some(w => w.visual)))
+        observations.add(row.visualEvidence);
+      if (row.audioEvidence && (!overlaps || overlaps.some(w => w.sound)))
+        observations.add(row.audioEvidence);
+    }
+  }
+  const speech = new Set<string>();
+  const addSpeech = (s: {
+    start: number;
+    end: number;
+    text: string;
+    words?: TranscriptWord[];
+    partial?: boolean;
+  }) => {
+    if (s.start >= to || s.end <= from) return;
+    const text =
+      s.partial || s.start < from || s.end > to
+        ? s.words
+            ?.filter(w => w.start >= from && w.end <= to)
+            .map(w => w.text)
+            .join(" ")
+        : s.text;
+    if (text) speech.add(text);
+  };
+  if (active)
+    for (const s of buildEditorialSpeechEvidence(project)) addSpeech(s);
+  for (const s of project.transcript ?? []) {
+    if (active) {
+      const owner = captionOwner({ clips: active }, s);
+      if (!owner || !audible(owner)) continue;
+    }
+    addSpeech(s);
+  }
+  // Serialize only trait values. JSON field names such as "contrast" must
+  // never masquerade as an instruction to apply that treatment.
+  const template = project.editStyleTemplate;
   return {
-    sourceText: [
-      ...(project.sourceReviews ?? []).flatMap(review => {
-        const facts = sourceReviewFacts(review);
-        return (facts.observations ?? []).flatMap(observation => [
-          observation.visualEvidence,
-          observation.audioEvidence,
-        ]);
-      }),
-      ...project.transcript.map(segment => segment.text),
-    ],
+    sourceText: [...observations, ...speech],
+    observationCount: observations.size,
     styleText: [
       project.referenceStyleBrief ?? "",
-      project.editStyleTemplate?.name ?? "",
-      JSON.stringify(project.editStyleTemplate?.profile ?? {}),
+      template?.name ?? "",
+      ...Object.values(template?.profile?.traits ?? {}).filter(
+        t => typeof t === "string" && t !== "unknown" && t !== "none"
+      ),
     ],
     aspectRatio: project.aspectRatio,
   };
-}
-
-// Generic direction must not turn "style" into forty Lifestyle looks.
-const retrievalStopWords = new Set(
-  "the and for with from this that these those into onto than then when where which what have has had are was were will would should could can not only also all any each every your their its our you they them use using used choose actual complete edit editing editor autonomous automatic style treatment footage source speech audience video image audio media clip clips sound color look looks motion visual visuals graphic graphics stock catalog supporting available existing supplied selected requested reference purpose result scene scenes beat beats timing timeline seconds content evidence observed request instruction parameters preserve keep make add apply build finish finished language name kind type true false null unknown none sourceIn sourceOut inPoint outPoint"
-    .toLowerCase()
-    .split(/\s+/)
-);
-
-function candidateTerms(prompt: string, context?: CatalogCandidateContext) {
-  const weights = new Map<string, number>();
-  const add = (text: string, weight: number) => {
-    for (const term of text
-      .normalize("NFKC")
-      .toLowerCase()
-      .match(/[\p{L}\p{N}]{3,}/gu) ?? [])
-      if (
-        term.length <= 60 &&
-        !retrievalStopWords.has(term) &&
-        !/^\d+$/.test(term)
-      )
-        weights.set(term, Math.max(weight, weights.get(term) ?? 0));
-  };
-  for (const text of context?.styleText ?? []) add(text, 8);
-  for (const text of context?.sourceText ?? []) add(text, 4);
-  add(prompt, 1);
-  // Keep the SQL ranking payload bounded for long-form sources, after ranking
-  // source/style evidence above generic commands rather than truncating a prefix.
-  return [...weights]
-    .map(([term, weight]) => ({ term, weight }))
-    .sort((a, b) => b.weight - a.weight)
-    .slice(0, 96);
 }
 
 /** One suitable variant per design, relevant groups first and diverse groups
  * on ties. These are bounded planning candidates, never an edit shot quota. */
 async function sharedCatalogKindCandidates(
   env: CatalogEnvironment,
-  prompt: string,
+  intent: CatalogIntent,
+  limit: number,
   kind: "audio" | "image" | "video" | "lut",
   context?: CatalogCandidateContext,
   signal?: AbortSignal
@@ -363,10 +434,6 @@ async function sharedCatalogKindCandidates(
     .split(":")
     .map(Number);
   const ratio = width > 0 && height > 0 ? width / height : 16 / 9;
-  const explicitText = [prompt, ...(context?.styleText ?? [])]
-    .join(" ")
-    .normalize("NFKC")
-    .toLowerCase();
   // D1 must not evaluate correlated JSON subqueries for every catalog row
   // through several window functions. At full catalog size that path fails
   // before planning. Read indexed keyset pages and rank compact records once.
@@ -378,17 +445,14 @@ async function sharedCatalogKindCandidates(
     search_text: string;
     width: number | null;
     height: number | null;
-    intent: number;
+    priority: number;
     relevance: number;
     groupPosition: number;
   };
-  const terms = new Map(
-    candidateTerms(prompt, context).map(({ term, weight }) => [term, weight])
-  );
   const designs = new Map<string, Candidate>();
   const lexical = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
   const relevanceOrder = (a: Candidate, b: Candidate) =>
-    b.intent - a.intent || b.relevance - a.relevance;
+    b.priority - a.priority || b.relevance - a.relevance;
   const aspectDistance = (row: Candidate) =>
     Math.abs(
       (row.width && row.height ? row.width / row.height : ratio) - ratio
@@ -427,25 +491,16 @@ async function sharedCatalogKindCandidates(
       .bind(kind, after)
       .all<Candidate>();
     for (const row of page.results) {
-      let maximum = 0,
-        sum = 0;
-      for (const token of new Set(
+      const score = candidateScore(
+        intent,
+        kind,
+        row.name,
+        row.group_name,
         row.search_text
-          .normalize("NFKC")
-          .toLowerCase()
-          .match(/[\p{L}\p{N}]{3,}/gu) ?? []
-      )) {
-        const weight = terms.get(token) ?? 0;
-        maximum = Math.max(maximum, weight);
-        sum += weight;
-      }
-      const named =
-        row.name.length >= 4 && explicitText.includes(row.name.toLowerCase());
-      const grouped =
-        row.group_name.length >= 4 &&
-        explicitText.includes(row.group_name.toLowerCase());
-      row.intent = Math.max(maximum, named || grouped ? 16 : 0);
-      row.relevance = sum + (named ? 200 : 0) + (grouped ? 100 : 0);
+      );
+      if (score.priority < 0) continue;
+      row.priority = score.priority;
+      row.relevance = score.score;
       const existing = designs.get(row.design_id);
       if (!existing || variantOrder(row, existing) < 0)
         designs.set(row.design_id, row);
@@ -462,17 +517,23 @@ async function sharedCatalogKindCandidates(
     row.groupPosition = (positions.get(row.group_name) ?? 0) + 1;
     positions.set(row.group_name, row.groupPosition);
   }
+  // Numbered variations of a single family must not monopolize all slots.
+  // Decay related matches while retaining exact user selections and a
+  // neutral path for inputs without a distinctive visual signal.
+  const rank = (row: Candidate) =>
+    (1 + row.relevance) / Math.pow(row.groupPosition, 0.85);
   const selected = ranked
     .sort(
       (a, b) =>
-        b.intent - a.intent ||
+        Number(b.priority === 3) - Number(a.priority === 3) ||
+        rank(b) - rank(a) ||
         a.groupPosition - b.groupPosition ||
         b.relevance - a.relevance ||
         lexical(a.group_name, b.group_name) ||
         lexical(a.name, b.name) ||
         lexical(a.id, b.id)
     )
-    .slice(0, 60);
+    .slice(0, limit);
   const records = new Map<string, SharedMediaCatalogItem>();
   for (let offset = 0; offset < selected.length; offset += 50) {
     signal?.throwIfAborted();
@@ -491,32 +552,59 @@ async function sharedCatalogKindCandidates(
     records.has(row.id) ? [records.get(row.id)!] : []
   );
 }
-export async function sharedCatalogCandidates(
+
+export interface CatalogCandidatePool {
+  candidates: SharedMediaCatalogItem[];
+  reserve: SharedMediaCatalogItem[];
+  pinned: Set<string>;
+  color: ColorIntent;
+}
+
+export async function sharedCatalogPool(
   env: CatalogEnvironment,
   prompt: string,
   appliedLookIds: string[] = [],
   context?: CatalogCandidateContext,
-  signal?: AbortSignal
-) {
+  signal?: AbortSignal,
+  withReserves = true
+): Promise<CatalogCandidatePool> {
+  signal?.throwIfAborted();
+  const intent = catalogIntent(prompt, context);
+  // One bounded spare batch per family, fetched from the same keyset scan.
+  // Only unavailable primary items trigger additional R2 reads.
+  const spare = withReserves ? 12 : 0;
   const candidates = (kind: SharedMediaCatalogItem["kind"]) =>
     context?.includeCatalogMedia === false
       ? []
-      : sharedCatalogKindCandidates(env, prompt, kind, context, signal);
+      : sharedCatalogKindCandidates(
+          env,
+          intent,
+          60 + spare,
+          kind,
+          context,
+          signal
+        );
   const [videos, images, sounds, looks] = await Promise.all([
-    candidates("video"), candidates("image"), candidates("audio"), candidates("lut"),
+    candidates("video"),
+    candidates("image"),
+    candidates("audio"),
+    candidates("lut"),
   ]);
   // Balance available kinds, then spend spare capacity on nonempty pools.
   const media: SharedMediaCatalogItem[] = [];
   for (let index = 0; media.length < 60 && index < 60; index++)
     for (const pool of [videos, images, sounds])
       if (pool[index] && media.length < 60) media.push(pool[index]);
-  const known = new Map([...media, ...looks].map(item => [item.id, item]));
+  const known = new Map(
+    [...media, ...looks.slice(0, 60)].map(item => [item.id, item])
+  );
   const missing = [...new Set(appliedLookIds)].filter(
     id => /^stock-[a-f0-9]{24}$/.test(id) && !known.has(id)
   );
   // Existing manual selections stay available for intensity/reset instructions
   // even when the current command's retrieval terms do not rank that look.
   for (let offset = 0; offset < missing.length; offset += 50) {
+    signal?.throwIfAborted();
     const ids = missing.slice(offset, offset + 50);
     const rows = await env.DB.prepare(
       `SELECT payload FROM shared_media_catalog WHERE status = 'ready' AND kind = 'lut' AND id IN (${ids.map(() => "?").join(",")})`
@@ -528,7 +616,34 @@ export async function sharedCatalogCandidates(
       known.set(item.id, item);
     }
   }
-  return [...known.values()];
+  const reserve = [videos, images, sounds, looks].flatMap(items =>
+    items.filter(item => !known.has(item.id)).slice(0, spare)
+  );
+  const pinned = new Set(appliedLookIds);
+  for (const item of known.values()) {
+    const match = labelMatch(intent, item.name, item.group);
+    // An exact title may not be silently replaced. A named family still
+    // permits evidence-based choice among its different designs.
+    if (match.named) pinned.add(item.id);
+  }
+  return {
+    candidates: [...known.values()],
+    reserve,
+    pinned,
+    color: intent.color,
+  };
+}
+
+export async function sharedCatalogCandidates(
+  env: CatalogEnvironment,
+  prompt: string,
+  appliedLookIds: string[] = [],
+  context?: CatalogCandidateContext,
+  signal?: AbortSignal
+) {
+  return (
+    await sharedCatalogPool(env, prompt, appliedLookIds, context, signal, false)
+  ).candidates;
 }
 async function boundedManifest(
   request: Request

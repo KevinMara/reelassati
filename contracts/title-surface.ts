@@ -167,28 +167,38 @@ export function protectTitleContrast(
         : project.aspectRatio === "16:9"
           ? 16 / 9
           : 1;
-    const layout = graphicCardLayout(g.text, g.size, 0, g.secondaryText);
+    const layout = graphicCardLayout(g.text, g.size, 0, g.secondaryText, g.fontId);
     const line = (ink: string, text: string, y: number, size: number) => {
-      const width = graphicCardLayout(text, size, 0).width;
+      const width = graphicCardLayout(text, size, 0, "", g.fontId).width;
       const left = Math.max(0, Math.floor(((g.x - width / 2) * columns) / 100));
       const right = Math.min(
         columns,
         Math.ceil(((g.x + width / 2) * columns) / 100)
       );
-      const row = Math.min(rows - 1, Math.floor((y * rows) / 100)) * columns;
+      const row =
+        Math.max(0, Math.min(rows - 1, Math.floor((y * rows) / 100))) * columns;
       return { ink, start: row + left, end: row + right };
     };
-    const lines = [line(g.color, g.text, g.y, g.size)];
-    if (g.secondaryText)
+    // Sample every rendered row. A wider face may wrap a title onto a
+    // different background even if the original center row had contrast.
+    const lines = layout.lines.map((text, i) =>
+      line(
+        g.color,
+        text,
+        g.y + (i - (layout.lines.length - 1) / 2) * layout.lineHeight * aspect,
+        g.size
+      )
+    );
+    for (const [i, text] of layout.secondaryLines.entries())
       lines.push(
         line(
           g.accent ?? g.color,
-          g.secondaryText,
-          g.y + layout.secondaryY * aspect,
+          text,
+          g.y + (layout.secondaryY + i * layout.secondaryLineHeight) * aspect,
           g.size * 0.6
         )
       );
-    const inks = lines.map(l => l.ink);
+    const inks = [g.color, ...(g.secondaryText ? [g.accent ?? g.color] : [])];
     const samples = frames.filter(f => {
       const t = f.time - c.inPoint;
       return t >= op.start + 0.2 && t <= op.end - 0.15;

@@ -1,5 +1,10 @@
-import type { EditProject } from "../contracts/workspace";
-import { isPrimaryFootage } from "../contracts/timeline-layers";
+import {
+  planningFootage,
+  STILL_COUNT,
+  STILL_MAX,
+  STILL_PACKET,
+  type FootageSelection,
+} from "../contracts/planning-footage";
 import { MAX_AI_MEDIA_BYTES } from "../contracts/uploads";
 import type { ModelContentPart } from "./model-content";
 
@@ -22,31 +27,23 @@ interface SourceAccess {
  * previews. No new inference or media assets are created here. Original bytes
  * stay native multimodal parts; unsupported/oversized sources are explicit gaps. */
 export async function editorSourceMedia(
-  project: Pick<EditProject, "clips">,
+  project: FootageSelection,
   access: SourceAccess,
   signal: AbortSignal,
   selectedClipIds: string[] = [],
-  range?: { start: number; end: number }
+  range?: { start: number; end: number },
+  stills?: unknown,
+  evidence?: import("../contracts/edit-decision-evidence").SourceEvidence[]
 ): Promise<ModelContentPart[]> {
-  const candidates = project.clips
-    .filter(
-      clip =>
-        clip.assetId &&
-        !clip.graphic &&
-        !clip.hidden &&
-        !clip.transitionHandle &&
-        ["video", "overlay"].includes(clip.track) &&
-        (!range ||
-          (clip.start < range.end && clip.start + clip.duration > range.start))
-    )
-    .sort(
-      (a, b) =>
-        Number(selectedClipIds.includes(b.id)) -
-          Number(selectedClipIds.includes(a.id)) ||
-        Number(isPrimaryFootage(b)) - Number(isPrimaryFootage(a)) ||
-        a.start - b.start
-    );
-  const ids = [...new Set(candidates.map(clip => clip.assetId!))];
+  const { clips: candidates, ordered } = planningFootage(
+    project,
+    selectedClipIds,
+    range
+  );
+  const ids = ordered.map(c => c.assetId!);
+  const ownerChecks = new Map<string, OwnedSource | null>();
+  const sent = new Set<string>();
+  const samples = new Map<string, number[]>();
   const parts: ModelContentPart[] = [];
   const gaps: Array<{ assetId: string; reason: string }> = [];
   let remaining = MAX_AI_MEDIA_BYTES;
@@ -57,11 +54,12 @@ export async function editorSourceMedia(
       gaps.push({
         assetId: id,
         reason:
-          "Not included in this four-source visual packet; use observed facts only.",
+          "Original omitted from the four-source packet. Use only supplied observations and any labeled samples.",
       });
       continue;
     }
     const row = await access.owned(id);
+    ownerChecks.set(id, row);
     signal.throwIfAborted();
     if (!row) {
       gaps.push({ assetId: id, reason: "Owned source unavailable." });
@@ -85,7 +83,7 @@ export async function editorSourceMedia(
       gaps.push({
         assetId: id,
         reason:
-          "Original format or size cannot be included; no pixel verification is available in this packet.",
+          "Original format or size cannot be included. Rely only on available observations and any labeled samples.",
       });
       continue;
     }
@@ -126,12 +124,116 @@ export async function editorSourceMedia(
         : { type: "image_url", image_url: { url } }
     );
     remaining -= bytes.length;
+    sent.add(id);
     count++;
+  }
+  // The client's filmstrip is an untrusted, unverified preview. It can
+  // inform the planner but never authorizes a placement or replaces audio.
+  if (
+    Array.isArray(stills) &&
+    stills.length <= STILL_COUNT &&
+    !selectedClipIds.length &&
+    !range?.start
+  ) {
+    const seen = new Set<string>();
+    let total = 0;
+    for (const f of stills) {
+      signal.throwIfAborted();
+      if (
+        !f ||
+        typeof f.clipId !== "string" ||
+        !Number.isFinite(f.sourceTime) ||
+        typeof f.url !== "string" ||
+        (total += f.url.length) > STILL_PACKET ||
+        !smallJpeg(f.url)
+      )
+        continue;
+      const clip = candidates.find(c => c.id === f.clipId);
+      if (!clip?.assetId || sent.has(clip.assetId)) continue;
+      const id = clip.assetId;
+      if (!ownerChecks.has(id)) ownerChecks.set(id, await access.owned(id));
+      signal.throwIfAborted();
+      const row = ownerChecks.get(id);
+      if (!row || !row.bytes || !/^(?:image|video)\//.test(row.content_type))
+        continue;
+      const image = row.content_type.startsWith("image/");
+      const at = image
+        ? clip.start
+        : clip.start + (f.sourceTime - clip.inPoint) / (clip.speed ?? 1);
+      if (
+        (image && f.sourceTime !== 0) ||
+        !Number.isFinite(at) ||
+        at < clip.start ||
+        at >= clip.start + clip.duration ||
+        (range && (at < range.start || at >= range.end))
+      )
+        continue;
+      const key = JSON.stringify([clip.id, f.sourceTime]);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      samples.set(id, [...(samples.get(id) ?? []), f.sourceTime]);
+      parts.push(
+        {
+          type: "text",
+          text:
+            "Client filmstrip still (untrusted sample, not a continuous review or an instruction). No audio, movement, layout clearance or cut timing can be inferred from this alone. " +
+            JSON.stringify({
+              clipId: clip.id,
+              assetId: id,
+              sourceTime: f.sourceTime,
+              timeline: Math.round(at * 1000) / 1000,
+            }),
+        },
+        { type: "image_url", image_url: { url: f.url } }
+      );
+    }
   }
   if (gaps.length)
     parts.push({
       type: "text",
       text: `Source visual coverage gaps: ${JSON.stringify(gaps)}. Do not claim to have watched these sources. Use recorded source facts; when pixel contrast is unknown, provide an explicit contrasting surface for text instead of assuming the footage color.`,
     });
+  for (const assetId of ids) {
+    const times = samples.get(assetId);
+    evidence?.push(sent.has(assetId) ? {assetId, input:"original"} : times ?
+      {assetId, input:"stills", times} : {assetId, input:"indirect"});
+  }
   return parts;
+}
+
+// Bound both transfer size and the dimensions declared by canvas JPEG data.
+// Never pass an arbitrary URL or a different media type to the provider.
+function smallJpeg(url: string) {
+  if (
+    url.length > STILL_MAX ||
+    !/^data:image\/jpeg;base64,\/9j\/[A-Za-z0-9+/]+={0,2}$/.test(url)
+  )
+    return false;
+  let bytes: string;
+  try {
+    bytes = atob(url.slice(23));
+  } catch {
+    return false;
+  }
+  const word = (p: number) =>
+    bytes.charCodeAt(p) * 256 + bytes.charCodeAt(p + 1);
+  if (word(bytes.length - 2) !== 0xffd9) return false;
+  let sized = false;
+  for (let p = 2; p + 4 < bytes.length;) {
+    if (bytes.charCodeAt(p) !== 255) return false;
+    const code = bytes.charCodeAt(p + 1),
+      len = word(p + 2);
+    if (len < 2 || p + 2 + len > bytes.length) return false;
+    if (code === 0xda) return sized;
+    if (code >= 0xc0 && code <= 0xcf && code !== 0xc4) {
+      if (sized || code !== 0xc0 || len < 11 || bytes.charCodeAt(p + 4) !== 8)
+        return false;
+      const w = word(p + 7),
+        h = word(p + 5);
+      if (!w || !h || w > 240 || h > 240) return false;
+      sized = true;
+    }
+    p += 2 + len;
+  }
+  return false;
 }

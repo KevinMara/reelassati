@@ -2,7 +2,9 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { LOCAL_SILENCE_CHECK, LOCAL_SPEECH_MODEL } from "@contracts/local-speech-model";
 import type { SourceSpeech } from "@contracts/source-speech";
 import { ArrowRight, Download, Sparkles, Upload } from "lucide-react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import { editorialExperiment } from "@contracts/editorial-experiments";
+import { ExperimentNote } from "@/components/analytics/ExperimentNote";
 import {
   buildAnalyzerOptimization,
   measureAnalyzerSourceAudio,
@@ -54,6 +56,11 @@ export function AnalyzerWorkspace({
 }) {
   const ui = useUiText();
   const navigate = useNavigate();
+  const [params] = useSearchParams();
+  const experiment = editorialExperiment(params.get("experiment"));
+  const [selectedIds, setSelectedIds] = useState<string[] | undefined>();
+  const candidates = result.recommendations ?? [];
+  const noSelection = !experiment && selectedIds?.length === 0;
   const [audience, setAudience] = useState<AudienceResponse | undefined>(
     initialAudience
   );
@@ -103,7 +110,7 @@ export function AnalyzerWorkspace({
       if (audioRequest.current === request) audioRequest.current = null;
     }
   }
-  useEffect(() => setProjectId(""), [sourceSpeech?.provenance?.recordId]);
+  useEffect(() => setProjectId(""), [sourceSpeech?.provenance?.recordId, experiment]);
   async function recognizeSpeech() {
     if (speechController.current) return;
     const controller = new AbortController();
@@ -131,6 +138,8 @@ export function AnalyzerWorkspace({
   const optimization = useMemo(
     () =>
       buildAnalyzerOptimization({
+        experiment,
+        selectedRecommendationIds: selectedIds,
         assetId: asset.id,
         sourceName: asset.name,
         duration: asset.duration!,
@@ -142,7 +151,7 @@ export function AnalyzerWorkspace({
         sourceAudio,
         sourceSpeech,
       }),
-    [asset, result, platform, audience, sourceAudio, sourceSpeech]
+    [asset, result, platform, audience, sourceAudio, sourceSpeech, experiment, selectedIds]
   );
   return (
     <div className="space-y-5">
@@ -377,10 +386,11 @@ export function AnalyzerWorkspace({
             <p className="mt-2 max-w-2xl text-sm text-foreground/65">
               {ui("Open a separate edit with these recommendations.")}
             </p>
+            {experiment && <ExperimentNote experiment={experiment} disabled={busy} />}
           </div>
           <button
             type="button"
-            disabled={busy || pendingEvidence}
+            disabled={busy || pendingEvidence || noSelection}
             onClick={async () => {
               setBusy(true);
               try {
@@ -401,6 +411,39 @@ export function AnalyzerWorkspace({
             {ui(busy ? "Saving…" : "Optimize this video")}
           </button>
         </div>
+        {!experiment && candidates.length > 0 && (
+          <details className="mt-4 rounded-lg border border-border p-3 text-sm">
+            <summary className="cursor-pointer font-medium">
+              {ui("Choose improvements")} · {selectedIds?.length ?? candidates.length}/{candidates.length}
+            </summary>
+            <div className="mt-2 space-y-2">
+              {candidates.map(row => (
+                <label key={row.id} className="flex items-start gap-2 text-xs leading-relaxed">
+                  <input
+                    className="mt-1 accent-primary"
+                    type="checkbox"
+                    disabled={busy}
+                    checked={selectedIds?.includes(row.id) ?? true}
+                    onChange={event => {
+                      const include = event.target.checked;
+                      setSelectedIds(prev => {
+                        const ids = prev ?? candidates.map(c => c.id);
+                        return include ? [...ids, row.id] : ids.filter(id => id !== row.id);
+                      });
+                      setProjectId("");
+                    }}
+                  />
+                  <span>
+                    <span className="font-semibold tabular-nums">
+                      {row.start.toFixed(2)}–{row.end.toFixed(2)}s · {row.label}
+                    </span>
+                    <span className="block text-muted-foreground">{row.action}</span>
+                  </span>
+                </label>
+              ))}
+            </div>
+          </details>
+        )}
         <button
           type="button"
           onClick={() => setPrepared(!prepared)}
@@ -490,7 +533,7 @@ export function AnalyzerWorkspace({
               ) : (
                 <button
                   type="button"
-                  disabled={busy || pendingEvidence}
+                  disabled={busy || pendingEvidence || noSelection}
                   onClick={async () => {
                     setBusy(true);
                     try {

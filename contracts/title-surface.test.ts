@@ -55,6 +55,23 @@ const tryIt = (proof: unknown, op = proposed, shot = project) =>
   protectTitleContrast(shot, [op], proof)?.[0];
 
 describe("picture-aware text protection", () => {
+  it("samples a wrapped title's lower line on the actual selected font", () => {
+    const op = structuredClone(proposed);
+    Object.assign(op.parameters!.graphic!, {
+      text: "MAMMA MIA A MILANO",
+      size: 8,
+      y: 19,
+      fontId: "montserrat-black",
+    });
+    const frame = data(0);
+    for (const f of frame.frames) f.levels.fill(220, 10, 15);
+    expect(tryIt(frame, op)?.parameters!.graphic).toMatchObject({
+      kind: "callout",
+      fontId: "montserrat-black",
+    });
+    op.parameters!.graphic!.fontId = "bebasneue-regular";
+    expect(tryIt(frame, op)).toBeUndefined();
+  });
   it("uses the actual decoded area and linear luminance, rejecting transparency and wrong shapes", () => {
     const pixels = new Uint8ClampedArray(
       Array.from({ length: 10 * 20 }, (_, i) =>

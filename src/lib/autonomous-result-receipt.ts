@@ -63,6 +63,7 @@ export function autonomousStopReceipt(timelineSaveStarted: boolean, ui: UiText) 
 const graphicReasonKeys = {
   "role-badge-contrast": "The role text has low contrast against its badge. Choose a contrasting badge text color.",
   "unknown-source-layout": "Source layout is unverified.",
+  "overlay-check-failed": "Reel could not verify every frame of the overlay.",
   "source-overlap": "Overlay would cover source content.",
   "repeated-source-text": "Overlay repeats existing text.",
   "unsupported-source-copy": "Overlay adds unsupported text.",

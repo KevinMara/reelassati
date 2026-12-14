@@ -1,7 +1,9 @@
 import { ModelJsonError, parseModelObject } from "./model-json";
 import { alignPictureBeats, pictureBeats } from "../contracts/picture-beats";
+import { creativeDirection, DIRECTION_GUIDANCE } from "../contracts/creative-direction";
 import { reviewedDialogueForPlan, REVIEWED_DIALOGUE_GUIDANCE } from "../contracts/reviewed-dialogue";
 import { delegatesEditChoices } from "../contracts/automatic-direction";
+import { planningEvidence, type SourceEvidence } from "../contracts/edit-decision-evidence";
 import { demonstrationInset } from "../contracts/demonstration-inset";
 import { settleAutomaticPush } from "../contracts/automatic-push";
 import { compileDeclaredScaleMotion, isGraphicLinkedSound } from "../contracts/edit-effect-evidence";
@@ -38,7 +40,7 @@ import {
   readSharedCatalog,
   handleCatalogPublic,
   initializeSharedCatalog,
-  sharedCatalogCandidates,
+  sharedCatalogPool,
   catalogCandidateContext,
   copySharedCatalogMedia,
 } from "./shared-media-catalog";
@@ -272,7 +274,7 @@ import {
   performanceFromSource,
   sourceContainsDate,
 } from "../contracts/trend-quality";
-import { SOCIAL_METRICS } from "../contracts/social-analytics";
+import { SOCIAL_METRICS, socialPagination } from "../contracts/social-analytics";
 import { isAuthorizedMaintenanceIdentity } from "../contracts/maintenance";
 import {
   VOICE_PREVIEWS,
@@ -2123,7 +2125,8 @@ async function handleSocialAnalytics(
       const post = parseSocialPost(value);
       if (post) posts.set(post.id, post);
     }
-    if (list.length < 100) break;
+    const pagination = socialPagination(payload.pagination ?? nested?.pagination, page, list.length);
+    if (!pagination.hasMore) break;
     if (page === 10) response.partial = true;
   }
   response.posts = Array.from(posts.values());
@@ -6137,13 +6140,13 @@ async function handleAi(
     await initializeSharedCatalog(env);
     const catalogEvidence = await catalogVisualEvidence(
       env,
-      await sharedCatalogCandidates(
+      await sharedCatalogPool(
         env,
         input.prompt,
         project.clips.flatMap(clip =>
           clip.colorLut ? [clip.colorLut.id] : []
         ),
-        catalogCandidateContext(project),
+        catalogCandidateContext(project,input.range),
         request.signal
       ),
       request.signal
@@ -6966,6 +6969,7 @@ async function handleAi(
       graphicRequest?: string;
       measuredLabelChanges?: unknown;
       titleSurfaces?: unknown;
+      sourceStills?: unknown;
       reviewedDialogue?: unknown;
       transitionPlanning?: boolean;
     }>(request);
@@ -7042,13 +7046,13 @@ async function handleAi(
     analysisControl.diagnosticStage = "catalog-visuals";
     const catalogEvidence = await catalogVisualEvidence(
       env,
-      await sharedCatalogCandidates(
+      await sharedCatalogPool(
         env,
         catalogDirection,
         project.clips.flatMap(clip =>
           clip.colorLut ? [clip.colorLut.id] : []
         ),
-        { ...catalogCandidateContext(project), includeCatalogMedia: input.catalogMedia !== false },
+        { ...catalogCandidateContext(project,input.range), includeCatalogMedia: input.catalogMedia !== false },
         analysisControl.signal
       ),
       analysisControl.signal
@@ -7103,8 +7107,12 @@ async function handleAi(
         Array.isArray(input.measuredLabelChanges) && input.measuredLabelChanges.length
       ? pictureBeats(project, input.measuredLabelChanges)
       : [];
+    const automaticTreatment = automaticPictureChoices && !stringValue(input.command).includes("ANALYZER OPTIMIZATION BRIEF")
+      ? creativeDirection(project, presetWorkspace.brandKit)
+      : undefined;
     const projectContext = {
       title: input.project.title,
+      ...(automaticTreatment ? { creativeDirection: automaticTreatment } : {}),
       ...(measuredReveals.length ? { measuredReveals } : {}),
       ...(reviewedDialogue ? { reviewedDialogue } : {}),
       duration,
@@ -7168,6 +7176,7 @@ async function handleAi(
       !input.selectedClipIds?.length &&
       (!input.range || (input.range.start <= 0 && input.range.end >= duration));
     const captionDirection = [
+      automaticTreatment ? DIRECTION_GUIDANCE : "",
       autonomousCaptionDirection(project, captionStyling),
       reviewedDialogue ? REVIEWED_DIALOGUE_GUIDANCE : "",
       measuredReveals.length ? "measuredReveals.at gives the decoded timeline second of an observed text change. If a short effect genuinely marks that reveal, name the exact visible phrase in its reason. Align the SFX peak to the reveal, not a persistent graphic or the approximate scene edge. Do not add a sound solely because a timestamp exists." : "",
@@ -7200,6 +7209,7 @@ async function handleAi(
         analysisControl,
       },
       async reservation => {
+        const sourceEvidence: SourceEvidence[] = [];
         const planningMediaParts: ModelContentPart[] = [
           ...(await editorSourceMedia(
             project,
@@ -7209,7 +7219,10 @@ async function handleAi(
             },
             analysisControl.signal,
             input.selectedClipIds,
-            input.range
+            input.range,
+            input.contentReview && !input.localOnly && !input.selectedClipIds?.length &&
+              input.range?.start === 0 && input.range.end === duration ? input.sourceStills : undefined,
+            sourceEvidence
           )),
           ...catalogEvidence.parts,
         ];
@@ -8058,7 +8071,7 @@ async function handleAi(
         }
         checkpoint();
         const preservedScenes = preservedSourceScenes(editorialCoverage, planningContext, changes);
-        if (preservedScenes.length || changes.some(operation => operation.type === "transition" || isGraphicLinkedSound(operation))) {
+        if (automaticTreatment || preservedScenes.length || changes.some(operation => operation.type === "transition" || isGraphicLinkedSound(operation))) {
           try {
             validationStage = "composition";
             const review = preflightAutonomousPlan(
@@ -8067,7 +8080,8 @@ async function handleAi(
               qualityAssets,
               checkpoint,
               { request: graphicRequest },
-              preservedScenes
+              preservedScenes,
+              Boolean(automaticTreatment)
             );
             const missing = review.omittedSounds?.filter(item => item.missingGraphic) ?? [];
             if (missing.length) {
@@ -8111,7 +8125,7 @@ async function handleAi(
             const candidate = [...others, inset];
             try {
               const reviewed = preflightAutonomousPlan(
-                qualityProject, candidate, qualityAssets, checkpoint, {request: graphicRequest}
+                  qualityProject, candidate, qualityAssets, checkpoint, {request: graphicRequest}, [], Boolean(automaticTreatment)
               );
               if (reviewed.changes.length === candidate.length) {
                 changes = candidate;
@@ -8142,7 +8156,7 @@ async function handleAi(
               assertExecutableEditPlan(settled);
               assertPlannedAutonomousComposition(qualityProject, settled);
               const reviewed = preflightAutonomousPlan(
-                qualityProject, settled, qualityAssets, checkpoint, {request: graphicRequest}
+                  qualityProject, settled, qualityAssets, checkpoint, {request: graphicRequest}, preservedScenes, Boolean(automaticTreatment)
               );
               if (reviewed.changes.length === settled.length &&
                   reviewed.changes.every((op, i) => op.id === settled[i].id) &&
@@ -8188,7 +8202,7 @@ async function handleAi(
           if (titled) {
             try {
               const reviewed = preflightAutonomousPlan(
-                qualityProject, titled, qualityAssets, checkpoint, {request: graphicRequest}
+                  qualityProject, titled, qualityAssets, checkpoint, {request: graphicRequest}, preservedScenes, Boolean(automaticTreatment)
               );
               if (reviewed.changes.length === titled.length && !reviewed.omittedSounds?.length) {
                 const repaired = titled.filter((op, i) => op !== changes[i]).map(op => op.id);
@@ -8250,6 +8264,9 @@ async function handleAi(
         });
         return json({
           summary,
+          ...(input.contentReview ? {
+            decisionEvidence: planningEvidence(sourceEvidence, catalogEvidence.retrieval, originalCompiledChanges, changes),
+          } : {}),
           ...(stockReview.omitted.length ? { stockReview } : {}),
           ...(editorialCoverage ? { editorialCoverage } : {}),
           ...(editorialNotes.length ? { editorialNotes } : {}),

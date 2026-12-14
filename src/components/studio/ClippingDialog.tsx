@@ -447,7 +447,8 @@ function ClipReview({
     report?.sourceSpeech;
   const review = workspace.projects
     .flatMap(p => p.sourceReviews ?? [])
-    .find(r => r.assetId === asset.id);
+    .filter(r => r.assetId === asset.id)
+    .sort((a,b)=>b.reviewedAt.localeCompare(a.reviewedAt))[0];
   const suggestions = useMemo(() => {
     const observations = review?.observations?.length
       ? review.observations

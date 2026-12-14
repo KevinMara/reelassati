@@ -5,6 +5,8 @@ import { Play, Pause } from "lucide-react";
 import { CompactSelect } from "@/components/ui/compact-select";
 import {
   GRAPHIC_KINDS,
+  GRAPHIC_FONTS,
+  graphicFontSupports,
   normalizeGraphic,
   type MotionGraphic,
 } from "@contracts/motion-graphics";
@@ -18,6 +20,8 @@ import {
   isSpatialGraphic,
   spatialTitleText,
 } from "@contracts/spatial-graphics";
+const defaultFace = { value: "default", label: "Editor Sans" };
+
 export function GraphicComposer({
   initial,
   draft,
@@ -96,8 +100,19 @@ export function GraphicComposer({
   }, [playing, playbackDuration]);
   const [saving, setSaving] = useState(false),
     [error, setError] = useState("");
-  const patch = (key: keyof MotionGraphic, value: string | number) =>
-    setG(normalizeGraphic({ ...g, [key]: value })!);
+  // Keep the user's choice while typing. If a new character isn't covered,
+  // preview and save the default, restoring the face when it fits again.
+  const [chosenFace, setChosenFace] = useState(g.fontId);
+  const patch = (key: keyof MotionGraphic, value: string | number) => {
+    const fontId =
+      key === "fontId"
+        ? value === "default"
+          ? undefined
+          : String(value)
+        : chosenFace;
+    if (key === "fontId") setChosenFace(fontId);
+    setG(normalizeGraphic({ ...g, [key]: value, fontId })!);
+  };
   const field =
     "w-full rounded-lg border border-border bg-background p-2 text-sm";
   const [width, height] = aspectRatio.split(":").map(Number);
@@ -222,6 +237,32 @@ export function GraphicComposer({
           "highlight",
         ].includes(g.kind) && (
           <>
+            <label
+              className="block space-y-2 text-sm"
+              htmlFor={`${controlId}-font`}
+            >
+              <span>{ui("Font")}</span>
+              <CompactSelect
+                id={`${controlId}-font`}
+                aria-label={ui("Font")}
+                value={g.fontId ?? "default"}
+                onValueChange={value => patch("fontId", value)}
+                options={[
+                  defaultFace,
+                  ...GRAPHIC_FONTS.map(face => ({
+                    value: face.id,
+                    label: face.label,
+                    disabled: !graphicFontSupports(face.id, g),
+                  })),
+                ]}
+              />
+              {chosenFace && !g.fontId && (
+                <span role="status" className="text-xs text-foreground/70">
+                  {GRAPHIC_FONTS.find(face => face.id === chosenFace)?.label} →
+                  {defaultFace.label}
+                </span>
+              )}
+            </label>
             <CompactSelect
               aria-label={ui("Graphic composition")}
               value={g.composition ?? "plain"}

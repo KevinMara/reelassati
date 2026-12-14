@@ -1,3 +1,4 @@
+import { EDITOR_FONTS, missingEditorFontCharacters } from "./editor-fonts";
 import {
   normalizeNativeGraphic,
   nativeGraphicTemplate,
@@ -53,8 +54,17 @@ export interface GraphicKeyframe {
   /** Interpolation from this keyframe to the next. Existing paths remain linear. */
   easing?: GraphicEasing;
 }
+/** Only faces with a bundled open license and checked static glyph metrics
+ * are eligible for authored, non-native titles. Native templates retain their
+ * own font bindings. Never pass an arbitrary family name to SVG or libass. */
+export const GRAPHIC_FONTS = EDITOR_FONTS.filter(face =>
+  /-(?:OFL|LICENSE)\.txt$/.test(face.license)
+);
+const graphicIds = new Set(GRAPHIC_FONTS.map(face => face.id));
+
 export interface MotionGraphic {
   native?: NativeGraphicSettings;
+  fontId?: string;
   kind: GraphicKind;
   text: string;
   color: string;
@@ -86,6 +96,24 @@ export interface MotionGraphic {
     perspective: number;
   };
 }
+export function graphicFontSupports(id: string, g: MotionGraphic) {
+  if (
+    !graphicIds.has(id) ||
+    g.native ||
+    !["text", "callout", "counter", "countdown"].includes(g.kind)
+  )
+    return false;
+  // Include all possible counter frames even if the current digit works.
+  const text =
+    g.kind === "countdown" || g.kind === "counter"
+      ? g.prefix +
+        "0123456789" +
+        (g.kind === "counter" && Math.min(g.from, g.to) < 0 ? "-" : "") +
+        g.suffix
+      : g.text;
+  return !missingEditorFontCharacters(id, text + (g.secondaryText ?? "")).length;
+}
+
 const bounded = (v: unknown, fallback: number, min: number, max: number) =>
   typeof v === "number" && Number.isFinite(v)
     ? Math.min(max, Math.max(min, v))
@@ -149,7 +177,7 @@ export function normalizeGraphic(value: unknown): MotionGraphic | undefined {
           : {}),
       });
     }
-  return {
+  const graphic: MotionGraphic = {
     ...(native ? { native } : {}),
     kind: v.kind as GraphicKind,
     text: text(copy[0], native ? 500 : 180, !!native),
@@ -223,6 +251,9 @@ export function normalizeGraphic(value: unknown): MotionGraphic | undefined {
       ? { motion: [...motion.values()].sort((a, b) => a.at - b.at) }
       : {}),
   };
+  if (typeof v.fontId === "string" && graphicFontSupports(v.fontId, graphic))
+    graphic.fontId = v.fontId;
+  return graphic;
 }
 /** Same frame clock for scrubbed preview and exported counters. */
 export function graphicText(

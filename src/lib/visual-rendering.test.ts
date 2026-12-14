@@ -288,7 +288,9 @@ describe("footage transforms and visual transitions", () => {
     ])
       expect(visualRenderFilter(zoomClip(), canvas)).toContain("geq");
   });
-  it("runs centered zooms and exposed-edge pans on the retained clock in the installed browser WASM core", async () => {
+  // Let both the opaque and alpha paths exercise the installed WASM core
+  // independently. Each requires several complete reference renders.
+  it.each(["opaque", "dissolve"])("runs centered zooms and exposed-edge pans on the retained clock in the installed browser WASM core (%s)", async mode => {
     vi.stubGlobal("self", { location: { href: "file:///ffmpeg-core.js" } });
     try {
       const require = createRequire(import.meta.url);
@@ -314,7 +316,7 @@ describe("footage transforms and visual transitions", () => {
           ],
         }),
       };
-      for (const sample of [c, translated]) {
+      if (mode === "opaque") for (const sample of [c, translated]) {
         const frames = [];
         for (const optimized of [true, false]) {
           core.exec(...zoomArgs(sample, optimized, "zoom.rgba"));
@@ -334,15 +336,18 @@ describe("footage transforms and visual transitions", () => {
           ],
         }),
       };
-      const frames = [];
-      for (const optimized of [true, false]) {
-        core.exec(...zoomArgs(pan, optimized, "pan.rgba"));
-        expect(core.ret).toBe(0);
-        core.reset();
-        frames.push((core.FS.readFile("pan.rgba") as Uint8Array).slice());
-        core.FS.unlink("pan.rgba");
+      if (mode === "opaque") {
+        const frames = [];
+        for (const optimized of [true, false]) {
+          core.exec(...zoomArgs(pan, optimized, "pan.rgba"));
+          expect(core.ret).toBe(0);
+          core.reset();
+          frames.push((core.FS.readFile("pan.rgba") as Uint8Array).slice());
+          core.FS.unlink("pan.rgba");
+        }
+        checkPanFrames(frames[0], frames[1], pan);
+        return;
       }
-      checkPanFrames(frames[0], frames[1], pan);
 
       for (const sample of [translated, pan]) {
         const dissolve = {

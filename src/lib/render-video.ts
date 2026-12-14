@@ -13,8 +13,7 @@ import {
   joinStockSectionsArgs,
   stockRenderSections,
 } from "./render-stock-sections";
-import { editorFont } from "@contracts/editor-fonts";
-import { fetchEditorFont } from "./editor-fonts";
+import { fetchEditorFont, renderFontIds } from "./editor-fonts";
 import { nativeTransitionRecipes } from "@contracts/native-transitions";
 import { effectiveTimelineClips } from "@contracts/timeline-mixer";
 import { materializeNativeTransition } from "@contracts/native-transition-materialize";
@@ -139,10 +138,10 @@ async function renderVideoWithLease(
       "DejaVuSans.ttf",
       new Uint8Array(await font.arrayBuffer())
     );
-    const captionFont = editorFont(project.captionAppearance?.fontId);
-    if (captionFont) {
-      const bytes = await fetchEditorFont(captionFont.id, options.signal);
-      await ffmpeg.writeFile(`${captionFont.id}.ttf`, bytes);
+    for (const id of renderFontIds(project)) {
+      options.signal.throwIfAborted();
+      const bytes = await fetchEditorFont(id, options.signal);
+      await ffmpeg.writeFile(`${id}.ttf`, bytes);
     }
     const sourceBlobs: Array<{ name: string; data: Blob }> = [];
     const audioIds = new Set<string>();

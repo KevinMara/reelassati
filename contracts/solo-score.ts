@@ -31,9 +31,17 @@ export function balanceSoloScore(
     project.duration < 5 ||
     project.duration > 30 ||
     project.clips.length !== 1 ||
-    changes.some(
-      c => !["style", "graphic", "sound", "caption"].includes(c.type)
-    )
+    changes.some(c => {
+      if (c.type !== "broll") return !["style", "graphic", "sound", "caption"].includes(c.type);
+      // edit-timeline inserts catalog B-roll muted. A missing, generated or
+      // unrelated source cannot establish that the music is still alone.
+      const p=c.parameters;
+      if(!p?.assetId || p.prompt || p.styleSource || !p.assetId.startsWith("shared:")) return true;
+      const layer=assets.find(a=>a.id===p.assetId);
+      return !layer || layer.status!=="ready" ||
+        !["video","image"].includes(layer.kind) || layer.kind!==layer.catalog?.kind ||
+        "shared:"+layer.catalog.id!==layer.id;
+    })
   )
     return;
   const clip = project.clips[0];

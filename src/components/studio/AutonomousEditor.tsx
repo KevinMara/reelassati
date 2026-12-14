@@ -1,4 +1,5 @@
 import { delegatesEditChoices } from "@contracts/automatic-direction";
+import { appliedEvidence, readDecisionEvidence } from "@contracts/edit-decision-evidence";
 import { sharedCatalogPlanningAssets } from "@contracts/shared-media-catalog";
 import {
   autoEditDirectionInput,
@@ -24,6 +25,7 @@ import { applyAutonomousCaptionTreatment } from "@contracts/editorial-captions";
 import { measureLabelChanges } from "@/lib/measure-label-changes";
 import { ReviewedDialogueFile, useReviewedDialogue } from "./ReviewedDialogueFile";
 import { measureShotLight } from "@/lib/shot-light";
+import { planningStills } from "@/lib/planning-stills";
 import { sameRecordingCaptions, withSelectedCaptions } from "@/lib/reuse-source-captions";
 import { preflightEditColorLuts } from "@/lib/catalog-color-lut-preflight";
 import { reviewPauseCuts } from "@/lib/editor-pause-cuts";
@@ -500,6 +502,7 @@ export function AutonomousEditor({
     let receiptsComplete = true;
     let rateLimitRetryAt: number | undefined;
     const savedSteps: string[] = [];
+    let decisionEvidence: ReturnType<typeof readDecisionEvidence>;
     const saveActivity = async (
       text: string,
       state:
@@ -541,6 +544,7 @@ export function AutonomousEditor({
               createdAt: previous?.createdAt ?? new Date().toISOString(),
               activity: {
                 kind: "auto-edit" as const,
+                ...(decisionEvidence ? {decisionEvidence} : {}),
                 steps: [...savedSteps],
                 ...(appliedTypes
                   ? { appliedTypes: [...new Set(appliedTypes)] }
@@ -866,11 +870,12 @@ export function AutonomousEditor({
         // text for planner instructions, budget rules, activity and retries.
         const automaticChoices = delegatesEditChoices(style);
         let titleSurfaces: import("@contracts/title-surface").TitleSurfaces | undefined;
-        const [measuredLabelChanges, shotLight] = await Promise.all([
+        const [measuredLabelChanges, shotLight, sourceStills] = await Promise.all([
           automaticChoices ? measureLabelChanges(working, runWorkspace.assets, signal) : [],
           automaticChoices && !referenceBrief
             ? measureShotLight(working, runWorkspace.assets, signal, undefined, value => { titleSurfaces = value; })
             : "",
+          planningStills(working, runWorkspace.assets, signal),
         ]);
         checkpoint();
         result = await platformApi.generateEditPlan(
@@ -878,6 +883,7 @@ export function AutonomousEditor({
             project: working,
             ...(measuredLabelChanges.length ? { measuredLabelChanges } : {}),
             ...(titleSurfaces ? { titleSurfaces } : {}),
+            ...(sourceStills.length ? { sourceStills } : {}),
             ...(reviewedDialogue ? { reviewedDialogue } : {}),
             command: `AUTONOMOUS COMPLETE EDIT. Style: ${style.trim() || AUTOMATIC_EDIT_DIRECTION}. Reference style evidence: ${referenceBrief || "No reference supplied"}. ${durationDirection} Brand: ${workspace.brandKit.name}; voice: ${workspace.brandKit.voice}; audience: ${workspace.brandKit.audience}. Review observations in project.sourceReviews use SOURCE timestamps; map them through each clip inPoint/start/speed before editing. Use project.sourceReviews for the recorded footage evidence and project.libraryMedia for eligible Library sources. Build the story form that fits this footage and brief; deliver its opening promise and meaningful ending without forcing an advertising structure. Remove only evidenced dead space, preserve speech meaning and all locked clips. ${captions ? "Use existing/transcribed words for captions; never fabricate spoken dialogue." : "Do not add captions."} Use editable graphic operations for motivated text, callouts, counters, arrows and highlights. Keep them clear of faces and existing source captions. Do not duplicate burned-in captions. Reuse appropriate library media. Choose supporting images and video shots from the story and actual coverage gaps, subject to every explicit user restriction. Use broll operations with parameters.prompt and parameters.mediaKind. Each generated image is 1K and each generated video is 5 seconds; fit the requested insert to its usable length. Prefer relevant licensed stock or owned footage when it achieves the intended picture. The user brief controls generation permission. If it excludes paid or generated media, use existing media and editable graphics only. Never treat these general editing instructions as overriding that restriction. Mark a generated shot parameters.optional=true only if the core story remains complete without it; required coverage is optional=false. This distinction informs the estimate, never a media quota. Do not add decorative filler just to spend credits. No new voiceover or unpriced generation. For audio, duck existing music under speech. Include executable parameters for every operation.${shotLight}`,
             model,
@@ -922,6 +928,7 @@ export function AutonomousEditor({
       )
         preparationCategories.push({ type: "caption" });
       assertAutonomousMediaBudget(result.changes);
+      decisionEvidence = readDecisionEvidence(result.decisionEvidence);
       let changesToApply = result.changes.filter(
         op =>
           op.type !== "caption" ||
@@ -963,7 +970,8 @@ export function AutonomousEditor({
         {
           request: style.startsWith("ANALYZER OPTIMIZATION BRIEF") ? "" : style,
         },
-        preservedSourceScenes(result.editorialCoverage, currentPlanningContext, changesToApply)
+        preservedSourceScenes(result.editorialCoverage, currentPlanningContext, changesToApply),
+        delegatesEditChoices(style)
       );
       changesToApply = graphicReview.changes;
       if (pauses.held.length) {
@@ -1039,6 +1047,7 @@ export function AutonomousEditor({
       ]);
       if (withheld.size && !changesToApply.length && !preparationCategories.length) {
         const receipt = autonomousResultReceipt("", [], receiptReview, ui, editorialCoverage, result.stockReview);
+        decisionEvidence = appliedEvidence(decisionEvidence, working.clips, [], []);
         await saveActivity(receipt.summary, receipt.status, [], undefined, receipt.details, undefined, editorialCoverage);
         setFinished(true);
         setStatus(receipt.summary);
@@ -1271,6 +1280,8 @@ export function AutonomousEditor({
       }
       const steps: Array<{ label: string; project: EditProject }> = [];
       const appliedOperations: Array<Pick<EditOperation, "type">> = [];
+      const beforeExecution = working.clips;
+      const events: Array<{clips: EditProject["clips"]; operation: string}> = [];
       working = executeAutonomousPlan(
         working,
         executable,
@@ -1278,10 +1289,11 @@ export function AutonomousEditor({
         checkpoint,
         (snapshot, operation) => {
           steps.push({ label: operation.label, project: snapshot });
+          events.push({clips:snapshot.clips, operation:operation.id});
           appliedOperations.push({ type: operation.type });
         }
       );
-      const problems = auditAutomatedEdit(project, working, allAssets, undefined, graphicReview.preservedRoleBadges);
+      const problems = auditAutomatedEdit(project, working, allAssets, undefined, graphicReview.preservedRoleBadges, delegatesEditChoices(style));
       if (problems.length)
         throw new Error(
           `The AI edit needs correction: ${problems.slice(0, 3).join("; ")}. Your original timeline is intact.`
@@ -1322,6 +1334,7 @@ export function AutonomousEditor({
       checkpoint();
       planCache.clear();
       setCompletedSteps([...savedSteps]);
+      decisionEvidence = appliedEvidence(decisionEvidence, beforeExecution, events, allAssets);
       await saveActivity(
         receipt.summary,
         receipt.status,

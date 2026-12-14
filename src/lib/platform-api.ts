@@ -1,4 +1,5 @@
 import { speechCreditCost, speechCharacterCount } from "@contracts/billing";
+import { encodeEditRequest } from "@contracts/planning-footage";
 import type { LOCAL_SILENCE_CHECK } from "@contracts/local-speech-model";
 import { catalogRequest } from "./catalog-request";
 import {
@@ -1341,6 +1342,7 @@ export const platformApi = {
       contentReview?: boolean;
       graphicRequest?: string;
       titleSurfaces?: import("@contracts/title-surface").TitleSurfaces;
+      sourceStills?: import("@contracts/planning-footage").PlannerStill[];
       measuredLabelChanges?: import("@contracts/picture-beats").MeasuredLabelChange[];
       reviewedDialogue?: import("@contracts/reviewed-dialogue").ReviewedDialogue;
       transitionPlanning?: true;
@@ -1395,6 +1397,7 @@ export const platformApi = {
         sharedCatalog?: import("@contracts/shared-media-catalog").SharedMediaCatalogItem[];
         captionTreatment?: import("@contracts/editorial-captions").AutonomousCaptionTreatment;
         qualityReview?: import("@contracts/edit-plan-quality").EditPlanQualityReview;
+        decisionEvidence?: import("@contracts/edit-decision-evidence").EditDecisionEvidence;
         styleExampleUse?: import("@contracts/edit-style-template").StyleExampleUse[];
         editorialNotes?: import("@contracts/editorial-notes").EditorialNote[];
         editorialCoverage?: import("@contracts/editorial-coverage").EditorialCoverageReview;
@@ -1406,7 +1409,7 @@ export const platformApi = {
         {
           method: "POST",
           headers: { Accept: ANALYZER_STREAM_TYPE },
-          body: JSON.stringify({ ...input, requestId }),
+          body: encodeEditRequest(input, requestId),
           signal: local.signal,
         },
         false,

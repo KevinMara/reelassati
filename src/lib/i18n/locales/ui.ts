@@ -49,6 +49,7 @@ import { czechUi } from "./ui-cs";
 import { indonesianUi } from "./ui-id";
 import { swedishUi } from "./ui-sv";
 import { analyzerUi } from "./ui-analyzer";
+import { comparisonUi } from "./ui-post-comparison";
 import { editDurationUi } from "./ui-edit-duration";
 import { editorRedesignUi } from "./ui-editor-redesign";
 import { editorInteractionUi } from "./ui-editor-interactions";
@@ -158,7 +159,7 @@ for (const [language, translation] of Object.entries(stylesWorkspaceUi)) {
 
 for (const language of INTERFACE_LANGUAGE_CODES) {
   if (language !== "en")
-    Object.assign(uiLocales[language], brandSettingsUi(language), serviceSettingsUi(language));
+    Object.assign(uiLocales[language], comparisonUi(language), brandSettingsUi(language), serviceSettingsUi(language));
 }
 
 for (const [code, entries] of Object.entries(captionMotionUi))

@@ -56,6 +56,7 @@ export const EDIT_PLAN_VALIDATION_REASONS = [
   "audit_empty_edit",
   "audit_picture_removed",
   "audit_blank_opening",
+  "audit_picture_gap",
   "audit_locked_changed",
   "audit_timing_invalid",
   "audit_missing_media",

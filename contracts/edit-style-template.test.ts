@@ -4,6 +4,9 @@ import {
   normalizeEditStyleProfile,
   normalizeEditStyleTemplates,
   editStyleDirection,
+  editTemplateDirection,
+  commonStyleEvidence,
+  type EditStyleTemplate,
   referenceStyleSchema,
 } from "./edit-style-template";
 import type { EditProject } from "./workspace";
@@ -58,6 +61,30 @@ const edited = {
   ],
 } as unknown as EditProject;
 describe("adaptive editing style templates", () => {
+  it("finds recurring traits and genuine variations without voting on adjusted or unobserved references", () => {
+    const profile = captureEditStyle(edited);
+    profile.shotSeconds = {short:1,typical:2,long:4};
+    profile.traits.framing = "wide";
+    profile.traits.color = "cool";
+    profile.traits.sound = "unknown";
+    const template: EditStyleTemplate = {
+      id:"s",name:"Reference",source:"reference",referenceAssetId:"source",profile,
+      examples: [
+        {id:"b",name:"Second",source:"reference",assetId:"a2",
+         profile:{...profile,traits:{...profile.traits,framing:"close",sound:"ambient"},shotSeconds:{short:1,typical:5,long:7}}},
+        {id:"c",name:"Third",source:"reference",assetId:"a3",feedback:"adjust",profile:{...profile,traits:{...profile.traits,color:"warm"}}},
+        {id:"d",name:"Fourth",source:"reference",assetId:"a4",feedback:"exclude",profile},
+        {id:"e",name:"Fifth",source:"reference",assetId:"a5"},
+        {id:"f",name:"Repeat",source:"reference",assetId:"source",profile},
+      ],
+    };
+    const facts = commonStyleEvidence(template);
+    expect(facts).toMatchObject({profiles:2,repeated:{color:"cool"}, varies:["framing"],typicalShotSeconds:{shortest:2,median:3.5,longest:5}});
+    expect(facts?.repeated.sound).toBeUndefined();
+    expect(editTemplateDirection(template)).toContain(JSON.stringify(facts));
+    template.examples![0].feedback = "exclude";
+    expect(editTemplateDirection(template)).not.toContain("RETAINED STYLE COMPARISON");
+  });
   it("captures real transcript captions without requiring a synthetic caption clip", () => {
     const project = {
       ...edited,

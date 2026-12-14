@@ -1,4 +1,5 @@
 import { delegatesEditChoices } from "./automatic-direction";
+import { automaticCardFits } from "./automatic-card-fit";
 import { planningCueRoles, unboundGraphicDecisions, type SavedGraphicSource } from "./saved-graphic-sources";
 import { projectedSourceRegions } from "./graphic-planning-space";
 import type { Asset, EditOperation, EditProject } from "./workspace";
@@ -284,7 +285,7 @@ function separateSavedSteps(project: EditProject, row: EditOperation[], track: E
   const unit = project.aspectRatio === "9:16" ? 9 / 16 : project.aspectRatio === "16:9" ? 16 / 9 : 1;
   const inward = dot.y >= 50 ? -unit : unit;
   const stroke = Math.max(0.2, rule.strokeWidth || 0.4);
-  const cardHeight = Math.max(...cards.map(g => graphicCardLayout(g.text, g.size, g.padding).height));
+  const cardHeight = Math.max(...cards.map(g => graphicCardLayout(g.text, g.size, g.padding, g.secondaryText, g.fontId).height));
   const lineY = dot.y + inward * (graphicShapeDimensions(dot).height / 2 + 1 + stroke / 2);
   const rowY = lineY + inward * (stroke / 2 + 1 + cardHeight / 2);
   const moved = [marker, repositionGraphic(line, rule.x, lineY, true),
@@ -455,6 +456,7 @@ export function finalizeEditPlanGraphics(
     if (
       !decision ||
       operation.parameters?.graphicMode === "update" ||
+      project.clips.some(clip => clip.locked && operation.targetClipIds.includes(clip.id)) ||
       !graphic ||
       !["text", "callout"].includes(graphic.kind)
     )
@@ -503,6 +505,18 @@ export function finalizeEditPlanGraphics(
       const candidate = sameAnchor ? source : repositionGraphic(source, position.x, position.y);
       if (!candidate || candidate === operation) continue;
       if (tryPlacement([candidate])) break;
+    }
+    if (rejected.has(operation.id) && delegatesEditChoices(request) &&
+        !savedSources.length && !graphic.native &&
+        decision.issues.every(issue => layoutIssues.has(issue.reason))) {
+      const current = changes.flatMap(op =>
+        op === operation ? [operation] : accepted.has(op.id) ? [accepted.get(op.id)!] : []
+      );
+      const { draft } = draftAutonomousPlan(project, current, assets, checkpoint);
+      for (const candidate of automaticCardFits(project, draft, assets, changes, operation, checkpoint)) {
+        checkpoint();
+        if (tryPlacement([candidate])) break;
+      }
     }
   }
   let result = changes.flatMap(item =>

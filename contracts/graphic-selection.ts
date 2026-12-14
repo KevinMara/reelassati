@@ -81,7 +81,8 @@ export function graphicSelectionBounds(
         frame.text,
         g.size,
         g.kind === "callout" ? g.padding : 0,
-        g.secondaryText
+        g.secondaryText,
+        g.fontId
       );
       box(
         -layout.width / 2,
@@ -94,12 +95,19 @@ export function graphicSelectionBounds(
         frame.text,
         g.size,
         g.padding,
-        g.secondaryText
+        g.secondaryText,
+        g.fontId
       );
-      const secondary = graphicCardLayout(g.secondaryText, g.size * 0.6, 0);
+      const secondary = graphicCardLayout(
+        g.secondaryText,
+        g.size * 0.6,
+        0,
+        "",
+        g.fontId
+      );
       box(
         -secondary.width / 2,
-        layout.secondaryY - g.size * 0.36,
+        layout.secondaryY - layout.secondaryLineHeight / 2,
         secondary.width,
         layout.secondaryHeight
       );

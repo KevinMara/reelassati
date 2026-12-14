@@ -18,6 +18,7 @@ import {
   type SocialMetric,
 } from "@contracts/social-analytics";
 import { platformApi } from "@/lib/platform-api";
+import { PostComparison } from "@/components/analytics/PostComparison";
 
 const COLORS = [
   "#a78bfa",
@@ -273,6 +274,7 @@ export function SocialPerformance() {
           {ui("Connect social accounts")}
         </Link>
       )}
+      <PostComparison posts={result?.posts} />
       {posts.length > 0 && rankedPosts.length === 0 && (
         <p role="status" className="mt-5 text-sm text-foreground/70">
           {ui("{{metric}} · No data for this period", {
@@ -340,12 +342,6 @@ export function SocialPerformance() {
               ))}
             </tbody>
           </table>
-          <p className="mt-2 text-sm text-foreground/70">
-            {ui(
-              "Test a new opening. Compare {{metric}} on similar posts on the same platform after the same time online.",
-              { metric: metricLabels[metrics[0]] }
-            )}
-          </p>
         </div>
       )}
     </section>

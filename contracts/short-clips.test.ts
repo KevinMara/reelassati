@@ -19,6 +19,21 @@ const interview = [
 ];
 
 describe("source-clock clip candidates", () => {
+  it("keeps the premise and evidence when a visual observation isolates an answer",()=>{
+    const [clip]=discoverShortClips({duration:95,preset:"general",segments:[
+     speech(11,14,"Qual è la differenza?","A"),speech(14.1,18,"Ecco il risultato.","B"),
+     speech(18.5,26,"Il riflesso è scomparso.","B"),speech(40,42,"A separate subject.")],
+     observations:[{start:15,end:17,text:"The two versions are held side by side."}],limit:1});
+    expect(clip).toMatchObject({start:11,end:26,evidence:"observation"});
+  });
+  it("keeps a nearby consequence in both presets and respects a long pause",()=>{
+    for (const preset of ["general","interview"] as const) {
+     const clips=discoverShortClips({duration:100,preset,segments:[
+       speech(4,26,"The cable had worn through."),speech(26.9,37,"Because of that, the display went dark."),
+       speech(44,55,"Perché lo abbiamo fatto?"),speech(55,60,"Per il tempo.") ]});
+     expect(clips.map(c=>[c.start,c.end])).toEqual([[4,37],[44,60]]);
+    }
+  });
   it("keeps a question with its answer, joins fragmented captions, and stops before the next Q&A", () => {
     const clips = discoverShortClips({
       duration: 600,

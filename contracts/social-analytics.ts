@@ -27,6 +27,22 @@ export interface SocialAnalyticsResponse {
   message?: string;
 }
 
+/** A partially filled page can be followed by more posts after provider filtering.
+ * https://docs.zernio.com/core/analytics */
+export function socialPagination(
+  metadata: unknown,
+  page: number,
+  length: number
+) {
+  const pages = object(metadata).pages;
+  return {
+    hasMore:
+      typeof pages === "number" && Number.isSafeInteger(pages) && pages >= page
+        ? page < pages
+        : length >= 100,
+  };
+}
+
 /** Rank only reported counts. Other metrics on unranked posts still count toward totals. */
 export function topSocialPosts(
   posts: readonly SocialPostMetrics[],

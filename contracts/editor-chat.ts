@@ -213,6 +213,7 @@ export interface EditorChatMessage {
     styleExampleUse?: import("./edit-style-template").StyleExampleUse[];
     editorialNotes?: import("./editorial-notes").EditorialNote[];
     editorialCoverage?: import("./editorial-coverage").EditorialCoverageReview;
+    decisionEvidence?: import("./edit-decision-evidence").EditDecisionEvidence;
   };
   range?: { start: number; end: number };
   ranges?: { start: number; end: number }[];

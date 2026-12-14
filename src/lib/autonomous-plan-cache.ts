@@ -13,6 +13,7 @@ export interface AutonomousPlanResult {
   sharedCatalog?: import("@contracts/shared-media-catalog").SharedMediaCatalogItem[];
   captionTreatment?: AutonomousCaptionTreatment;
   qualityReview?: import("@contracts/edit-plan-quality").EditPlanQualityReview;
+  decisionEvidence?: import("@contracts/edit-decision-evidence").EditDecisionEvidence;
   styleExampleUse?: import("@contracts/edit-style-template").StyleExampleUse[];
   editorialNotes?: import("@contracts/editorial-notes").EditorialNote[];
   editorialCoverage?: import("@contracts/editorial-coverage").EditorialCoverageReview;

@@ -187,6 +187,13 @@ demonstration. Aim for at most twelve spoken words and concise on-screen text
 per hook; adapt naturally to the requested language. Explain each selection
 with a short creative reason. Ranking is a creative choice, never a measured
 viral score, reach prediction or performance guarantee.
+Rank the hooks against the actual audience and what the creator can show.
+Connect each reason to a specific proof, useful turn or visual payoff in this
+brief. Drop openings that would require unavailable footage or unsupported claims.
+When an opening or payoff test is requested, vary only that element and keep
+the other part recognizably fixed. The test is a hypothesis, never an observed
+performance result. Give the viewer something specific worth passing on without
+adding an engagement request. Keep the customer's explicit constraints first.
 Write one coherent chosen script, beginning with its promise, providing context
 and concrete value beats, delivering the payoff and ending on one relevant CTA.
 Use the brief and available footage to choose a structure. In a reaction, give

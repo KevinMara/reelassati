@@ -129,3 +129,64 @@ it("uses the selected time interval, validates storage bytes and respects cancel
   ).rejects.toThrow();
   expect(io.owned).not.toHaveBeenCalled();
 });
+
+it("supplies actual stills for unsent owned sources only and binds decoder time to the retained clip", async () => {
+  const io = access();
+  // 48 x 32 blue FFmpeg frame
+  const url =
+    "data:image/jpeg;base64,/9j/4AAQSkZJRgABAgAAAQABAAD//gAQTGF2YzYyLjI4LjEwMQD/2wBDAAgEBAQEBAUFBQUFBQYGBgYGBgYGBgYGBgYHBwcICAgHBwcGBgcHCAgICAkJCQgICAgJCQoKCgwMCwsODg4RERT/xABNAAEBAAAAAAAAAAAAAAAAAAAABwEBAQEAAAAAAAAAAAAAAAAAAAUHEAEAAAAAAAAAAAAAAAAAAAAAEQEAAAAAAAAAAAAAAAAAAAAA/8AAEQgAIAAwAwEiAAIRAAMRAP/aAAwDAQACEQMRAD8AjgDf0oAAAAAAAAAB/9k=";
+  const project = {
+    clips: ["a", "b", "c", "d", "e", "f", "foreign", "g"].map((id, i) =>
+      clip(id, id, { start: 3 * i })
+    ),
+  };
+  const still = (clipId: string, time = 6) => ({
+    clipId,
+    sourceTime: time,
+    url,
+  });
+  const evidence: import("../contracts/edit-decision-evidence").SourceEvidence[] =
+    [];
+  const result = await editorSourceMedia(
+    project,
+    io,
+    new AbortController().signal,
+    [],
+    undefined,
+    [
+      still("b"),
+      still("b"),
+      still("a"),
+      still("c", 12),
+      still("foreign"),
+      still("missing"),
+      { ...still("c"), url: "https://example.com/image.jpg" },
+      { ...still("c"), url: "data:image/jpeg;base64,/9j/AAAA" },
+    ],
+    evidence
+  );
+  expect(evidence.filter(e => e.input === "original")).toHaveLength(4);
+  expect(evidence.filter(e => e.input === "stills")).toEqual([
+    { input: "stills", assetId: "b", times: [6] },
+  ]);
+  expect(evidence).toContainEqual({ input: "indirect", assetId: "foreign" });
+  expect(JSON.stringify(evidence)).not.toContain("base64");
+  expect(result.filter(p => p.type === "image_url")).toEqual([
+    { type: "image_url", image_url: { url } },
+  ]);
+  expect(result).toContainEqual({
+    type: "text",
+    text: expect.stringContaining('"timeline":3.5'),
+  });
+  expect(result.filter(p => p.type === "video_url")).toHaveLength(4);
+});
+it("uses the last available original in a blank build rather than truncating at clip four", async () => {
+  const io = access();
+  const project = {
+    clips: ["a", "b", "c", "d", "e"].map((id, i) =>
+      clip(id, id, { start: 3 * i })
+    ),
+  };
+  await editorSourceMedia(project, io, new AbortController().signal);
+  expect(io.owned.mock.calls.map(([id]) => id)).toContain("e");
+});

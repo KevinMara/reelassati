@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Asset, EditOperation, EditProject } from "./workspace";
 import { normalizeGraphic } from "./motion-graphics";
+import { graphicCardLayout } from "./graphic-layout";
 import { captureEditStyle } from "./edit-style-template";
 import { GRAPHIC_PRESETS } from "./editor-presets";
 import { instantiateGraphicPreset } from "./graphic-design-evidence";
@@ -452,6 +453,58 @@ describe("bounded graphic quality correction", () => {
         .every(clip => clip.volume === 1)
     ).toBe(true);
   });
+
+  it("fits a delegated card inside a measured narrow slot and retains the original wording and target", () => {
+    const graphic = normalizeGraphic({ ...safe.parameters.graphic!, size: 7.5, x: 50, y: 50 })!;
+    const card = { ...safe, parameters: { ...safe.parameters, graphic } };
+    const width = graphicCardLayout(graphic.text, graphic.size, graphic.padding).width;
+    const blocked = (100 - width + 1) / 200;
+    const at = structuredClone(project);
+    const evidence = at.sourceReviews![0].visualProtection!;
+    evidence.regions = [0, 1 - blocked].map((x, i) => ({
+      ...evidence.regions[0], id: String(i), rect: { x, y: 0, width: blocked, height: 1 },
+    }));
+    const before = structuredClone(card);
+    expect(reviewEditPlanGraphics(at, [card], [asset], "", checkpoint).omitted).toHaveLength(1);
+    const result = finalizeEditPlanGraphics(at, [card], [asset], "Fai tu", checkpoint);
+    expect(result.qualityReview.repairedOperationIds).toEqual([card.id]);
+    const fitted = result.changes[0];
+    expect(fitted).toMatchObject({ start: card.start, end: card.end, targetClipIds: card.targetClipIds,
+      parameters: { graphic: { text: graphic.text } } });
+    expect(fitted.parameters!.graphic!.size).toBeLessThan(graphic.size);
+    expect(fitted.parameters!.graphic!.size).toBeGreaterThanOrEqual(graphic.size * 0.75);
+    expect(clientPreflight(at, result.changes, [asset], checkpoint, "automatic").omitted).toEqual([]);
+    expect(card).toEqual(before);
+    for (const [source, request] of [
+      [at, 'Keep the original size, place it in available space'],
+      [{ ...at, referenceStyleBrief: "Match this example." }, ""],
+    ] as const) {
+      expect(finalizeEditPlanGraphics(source as EditProject, [card], [asset], request, checkpoint)
+        .qualityReview.repairedOperationIds).toEqual([]);
+    }
+    const locked = { ...at, clips: [{ ...at.clips[0], locked: true }] };
+    expect(() => finalizeEditPlanGraphics(locked, [card], [asset], "", checkpoint)).toThrow(/locked/);
+  }, 20000);
+
+  it("ends a movable automatic label before the frame fills, never retiming a linked cue or a direct request", () => {
+    const at = structuredClone(project);
+    const region = at.sourceReviews![0].visualProtection!.regions[0];
+    Object.assign(region, { start: 2.75, rect: { x: 0, y: 0, width: 1, height: 1 } });
+    const result = finalizeEditPlanGraphics(at, [safe], [asset], "", checkpoint);
+    expect(result.qualityReview.repairedOperationIds).toEqual([safe.id]);
+    expect(result.changes[0]).toMatchObject({ start: 1, end: 2.75, parameters: { graphic: { text: "30 domande" } } });
+    expect(clientPreflight(at, result.changes, [asset], checkpoint, "automatic").omitted).toEqual([]);
+    expect(finalizeEditPlanGraphics(at, [safe], [asset], "Place in available space", checkpoint).changes).toEqual([]);
+    const cue = { ...operation("hit", "sound", { assetId: "cue", syncGraphicLabel: safe.label }), start: 3, end: 3.2 };
+    const audio = { ...asset, kind: "audio" as const, id: "cue" };
+    const together = finalizeEditPlanGraphics(at, [safe, cue], [asset, audio], "", checkpoint);
+    expect(together.qualityReview.repairedOperationIds).toEqual([]);
+    const verified = clientPreflight(at, together.changes, [asset, audio], checkpoint, "automatic");
+    expect(verified.changes).toEqual([]);
+    expect(verified.omittedSounds?.[0]?.missingGraphic).toBe(true);
+    region.start = 1.15;
+    expect(finalizeEditPlanGraphics(at, [safe], [asset], "", checkpoint).changes).toEqual([]);
+  }, 20000);
 
   it("keeps valid work and records unsupported overlays instead of failing the entire edit", () => {
     const result = finalizeEditPlanGraphics(

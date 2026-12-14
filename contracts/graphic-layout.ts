@@ -4,11 +4,12 @@ import {
   getCaptionPreset,
 } from "./editor-presets";
 import { graphicFrame, type MotionGraphic } from "./motion-graphics";
+import { editorFontMetrics } from "./editor-fonts";
 /** The bundled font metrics decide graphic line breaks for both CSS and ASS. */
-export function graphicTextLines(text: string, size: number) {
+export function graphicTextLines(text: string, size: number, fontId?: string) {
   return captionLines(
     text,
-    { ...getCaptionPreset("classic"), size, maxCharacters: 1000 },
+    { ...getCaptionPreset("classic"), size, fontId, maxCharacters: 1000 },
     { avoidWidows: false }
   );
 }
@@ -35,30 +36,42 @@ export function graphicCardLayout(
   text: string,
   size: number,
   padding = 1.5,
-  secondaryText = ""
+  secondaryText = "",
+  fontId?: string
 ) {
-  const lines = graphicTextLines(text, size).split("\n");
+  const metrics = editorFontMetrics(fontId);
+  const lineHeight = size * (metrics?.height ?? 1.2);
+  const lines = graphicTextLines(text, size, fontId).split("\n");
   const secondaryLines = secondaryText
-    ? graphicTextLines(secondaryText, size * 0.6).split("\n")
+    ? graphicTextLines(secondaryText, size * 0.6, fontId).split("\n")
     : [];
   const width =
     Math.max(
       size,
       ...lines.map(
-        line => captionLineWidth(line, { ...getCaptionPreset(), size }) * 1.08
+        line =>
+          captionLineWidth(line, { ...getCaptionPreset(), size, fontId }) * 1.08
       ),
       ...secondaryLines.map(
         line =>
-          captionLineWidth(line, { ...getCaptionPreset(), size: size * 0.6 }) *
-          1.08
+          captionLineWidth(line, {
+            ...getCaptionPreset(),
+            size: size * 0.6,
+            fontId,
+          }) * 1.08
       )
     ) +
     padding * 2;
-  const secondaryHeight = secondaryLines.length * size * 0.72;
-  const secondaryY = lines.length * size * 0.6 + size * 0.36;
+  const secondaryLineHeight = metrics ? lineHeight * 0.6 : size * 0.72;
+  const secondaryHeight = secondaryLines.length * secondaryLineHeight;
+  const secondaryY = (lines.length * lineHeight + secondaryLineHeight) / 2;
   return {
+    lines,
+    lineHeight,
+    secondaryLineHeight,
+    baseline: metrics ? (size * (metrics.ascent - metrics.descent)) / 2 : 0,
     width,
-    height: lines.length * size * 1.2 + padding * 2 + secondaryHeight,
+    height: lines.length * lineHeight + padding * 2 + secondaryHeight,
     secondaryLines,
     secondaryHeight,
     secondaryY,
@@ -103,8 +116,21 @@ export function graphicShapes(
     height: h,
     strokeWidth: border,
   } = graphicShapeDimensions(g, canvasHeightToWidth);
-  if (g.kind === "callout") {
-    const card = graphicCardLayout(f.text, g.size, g.padding, g.secondaryText);
+  // A new face can move the lower line or widen a quote past the legacy
+  // accent. Keep those rules clear of the actual rendered copy.
+  const customRule =
+    g.fontId && (g.composition === "quote" || g.composition === "progress");
+  const card =
+    g.kind === "callout" || customRule
+      ? graphicCardLayout(
+          f.text,
+          g.size,
+          g.kind === "callout" ? g.padding : 0,
+          g.secondaryText,
+          g.fontId
+        )
+      : undefined;
+  if (g.kind === "callout" && card) {
     rect(
       0,
       card.centerY,
@@ -159,13 +185,25 @@ export function graphicShapes(
     });
     shapes.push({ points, color: g.color });
   }
-  if (g.composition === "quote")
-    rect(-35, 0, 0.6, g.size * 3, g.accent ?? g.color);
+  if (g.composition === "quote") {
+    if (customRule && card)
+      rect(
+        -card.width / 2 - 0.85,
+        card.centerY,
+        0.6,
+        card.height,
+        g.accent ?? g.color
+      );
+    else rect(-35, 0, 0.6, g.size * 3, g.accent ?? g.color);
+  }
   if (g.composition === "progress") {
     const p = Math.max(0, Math.min(1, elapsed / Math.max(1 / 30, duration)));
-    rect(0, g.size * 1.4, w, 0.8, g.background);
-    if (p > 0)
-      rect(-w / 2 + (w * p) / 2, g.size * 1.4, w * p, 0.8, g.accent ?? g.color);
+    const y =
+      customRule && card
+        ? Math.max(g.size * 1.4, card.centerY + card.height / 2 + 0.85)
+        : g.size * 1.4;
+    rect(0, y, w, 0.8, g.background);
+    if (p > 0) rect(-w / 2 + (w * p) / 2, y, w * p, 0.8, g.accent ?? g.color);
   }
   return shapes;
 }

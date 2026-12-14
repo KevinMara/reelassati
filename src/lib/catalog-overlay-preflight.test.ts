@@ -328,6 +328,71 @@ describe("selected catalog pixel preflight with actual native renderer", () => {
       })
     ).rejects.toBeDefined();
   });
+  it("uses the full rendered alpha plane only for a lone, translucent overlay", async () => {
+    const data = fixture(png(rgba([255, 255, 255, 255])), "overlay");
+    data.clip.visual = normalizeVisual({ blendMode: "overlay", opacity: 0.28 });
+    const engine = nativeEngine();
+    const exec = vi.spyOn(engine, "exec");
+    const receipt = await preflightCatalogOverlays({
+      ...data,
+      createEngine: async () => engine,
+    });
+    expect(receipt.checkedOperationIds).toEqual(["insert"]);
+    expect(exec.mock.calls.map(([args]) => args.at(-1))).toEqual([
+      "overlay-alpha.raw",
+    ]);
+    // Two .30 layers over the same source can lose 51% of its contrast.
+    data.clip.visual = normalizeVisual({ blendMode: "overlay", opacity: 0.3 });
+    data.project.clips.push({ ...data.clip, id: "second", lane: 3 });
+    const stacked = await preflightCatalogOverlays({
+      ...data,
+      operationClipIds: { insert: ["insert"], second: ["second"] },
+      createEngine: async () => nativeEngine(),
+    });
+    expect(stacked.blockedOperationIds).toEqual(["insert", "second"]);
+  }, 60000);
+
+  it("falls back to the full color check when keyframes violate a low base opacity", async () => {
+    const data = fixture(png(rgba([255, 255, 255, 255])), "overlay");
+    data.clip.visual = normalizeVisual({
+      blendMode: "overlay",
+      opacity: 0.28,
+      keyframes: [
+        { at: 0, opacity: 0.28 },
+        { at: 0.5, opacity: 1 },
+        { at: 1, opacity: 0.28 },
+      ],
+    });
+    const engine = nativeEngine();
+    const exec = vi.spyOn(engine, "exec");
+    const dynamic = await preflightCatalogOverlays({
+      ...data,
+      createEngine: async () => engine,
+    });
+    expect(exec.mock.calls.map(([args]) => args.at(-1))).toContain(
+      "overlay-alpha.raw"
+    );
+    expect(dynamic.blockedOperationIds).toEqual(["insert"]);
+  }, 60000);
+
+  it("fails closed on a changed asset or missing layout even at low opacity", async () => {
+    const data = fixture(png(rgba([255, 255, 255, 255])));
+    data.clip.visual = normalizeVisual({ opacity: 0.28 });
+    const changed = await preflightCatalogOverlays({
+      ...data,
+      loadAsset: async () => new Blob(["different"]),
+      createEngine: async () => nativeEngine(),
+    });
+    expect(changed.unverifiedOperationIds).toEqual(["insert"]);
+    data.project.sourceReviews = [];
+    const create = vi.fn(async () => nativeEngine());
+    const missing = await preflightCatalogOverlays({
+      ...data,
+      createEngine: create,
+    });
+    expect(missing.unverifiedOperationIds).toEqual(["insert"]);
+    expect(create).not.toHaveBeenCalled();
+  });
   it("protects the visible incoming source handle before the main shot starts", async () => {
     const data = fixture(png(rgba([255, 255, 255, 255])));
     const source = data.project.clips[0];
@@ -493,6 +558,22 @@ describe("selected catalog pixel preflight in the shipped WASM renderer", () => 
     );
     expect(result.blockedOperationIds).toEqual(["insert"]);
     expect(result.findings[0].time).toBeCloseTo(5 / 30, 5);
+  }, 60000);
+  it("verifies transformed alpha on every frame before accepting low-opacity assets", async () => {
+    const data = fixture(png(rgba([255, 255, 255, 255])), "overlay");
+    data.clip.visual = normalizeVisual({ blendMode: "overlay", opacity: 0.28 });
+    const engine = wasmEngine();
+    const exec = vi.spyOn(engine, "exec");
+    const clear = await preflightCatalogOverlays({
+      ...data,
+      createEngine: async () => engine,
+    });
+    expect(clear.checkedOperationIds, logs.slice(-8).join("\n")).toEqual([
+      "insert",
+    ]);
+    expect(exec.mock.calls.map(([args]) => args.at(-1))).toEqual([
+      "overlay-alpha.raw",
+    ]);
   }, 60000);
   it("preserves authored alpha and evaluates the combined obstruction of selected layers", async () => {
     const data = fixture(png(rgba([255, 255, 255, 77])));

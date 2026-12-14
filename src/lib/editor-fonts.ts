@@ -4,6 +4,30 @@ import {
   editorFontMetrics,
 } from "@contracts/editor-fonts";
 
+import { normalizeGraphic } from "@contracts/motion-graphics";
+import { effectiveTimelineClips } from "@contracts/timeline-mixer";
+import type { EditProject } from "@contracts/workspace";
+
+/** One checked copy per exact face across captions and visible authored
+ * graphics. Native titles resolve their fonts in their own renderer. */
+export function renderFontIds(project: EditProject) {
+  const ids = new Set<string>();
+  const caption = editorFont(project.captionAppearance?.fontId);
+  if (caption) ids.add(caption.id);
+  for (const clip of effectiveTimelineClips(project)) {
+    if (
+      clip.hidden ||
+      !clip.graphic?.fontId ||
+      clip.start >= project.duration ||
+      clip.duration <= 0
+    )
+      continue;
+    const font = normalizeGraphic(clip.graphic)?.fontId;
+    if (font) ids.add(font);
+  }
+  return [...ids];
+}
+
 const loading = new Map<string, Promise<void>>();
 export async function fetchEditorFont(id: string, signal?: AbortSignal) {
   const font = editorFont(id);

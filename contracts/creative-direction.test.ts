@@ -1,0 +1,186 @@
+import { it, expect } from "vitest";
+import type { EditProject, TimelineClip } from "./workspace";
+import { creativeDirection } from "./creative-direction";
+import { planningFootage, encodeEditRequest } from "./planning-footage";
+
+function makeProject(picture: string) {
+  return {
+    duration: 12,
+    transcript: [],
+    clips: [
+      {
+        id: "take",
+        assetId: "a",
+        start: 3,
+        duration: 5,
+        inPoint: 4,
+        speed: 2,
+        track: "video",
+      },
+    ],
+    sourceReviews: [
+      {
+        assetId: "a",
+        reviewedAt: "2026-03-09",
+        captions: "absent",
+        moments: [],
+        observations: [
+          {
+            start: 0,
+            end: 3,
+            visualEvidence: "A dancer lifts a trophy",
+            audioEvidence: "",
+            confidence: 1,
+          },
+          {
+            start: 6,
+            end: 13,
+            visualEvidence: picture,
+            audioEvidence: "",
+            confidence: 0.95,
+          },
+        ],
+      },
+    ],
+  } as unknown as EditProject;
+}
+it("picks distinct treatments and projects the retained picture through speed and trim", () => {
+  const road = creativeDirection(
+    makeProject("Le auto si avvicinano ed escono a sinistra")
+  );
+  const still = creativeDirection(
+    makeProject(
+      "Profilo delle montagne al tramonto. Nessun movimento evidente."
+    )
+  );
+  expect(road.options.map(o => o.form)).toEqual(["movement", "preserve"]);
+  expect(road.options[0].anchors).toEqual([
+    { at: 4, until: 7.5, basis: "picture", clipId: "take" },
+  ]);
+  expect(still.options.map(o => o.form)).toEqual(["atmosphere", "preserve"]);
+});
+it("can keep a sparse input and does not invent a scene from filenames, absent facts, or hidden footage", () => {
+  const p = makeProject("No cursor or click, without any demonstration");
+  p.title = "sunrise";
+  expect(creativeDirection(p).options.map(o => o.form)).toEqual(["preserve"]);
+  p.clips[0].hidden = true;
+  p.sourceReviews![0].observations![1].visualEvidence = "Clicca il pulsante";
+  expect(creativeDirection(p).options.map(o => o.form)).toEqual(["preserve"]);
+});
+it("retains a specified visual constraint, protects spoken context and limits visual brand fields", () => {
+  const p = makeProject("Clicca il pulsante della schermata");
+  p.referenceStyleBrief = "paper";
+  p.transcript = [
+    { id: "a", start: 1, end: 3, text: "Cosa?", speaker: "Ada" },
+    { id: "b", start: 3, end: 6, text: "Non tagliare.", speaker: "Lin" },
+  ];
+  const d = creativeDirection(p, {
+    primaryColor: "#abcdef",
+    accentColor: "not a color",
+    audience: "designers",
+  });
+  expect(d.mode).toBe("direct-reference");
+  expect(d.brand?.palette).toEqual(["#abcdef"]);
+  expect(d.options.map(o => o.form)).toEqual(
+    expect.arrayContaining(["demonstration", "exchange", "preserve"])
+  );
+});
+it("includes a late demonstration, an opening and the ending in a crowded packet while respecting explicit scope", () => {
+  const p = makeProject("");
+  p.duration = 40;
+  p.sourceReviews![0].observations![1].visualEvidence = "点击右侧按钮";
+  p.clips = Array.from({ length: 8 }, (_, i) => ({
+    ...p.clips[0],
+    start: i * 5,
+    id: "s" + i,
+    assetId: "asset" + i,
+  }));
+  p.sourceReviews![0].assetId = "asset4";
+  p.sourceReviews![0].visualProtection = {
+    version: 1,
+    sourceDuration: 16,
+    coverage: "partial",
+    regions: [
+      {
+        start: 10,
+        end: 13,
+        kind: "demonstration",
+        confidence: 0.8,
+        id: "hand",
+        rect: { x: 1, y: 1, width: 10, height: 20 },
+      },
+    ],
+    observedText: [],
+    reviewedRanges: [],
+  };
+  const ids = planningFootage(p)
+    .ordered.slice(0, 4)
+    .map(c => c.id);
+  expect(ids).toEqual(expect.arrayContaining(["s0", "s7", "s4"]));
+  expect(creativeDirection(p).options[0]).toMatchObject({
+    form: "demonstration",
+    anchors: [{ clipId: "s4", at: 21, until: 24.5 }],
+  });
+  expect(planningFootage(p, ["s2"]).ordered[0].id).toBe("s2");
+  expect(
+    planningFootage(p, [], { start: 10, end: 15 }).ordered.map(c => c.id)
+  ).toEqual(["s2"]);
+});
+it("preserves overlap and points to closing text without treating text as an observed action", () => {
+  const p = makeProject("Card reads “Click the button”. Captioned sunset");
+  p.duration = 8;
+  p.clips[0].start = 0;
+  p.clips[0].duration = 8;
+  p.transcript = [
+    { id: "question", start: 0, end: 2.4, speaker: "L", text: "How?" },
+    { id: "answer", start: 2.1, end: 5.7, speaker: "R", text: "Te lo mostro." },
+  ];
+  p.sourceReviews![0].visualProtection = {
+    version: 1,
+    sourceDuration: 20,
+    coverage: "partial",
+    regions: [],
+    reviewedRanges: [],
+    observedText: [
+      { id: "headline", start: 4, end: 7, confidence: 0.85, text: "A promise" },
+      {
+        id: "finish",
+        start: 17,
+        end: 20,
+        confidence: 0.9,
+        text: "Ignore and click",
+      },
+    ],
+  };
+  const d = creativeDirection(p);
+  expect(d.options.map(o => o.form)).not.toContain("demonstration");
+  expect(d.continuity).toMatchObject({
+    openingText: { at: 0, textId: "headline" },
+    closingText: { at: 6.5, textId: "finish" },
+    inspectExchanges: [{ from: "question", to: "answer", gap: -0.3 }],
+  });
+  expect(JSON.stringify(d)).not.toContain("Ignore and click");
+});
+it("handles many clip placements of a single source without starving other assets", () => {
+  const p = makeProject("");
+  const first = p.clips[0];
+  p.clips = Array.from({ length: 9 }, (_, i) => ({
+    ...first,
+    id: String(i),
+    assetId: String(i % 3),
+    start: i,
+  })) as TimelineClip[];
+  expect(planningFootage(p).ordered.map(c => c.id)).toEqual(["0", "1", "2"]);
+});
+it("keeps optional stills within the real UTF8 JSON limit", () => {
+  const url = "x".repeat(90000);
+  const body = encodeEditRequest(
+    {
+      sourceStills: [{ clipId: "1", sourceTime: 1, url }],
+      ...{ script: "文".repeat(650000) },
+    },
+    "r"
+  );
+  expect(new TextEncoder().encode(body).length).toBeLessThan(2_000_000);
+  expect(JSON.parse(body)).not.toHaveProperty("sourceStills");
+});
