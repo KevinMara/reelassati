@@ -4,6 +4,7 @@ import type {
   WorkspaceDocument,
 } from "@contracts/workspace";
 import { appendEditorRevisions, currentRevisionIndex } from "./editor-history";
+import { v4 as createUuid } from "uuid";
 
 export const timelineFingerprint = (project: EditProject) =>
   JSON.stringify([
@@ -34,7 +35,7 @@ const historyFingerprint = (
 const revision = (
   project: EditProject,
   label: string,
-  id = crypto.randomUUID()
+  id = createUuid()
 ): EditRevision => ({
   id,
   label,
@@ -65,7 +66,7 @@ export async function publishAutonomousSteps(input: {
   let expected = new Set([timelineFingerprint(input.original)]);
   let expectedHistory = historyFingerprint(input.original);
   const before = revision(input.original, "Before auto-edit"),
-    afterId = crypto.randomUUID();
+    afterId = createUuid();
   let started = false;
   for (const [index, step] of input.steps.entries()) {
     input.checkpoint();

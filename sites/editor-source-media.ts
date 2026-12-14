@@ -34,7 +34,8 @@ export async function editorSourceMedia(
   range?: { start: number; end: number },
   stills?: unknown,
   evidence?: import("../contracts/edit-decision-evidence").SourceEvidence[],
-  sourceMode?: "timed-frames"
+  sourceMode?: "timed-frames",
+  gradeRange?: { start: number; end: number }
 ): Promise<ModelContentPart[]> {
   const frameRetry = sourceMode === "timed-frames";
   signal.throwIfAborted();
@@ -214,6 +215,12 @@ export async function editorSourceMedia(
       const span = clip.duration * (clip.speed ?? 1);
       if (!Number.isFinite(span) || span <= 0 || !Number.isFinite(clip.inPoint) || clip.inPoint < 0)
         return [];
+      // Retain full placement coverage, and also require evidence inside the
+      // requested interval. A verified still-image placement is time invariant.
+      if (gradeRange && clip.start < gradeRange.end && clip.start + clip.duration > gradeRange.start) {
+        const sourceAt = (t: number) => clip.inPoint + (t - clip.start) * (clip.speed ?? 1);
+        if (!times.some(t => t >= sourceAt(gradeRange.start) && t < sourceAt(gradeRange.end))) return [];
+      }
       if (Math.max(clip.duration, span) >= 1 &&
           (times.length < 3 || Math.min(...times) > clip.inPoint + span * 0.35 ||
            Math.max(...times) < clip.inPoint + span * 0.65)) return [];

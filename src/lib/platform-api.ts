@@ -1346,7 +1346,7 @@ export const platformApi = {
       sourceMode?: "timed-frames";
       measuredLabelChanges?: import("@contracts/picture-beats").MeasuredLabelChange[];
       reviewedDialogue?: import("@contracts/reviewed-dialogue").ReviewedDialogue;
-      transitionPlanning?: true;
+      transitionPlanning?: boolean;
     },
     options?: UploadRequestOptions
   ) => {

@@ -30,6 +30,10 @@ import { canSampleTimeline, planningStills } from "@/lib/planning-stills";
 import { uiLocales } from "@/lib/i18n/locales/ui";
 import { sameRecordingCaptions, withSelectedCaptions } from "@/lib/reuse-source-captions";
 import { preflightEditColorLuts } from "@/lib/catalog-color-lut-preflight";
+import {
+  assertGradeOnlyPlan, gradeOnlyTargets, parseGradeOnlyRequest,
+  type GradeOnlyRange,
+} from "@contracts/grade-only";
 import { reviewPauseCuts } from "@/lib/editor-pause-cuts";
 import { preflightAutonomousCatalogMedia } from "@/lib/autonomous-catalog-preflight";
 import {
@@ -134,6 +138,22 @@ import {
 
 const frameCoverageError =
   "The sampled frames did not cover this timeline. Retry with full video.";
+const gradeRangeError = "Cannot isolate this color grade. Choose one exact range of unlocked footage.";
+const gradeScopeError = "The plan changed more than the requested color range. Your original edit is intact.";
+
+function gradeScope(project: EditProject, text: string) {
+  try {
+    const range = parseGradeOnlyRequest(text);
+    return range ? { range, targets: gradeOnlyTargets(project, range) } : undefined;
+  } catch {
+    return null;
+  }
+}
+
+function checkGrade(project: EditProject, range: GradeOnlyRange, ops: readonly EditOperation[]) {
+  try { assertGradeOnlyPlan(project, range, ops); }
+  catch { throw new Error(gradeScopeError); }
+}
 
 export function AutonomousEditor({
   project,
@@ -171,6 +191,8 @@ export function AutonomousEditor({
       new URLSearchParams(window.location.search).get("style") ??
       ""
   );
+  const grade = gradeScope(project, style);
+  const gradeOnly = grade?.range;
   const retryInput = retryActivityId
     ? project.editorChat?.messages.find(
         message => message.role === "user" && message.id === `${retryActivityId}-input`
@@ -190,7 +212,8 @@ export function AutonomousEditor({
   );
   const [matching, setMatching] = useState(false);
   const [matchError, setMatchError] = useState("");
-  const [useStyleCanvas, setUseStyleCanvas] = useState(false);
+  const [preferStyleCanvas, setUseStyleCanvas] = useState(false);
+  const useStyleCanvas = !gradeOnly && preferStyleCanvas;
   const styleCanvas = project.editStyleTemplate?.blueprint;
   const projectFrameRate = project.frameRate ?? 30;
   const canvasSettingLabel = `${ui("Aspect ratio")} · ${ui("Frame rate")}`;
@@ -245,9 +268,10 @@ export function AutonomousEditor({
   const [maximumDuration, setMaximumDuration] = useState(() =>
     String(project.duration > 0 ? Number(project.duration.toPrecision(3)) : 60)
   );
-  const [automaticDuration, setAutomaticDuration] = useState(true);
+  const [preferAutomaticDuration, setAutomaticDuration] = useState(true);
+  const automaticDuration = !gradeOnly && preferAutomaticDuration;
   const durationTarget = resolveEditDurationTarget(
-    durationMode,
+    gradeOnly ? "none" : durationMode,
     minimumDuration,
     maximumDuration
   );
@@ -264,11 +288,11 @@ export function AutonomousEditor({
   >(null);
   const [captionPreference, setCaptions] = useState(true);
   const dialogue = useReviewedDialogue(project, runKey, open);
-  const reviewedDialogue = dialogue.choice?.reference;
+  const reviewedDialogue = gradeOnly ? undefined : dialogue.choice?.reference;
   const [dialogueReminder, setDialogueReminder] = useState(false);
   const missingDialogue = dialogueReminder && !dialogue.choice;
-  const dialogueBlocked = missingDialogue || Boolean(dialogue.choice && !reviewedDialogue);
-  const captions = captionPreference && !dialogue.choice;
+  const dialogueBlocked = !gradeOnly && (missingDialogue || Boolean(dialogue.choice && !reviewedDialogue));
+  const captions = !gradeOnly && captionPreference && !dialogue.choice;
   const [captionChoice, setCaptionChoice] = useState("");
   const captionSources = open && captions ? sameRecordingCaptions(project, workspace.projects) : [];
   const chosenCaptions = captionSources.find(c => c.id === captionChoice);
@@ -302,7 +326,7 @@ export function AutonomousEditor({
       }
     }
   }
-  const stockMedia = stockOverride ?? !excludesStockMedia(style);
+  const stockMedia = !gradeOnly && (stockOverride ?? !excludesStockMedia(style));
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState("");
   const [finished, setFinished] = useState(false);
@@ -348,14 +372,14 @@ export function AutonomousEditor({
       project.clips.some(c => c.assetId === a.id) &&
       (a.kind === "video" || a.kind === "audio")
   );
-  const analysisCost = autonomousSourceReviewCost(
+  const analysisCost = gradeOnly ? 0 : autonomousSourceReviewCost(
     sources,
     project.platform,
     workspace.analyzerReports,
     getUiLocale()
   );
   const transcriptCost = 0;
-  const unreviewedExamples =
+  const unreviewedExamples = gradeOnly ? [] :
     project.editStyleTemplate?.examples?.filter(
       example =>
         example.source === "reference" &&
@@ -440,7 +464,7 @@ export function AutonomousEditor({
 
   async function run(quoteOnly = false) {
     if (quoteOnly && sampled) return;
-    if (oversizedField || dialogueBlocked) return;
+    if (oversizedField || dialogueBlocked || grade === null) return;
     if (matching || activeEditorProjects.has(runKey) || runController.current || Date.now() < retryAt)
       return;
     // Validate before scope capture, paid preparation, or any provider request.
@@ -678,7 +702,7 @@ export function AutonomousEditor({
         });
         checkpoint();
       }
-      const pendingStyleExamples = pendingStyleExampleAssets(
+      const pendingStyleExamples = gradeOnly ? [] : pendingStyleExampleAssets(
         project.editStyleTemplate,
         runWorkspace.assets
       );
@@ -709,7 +733,9 @@ export function AutonomousEditor({
         result = cached.result;
       } else {
         planCache.clear();
-        const prepared = await prepareAutonomousSources({
+        // A picture-only correction does not require new transcription, layout
+        // analysis or style-example purchases. Retain the existing evidence.
+        const prepared = gradeOnly ? { working, unverifiedPictures: [] } : await prepareAutonomousSources({
           project,
           ...(useFrames ? { sourceMode: "timed-frames" as const } : {}),
           sources: sources.map(source =>
@@ -889,7 +915,7 @@ export function AutonomousEditor({
             }
           : working.editStyleTemplate?.profile.captionTreatment;
         const protection = automaticCaptionProtection(working, unverifiedPictures);
-        if (captionTreatment && (working.transcript.length
+        if (!gradeOnly && captionTreatment && (working.transcript.length
           ? !working.transcript.some(protection.overlaps)
           : !protection.active)) {
           working.captionStyle = captionTreatment.preset;
@@ -909,7 +935,7 @@ export function AutonomousEditor({
         setStage(ui("Edit plan"));
         // A broad direction still needs picture evidence. Keep the original
         // text for planner instructions, budget rules, activity and retries.
-        const automaticChoices = delegatesEditChoices(style);
+        const automaticChoices = !gradeOnly && delegatesEditChoices(style);
         let titleSurfaces: import("@contracts/title-surface").TitleSurfaces | undefined;
         const [measuredLabelChanges, shotLight, sourceStills] = await Promise.all([
           automaticChoices ? measureLabelChanges(working, runWorkspace.assets, signal) : [],
@@ -917,7 +943,7 @@ export function AutonomousEditor({
             ? measureShotLight(working, runWorkspace.assets, signal, undefined, value => { titleSurfaces = value; })
             : "",
           useFrames
-            ? planningStills(working, runWorkspace.assets, signal, undefined, "timed-frames")
+            ? planningStills(working, runWorkspace.assets, signal, undefined, "timed-frames", gradeOnly)
             : planningStills(working, runWorkspace.assets, signal),
         ]);
         checkpoint();
@@ -930,19 +956,21 @@ export function AutonomousEditor({
             ...(titleSurfaces ? { titleSurfaces } : {}),
             ...(sourceStills.length ? { sourceStills } : {}),
             ...(reviewedDialogue ? { reviewedDialogue } : {}),
-            command: `AUTONOMOUS COMPLETE EDIT. Style: ${style.trim() || AUTOMATIC_EDIT_DIRECTION}. Reference style evidence: ${referenceBrief || "No reference supplied"}. ${durationDirection} Brand: ${workspace.brandKit.name}; voice: ${workspace.brandKit.voice}; audience: ${workspace.brandKit.audience}. Review observations in project.sourceReviews use SOURCE timestamps; map them through each clip inPoint/start/speed before editing. Use project.sourceReviews for the recorded footage evidence and project.libraryMedia for eligible Library sources. Build the story form that fits this footage and brief; deliver its opening promise and meaningful ending without forcing an advertising structure. Remove only evidenced dead space, preserve speech meaning and all locked clips. ${captions ? "Use existing/transcribed words for captions; never fabricate spoken dialogue." : "Do not add captions."} Use editable graphic operations for motivated text, callouts, counters, arrows and highlights. Keep them clear of faces and existing source captions. Do not duplicate burned-in captions. Reuse appropriate library media. Choose supporting images and video shots from the story and actual coverage gaps, subject to every explicit user restriction. Use broll operations with parameters.prompt and parameters.mediaKind. Each generated image is 1K and each generated video is 5 seconds; fit the requested insert to its usable length. Prefer relevant licensed stock or owned footage when it achieves the intended picture. The user brief controls generation permission. If it excludes paid or generated media, use existing media and editable graphics only. Never treat these general editing instructions as overriding that restriction. Mark a generated shot parameters.optional=true only if the core story remains complete without it; required coverage is optional=false. This distinction informs the estimate, never a media quota. Do not add decorative filler just to spend credits. No new voiceover or unpriced generation. For audio, duck existing music under speech. Include executable parameters for every operation.${shotLight}`,
+            command: gradeOnly && grade
+              ? `Selective color correction only. The user's entire direction is: ${style.trim()}. Use a numeric style operation on ${gradeOnly.start}–${gradeOnly.end} timeline seconds. Cover that interval exactly once, with targetClipIds covering ${JSON.stringify(grade.targets)}. Aligned linked audio IDs serve only to preserve sync across splits. Use only exposure, temperature, tint, highlights, shadows, whites, blacks, brightness, contrast or saturation. Keep the existing visual style where possible. Do not change duration, composition, motion, audio, transcript, captions or other time ranges. No LUTs, media or additional changes.`
+              : `AUTONOMOUS COMPLETE EDIT. Style: ${style.trim() || AUTOMATIC_EDIT_DIRECTION}. Reference style evidence: ${referenceBrief || "No reference supplied"}. ${durationDirection} Brand: ${workspace.brandKit.name}; voice: ${workspace.brandKit.voice}; audience: ${workspace.brandKit.audience}. Review observations in project.sourceReviews use SOURCE timestamps; map them through each clip inPoint/start/speed before editing. Use project.sourceReviews for the recorded footage evidence and project.libraryMedia for eligible Library sources. Build the story form that fits this footage and brief; deliver its opening promise and meaningful ending without forcing an advertising structure. Remove only evidenced dead space, preserve speech meaning and all locked clips. ${captions ? "Use existing/transcribed words for captions; never fabricate spoken dialogue." : "Do not add captions."} Use editable graphic operations for motivated text, callouts, counters, arrows and highlights. Keep them clear of faces and existing source captions. Do not duplicate burned-in captions. Reuse appropriate library media. Choose supporting images and video shots from the story and actual coverage gaps, subject to every explicit user restriction. Use broll operations with parameters.prompt and parameters.mediaKind. Each generated image is 1K and each generated video is 5 seconds; fit the requested insert to its usable length. Prefer relevant licensed stock or owned footage when it achieves the intended picture. The user brief controls generation permission. If it excludes paid or generated media, use existing media and editable graphics only. Never treat these general editing instructions as overriding that restriction. Mark a generated shot parameters.optional=true only if the core story remains complete without it; required coverage is optional=false. This distinction informs the estimate, never a media quota. Do not add decorative filler just to spend credits. No new voiceover or unpriced generation. For audio, duck existing music under speech. Include executable parameters for every operation.${shotLight}`,
             model,
             stock: stockMedia,
             catalogMedia: stockMedia,
             captionStyling: captions,
             contentReview: true,
-            transitionPlanning: true,
+            transitionPlanning: !gradeOnly,
             graphicRequest: style.startsWith("ANALYZER OPTIMIZATION BRIEF")
               ? ""
               : style.trim(),
             effort: "max",
             selectedClipIds: [],
-            range: { start: 0, end: working.duration },
+            range: gradeOnly ?? { start: 0, end: working.duration },
           },
           requestOptions
         );
@@ -953,6 +981,10 @@ export function AutonomousEditor({
           savedSteps.push(ui("Automatic captions are skipped where existing text cannot be checked."));
       }
       checkpoint();
+      if (gradeOnly) {
+        if (result.stockMedia?.length || result.captionTreatment) throw new Error(gradeScopeError);
+        checkGrade(project, gradeOnly, result.changes);
+      }
       const protectedCaptions = automaticCaptionProtection(working, unverifiedPictures);
       // One admission decision for execution, styling and the saved suggestions
       // list. A deferred caption must not come back after save and reopen.
@@ -1018,6 +1050,7 @@ export function AutonomousEditor({
         delegatesEditChoices(style)
       );
       changesToApply = graphicReview.changes;
+      if (gradeOnly) checkGrade(project, gradeOnly, changesToApply);
       if (pauses.held.length) {
         graphicReview.omittedPauses = pauses.held.filter(op => op.type === "silence" && !pauses.pictureHolds?.has(op.id)).map(op => op.id);
         if (pauses.pictureHolds?.size) graphicReview.omittedPictureCuts = [...pauses.pictureHolds];
@@ -1310,6 +1343,7 @@ export function AutonomousEditor({
       });
       checkpoint();
       executable = catalogReview.changes;
+      if (gradeOnly) checkGrade(project, gradeOnly, executable);
       if (catalogReview.omitted.length) {
         receiptReview = autonomousReceiptReview(
           receiptReview,
@@ -1343,7 +1377,7 @@ export function AutonomousEditor({
         throw new Error(
           `The AI edit needs correction: ${problems.slice(0, 3).join("; ")}. Your original timeline is intact.`
         );
-      working.duration = contentDuration(working.clips);
+      working.duration = gradeOnly ? project.duration : contentDuration(working.clips);
       working.playhead = Math.min(working.playhead ?? 0, working.duration);
       checkpoint();
       await verifyUploadRequestScope(scope);
@@ -1351,8 +1385,12 @@ export function AutonomousEditor({
       timelineSaveStarted = true;
       working.lastCommand = style.trim() || AUTOMATIC_EDIT_DIRECTION;
       const omittedCaption = admittedChanges.length < result.changes.length;
+      // When the saved scene evidence is incomplete a generated description
+      // may attribute a sampled decision to an unavailable video review.
+      // Keep the factual steps, applied categories and coverage warning.
+      const withholdDraft = omittedCaption || (useFrames && editorialCoverage?.status === "partial");
       const receipt = autonomousResultReceipt(
-        omittedCaption ? "" : result.summary,
+        withholdDraft ? "" : result.summary,
         [...appliedOperations, ...preparationCategories],
         receiptReview,
         ui,
@@ -1389,7 +1427,7 @@ export function AutonomousEditor({
         ),
         receipt.planSummary,
         receipt.details,
-        pauses.held.length || omittedCaption ? undefined : result.editorialNotes,
+        pauses.held.length || withholdDraft ? undefined : result.editorialNotes,
         editorialCoverage,
         result.styleExampleUse
       );
@@ -1410,7 +1448,8 @@ export function AutonomousEditor({
       const coverageFailure = useFrames && e && typeof e === "object" &&
         "reason" in e && e.reason === "edit_frame_coverage";
       const failureText = stopReceipt?.text ??
-        (coverageFailure ? frameCoverageError : editorFailureMessage(e));
+        (coverageFailure ? frameCoverageError :
+          e instanceof Error && e.message === gradeScopeError ? gradeScopeError : editorFailureMessage(e));
       rateLimitRetryAt = signal.aborted ? undefined : editorRateLimitRetryAt(e);
       if (rateLimitRetryAt !== undefined) setLocalRetry({ key: runKey, at: rateLimitRetryAt });
       setFailure(stopReceipt?.summary ?? ui(failureText));
@@ -1518,7 +1557,7 @@ export function AutonomousEditor({
                       }}
                       compact
                     />
-                    {styleCanvasDiffers && (
+                    {styleCanvasDiffers && !gradeOnly && (
                       <label className="mt-3 block text-xs">
                         {canvasSettingLabel}
                         <StudioSelect
@@ -1692,7 +1731,7 @@ export function AutonomousEditor({
                         <label className="mt-4 flex items-center gap-2 text-sm">
                           <input
                             type="checkbox"
-                            disabled={busy}
+                            disabled={busy || Boolean(gradeOnly)}
                             checked={automaticDuration}
                             onChange={e =>
                               setAutomaticDuration(e.target.checked)
@@ -1701,7 +1740,7 @@ export function AutonomousEditor({
                           {ui("Detect ending from content automatically")}
                         </label>
                         <fieldset
-                          disabled={busy}
+                          disabled={busy || Boolean(gradeOnly)}
                           className="mt-4 space-y-3 text-sm"
                         >
                           <legend className="font-medium">
@@ -1795,7 +1834,7 @@ export function AutonomousEditor({
                         </fieldset>
                         <label className="mt-4 flex items-center gap-2 text-sm">
                           <input
-                            disabled={busy || Boolean(dialogue.choice)}
+                            disabled={busy || Boolean(gradeOnly) || Boolean(dialogue.choice)}
                             type="checkbox"
                             checked={captions}
                             onChange={e => setCaptions(e.target.checked)}
@@ -1803,7 +1842,7 @@ export function AutonomousEditor({
                           {ui("Transcribe and caption footage")}
                         </label>
                         {(capabilities.reviewedDialogueVersion === "text-v1" || dialogue.choice) && (
-                          <ReviewedDialogueFile dialogue={dialogue} disabled={busy} />
+                          <ReviewedDialogueFile dialogue={dialogue} disabled={busy || Boolean(gradeOnly)} />
                         )}
                         {captionSources.length > 0 && (
                           <label className="mt-2 block text-xs text-foreground/80">
@@ -1825,7 +1864,7 @@ export function AutonomousEditor({
                         )}
                         <label className="mt-3 flex items-center gap-2 text-sm">
                           <input
-                            disabled={busy}
+                            disabled={busy || Boolean(gradeOnly)}
                             type="checkbox"
                             checked={stockMedia}
                             onChange={event => setStockOverride(event.target.checked)}
@@ -1848,8 +1887,12 @@ export function AutonomousEditor({
                   </div>
                 )}
                 {(dialogue.choice || (missingDialogue && capabilities.reviewedDialogueVersion === "text-v1")) && optionsPanel !== "options" && (
-                  <ReviewedDialogueFile dialogue={dialogue} disabled={busy} />
+                  <ReviewedDialogueFile dialogue={dialogue} disabled={busy || Boolean(gradeOnly)} />
                 )}
+                {grade === null && <p role="alert" className="text-sm text-destructive">{ui(gradeRangeError)}</p>}
+                {gradeOnly && <p role="status" className="text-sm text-muted-foreground">
+                  {ui("Only color will change from {{start}} to {{end}} s. Timing, sound and captions will stay as they are.", gradeOnly)}
+                </p>}
                 {oversizedField && (
                   <p role="alert" className="text-sm text-destructive">
                     {ui(EDITOR_INPUT_LIMIT_HINT, {
@@ -1879,7 +1922,7 @@ export function AutonomousEditor({
                 <button
                   type="button"
                   disabled={
-                    busy || !ready || !project.clips.length || !durationTarget || Boolean(oversizedField) || dialogueBlocked || Boolean(retryTime)
+                    busy || grade === null || !ready || !project.clips.length || !durationTarget || Boolean(oversizedField) || dialogueBlocked || Boolean(retryTime)
                   }
                   onClick={() => void run(false)}
                   className="ai-magic flex w-full items-center justify-center gap-2 rounded-lg px-3 py-2.5 text-sm font-medium disabled:opacity-40"
@@ -1908,7 +1951,7 @@ export function AutonomousEditor({
                   ) : <button
                     type="button"
                     disabled={
-                      busy || !ready || !project.clips.length || !durationTarget || Boolean(oversizedField) || dialogueBlocked || Boolean(retryTime)
+                      busy || grade === null || !ready || !project.clips.length || !durationTarget || Boolean(oversizedField) || dialogueBlocked || Boolean(retryTime)
                     }
                     onClick={() => void run(true)}
                     title={`${ui("Estimating runs paid review and planning: up to {{credits}} credits. Completed preparation is reused.", { credits: estimatePreparationCost })}${unreviewedExamples.length ? ` ${ui("Style example review: {{credits}} credits.", { credits: styleExampleCost })}` : ""}`}

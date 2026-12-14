@@ -8,7 +8,8 @@ import { editorialExperiment, scriptExperiment } from "@contracts/editorial-expe
 import { ExperimentNote } from "@/components/analytics/ExperimentNote";
 import { lazy, useLayoutEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { Link, useSearchParams } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
+import { sameScriptSelection } from "@/lib/script-visual-plan";
 import {
   AlertCircle,
   ArrowRight,
@@ -181,6 +182,7 @@ function DirectScriptSession() {
     };
   }, []);
   const [searchParams] = useSearchParams();
+  const navigate = useNavigate();
   const experiment = editorialExperiment(searchParams.get("experiment"));
   const requestedScriptId = searchParams.get("script") ?? "";
   const requestedScript = workspace.scripts.find(
@@ -285,7 +287,13 @@ function DirectScriptSession() {
       const canonical = savedWorkspace.scripts.find(
         candidate => candidate.id === script.id
       );
-      if (canonical) setGeneratedScript(canonical);
+      if (
+        savedWorkspace.profile.email.toLowerCase() !== task.scope.ownerEmail ||
+        !canonical ||
+        !sameScriptSelection(script, canonical)
+      )
+        throw new Error(ui("Save failed"));
+      setGeneratedScript(canonical);
       setSaveState("saved");
     } catch (cause) {
       task.current();
@@ -386,23 +394,36 @@ function DirectScriptSession() {
     setSaveState("idle");
   };
 
-  const saveEdits = async () => {
-    if (!generatedScript || saving || generating) return;
+  const saveEdits = async (destination?: "video" | "voice") => {
+    if (!generatedScript || saving || generating || controllerRef.current)
+      return;
     const task = beginTask();
     setError(null);
     try {
-      const scope = await task.authenticate();
-      await saveScript(generatedScript, "Script updated", {
-        scope,
-        current: task.current,
-      });
-    } catch (cause) {
-      if (task.visible())
-        setError(
-          cause instanceof Error
-            ? cause.message
-            : "The edits could not be saved."
+      if (!destination || saveState !== "saved") {
+        setSaveState("saving");
+        const scope = await task.authenticate();
+        await saveScript(generatedScript, "Script updated", {
+          scope,
+          current: task.current,
+        });
+      }
+      if (destination) {
+        task.current();
+        const current = getWorkspaceSnapshot().scripts.find(
+          draft => draft.id === generatedScript.id
         );
+        if (!sameScriptSelection(generatedScript, current))
+          throw new Error(ui("Save failed"));
+        navigate(
+          `/dashboard/${destination}?script=${encodeURIComponent(generatedScript.id)}`
+        );
+      }
+    } catch (cause) {
+      if (task.visible()) {
+        setSaveState("error");
+        setError(cause instanceof Error ? cause.message : ui("Save failed"));
+      }
     } finally {
       if (task.visible()) controllerRef.current = null;
     }
@@ -821,22 +842,28 @@ function DirectScriptSession() {
                     : ui("Save edits")}
                 </button>
                 <div className="mt-3 grid gap-2 sm:grid-cols-2">
-                  <Link
-                    to={`/dashboard/video?script=${encodeURIComponent(generatedScript.id)}`}
+                  <button
+                    type="button"
+                    disabled={saving || saveState === "saving" || generating}
+                    onClick={() => void saveEdits("video")}
                     className="group flex items-center justify-center gap-2 rounded-lg border border-primary/25 bg-primary/[0.05] px-4 py-2.5 text-sm font-medium text-primary transition-all hover:-translate-y-0.5 hover:bg-primary/10"
                   >
                     <Film className="h-4 w-4" />
+                    {saveState !== "saved" && ui("Save edits") + " · "}
                     {ui("Create visuals")}
                     <ArrowRight className="h-3.5 w-3.5 transition-transform group-hover:translate-x-0.5" />
-                  </Link>
-                  <Link
-                    to={`/dashboard/voice?script=${encodeURIComponent(generatedScript.id)}`}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={saving || saveState === "saving" || generating}
+                    onClick={() => void saveEdits("voice")}
                     className="group flex items-center justify-center gap-2 rounded-lg border border-border bg-background px-4 py-2.5 text-sm font-medium transition-all hover:-translate-y-0.5 hover:border-primary/30"
                   >
                     <Mic className="h-4 w-4 text-primary" />
+                    {saveState !== "saved" && ui("Save edits") + " · "}
                     {ui("Make voiceover")}
                     <ArrowRight className="h-3.5 w-3.5 transition-transform group-hover:translate-x-0.5" />
-                  </Link>
+                  </button>
                 </div>
               </motion.section>
             ) : (
@@ -872,6 +899,7 @@ function DirectScriptSession() {
                   <button
                     type="button"
                     key={script.id}
+                    disabled={saving || saveState === "saving" || generating}
                     onClick={() => {
                       setGeneratedScript(script);
                       setSaveState("saved");

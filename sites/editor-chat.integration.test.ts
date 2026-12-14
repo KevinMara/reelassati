@@ -625,6 +625,158 @@ const planningInput = async () => ({
 describe("foreground K3 auto-edit planning", () => {
   const input = planningInput;
   const url = "data:image/jpeg;base64,/9j/4AAQSkZJRgABAgAAAQABAAD//gAQTGF2YzYyLjI4LjEwMQD/2wBDAAgEBAQEBAUFBQUFBQYGBgYGBgYGBgYGBgYHBwcICAgHBwcGBgcHCAgICAkJCQgICAgJCQoKCgwMCwsODg4RERT/xABNAAEBAAAAAAAAAAAAAAAAAAAABwEBAQEAAAAAAAAAAAAAAAAAAAUHEAEAAAAAAAAAAAAAAAAAAAAAEQEAAAAAAAAAAAAAAAAAAAAA/8AAEQgAIAAwAwEiAAIRAAMRAP/aAAwDAQACEQMRAD8AjgDf0oAAAAAAAAAB/9k=";
+  const gradeInput = async () => ({
+    ...await input(),
+    command: "Auto-edit wrapper text must stay out of the colorist request",
+    graphicRequest: "Only grade seconds 7–10. Preserve everything else.",
+    range: { start: 7, end: 10 },
+    effort: "max",
+    contentReview: true, captionStyling: false, transitionPlanning: false,
+    stock: false, catalogMedia: false,
+  });
+  const grade = {
+    type: "style", label: "Lift the midtones", start: 7, end: 10,
+    targetClipIds: ["clip"], parameters: { exposure: 0.25 },
+  };
+  const stillsAt = (...times: number[]) =>
+    times.map(sourceTime => ({ clipId: "clip", sourceTime, url }));
+  it("isolates an exact grade on original video and explicit full-coverage sampled retries", async () => {
+    const body = await gradeInput();
+    const previous = nextOutput;
+    const before = balance(), calls = providerCalls.length;
+    try {
+      nextOutput = { summary: "Lift this shot.", changes: [grade] };
+      for (const sampled of [false, true]) {
+        const response = await request("/api/ai/edit-plan", {
+          ...body,
+          ...(sampled ? {
+            graphicRequest: "Correggi solo il colore tra 7 e 10 secondi",
+            sourceMode: "timed-frames", sourceStills: stillsAt(1, 7, 15, 29),
+          } : {}),
+        });
+        const result = await response.json();
+        expect(response.status, JSON.stringify(result.validation || result.reason)).toBe(200);
+        expect(result.changes).toHaveLength(1);
+        expect(result.changes[0]).toMatchObject({ ...grade, status: "proposed" });
+        expect(result.changes[0].provenance.recordId).toBe(result.provenance.recordId);
+        expect(result.decisionEvidence.sources).toEqual([
+          sampled ? { input: "stills", assetId: "source", times: [1, 7, 15, 29] }
+            : { input: "original", assetId: "source" },
+        ]);
+        expect(result.editorialCoverage).toBeUndefined();
+        expect(result.captionTreatment).toBeUndefined();
+        const payload = providerCalls.at(-1)!;
+        expectAuthorCompatibleK3(payload);
+        const wire = JSON.stringify(payload);
+        expect(wire).toContain("You are a colorist");
+        expect(wire.includes("No video review is available for this plan.")).toBe(sampled);
+        expect(wire).toContain(sampled ? "Correggi solo il colore" : body.graphicRequest);
+        expect(wire).not.toContain(body.command);
+        expect(wire).not.toContain("presetCatalog");
+        expect(wire.includes("video_url")).toBe(!sampled);
+        expect(providerCalls).toHaveLength(calls + (sampled ? 2 : 1));
+        expect(balance()).toBe(before - (sampled ? 10 : 5));
+      }
+    } finally { nextOutput = previous; }
+  });
+  it("binds sampled grades to the source clock and requires the exact linked audio peer", async () => {
+    const body = await gradeInput();
+    const previous = nextOutput;
+    const before = balance(), calls = providerCalls.length;
+    const clip = {
+      ...body.project.clips[0], inPoint: 4, outPoint: 28, duration: 12, speed: 2, linkId: "av",
+    };
+    const linked = { ...clip, track: "audio", id: "mic" };
+    const requestBody = {
+      ...body, project: { ...body.project, duration: 12, clips: [clip, linked] },
+      sourceMode: "timed-frames", sourceStills: stillsAt(5, 18, 27),
+    };
+    const path = "/api/ai/edit-plan";
+    try {
+      // 7–10 seconds on this timeline maps to source [18, 24).
+      for (const patch of [
+        { sourceStills: stillsAt(5, 7, 24, 27) },
+        { project: { ...requestBody.project, clips: [clip, { ...linked, locked: true }] } },
+      ]) expect((await request(path, { ...requestBody, ...patch })).status).toBe(422);
+      expect(providerCalls).toHaveLength(calls);
+      nextOutput = { changes: [grade] };
+      const missing = await request(path, requestBody);
+      expect(missing.status).toBe(422);
+      expect(await missing.json()).toMatchObject({ creditReceipt: { status: "released", credits: 0 } });
+      nextOutput = { changes: [{ ...grade, targetClipIds: ["clip", "mic"] }] };
+      const accepted = await request(path, requestBody);
+      const result = await accepted.json();
+      expect(accepted.status, JSON.stringify(result.validation || result.reason)).toBe(200);
+      expect(result.changes[0]).toMatchObject({ ...grade, targetClipIds: ["clip", "mic"] });
+      expect(providerCalls).toHaveLength(calls + 2);
+      expect(balance()).toBe(before - 5);
+    } finally { nextOutput = previous; }
+  });
+  it("refuses ambiguous grade requests and out-of-scope samples before a charge", async () => {
+    const body = await gradeInput();
+    const before = balance(), calls = providerCalls.length;
+    const clip = body.project.clips[0];
+    const split = {
+      ...body.project, clips: [
+        { ...clip, duration: 9, outPoint: 9 },
+        { ...clip, id: "two", start: 9, duration: 21, inPoint: 9 },
+      ],
+    };
+    for (const patch of [
+      { graphicRequest: "Only grade seconds 10–7" }, { range: { start: 0, end: 30 } },
+      { range: { start: 7, end: 9 } }, { stock: true }, { catalogMedia: true },
+      { transitionPlanning: true }, { captionStyling: true }, { localOnly: true },
+      { selectedClipIds: ["clip"] }, { contentReview: false },
+      { project: { ...body.project, clips: [{ ...clip, locked: true }] } },
+      { project: { ...body.project, clips: [{ ...clip, assetId: "foreign-proxy" }] } },
+      { sourceMode: "timed-frames", sourceStills: stillsAt(1,10,29) },
+      { sourceMode: "timed-frames", sourceStills: stillsAt(7,8,9) },
+      { sourceMode: "timed-frames", sourceStills: stillsAt(1,8,15,29), graphicRequest: "Only grade 7–10 seconds and crop" },
+      { sourceMode: "timed-frames", project: split, sourceStills: [
+        ...stillsAt(1,4,8), ...stillsAt(11,19,29).map(s => ({ ...s, clipId: "two" })),
+      ] },
+    ]) {
+      const result = await request("/api/ai/edit-plan", { ...body, ...patch });
+      expect(result.status).toBe(422);
+      expect(await result.json()).not.toHaveProperty("creditReceipt");
+    }
+    expect(providerCalls).toHaveLength(calls);
+    expect(balance()).toBe(before);
+  });
+  it("releases the grade reservation without signing or repairing unauthorized changes", async () => {
+    const body = await gradeInput();
+    const previous = nextOutput;
+    const before = balance(), calls = providerCalls.length;
+    const signatures = () => sqlite.prepare(
+      "SELECT count(*) AS n FROM ai_provenance_records WHERE entity_type = 'edit-plan'"
+    ).get();
+    const original = signatures();
+    const drafts = [
+      { changes: [] }, { changes: [{ ...grade, start: 0, end: 30 }] },
+      { changes: [{ ...grade, end: 9 }] },
+      { changes: [{ ...grade, parameters: { exposure: .25, fit: "cover" } }] },
+      { changes: [{ ...grade, parameters: { exposure: .25, volume: .2 } }] },
+      { changes: [{ ...grade, parameters: { brightness: .7 } }] },
+      { changes: [{ ...grade, targetClipIds: ["clip", "wrong"] }] },
+      { changes: [grade, { ...grade, type: "audio", start: 0, end: 2, parameters:{ volume:.2 } }] },
+      { changes: [grade], captionTreatment: { preset: "clean" } },
+      { changes: [grade], stockSearches: ["anything"] },
+    ];
+    try {
+      for (const draft of drafts) {
+        nextOutput = draft;
+        const response = await request("/api/ai/edit-plan", body);
+        expect(response.status).toBe(422);
+        expect(await response.json()).toMatchObject({
+          reason: "edit_plan_invalid", validation: { stage: "scope", reason: "selection_conflict" },
+          creditReceipt: { status: "released", credits: 0 },
+        });
+      }
+      expect(providerCalls).toHaveLength(calls + drafts.length);
+      expect(signatures()).toEqual(original);
+      expect(balance()).toBe(before);
+    } finally { nextOutput = previous; }
+  });
   it("uses sampled pictures only by request and validates every shot before billing", async () => {
     const calls = providerCalls.length;
     const initialBalance = balance();
@@ -674,6 +826,8 @@ describe("foreground K3 auto-edit planning", () => {
       const actual = providerCalls[calls];
       expectAuthorCompatibleK3(actual);
       expect(actual.reasoning).toMatchObject({effort:"high"});
+      expect(JSON.stringify(actual)).toContain("Attribute saved picture observations only");
+      expect(JSON.stringify(actual)).not.toContain("No video review is available for this plan.");
       expect(JSON.stringify(actual)).not.toContain("video_url");
       expect(JSON.stringify(actual).split(url)).toHaveLength(4);
       expect(result.decisionEvidence.sources).toEqual([{ input: "stills", assetId: "source", times: [1,15,29] }]);
@@ -686,6 +840,7 @@ describe("foreground K3 auto-edit planning", () => {
       const partial = await request("/api/ai/edit-plan", body);
       expect(partial.status).toBe(200);
       expect(await partial.json()).toMatchObject({ editorialCoverage: { status:"partial" } });
+      expect(JSON.stringify(providerCalls.at(-1))).toContain("No video review is available for this plan.");
       expect(providerCalls.length).toBe(calls + 2);
       expect(balance()).toBe(initialBalance - 10);
     } finally { nextOutput = original; }
@@ -712,7 +867,13 @@ describe("foreground K3 auto-edit planning", () => {
         ["", "unregistered", false],
       ] as const) {
         const response = await request("/api/ai/edit-plan", {
-          project: { ...project, sourceReviews: [], sourceSpeech: [
+          project: { ...project, sourceReviews: direction ? [{
+            assetId: "source", reviewedAt: "2026-12-14", summary: "Legacy summary only",
+            observations: [
+              { start: 2, end: 1, visualEvidence: "Invalid range" },
+              { start: 31, end: 35, visualEvidence: "Outside the placement" },
+            ],
+          }] : [], sourceSpeech: [
             { ...speech, provenance: { ...provenance, recordId } },
           ] },
           command: "AUTONOMOUS COMPLETE EDIT. " + direction, graphicRequest: direction,
@@ -725,6 +886,9 @@ describe("foreground K3 auto-edit planning", () => {
         const messages = providerCalls.at(-1)!.messages as Array<{content: string}>;
         const sent = JSON.parse(contextText(messages[1].content)).project;
         expect(sent).not.toHaveProperty("sourceSpeech");
+        expect(messages[0].content).toContain("No video review is available for this plan.");
+        expect(messages[0].content).toContain("attribute picture evidence only to sampled frames");
+        expect(messages[0].content).toContain("browser measurement is separate evidence");
         expect(JSON.stringify(sent)).not.toContain(recordId);
         if (eligible) {
           expect(sent.sourceSilence).toEqual({

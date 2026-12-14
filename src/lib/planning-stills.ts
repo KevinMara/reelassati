@@ -1,4 +1,5 @@
 import type { Asset, EditProject, TimelineClip } from "@contracts/workspace";
+import type { GradeOnlyRange } from "@contracts/grade-only";
 import { MAX_AI_MEDIA_BYTES } from "@contracts/uploads";
 import {
   planningFootage,
@@ -16,6 +17,42 @@ interface Placement {
   end: number;
   count: number;
   minimum: number;
+  grade?: GradeOnlyRange;
+}
+
+// One of the existing slots must cover this placement's part of the grade.
+// Near a shot boundary reuse the edge itself to avoid seeking the same frame
+// twice in a three-slot shot. Keep both whole-shot coverage thresholds intact.
+function pinGrade(p: Placement, times: number[]) {
+  const { grade, clip, asset, end, span } = p;
+  if (!grade || asset.kind === "image") return times;
+  const source = (t: number) =>
+    clip.inPoint + (t - clip.start) * (clip.speed ?? 1);
+  const from = source(grade.start);
+  const to = Math.min(end, source(grade.end));
+  if (!(from < to)) return [];
+  // Paused seeks decode the picture at or before the seek. On very short
+  // spans aim at the last available millisecond so a late PTS can still land.
+  const last = (Math.ceil(to * 1000) - 1) / 1000;
+  const target =
+    Math.round((to - from) * 1000) <= 100 &&
+    typeof VideoFrame === "function" &&
+    last >= from
+      ? last
+      : (from + to) / 2;
+  let slot = 0;
+  if (times.length >= 3) {
+    slot = 1;
+    for (let i = 0; i < times.length; i++) {
+      if (i === 0 && target > clip.inPoint + span * 0.35) continue;
+      if (i === times.length - 1 && target < clip.inPoint + span * 0.65)
+        continue;
+      if (Math.abs(times[i] - target) < Math.abs(times[slot] - target))
+        slot = i;
+    }
+  }
+  times[slot] = target;
+  return times.sort((a, b) => a - b);
 }
 
 function sampleTimes(p: Placement, project: EditProject) {
@@ -56,8 +93,21 @@ function sampleTimes(p: Placement, project: EditProject) {
 
 // A manual retry sends no native video. Budget for every visible placement
 // before adding detail to the longest remaining gaps. Never send partial takes.
-function framePlacements(project: EditProject, assets: Asset[]): Placement[] {
+function framePlacements(
+  project: EditProject,
+  assets: Asset[],
+  gradeRange?: GradeOnlyRange
+): Placement[] {
   const range = { start: 0, end: project.duration ?? Infinity };
+  if (
+    gradeRange &&
+    (!Number.isFinite(gradeRange.start) ||
+      !Number.isFinite(gradeRange.end) ||
+      gradeRange.start < 0 ||
+      gradeRange.start >= gradeRange.end ||
+      gradeRange.end > range.end)
+  )
+    return [];
   const { clips } = planningFootage(project, [], range);
   const byId = new Map(assets.map(a => [a.id, a]));
   const placements: Placement[] = [];
@@ -109,9 +159,30 @@ function framePlacements(project: EditProject, assets: Asset[]): Placement[] {
     if (minimum === 3 && end <= clip.inPoint + 0.65 * span) return [];
     remaining -= minimum;
     if (remaining < 0) return [];
-    placements.push({ asset, clip, span, end, minimum, count: minimum });
+    const grade = gradeRange && {
+      start: Math.max(gradeRange.start, clip.start),
+      end: Math.min(gradeRange.end, clip.start + clip.duration),
+    };
+    placements.push({
+      asset,
+      clip,
+      span,
+      end,
+      minimum,
+      count: minimum,
+      grade: grade && grade.start < grade.end ? grade : undefined,
+    });
   }
   if (!placements.some(p => p.asset.kind !== "image")) return [];
+  if (gradeRange) {
+    let covered = gradeRange.start;
+    const windows = placements.flatMap(p => p.grade ?? []);
+    for (const window of windows.sort((a, b) => a.start - b.start)) {
+      if (window.start > covered + 1e-8) return [];
+      covered = Math.max(covered, window.end);
+    }
+    if (covered < gradeRange.end) return [];
+  }
   while (remaining > 0) {
     let pick: Placement | undefined;
     let widest = 0;
@@ -148,20 +219,22 @@ async function timedFrames(
   project: EditProject,
   assets: Asset[],
   signal: AbortSignal,
-  read: typeof timelineThumbnails
+  read: typeof timelineThumbnails,
+  gradeRange?: GradeOnlyRange
 ): Promise<PlannerStill[]> {
-  const placements = framePlacements(project, assets);
+  const placements = framePlacements(project, assets, gradeRange);
   if (!placements.length) return [];
 
   // Group split takes to reuse one decoder, preserving clip IDs for overlapping visits.
   const requests = new Map<Asset, Set<number>>();
   const groups = placements.map(p => {
-    const times = sampleTimes(p, project);
+    const times = pinGrade(p, sampleTimes(p, project));
     const all = requests.get(p.asset) ?? new Set<number>();
     for (const t of times) all.add(t);
     requests.set(p.asset, all);
     return { ...p, times };
   });
+  if (groups.some(g => !g.times.length)) return [];
   const stop = new AbortController();
   const local = AbortSignal.any([
     signal,
@@ -193,8 +266,9 @@ async function timedFrames(
     const lookup = new Map(decoded);
     const result: PlannerStill[] = [];
     let total = 0;
-    for (const { clip, asset, times, end, minimum, span } of groups) {
+    for (const { clip, asset, times, end, minimum, span, grade } of groups) {
       const actual = new Set<number>();
+      let gradeSeen = !grade;
       for (const time of times) {
         const frame = lookup.get(asset)?.get(time);
         if (!frame) continue;
@@ -211,11 +285,18 @@ async function timedFrames(
         )
           continue;
         actual.add(sourceTime);
+        if (grade) {
+          const at =
+            clip.start + (sourceTime - clip.inPoint) / (clip.speed ?? 1);
+          if (asset.kind === "image" || (at >= grade.start && at < grade.end))
+            gradeSeen = true;
+        }
         total += url.length;
         if (total > STILL_PACKET) return [];
         result.push({ clipId: clip.id, sourceTime, url });
       }
       if (
+        !gradeSeen ||
         actual.size < minimum ||
         (minimum === 3 &&
           (Math.min(...actual) > clip.inPoint + span * 0.35 ||
@@ -239,7 +320,8 @@ export async function planningStills(
   assets: Asset[],
   signal: AbortSignal,
   read = timelineThumbnails,
-  mode?: "timed-frames"
+  mode?: "timed-frames",
+  gradeRange?: GradeOnlyRange
 ): Promise<PlannerStill[]> {
   signal.throwIfAborted();
   if (
@@ -248,7 +330,7 @@ export async function planningStills(
   )
     return [];
   if (mode === "timed-frames")
-    return timedFrames(project, assets, signal, read);
+    return timedFrames(project, assets, signal, read, gradeRange);
   const { ordered } = planningFootage(project);
   const byId = new Map(assets.map(a => [a.id, a]));
   let bytes = MAX_AI_MEDIA_BYTES,

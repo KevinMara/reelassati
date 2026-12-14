@@ -8,6 +8,7 @@ import {
 import { normalizeGraphic } from "./motion-graphics";
 import { patchVisual, visualClock } from "./clip-visual";
 import { assertNoShotTransition } from "./adjacent-transition";
+import { isNumericGrade } from "./grade-only";
 import { normalizeClipColorLut } from "./color-lut";
 import { clipLaneKind } from "./timeline-layers";
 import {
@@ -528,6 +529,9 @@ export function applyEditOperation(
         // Linked audio may need matching interval splits, but its sound and
         // saved visual state do not change when a picture look is applied.
         if (changesLook && clipLaneKind(c) !== "video") return c;
+        if (c.track === "audio" && c.linkId && isNumericGrade(p) &&
+            project.clips.some(peer => peer.linkId === c.linkId &&
+              clipLaneKind(peer) === "video" && targeted(peer))) return c;
         // One authored entrance/exit spans the complete operation even when a
         // prior local treatment split its targets. Keep its clock separate
         // from pose keyframes, whose existing timing must remain unchanged.

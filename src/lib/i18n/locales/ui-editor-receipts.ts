@@ -1,5 +1,6 @@
 import { editorCoverageUi } from "./ui-editor-coverage";
 import { frameRetryUi } from "./ui-frame-retry";
+import { colorRangeUi } from "./ui-color-range";
 import { editorialStockUi } from "./ui-editorial-stock";
 import { PAUSE_HELD, SPEECH_TRIM_HELD, VISUAL_PAUSE_HELD } from "@contracts/editor-errors";
 
@@ -1290,6 +1291,7 @@ export const editorReceiptUi = Object.fromEntries(
     {
       ...editorCoverageUi[language],
       ...frameRetryUi[language],
+      ...colorRangeUi[language],
       "Choose fewer improvements to continue.": fewerImprovements[language],
       ...editorialStockUi[language],
       "Credits used": translation,

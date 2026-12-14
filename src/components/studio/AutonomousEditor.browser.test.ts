@@ -57,16 +57,18 @@ it.skipIf(!chrome)(
             analysisSchemaVersion:VIDEO_ANALYSIS_SCHEMA_VERSION,analysisTransportVersion:"foreground-v1",
             editPlanTransportVersion:"foreground-v1",timedFramePlanningVersion:scenario==="legacy"?undefined:"frames-v1"};
           const createdAt=new Date().toISOString();
+          const grade=scenario.startsWith("grade");
+          window.preparedFrom=null;
           const input={id:"failed-input",role:"user",text:scenario==="estimate"?"Estimate credits":"Montaggio automatico AI",
-            createdAt,inputDetails:[autoEditDirectionInput("Automatic"),...autoEditOptionInputs({
-              duration:{mode:"range",minimumSeconds:4,maximumSeconds:8},ending:false,stock:false,captions:scenario==="unverified"})]};
+            createdAt,inputDetails:[autoEditDirectionInput(grade?"Only grade seconds 3–6":"Automatic"),...autoEditOptionInputs({
+              duration:{mode:"range",minimumSeconds:4,maximumSeconds:8},ending:grade,stock:grade,captions:grade||scenario==="unverified"})]};
           const failure={id:"failed",role:"assistant",createdAt,text:"Busy",status:"failed",
             rateLimitRetryAt:scenario==="other-error"?undefined:Date.now()+(scenario==="waiting"?60000:-5000),
             activity:{kind:"auto-edit",steps:[]}};
           const asset={id:"asset",status:"ready",name:"Source",duration:8,width:640,height:360,
             kind:scenario==="photo"?"image":"video",size:500,contentType:"video/mp4",url:"blob:offline"};
           const clip={id:"clip",assetId:asset.id,label:"Source",start:0,inPoint:0,outPoint:8,duration:8,
-            speed:1,track:"video",volume:1,hidden:scenario==="hidden",locked:false};
+            speed:1,track:"video",volume:1,hidden:scenario==="hidden",locked:scenario==="grade-locked"};
           const project={id:"project",title:"Test",platform:"instagram",aspectRatio:"9:16",duration:8,playhead:0,
             clips:[clip],transcript:[],proposedChanges:[],revisions:[],qualitySignals:[],
             editorChat:{mode:"ask",messages:[input,failure],maxCredits:200}};
@@ -139,6 +141,12 @@ it.skipIf(!chrome)(
               times.map(sourceTime=>({sourceTime,url:"data:image/jpeg;base64,/9j/TEST"}));
             export const platformApi={generateEditPlan:async req=>{
               window.sent.push(req);
+              if(window.scenario.startsWith("grade")){
+                const changes=[{id:"color-only",label:"Selective exposure",reason:"Match this shot",type:"style",start:3,end:6,
+                  targetClipIds:["clip"],status:"proposed",parameters:{exposure:0.25}}];
+                if(window.scenario==="grade-extra")changes.push({id:"unwanted",type:"audio",start:0,end:2,status:"proposed",targetClipIds:["clip"],parameters:{volume:0.2}});
+                return {changes,summary:"Adjusted light.",provenance:{}};
+              }
               if(window.scenario==="server")throw {status:422,reason:"edit_frame_coverage"};
               if(window.scenario==="limit")throw {status:429,reason:"provider_rate_limited"};
               if(window.scenario==="unverified")return {changes:[{id:"covered",type:"caption",start:0,end:2,status:"proposed",parameters:{text:"Duplicate"}}],summary:"Added duplicate captions",provenance:{}};
@@ -273,6 +281,36 @@ it.skipIf(!chrome)(
       expect(await page.evaluate("window.ws.projects[0].proposedChanges")).toEqual([]);
       expect(await page.evaluate("window.ws.projects[0].transcript")).toEqual([]);
       expect(await page.evaluate("JSON.stringify(window.messages().at(-1))")).not.toContain("Added duplicate captions");
+      await render("window.configure('grade-locked')");
+      expect(await page.evaluate("[...document.querySelectorAll('button')].find(b=>b.textContent.includes('Build my edit')).disabled")).toBe(true);
+      expect(await page.evaluate("window.sent.length")).toBe(0);
+      for (const scenario of ["grade-extra", "grade", "grade-sampled"]) {
+        await render("window.configure('" + scenario + "')");
+        if (scenario === "grade-sampled") await render("window.choice().click()");
+        await page.evaluate("window.clickAction('Build my edit')");
+        await waitDone(1);
+        expect(await page.evaluate("window.preparedFrom")).toBeNull();
+        const request = await page.evaluate("window.sent.at(-1)") as { command:string; sourceMode?:string };
+        expect(request).toMatchObject({
+          range:{start:3,end:6},stock:false,catalogMedia:false,captionStyling:false,transitionPlanning:false,
+          contentReview:true,graphicRequest:"Only grade seconds 3–6",
+        });
+        expect(request.command).not.toContain("AUTONOMOUS COMPLETE EDIT");
+        expect(request.sourceMode).toBe(scenario==="grade-sampled"?"timed-frames":undefined);
+        const saved = await page.evaluate("window.ws.projects[0]") as import("@contracts/workspace").EditProject;
+        expect(saved.duration).toBe(8);
+        expect(saved.transcript).toEqual([]);
+        if(scenario==="grade-extra"){
+          expect(saved.clips).toHaveLength(1);
+          expect(saved.clips[0].volume).toBe(1);
+          expect(saved.proposedChanges).toEqual([]);
+          expect(saved.editorChat?.messages.at(-1)?.text).toContain("The plan changed more");
+        }else{
+          expect(saved.clips.map(c => [c.start, c.duration, c.exposure ?? 0, c.volume]),
+            scenario + " " + saved.editorChat?.messages.at(-1)?.text)
+            .toEqual([[0,3,0,1],[3,3,0.25,1],[6,2,0,1]]);
+        }
+      }
       for (const scenario of ["missing", "server", "limit"]) {
         await render("window.configure('" + scenario + "')");
         await render("window.choice().click()");

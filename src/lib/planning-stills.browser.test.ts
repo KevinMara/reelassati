@@ -79,7 +79,7 @@ it.skipIf(!chrome || spawnSync("ffmpeg", ["-version"]).status !== 0)(
           try {
             const result=await planningStills(project,[asset],new AbortController().signal,async(...args)=>{
               try{return await timelineThumbnails(...args)}catch(e){failure=e.name+": "+e.message; throw e}
-            },"timed-frames");
+            },"timed-frames",{start:7.25,end:7.35});
             if (fetched!==1) throw Error("Expected one bounded media fetch");
             return {result,failure,reads,leaked:document.querySelectorAll("video").length};
           } finally {delete window.fetch;}
@@ -148,6 +148,8 @@ it.skipIf(!chrome || spawnSync("ffmpeg", ["-version"]).status !== 0)(
       const times = result.map(f => f.sourceTime);
       expect(times[0]).toBeLessThan(0.13);
       expect(times.at(-1)).toBeGreaterThan(10.5);
+      // The unmodified 18-picture spacing skips this entire interval.
+      expect(times.some(t => t >= 7.25 && t < 7.35)).toBe(true);
       for (const t of times)
         expect(Math.abs(t * 25 - Math.round(t * 25))).toBeLessThan(0.001);
       expect(new Set(result.map(f => f.url)).size).toBe(18);

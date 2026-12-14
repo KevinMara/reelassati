@@ -3,6 +3,9 @@ import { alignPictureBeats, pictureBeats } from "../contracts/picture-beats";
 import { creativeDirection, DIRECTION_GUIDANCE } from "../contracts/creative-direction";
 import { reviewedDialogueForPlan, REVIEWED_DIALOGUE_GUIDANCE } from "../contracts/reviewed-dialogue";
 import { delegatesEditChoices } from "../contracts/automatic-direction";
+import {
+  compileGradeOnly, gradeOnlyContext, gradeOnlyScope, GRADE_ONLY_DIRECTION,
+} from "./grade-only-plan";
 import { planningEvidence, type SourceEvidence } from "../contracts/edit-decision-evidence";
 import { demonstrationInset } from "../contracts/demonstration-inset";
 import { settleAutomaticPush } from "../contracts/automatic-push";
@@ -7009,7 +7012,14 @@ async function handleAi(
       return errorResponse("Choose a supported editing model.", 422);
     }
     const project = input.project;
+    let grade: ReturnType<typeof gradeOnlyScope>;
+    try {
+      grade = gradeOnlyScope(project, input);
+    } catch {
+      return errorResponse("Cannot isolate this color grade. Choose one exact range of unlocked footage.", 422);
+    }
     if (
+      !grade &&
       normalizeEditStyleTemplate(project.editStyleTemplate)?.examples?.some(
         example =>
           example.feedback !== "exclude" &&
@@ -7044,22 +7054,29 @@ async function handleAi(
         reason: "edit_frame_coverage",
       }, 422);
     const sourceEvidence: SourceEvidence[] = [];
-    let sampledInputs: ModelContentPart[] | undefined;
+    let preparedInputs: ModelContentPart[] | undefined;
     if (input.sourceMode !== undefined) {
       if (!frameRetry || input.contentReview !== true || input.localOnly ||
-          input.selectedClipIds?.length || input.range?.start !== 0 ||
-          input.range.end !== duration || !Array.isArray(input.sourceStills))
+          input.selectedClipIds?.length || !Array.isArray(input.sourceStills) ||
+          (!grade && (input.range?.start !== 0 || input.range.end !== duration)))
         return frameCoverageError();
-      sampledInputs = await editorSourceMedia(
+      preparedInputs = await editorSourceMedia(
         project,
         {
           owned: id => getAssetRow(env, user, id),
           read: key => env.BUCKET.get(key),
         },
         analysisControl.signal,
-        [], input.range, input.sourceStills, sourceEvidence, "timed-frames"
+        [], { start: 0, end: duration }, input.sourceStills, sourceEvidence, "timed-frames", grade?.range
       );
-      if (!sampledInputs.length) return frameCoverageError();
+      if (!preparedInputs.length) return frameCoverageError();
+    } else if (grade) {
+      preparedInputs = await editorSourceMedia(project, {
+        owned: id => getAssetRow(env, user, id),
+        read: key => env.BUCKET.get(key),
+      }, analysisControl.signal, [], grade.range, undefined, sourceEvidence);
+      if (!sourceEvidence.length || sourceEvidence.some(s => s.input !== "original"))
+        return errorResponse("The original footage is unavailable for this color grade.", 422);
     }
     const factualSourceReviews =
       input.project.sourceReviews?.map(sourceReviewFacts);
@@ -7070,12 +7087,12 @@ async function handleAi(
     // Rank candidates against the creator's direction. The compiled command
     // also contains library filenames and general-purpose editing guidance.
     const catalogDirection = stringValue(input.graphicRequest ?? input.command);
-    const graphicSources = savedGraphicSources(normalizeEditStyleTemplate(project.editStyleTemplate));
-    await initializeSharedCatalog(env);
+    const graphicSources = grade ? [] : savedGraphicSources(normalizeEditStyleTemplate(project.editStyleTemplate));
+    if (!grade) await initializeSharedCatalog(env);
     analysisControl.diagnosticStage = "catalog-visuals";
     const catalogEvidence = await catalogVisualEvidence(
       env,
-      await sharedCatalogPool(
+      grade ? [] : await sharedCatalogPool(
         env,
         catalogDirection,
         project.clips.flatMap(clip =>
@@ -7139,7 +7156,7 @@ async function handleAi(
     const automaticTreatment = automaticPictureChoices && !stringValue(input.command).includes("ANALYZER OPTIMIZATION BRIEF")
       ? creativeDirection(project, presetWorkspace.brandKit, planningContext.speechEvidence)
       : undefined;
-    const baseProjectContext = {
+    const baseProjectContext = grade ? gradeOnlyContext(project, grade, frameRetry) : {
       title: input.project.title,
       ...(automaticTreatment ? { creativeDirection: automaticTreatment } : {}),
       ...(measuredReveals.length ? { measuredReveals } : {}),
@@ -7204,11 +7221,17 @@ async function handleAi(
       input.localOnly !== true &&
       !input.selectedClipIds?.length &&
       (!input.range || (input.range.start <= 0 && input.range.end >= duration));
+    // Scene observations have already been normalized and intersected with
+    // visible placements. Library notes and local speech/silence aren't a review.
+    const sampledDirection = frameRetry ? [
+      "Picture evidence comes from client-supplied sampled frames. No continuous movie or original audio was supplied. Keep unverified motion and speech intact. Do not invent speech, silence, sound cues, word edges or between-sample events.",
+      !grade && planningContext.scenes.some(scene => scene.observations.some(o => o.visualEvidence))
+        ? "Mention sampled frames in the summary. Attribute saved picture observations only to the exact scenes and times supplied. Never claim a complete review."
+        : "No video review is available for this plan. In the summary, attribute picture evidence only to sampled frames. Never claim a source review, playback or listening. Any supplied speech timing or browser measurement is separate evidence.",
+    ].join(" ") : "";
     const baseCaptionDirection = [
       automaticTreatment ? DIRECTION_GUIDANCE : "",
-      frameRetry
-        ? "This is a user-selected sampled-picture plan. Use supplied source observations, measured speech and timed frames. You have no continuous movie or original audio here. Keep unverified motion and speech intact. Do not invent speech, silence, sound cues, word edges or between-sample events. Mention the sampled input briefly in the summary."
-        : "",
+      sampledDirection,
       autonomousCaptionDirection(project, captionStyling),
       reviewedDialogue ? REVIEWED_DIALOGUE_GUIDANCE : "",
       measuredReveals.length ? "measuredReveals.at gives the decoded timeline second of an observed text change. If a short effect genuinely marks that reveal, name the exact visible phrase in its reason. Align the SFX peak to the reveal, not a persistent graphic or the approximate scene edge. Do not add a sound solely because a timestamp exists." : "",
@@ -7243,7 +7266,7 @@ async function handleAi(
       },
       async reservation => {
         const planningMediaParts: ModelContentPart[] = [
-          ...(sampledInputs ?? await editorSourceMedia(
+          ...(preparedInputs ?? await editorSourceMedia(
             project,
             {
               owned: id => getAssetRow(env, user, id),
@@ -7285,20 +7308,21 @@ async function handleAi(
           env,
           user,
           "edit-planning",
+          grade ? [GRADE_ONLY_DIRECTION, sampledDirection].filter(Boolean).join("\n") :
           `${EDIT_CUT_GUIDANCE} ${SHORT_FORM_STORY_GUIDANCE} ${EDITORIAL_DESIGN_GUIDANCE} ${EDITORIAL_NOTES_GUIDANCE} ${planningCapabilities} You are the accountable AI edit planner inside a professional short-form timeline. Return JSON only: {"summary":"...", "editorialNotes":[], "editorialCoverage":[], "changes":[...], "stockSearches":[{"query":"specific generic visual subject in English","kind":"video or image","sceneId":"scene:<index>","purpose":"what this picture explains for this beat"}]}. ${input.stock === true ? "Request stock searches for the actual coverage gaps in this edit. Choose the number from the story, not a fixed shot quota. Each search should find a distinct useful visual. Use generic topic nouns without personal names or private details. Return a complete fallback edit using available footage too. Stock is illustrative material, never evidence of a medical claim or a particular patient. No stock is required when original footage communicates better." : "Do not request stock searches."} Each change must contain type, label, reason, confidence (0..1), intensity (light|balanced|aggressive), targetClipIds, parameters, and either start/end or a supported evidence cue. Changes must be executable: trim parameters.sourceIn is a source-media offset; move parameters.destination is an absolute timeline time; pacing parameters.speed is 0.25..4; audio adjusts existing target clips only using parameters.volume 0..2; adding a music bed or SFX requires type=sound with parameters.assetId; caption parameters.text contains exact supplied transcript words; broll uses parameters.assetId for existing library media or parameters.prompt and parameters.mediaKind=image|video for new media only when the brief allows that expense. Style uses parameters.exposure=-2..2 stops, temperature/tint/highlights/shadows/whites/blacks=-1..1 (neutral 0); use subtle adjustments from observed footage, never arbitrary values. parameters.fit=cover|contain, fadeIn/fadeOut=0..3 seconds, brightness=-0.5..0.5, contrast=0.5..2, saturation=0..2. Delete targets whole clips; silence removes the specified interval across unlocked tracks. Only propose silence when supported by transcript/analysis evidence. Do not infer silence from a missing transcript. Do not claim to inspect video pixels from filenames. ${EDITOR_GRAPHIC_GUIDANCE} ${presetGuidance} ${captionDirection} Use sound operations to insert motivated free catalog cues: parameters.assetId is the exact catalog:<id> or shared:<id> from freeSounds, parameters.volume normally 0.08..0.25 under speech or uncertain audio, start/end must fit the actual sound duration. A complete all-channel digital silence measurement allows a sole music soundtrack to carry the scene. Mix for that role instead of ducking against nonexistent narration. No recognized words alone cannot establish silence. Keep cues below speech, never add a whoosh to every cut. Shared catalog visuals are real fixed overlays/frames, with supplied dimensions, duration and blendMode. When relevant to the brief, insert with type=broll and exact parameters.assetId=shared:<id>; sourceIn defaults to 0, duration must fit the actual video, and parameters.visual.blendMode must match the catalog. They are not generated media, editable text, source replacements, or scene evidence. Allowed types: ${allowedPlanTypes}. Before returning, check complete-word boundaries, timeline/source timestamp mapping, visual continuity, end-of-content, audio overlap, and locked clips. Deliver the complete requested treatment. Judge each beat for coverage, clarity, framing, motion design, sound and finishing in light of the brief. If one retained trim fulfills the entire request, return that trim alone. When the request needs additional treatments, include each useful supported operation on the correct clock. When timing evidence is absent, preserve the source rather than guessing. Plan only—never claim changes are already applied. Respect locked clips and stay inside 0..${duration}s. Choose as many high-impact operations as the story needs. A generated-media quota or operation quota must not determine the treatment. Explain the audience-retention reason concretely.`,
           planningMediaParts.length
             ? [
                 {
                   type: "text",
                   text: JSON.stringify({
-                    command: input.command,
+                    command: grade?.instruction ?? input.command,
                     project: projectContext,
                   }),
                 },
                 ...planningMediaParts,
               ]
             : JSON.stringify({
-                command: input.command,
+                command: grade?.instruction ?? input.command,
                 project: projectContext,
               }),
           requestedModel,
@@ -7364,6 +7388,101 @@ async function handleAi(
         let stockMedia: StockMedia[] = [];
         let stockCandidates: EditorialStockCandidate[] = [];
         const stockReview: EditorialStockReview = { omitted: [] };
+        let originalCompiledChanges: EditOperation[] = [];
+        // Both paths share the existing price, operation binding and signed
+        // response. A rejected grade cannot enter the complete-edit repair loop.
+        const publishPlan = async (
+          summary: string, changes: EditOperation[],
+          editorialCoverage?: EditorialCoverageReview,
+          editorialNotes: ReturnType<typeof normalizeEditorialNotes> = [],
+          captionTreatment?: ReturnType<typeof normalizeAutonomousCaptionTreatment>,
+          qualityReview?: EditPlanQualityReview
+        ) => {
+          const normalizedProjection = {
+            summary,
+            ...(editorialCoverage ? { editorialCoverage } : {}),
+            ...(editorialNotes.length ? { editorialNotes } : {}),
+            ...(stockReview.omitted.length ? { stockReview } : {}),
+            ...(captionTreatment ? { captionTreatment } : {}),
+            ...(qualityReview ? { qualityReview } : {}),
+            changes: changes.map(editOperationProvenanceProjection),
+          };
+          const normalizedProjectionJson = JSON.stringify(normalizedProjection);
+          const operationBindings = await Promise.all(
+            changes.map(async change => ({
+              operationId: change.id,
+              contentSha256: await editOperationContentSha256(change),
+            }))
+          );
+          const provenance = await createProvenanceRecord(env, user, {
+            entityType: "edit-plan",
+            entityId: invocation.id,
+            origin: "ai-assisted",
+            operation: "edit-planning",
+            provider: invocation.provider,
+            model: invocation.model,
+            content: normalizedProjectionJson,
+            textToken: true,
+            metadata: {
+              schema: "edit-plan-bindings-v1",
+              projectId,
+              invocationId: invocation.id,
+              projectionContentSha256: await sha256Hex(normalizedProjectionJson),
+              operationBindings,
+            } satisfies EditPlanProvenanceMetadata,
+          });
+          return json({
+            summary,
+            ...(input.contentReview ? {
+              decisionEvidence: planningEvidence(sourceEvidence, catalogEvidence.retrieval, originalCompiledChanges, changes),
+            } : {}),
+            ...(stockReview.omitted.length ? { stockReview } : {}),
+            ...(editorialCoverage ? { editorialCoverage } : {}),
+            ...(editorialNotes.length ? { editorialNotes } : {}),
+            ...(captionTreatment ? { captionTreatment } : {}),
+            ...(qualityReview ? { qualityReview } : {}),
+            sharedCatalog: sharedCatalog.filter(item =>
+              changes.some(
+                change => change.parameters?.assetId === `shared:${item.id}`
+              )
+            ),
+            stockMedia: stockMedia.filter(item =>
+              changes.some(
+                change =>
+                  change.type === "broll" &&
+                  change.parameters?.assetId ===
+                    `stock:${item.provider}:${item.id}`
+              )
+            ),
+            ...(!grade && { styleExampleUse: styleExampleUse(project.editStyleTemplate, changes) }),
+            changes: changes.map(change => ({ ...change, provenance })),
+            provenance,
+          });
+        };
+        if (grade) {
+          let changes: EditOperation[];
+          try {
+            validationStage = "scope";
+            changes = compileGradeOnly(project, grade, output, raw =>
+              mapEditOperations(raw, duration, project.clips, [], [], true)
+            );
+            validationStage = "executable";
+            assertExecutableEditPlan(changes);
+            validationStage = "composition";
+            assertPlannedAutonomousComposition(project, changes);
+            const review = preflightAutonomousPlan(
+              project, changes, editPlanQualityAssets(presetWorkspace.assets, []),
+              () => analysisControl.signal.throwIfAborted()
+            );
+            if (review.changes.length !== changes.length || review.omitted.length)
+              throw new EditPlanValidationError("selection_conflict", "The grade could not be applied exactly.");
+          } catch (error) {
+            analysisControl.signal.throwIfAborted();
+            return rejectPlan(error, output.changes);
+          }
+          originalCompiledChanges = changes;
+          return publishPlan(stringValue(output.summary, "Color grade ready for review"), changes);
+        }
         if (
           input.stock === true &&
           Array.isArray(output.stockSearches) &&
@@ -7485,7 +7604,6 @@ async function handleAi(
         } catch (error) {
           return rejectPlan(error, output.changes);
         }
-        let originalCompiledChanges: EditOperation[] = [];
         const compileChanges = (
           raw: unknown,
           retainOriginalIndexes = false
@@ -8292,66 +8410,7 @@ async function handleAi(
             }
           }
         }
-        const normalizedProjection = {
-          summary,
-          ...(editorialCoverage ? { editorialCoverage } : {}),
-          ...(editorialNotes.length ? { editorialNotes } : {}),
-          ...(stockReview.omitted.length ? { stockReview } : {}),
-          ...(captionTreatment ? { captionTreatment } : {}),
-          ...(qualityReview ? { qualityReview } : {}),
-          changes: changes.map(editOperationProvenanceProjection),
-        };
-        const normalizedProjectionJson = JSON.stringify(normalizedProjection);
-        const operationBindings = await Promise.all(
-          changes.map(async change => ({
-            operationId: change.id,
-            contentSha256: await editOperationContentSha256(change),
-          }))
-        );
-        const provenance = await createProvenanceRecord(env, user, {
-          entityType: "edit-plan",
-          entityId: invocation.id,
-          origin: "ai-assisted",
-          operation: "edit-planning",
-          provider: invocation.provider,
-          model: invocation.model,
-          content: normalizedProjectionJson,
-          textToken: true,
-          metadata: {
-            schema: "edit-plan-bindings-v1",
-            projectId,
-            invocationId: invocation.id,
-            projectionContentSha256: await sha256Hex(normalizedProjectionJson),
-            operationBindings,
-          } satisfies EditPlanProvenanceMetadata,
-        });
-        return json({
-          summary,
-          ...(input.contentReview ? {
-            decisionEvidence: planningEvidence(sourceEvidence, catalogEvidence.retrieval, originalCompiledChanges, changes),
-          } : {}),
-          ...(stockReview.omitted.length ? { stockReview } : {}),
-          ...(editorialCoverage ? { editorialCoverage } : {}),
-          ...(editorialNotes.length ? { editorialNotes } : {}),
-          ...(captionTreatment ? { captionTreatment } : {}),
-          ...(qualityReview ? { qualityReview } : {}),
-          sharedCatalog: sharedCatalog.filter(item =>
-            changes.some(
-              change => change.parameters?.assetId === `shared:${item.id}`
-            )
-          ),
-          stockMedia: stockMedia.filter(item =>
-            changes.some(
-              change =>
-                change.type === "broll" &&
-                change.parameters?.assetId ===
-                  `stock:${item.provider}:${item.id}`
-            )
-          ),
-          styleExampleUse: styleExampleUse(project.editStyleTemplate, changes),
-          changes: changes.map(change => ({ ...change, provenance })),
-          provenance,
-        });
+        return publishPlan(summary, changes, editorialCoverage, editorialNotes, captionTreatment, qualityReview);
       }
     );
   }

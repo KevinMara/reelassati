@@ -84,6 +84,188 @@ describe("explicit timed-frame recovery", () => {
     vi.restoreAllMocks();
   });
 
+  const twelve = {
+    ...single,
+    duration: 12,
+    clips: [{ ...clip, duration: 12, outPoint: 12 }],
+  };
+  const longMovie = { ...movie, duration: 12 };
+  const grade = (
+    start: number,
+    end: number,
+    read: typeof timelineThumbnails = reader,
+    run: EditProject = twelve
+  ) =>
+    planningStills(
+      run,
+      [longMovie],
+      new AbortController().signal,
+      read,
+      "timed-frames",
+      { start, end }
+    );
+
+  it.each([
+    [7, 10],
+    [7.25, 7.35],
+    [0, 0.1],
+    [11.9, 12],
+  ])(
+    "reserves verified pictures in [%s, %s) within the same full-shot budget",
+    async (start, end) => {
+      const read = vi.fn(async (_: Asset, times: readonly number[]) =>
+        times.map(t => ({ sourceTime: Math.floor(t * 25) / 25, url: jpeg }))
+      );
+      const result = await grade(start, end, read);
+      expect(read).toHaveBeenCalledOnce();
+      const requested = read.mock.calls[0][1];
+      expect(requested).toHaveLength(18);
+      expect(requested.some(t => t >= start && t < end)).toBe(true);
+      const times = result.map(f => f.sourceTime);
+      expect(times).toEqual(requested.map(t => Math.floor(t * 25) / 25));
+      expect(times.some(t => t >= start && t < end)).toBe(true);
+      expect(times[0]).toBeLessThan(0.13);
+      expect(times.at(-1)).toBeGreaterThan(11.8);
+    }
+  );
+
+  it("uses each placement's source clock even when a short grade straddles a repeated take", async () => {
+    const run = {
+      ...twelve,
+      clips: [
+        {
+          ...clip,
+          id: "fast",
+          speed: 2,
+          duration: 4,
+          inPoint: 2,
+          outPoint: 10,
+        },
+        {
+          ...clip,
+          id: "slow",
+          speed: 0.5,
+          start: 4,
+          duration: 8,
+          inPoint: 1,
+          outPoint: 5,
+        },
+      ],
+    };
+    vi.stubGlobal("VideoFrame", class {});
+    const read = vi.fn(async (_: Asset, times: readonly number[]) =>
+      times.map(t => ({ sourceTime: Math.floor(t * 25) / 25, url: jpeg }))
+    );
+    const result = await grade(3.95, 4.05, read, run);
+    expect(read).toHaveBeenCalledOnce();
+    expect(result).toHaveLength(18);
+    expect(
+      result.some(
+        f => f.clipId === "fast" && f.sourceTime >= 9.9 && f.sourceTime < 10
+      )
+    ).toBe(true);
+    expect(result.some(f => f.clipId === "slow" && f.sourceTime === 1)).toBe(
+      true
+    );
+    expect(
+      await grade(
+        3.95,
+        4.05,
+        async (asset, times) =>
+          (await reader(asset, times)).map(f =>
+            f.sourceTime < 1.025 ? { ...f, sourceTime: 1.04 } : f
+          ),
+        run
+      )
+    ).toEqual([]);
+  });
+
+  it("finds the only available picture late in a 100 ms window at 10 fps", async () => {
+    vi.stubGlobal("VideoFrame", class {});
+    const result = await grade(7.21, 7.31, async (_, times) =>
+      times.map(t => ({ sourceTime: Math.floor(t * 10) / 10, url: jpeg }))
+    );
+    expect(result).toContainEqual({
+      clipId: clip.id,
+      sourceTime: 7.3,
+      url: jpeg,
+    });
+  });
+
+  it("retains all six shots at the budget limit, including an edge probe and a late PTS in slow motion", async () => {
+    vi.stubGlobal("VideoFrame", class {});
+    const run = {
+      ...twelve,
+      clips: Array.from({ length: 6 }, (_, i) => ({
+        ...clip,
+        id: String(i),
+        start: i * 2,
+        duration: 2,
+        speed: 0.25,
+        inPoint: 0,
+        outPoint: 0.5,
+      })),
+    };
+    // At 25 fps the only picture in [0.02, 0.045) starts at 0.04.
+    const result = await grade(
+      6.08,
+      6.18,
+      async (_, times) =>
+        times.map(t => ({ sourceTime: Math.floor(t * 25) / 25, url: jpeg })),
+      run
+    );
+    expect(result).toHaveLength(18);
+    expect(result).toContainEqual({ clipId: "3", sourceTime: 0.04, url: jpeg });
+    for (const c of run.clips) {
+      const times = result
+        .filter(f => f.clipId === c.id)
+        .map(f => f.sourceTime);
+      expect(new Set(times).size).toBe(3);
+      expect(Math.min(...times)).toBeLessThanOrEqual(0.175);
+      expect(Math.max(...times)).toBeGreaterThanOrEqual(0.325);
+    }
+  });
+
+  it("fails closed when the requested picture is absent, invalid or just outside the half-open window", async () => {
+    for (const bad of [7.24, 7.35, NaN]) {
+      expect(
+        await grade(7.25, 7.35, async (_, times) =>
+          times.map(t => ({
+            sourceTime: t >= 7.25 && t < 7.35 ? bad : t,
+            url: jpeg,
+          }))
+        )
+      ).toEqual([]);
+    }
+    expect(
+      await grade(7.25, 7.35, async (asset, times) =>
+        (await reader(asset, times)).map(f =>
+          f.sourceTime >= 7.25 && f.sourceTime < 7.35 ? { ...f, url: "" } : f
+        )
+      )
+    ).toEqual([]);
+    const read = vi.fn(reader);
+    for (const [start, end] of [
+      [-1, 0.5],
+      [2, 2],
+      [4, 3],
+      [NaN, 1],
+      [8, 13],
+    ]) {
+      expect(await grade(start, end, read)).toEqual([]);
+    }
+    expect(
+      await grade(6, 8, read, {
+        ...twelve,
+        clips: [
+          { ...clip, duration: 6.5 },
+          { ...clip, id: "b", start: 7, duration: 5 },
+        ],
+      })
+    ).toEqual([]);
+    expect(read).not.toHaveBeenCalled();
+  });
+
   it("uses high-quality samples for an otherwise covered video and preserves actual presentation times", async () => {
     const read = vi.fn(async (_: Asset, times: readonly number[]) =>
       times.map(t => ({ sourceTime: Math.ceil(t * 25) / 25, url: jpeg }))

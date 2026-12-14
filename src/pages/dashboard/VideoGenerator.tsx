@@ -21,6 +21,7 @@ import {
 import type {
   Asset,
   GenerationJob,
+  ScriptDraft,
   WorkspaceEvent,
 } from "@contracts/workspace";
 import { platformApi } from "@/lib/platform-api";
@@ -34,6 +35,13 @@ import { EditAssetLink } from "@/components/studio/EditAssetLink";
 import { writeClipboardText } from "@/lib/clipboard";
 import posthog from "@/lib/posthog";
 import { videoCreditCost } from "@contracts/billing";
+import { withoutTextProvenanceMarker } from "@contracts/compliance";
+import { useAuth } from "@/hooks/useAuth";
+import { selectedBrand } from "@/lib/workspace-scope";
+import {
+  scriptShotDirection,
+  scriptVisualPlan,
+} from "@/lib/script-visual-plan";
 
 const RATIOS = [
   { id: "9:16" as const, name: "9:16", description: "Reels, TikTok, Shorts" },
@@ -133,16 +141,38 @@ function createEvent(
 }
 
 export default function VideoGenerator() {
+  const [searchParams] = useSearchParams();
+  const id = searchParams.get("script")?.trim();
+  return id ? <ScriptVideo key={id} id={id} /> : <VideoDirector />;
+}
+
+function ScriptVideo({ id }: { id: string }) {
+  const ui = useUiText();
+  const { workspace, loading } = useWorkspace();
+  const { user, loading: authLoading } = useAuth();
+  if (
+    loading ||
+    authLoading ||
+    !user?.email ||
+    workspace.profile.email.toLowerCase() !== user.email.toLowerCase()
+  )
+    return <p role="status">{ui("Opening your script workspace…")}</p>;
+  return (
+    <VideoDirector
+      key={JSON.stringify([user.id, user.email, selectedBrand(user.email)])}
+      requestedScript={workspace.scripts.find(script => script.id === id)}
+    />
+  );
+}
+
+function VideoDirector({ requestedScript }: { requestedScript?: ScriptDraft }) {
   const ui = useUiText();
   const { workspace, capabilities, loading, updateWorkspace } = useWorkspace();
   const [searchParams] = useSearchParams();
   const requestedTemplate = getTemplateById(
     searchParams.get("template")?.trim() ?? ""
   );
-  const requestedScriptId = searchParams.get("script")?.trim() ?? "";
-  const requestedScript = workspace.scripts.find(
-    script => script.id === requestedScriptId
-  );
+  const [plan] = useState(() => scriptVisualPlan(requestedScript));
   const initialTemplate = requestedTemplate ?? VIDEO_PROMPT_TEMPLATES[0];
   const initialSubject =
     searchParams.get("subject")?.trim().slice(0, 1200) ??
@@ -161,7 +191,11 @@ export default function VideoGenerator() {
     action: requestedScript
       ? "Create a coherent sequence that supports the supplied script"
       : "",
-    dialogue: requestedScript?.fullScript.slice(0, 1_200) ?? "",
+    dialogue:
+      plan?.opening ??
+      withoutTextProvenanceMarker(
+        requestedScript?.fullScript.slice(0, 1_200) ?? ""
+      ),
   }));
   const [ratio, setRatio] = useState<"16:9" | "9:16" | "1:1">(
     initialTemplate?.defaultRatio ?? "9:16"
@@ -588,6 +622,75 @@ export default function VideoGenerator() {
               <WandSparkles className="h-5 w-5 text-primary" />
             </div>
 
+            {plan && clipMode === "new" && (
+              <details className="mb-4 rounded-lg border border-border p-3 text-xs">
+                <summary className="cursor-pointer break-words font-medium">
+                  {ui("Beat plan")} · {plan.opening}
+                </summary>
+                {plan.screenText && (
+                  <p className="mt-2 break-words">
+                    {ui("On screen")} · {plan.screenText}
+                  </p>
+                )}
+                <p className="my-2 text-foreground/65">
+                  {plan.edited
+                    ? ui(
+                        "The spoken script has changed. These generated options remain available; revise the beat plan before using it with the edited narration."
+                      )
+                    : ui(
+                        "Planned seconds, spoken lines and production direction. Review the timings after recording."
+                      )}
+                </p>
+                <ol className="max-h-64 space-y-3 overflow-y-auto">
+                  {plan.shots.map(shot => {
+                    const fields = scriptShotDirection(shot, duration);
+                    return (
+                      <li
+                        key={shot.start}
+                        className="space-y-1 break-words border-t border-border pt-2"
+                      >
+                        <p>
+                          {ui("Planned time")} · {shot.start}–{shot.end}s
+                        </p>
+                        <p>
+                          {ui("Spoken")} · {shot.spoken}
+                        </p>
+                        <p>
+                          {ui("Visual")} · {shot.visual}
+                        </p>
+                        {shot.screenText && (
+                          <p>
+                            {ui("On screen")} · {shot.screenText}
+                          </p>
+                        )}
+                        {fields ? (
+                          <button
+                            type="button"
+                            disabled={submitting}
+                            onClick={() => {
+                              setDirection(current => ({
+                                ...current,
+                                ...fields,
+                              }));
+                              invalidateRightsAttestations();
+                            }}
+                            className="rounded border border-border px-2 py-1 font-medium hover:border-primary"
+                          >
+                            {ui("Use as starting point")} · {shot.start}–
+                            {shot.end}s
+                          </button>
+                        ) : (
+                          <p className="text-foreground/65">
+                            {ui("Duration")} · {duration}s · {ui("Planned time")} ·{" "}
+                            {(shot.end - shot.start).toFixed(2)}s
+                          </p>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ol>
+              </details>
+            )}
             <div className="grid gap-3 sm:grid-cols-2">
               <div className="sm:col-span-2">
                 <label
