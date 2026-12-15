@@ -13,6 +13,7 @@ import { sourceRecognitionStamp } from "@contracts/analyzer-speech";
 import { AI_CREDIT_COSTS, timedCreditCost } from "@contracts/billing";
 import { useWorkspace } from "@/providers/workspace";
 import { useUiText } from "@/lib/i18n/ui";
+import { readShortEnd, shortReleaseTarget } from "@/lib/short-speech-release";
 import { shortSpeechWarning } from "@/lib/speech-cut-safety";
 import { clippingSpeech, createClippingProject } from "@/lib/clipping-project";
 import { observeShortPreview, sampleShortCanvas, type CanvasSample, type ShortUpload } from "@/lib/short-canvas-sampling";
@@ -481,6 +482,33 @@ function ClipReview({
           })),
     });
   }, [duration, preset, speech?.segments, review, report]);
+  // Keep the original suggestion key. A late measurement can only supply
+  // an untouched default, never replace either edge of a manual range.
+  const target = shortReleaseTarget(asset, speech, suggestions, preset);
+  const releaseKey = target && JSON.stringify([
+    asset.id, asset.createdAt, asset.url, asset.size, duration, target,
+  ]);
+  const [measuredEnd, setMeasuredEnd] = useState<{ key: string; end?: number }>();
+  const measure = useEffectEvent((signal: AbortSignal) =>
+    target ? readShortEnd(asset, target, signal) : Promise.resolve(undefined)
+  );
+  useEffect(() => {
+    if (!releaseKey || releaseKey === measuredEnd?.key) return;
+    const job = new AbortController();
+    const finish = (end?: number) => {
+      if (job.signal.aborted) return;
+      window.clearTimeout(timer);
+      job.abort();
+      setMeasuredEnd({ key: releaseKey, end });
+    };
+    const timer = window.setTimeout(() => finish(), 6000);
+    void measure(job.signal).then(finish, () => finish());
+    return () => {
+      window.clearTimeout(timer);
+      job.abort();
+    };
+  }, [releaseKey, measuredEnd?.key]);
+  const release = measuredEnd?.key === releaseKey ? measuredEnd : undefined;
   const [changes, setChanges] = useState<Record<string, Partial<ClipDraft>>>(
     {}
   );
@@ -489,7 +517,8 @@ function ClipReview({
     return {
       id: key,
       start: String(c.start),
-      end: String(c.end),
+      end: String(c.id === target?.id ? release?.end ?? c.end : c.end),
+      measuring: c.id === target?.id && !release && changes[key]?.end === undefined,
       title: (
         c.excerpt || asset.name.replace(/\.[^.]+$/, "") + " · " + (i + 1)
       ).slice(0, 100),
@@ -509,7 +538,11 @@ function ClipReview({
       ("start" in value || "end" in value)
     )
       activePreview.current.cancel();
-    setChanges(s => ({ ...s, [id]: { ...s[id], ...value } }));
+    const draft = drafts.find(d => d.id === id);
+    const edges = draft && ("start" in value || "end" in value)
+      ? { start: draft.start, end: draft.end }
+      : {};
+    setChanges(s => ({ ...s, [id]: { ...s[id], ...edges, ...value } }));
   };
   const owner = workspace.profile.email.toLowerCase();
   const brand = selectedBrand(owner);
@@ -584,7 +617,8 @@ function ClipReview({
   }
 
   async function save() {
-    if (jobRef.current || !selected.length || !selected.every(valid)) return;
+    if (jobRef.current || !selected.length ||
+        selected.some(d => d.measuring) || !selected.every(valid)) return;
     const job = new AbortController();
     jobRef.current = job;
     setBusy("save");
@@ -875,7 +909,8 @@ function ClipReview({
               <button
                 type="button"
                 className={button}
-                disabled={!valid(d)}
+                aria-busy={d.measuring}
+                disabled={d.measuring || !valid(d)}
                 onClick={() => void preview(d)}
               >
                 <Play size={14} />
@@ -902,7 +937,8 @@ function ClipReview({
       <button
         type="button"
         className={primary}
-        disabled={!!busy || !selected.length || !selected.every(valid)}
+        aria-busy={selected.some(d => d.measuring)}
+        disabled={!!busy || !selected.length || selected.some(d => d.measuring) || !selected.every(valid)}
         onClick={() => void save()}
       >
         <Scissors size={15} />

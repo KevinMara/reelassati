@@ -9,6 +9,7 @@ import * as identity from "@/lib/short-project-id";
 import * as shortCanvas from "@/lib/short-canvas";
 import * as canvasSampling from "@/lib/short-canvas-sampling";
 import * as subtitles from "@/lib/subtitle-files";
+import * as shortRelease from "@/lib/short-speech-release";
 import { shortSpeechWarning } from "@/lib/speech-cut-safety";
 import { buildRenderPlan } from "@/lib/render-plan";
 
@@ -75,12 +76,14 @@ function dialog(start = initial()) {
     react: {
       useState: slot, useRef: (current: unknown) => slot({ current })[0],
       useMemo: (f: () => unknown) => f(), useEffect: () => {},
+      useEffectEvent: (f: unknown) => f,
     },
     "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "fragment" },
     "@contracts/short-clips": shorts, "@contracts/local-speech-model": { LOCAL_SPEECH_MODEL: { maxSeconds: 1000 } },
     "@/lib/short-project-id": identity, "@/lib/clipping-project": clipping,
     "@/lib/short-canvas": shortCanvas, "@/lib/short-canvas-sampling": canvasSampling,
     "@/lib/subtitle-files": subtitles, "@/lib/speech-cut-safety": { shortSpeechWarning },
+    "@/lib/short-speech-release": shortRelease,
     "@/providers/workspace": { useWorkspace: () => ({
       workspace: state.local, capabilities: {}, updateWorkspace: writes,
       getWorkspaceSnapshot: () => state.local,

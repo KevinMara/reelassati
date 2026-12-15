@@ -175,6 +175,83 @@ function verifyChannel(x: Float32Array, from: number, to: number, delay: number,
   return Math.min(score, 1);
 }
 
+// AAC frame alignment may differ. Compare overlapping 25 ms blocks at 16 kHz
+// against both the absolute error ceiling and the other pair's codec noise.
+function sameTakeBlocks(x: Float32Array, a: number, b: number, c: number, length: number) {
+  const block = 400, hop = 100;
+  let aa = 0, bb = 0, changes = 0;
+  for (let i = 0; i < length; i += hop) {
+    let left = 0, right = 0, error = 0, other = 0, slope = 0, offset = 0;
+    const end = Math.min(length, i + block);
+    for (let j = i; j < end; j++) {
+      const u = x[a + j], v = x[b + j], w = x[c + j];
+      if (j < i + hop) {
+        aa += u * u;
+        bb += v * v;
+        if (u !== v) changes++;
+      }
+      left += u * u;
+      right += v * v;
+      error += (u - v) ** 2;
+      other += (v - w) ** 2;
+      // Check sub-block shifts against the local slope without realigning.
+      const d = j > 0 && j + 1 < length ? x[a + j + 1] - x[a + j - 1] : 0;
+      slope += d * d;
+      offset += d * (u - v);
+    }
+    const rms = Math.sqrt(left / block);
+    if (Math.abs(Math.sqrt(right / block) - rms) > .00005 + .03 * rms ||
+        Math.sqrt(error / block) > Math.min(.01, .002 + 1.5 * Math.sqrt(other / block)) ||
+        Math.abs(offset) > .00001 + .25 * slope) return false;
+  }
+  // An isolated change in otherwise sample-identical PCM is still an edit.
+  return (changes === 0 || changes > block) && Math.abs(Math.sqrt(bb / aa) - 1) <= .005;
+}
+
+/** Fresh full-source PCM only. The caller must independently verify the numbered
+ * picture sequence, static lead, transcript and permission to remove takes. */
+export function matchesTakeAudio(audio: Pcm, duration: number, starts: readonly number[], cutStart: number): boolean {
+  const rate = 16_000;
+  if (!audio || audio.sampleRate !== rate || ![1, 2].includes(audio.numberOfChannels) ||
+      !Number.isSafeInteger(audio.length) || !Number.isFinite(duration) || !(duration > 0 && duration <= 120) ||
+      Math.abs(audio.length / rate - duration) > .08 ||
+      !Array.isArray(starts) || starts.length !== 3 ||
+      ![...starts, cutStart].every(Number.isFinite) || cutStart < .1 || cutStart > starts[0]) return false;
+  const [a, b, c] = starts.map(t => Math.round(t * rate));
+  const period = b - a;
+  if (period <= 0 || c - b !== period || Math.abs(starts[2] - 2 * starts[1] + starts[0]) > 1e-6 ||
+      c + period > Math.min(audio.length, Math.round(duration * rate))) return false;
+
+  const guard = Math.round(.1 * rate);
+  const pad = Math.round(.045 * rate);
+  try {
+    for (let ch = 0; ch < audio.numberOfChannels; ch++) {
+      const x = audio.getChannelData(ch);
+      if (!(x instanceof Float32Array) || x.length !== audio.length) return false;
+      for (let i = Math.floor(cutStart * rate) - guard; i < a; i++) {
+        if (!(Math.abs(x[i]) <= .0005)) return false;
+      }
+      let first = period, last = 0;
+      for (const start of [a, b, c]) {
+        const voice = activity([x], start, start + period);
+        if (!voice || voice.start - start < guard || start + period - voice.end < guard ||
+            (start !== a && (Math.abs(voice.start - start - first) > .005 * rate ||
+              Math.abs(voice.end - start - last) > .005 * rate))) return false;
+        first = Math.min(first, voice.start - start);
+        last = Math.max(last, voice.end - start);
+      }
+      // Check all three as the reference voice. Never slide a copy into alignment.
+      for (const [from, to, other] of [[a, b, c], [b, c, a], [c, a, b]]) {
+        if (verifyChannel(x, from + first - pad, from + last + pad, to - from, rate) === undefined ||
+            !sameTakeBlocks(x, from, to, other, period)) return false;
+      }
+    }
+  } catch {
+    return false;
+  }
+  return true;
+}
+
 /** Call only with fresh, untrimmed source channels and its own eligible word clocks.
  * This signal check does not establish intent, rights, picture or mix eligibility.
  * Keep ambiguity, decoder failures and unavailable quiet handles non-actionable.

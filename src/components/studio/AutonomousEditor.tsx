@@ -40,7 +40,9 @@ import {
   type GradeOnlyRange,
 } from "@contracts/grade-only";
 import { reviewPauseCuts } from "@/lib/editor-pause-cuts";
-import { prepareVerifiedRepeat } from "@/lib/verified-repeat";
+import { prepareVerifiedRepeat, verifiedTakeAuditBase } from "@/lib/verified-repeat";
+import { createVerifiedTakeScope } from "@/lib/verified-take-scope";
+import { sourceSpeechEligibility } from "@contracts/source-speech";
 import { measureAnswerHold } from "@/lib/answer-hold";
 import { measureStationaryHold } from "@/lib/stationary-hold";
 import { preflightAutonomousCatalogMedia } from "@/lib/autonomous-catalog-preflight";
@@ -559,6 +561,7 @@ export function AutonomousEditor({
     setFailure("");
     setStage(ui("Review"));
     setStatus(ui("Examining your footage…"));
+    let takeScope: ReturnType<typeof createVerifiedTakeScope> | undefined;
     const checkpoint = (
       current: WorkspaceDocument = getWorkspaceSnapshot()
     ) => {
@@ -572,6 +575,8 @@ export function AutonomousEditor({
         },
         signal
       );
+      if (takeScope && !takeScope.current(current))
+        throw new Error(ui("Your edit changed. Please try again with the current timeline."));
       if (chosenCaptions && !captionChoiceCurrent(project, current.projects, chosenCaptions))
         throw new Error(ui("Your edit changed. Please try again with the current timeline."));
     };
@@ -816,7 +821,10 @@ export function AutonomousEditor({
       if (cached && inputsStillCurrent()) {
         working = cached.working;
         result = cached.result;
+        if (verifiedRepeat === "takes")
+          takeScope = createVerifiedTakeScope(expectedProject, working, runWorkspace.assets, expectedReports);
       } else {
+        verifiedRepeat = false;
         planCache.clear();
         // A picture-only correction does not require new transcription, layout
         // analysis or style-example purchases. Retain the existing evidence.
@@ -857,6 +865,9 @@ export function AutonomousEditor({
                   };
             await updateWorkspace(current => {
               checkpoint(current);
+              const live = current.projects.find(p => p.id === project.id);
+              if (!live || !sourceSpeechEligibility(live, speech.assetId, current.projects, [speech])(speech))
+                throw new Error(ui("Your edit changed. Please try again with the current timeline."));
               return {
                 ...current,
                 projects: current.projects.map(item =>
@@ -1030,13 +1041,19 @@ export function AutonomousEditor({
         // Plan against the actual retained occurrences. All subsequent audio,
         // pictures and cue times refer to this edit. A directed range wins.
         if (automaticDuration && durationMode === "none" && !reviewedDialogue) {
+          let numbered = false;
           const retained = await prepareVerifiedRepeat(project, working, runWorkspace.assets, {
             direction: style, automaticDuration,
             reference: Boolean(referenceBrief), selectedCaptions: Boolean(chosenCaptions),
+            onNumberedTakes: () => { numbered = true; },
           }, signal);
           checkpoint();
-          verifiedRepeat = retained !== working;
+          verifiedRepeat = numbered ? "takes" : retained !== working;
           working = retained;
+          if (numbered) {
+            takeScope = createVerifiedTakeScope(expectedProject, working, runWorkspace.assets, expectedReports);
+            checkpoint();
+          }
         }
         if (automaticDuration)
           working = trimObservedEnding(working, runWorkspace.assets);
@@ -1116,6 +1133,8 @@ export function AutonomousEditor({
         else if (inputsStillCurrent()) planCache.write(cacheKey, working, result, verifiedRepeat);
       }
       checkpoint();
+      const auditBase = verifiedRepeat === "takes"
+        ? verifiedTakeAuditBase(project, working) : project;
       if (gradeOnly) {
         if (result.stockMedia?.length || result.captionTreatment) throw new Error(gradeScopeError);
         checkGrade(project, gradeOnly, result.changes);
@@ -1272,6 +1291,7 @@ export function AutonomousEditor({
       const withheld = new Set([
         ...(receiptReview.omittedSounds ?? []).filter(c => c.missingGraphic).map(c => c.operationId),
         ...(receiptReview.omittedPauses ?? []),
+        ...(receiptReview.omittedPictureCuts ?? []),
         ...(receiptReview.omittedSpeechTrims ?? []),
       ]);
       if (withheld.size && !changesToApply.length && !preparationCategories.length) {
@@ -1503,7 +1523,7 @@ export function AutonomousEditor({
           appliedOperations.push({ type: operation.type });
         }
       );
-      const problems = auditAutomatedEdit(project, working, allAssets, undefined, graphicReview.preservedRoleBadges, delegatesEditChoices(style));
+      const problems = auditAutomatedEdit(auditBase, working, allAssets, undefined, graphicReview.preservedRoleBadges, delegatesEditChoices(style));
       if (problems.length)
         throw new Error(
           `The AI edit needs correction: ${problems.slice(0, 3).join("; ")}. Your original timeline is intact.`
@@ -1541,7 +1561,8 @@ export function AutonomousEditor({
         steps,
         update: updateWorkspace,
         checkpoint,
-        onStep: label => {
+        onStep: (label, index) => {
+          takeScope?.advance(steps[index].project);
           savedSteps.push(label);
           setCompletedSteps([...savedSteps]);
           setStatus(label);
@@ -1549,7 +1570,9 @@ export function AutonomousEditor({
       });
       checkpoint();
       planCache.clear();
-      if (verifiedRepeat) savedSteps.push(ui("Removed one duplicate recording of the same sentence."));
+      if (verifiedRepeat === "takes")
+        savedSteps.push(ui("Kept the final take after confirming that the earlier takes used the same recording."));
+      else if (verifiedRepeat) savedSteps.push(ui("Removed one duplicate recording of the same sentence."));
       setCompletedSteps([...savedSteps]);
       decisionEvidence = appliedEvidence(decisionEvidence, beforeExecution, events, allAssets);
       planningCopies.clear();

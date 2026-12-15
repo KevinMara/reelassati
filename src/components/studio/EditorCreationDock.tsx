@@ -529,7 +529,7 @@ export function EditorCreationDock({
               kind="audio"
               onInsert={asset => onInsert(asset, "playhead")}
             />
-            <EditorSoundLibrary />
+            <EditorSoundLibrary onInsert={asset => onInsert(asset, "playhead")} />
           </>
         ) : (
           <div className="space-y-3">

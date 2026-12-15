@@ -1,6 +1,7 @@
 import { useUiText } from "@/lib/i18n/ui";
 import { useEffect, useRef, useState } from "react";
-import { Download, Loader2, Pause, Play, Check } from "lucide-react";
+import { Download, Loader2, Pause, Play, Check, Plus } from "lucide-react";
+import type { Asset } from "@contracts/workspace";
 import { editorAudioCatalog, editorAudioUrl } from "@/lib/editor-audio-catalog";
 import { platformApi } from "@/lib/platform-api";
 import { useWorkspace } from "@/providers/workspace";
@@ -8,7 +9,11 @@ import { CompactSelect } from "@/components/ui/compact-select";
 import { LibraryAssetCard } from "./LibraryAssetCard";
 import { resolveChatCatalogAudio } from "@/lib/editor-chat-catalog-audio";
 
-export function EditorSoundLibrary() {
+export function EditorSoundLibrary({
+  onInsert,
+}: {
+  onInsert?: (asset: Asset) => Promise<void>;
+}) {
   const ui = useUiText();
   const { workspace, updateWorkspace, capabilities } = useWorkspace();
   const [tab, setTab] = useState<"catalog" | "files">("catalog");
@@ -17,6 +22,12 @@ export function EditorSoundLibrary() {
   const [playing, setPlaying] = useState("");
   const [saving, setSaving] = useState("");
   const [message, setMessage] = useState("");
+  const insertLock = useRef(false);
+  const [insertion, setInsertion] = useState<{
+    id: string;
+    pending: boolean;
+    error?: string;
+  }>();
   const audio = useRef<HTMLAudioElement | null>(null);
   useEffect(
     () => () => {
@@ -59,6 +70,27 @@ export function EditorSoundLibrary() {
       setMessage(ui("This preview could not play. Try again."));
     });
   }
+  async function insert(asset: Asset) {
+    if (!onInsert || insertLock.current || asset.status !== "ready") return;
+    insertLock.current = true;
+    setInsertion({ id: asset.id, pending: true });
+    setMessage("");
+    try {
+      await onInsert(asset);
+      setInsertion({ id: asset.id, pending: false });
+    } catch (cause) {
+      setInsertion({
+        id: asset.id,
+        pending: false,
+        error:
+          cause instanceof Error && cause.message
+            ? cause.message
+            : ui("The file could not be added."),
+      });
+    } finally {
+      insertLock.current = false;
+    }
+  }
   async function save(entry: (typeof editorAudioCatalog)[number]) {
     if (saving) return;
     setSaving(entry.id);
@@ -82,7 +114,9 @@ export function EditorSoundLibrary() {
         ],
       }));
       setMessage(
-        `${entry.name} saved to Library. Drag it from My audio files to the timeline.`
+        onInsert
+          ? ui("{{name}} saved to Library", { name: entry.name })
+          : `${entry.name} saved to Library. Drag it from My audio files to the timeline.`
       );
     } catch (cause) {
       setMessage(
@@ -240,6 +274,32 @@ export function EditorSoundLibrary() {
                   }));
                 }}
               />
+              {onInsert && (
+                <button
+                  type="button"
+                  disabled={insertion?.pending}
+                  aria-label={ui("Add {{name}} to timeline", {
+                    name: asset.name,
+                  })}
+                  onClick={() => void insert(asset)}
+                  className="mt-2 inline-flex min-h-11 w-full items-center justify-center gap-1.5 rounded-lg border border-primary/30 bg-primary/10 px-2 py-2 text-xs font-medium text-primary hover:bg-primary/20 disabled:opacity-40"
+                >
+                  {insertion?.pending && insertion.id === asset.id ? (
+                    <Loader2 size={14} className="animate-spin" />
+                  ) : (
+                    <Plus size={14} />
+                  )}
+                  {ui("Add to timeline")}
+                </button>
+              )}
+              {insertion?.id === asset.id && !insertion.pending && (
+                <p
+                  role={insertion.error ? "alert" : "status"}
+                  className="mt-1 text-xs"
+                >
+                  {insertion.error || ui("Added to timeline")}
+                </p>
+              )}
             </div>
           ))}
           {!files.length && (

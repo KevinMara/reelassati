@@ -11,6 +11,9 @@ import { hasRepeatPrompt } from "./repeated-prompt";
 const maxBytes = 32 * 1024 * 1024;
 const sourcePath = "/source/media";
 type Window = readonly [from: number, to: number];
+export type TakeComparison = (
+  frames: Uint8Array, width: number, height: number, times: Float64Array
+) => boolean;
 
 /** Include the frame already on screen at each edge, and every intervening
  * presentation. No seeking, frame-rate conversion or between-sample inference. */
@@ -71,7 +74,8 @@ async function inspect(
   source: Blob,
   timing: AnalysisVideoTiming,
   frames: NonNullable<ReturnType<typeof frameWindow>>,
-  signal: AbortSignal
+  signal: AbortSignal,
+  compare?: TakeComparison
 ) {
   const wasm = await renderEngineBytes(signal);
   signal.throwIfAborted();
@@ -106,6 +110,25 @@ async function inspect(
         video.field_order !== "progressive" || video.width !== timing.width ||
         video.height !== timing.height || Number(video.nb_frames) !== timing.frameTimes.length)
       return false;
+
+    // Numbered slates need a comparison between occurrences instead of a
+    // stationary-picture test. Keep presentation order and all three planes.
+    if (compare) {
+      const pixels = timing.width * timing.height;
+      const expected = frames.times.length * pixels * 1.5;
+      if (timing.width % 2 || timing.height % 2 || expected > 48 * 1024 * 1024) return false;
+      const status = await ffmpeg.exec([
+        "-v", "error", "-xerror", "-err_detect", "explode", "-threads", "1",
+        "-noautorotate", "-i", sourcePath, "-map", "0:v:0", "-an",
+        "-vf", "trim=start_frame=" + frames.first + ":end_frame=" + frames.end,
+        "-vsync", "0", "-threads", "1", "-pix_fmt", "yuv420p", "-f", "rawvideo", "frames.yuv",
+      ], 12_000);
+      if (status !== 0) return false;
+      const data = await ffmpeg.readFile("frames.yuv");
+      signal.throwIfAborted();
+      return data instanceof Uint8Array && data.length === expected &&
+        compare(data, timing.width, timing.height, frames.times);
+    }
 
     // Both checks share one decode. Read at most one source luma plane for
     // a lesson prompt, and only after every picture passes the stability test.
@@ -147,7 +170,8 @@ export async function repeatedPictureStable(
   asset: Asset,
   window: Window,
   signal: AbortSignal,
-  sourceBlob?: Blob
+  sourceBlob?: Blob,
+  compare?: TakeComparison
 ): Promise<boolean> {
   signal.throwIfAborted();
   const [from, to] = window;
@@ -169,7 +193,7 @@ export async function repeatedPictureStable(
     budget.throwIfAborted();
     const frames = timing && frameWindow(asset, window, timing);
     if (!timing || !frames) return false;
-    const result = await withFfmpegLease(budget, () => inspect(source, timing, frames, budget));
+    const result = await withFfmpegLease(budget, () => inspect(source, timing, frames, budget, compare));
     budget.throwIfAborted();
     return result;
   } catch {

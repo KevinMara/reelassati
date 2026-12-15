@@ -3,6 +3,7 @@ import { build } from "esbuild";
 import puppeteer from "puppeteer-core";
 import { expect, it } from "vitest";
 import { INTERFACE_LANGUAGE_CODES } from "@contracts/interface-language";
+import { VISUAL_PAUSE_HELD } from "@contracts/editor-errors";
 import { editorReceiptUi } from "@/lib/i18n/locales/ui-editor-receipts";
 import { frameRetryUi } from "@/lib/i18n/locales/ui-frame-retry";
 
@@ -34,8 +35,8 @@ const chrome = [
 
 // Exercise the actual editor, retry restoration, deadlines, cache and still
 // sampler offline. Replace the decoder, provider and persistent workspace.
-it.skipIf(!chrome)(
-  "uses sampled frames only for one explicit Build retry",
+const runEditor =
+  (testCase: "retry" | "protected-picture") =>
   async () => {
     const built = await build({
       stdin: {
@@ -88,6 +89,12 @@ it.skipIf(!chrome)(
           const project={id:"project",title:"Test",platform:"instagram",aspectRatio:"9:16",duration:8,playhead:0,
             clips:[clip],transcript:[],proposedChanges:[],revisions:[],qualitySignals:[],
             editorChat:{mode:"ask",messages:[input,failure],maxCredits:200}};
+          if(scenario==="protected-picture")project.sourceReviews=[{
+            assetId:asset.id,reviewedAt:createdAt,summary:"A brief confirmation.",moments:[],
+            captions:"absent",captionNote:"",audio:"absent",audioNote:"",
+            visualProtection:{version:1,sourceDuration:8,coverage:"partial",reviewedRanges:[],regions:[],
+              observedText:[{id:"proof",text:"Saved",start:1,end:2,confidence:0.95}]}
+          }];
           window.ws={assets:[asset],projects:[project],brandKit:{name:"Test Brand",voice:"clear",audience:"makers"},
             profile:{email:"qa@example.invalid",contentLanguage:"en"},analyzerReports:[]};
           session++;window.reopen();
@@ -176,9 +183,11 @@ it.skipIf(!chrome)(
                   status:504,...(released?{releasedPlanTimeoutReceiptId:"plan-timeout"}:{})
                 });
               }
-              if(window.scenario.startsWith("grade")){
+              if(window.scenario.startsWith("grade")||window.scenario==="protected-picture"){
                 const changes=[{id:"color-only",label:"Selective exposure",reason:"Match this shot",type:"style",start:3,end:6,
                   targetClipIds:["clip"],status:"proposed",parameters:{exposure:0.25}}];
+                if(window.scenario==="protected-picture")changes.push({id:"cut-proof",type:"silence",label:"Remove pause",
+                  reason:"No speech",start:1,end:2,targetClipIds:["clip"],status:"proposed"});
                 if(window.scenario==="grade-extra")changes.push({id:"unwanted",type:"audio",start:0,end:2,status:"proposed",targetClipIds:["clip"],parameters:{volume:0.2}});
                 return {changes,summary:"Adjusted light.",provenance:{}};
               }
@@ -223,6 +232,21 @@ it.skipIf(!chrome)(
       await page.waitForFunction("Boolean(window.choice())", {
         timeout: 10000,
       });
+      if (testCase === "protected-picture") {
+        await render("window.configure('protected-picture')");
+        await page.evaluate("window.clickAction('Build my edit')");
+        await waitDone(1);
+        const saved = await page.evaluate("window.ws.projects[0]") as import("@contracts/workspace").EditProject;
+        const receipt = saved.editorChat?.messages.at(-1);
+        expect(receipt?.activity?.notices).toContain(VISUAL_PAUSE_HELD);
+        expect(saved.duration).toBe(8);
+        expect(saved.clips.map(c => [c.start, c.duration, c.exposure ?? 0]))
+          .toEqual([[0, 3, 0], [3, 3, 0.25], [6, 2, 0]]);
+        expect(saved.proposedChanges.map(c => [c.id, c.status]))
+          .toEqual([["color-only", "accepted"]]);
+        expect(pageErrors).toEqual([]);
+        return;
+      }
       for (const scenario of [
         "new",
         "estimate",
@@ -469,6 +493,16 @@ it.skipIf(!chrome)(
     } finally {
       await browser.close();
     }
-  },
+  };
+
+it.skipIf(!chrome)(
+  "uses sampled frames only for one explicit Build retry",
+  runEditor("retry"),
+  90000
+);
+
+it.skipIf(!chrome)(
+  "saves a style edit without leaving a protected picture cut pending",
+  runEditor("protected-picture"),
   90000
 );

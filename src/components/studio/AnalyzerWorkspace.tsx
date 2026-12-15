@@ -74,7 +74,7 @@ export function AnalyzerWorkspace({
   const [error, setError] = useState("");
   const [prepared, setPrepared] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [projectId, setProjectId] = useState("");
+  const [createdProject, setCreatedProject] = useState<{ id: string; scope: string }>();
   const speechController = useRef<AbortController | null>(null);
   const [speechProgress, setSpeechProgress] = useState("");
   const [speechError, setSpeechError] = useState("");
@@ -95,7 +95,7 @@ export function AnalyzerWorkspace({
     let saving = false;
     try {
       const { timelineWaveform } = await import("@/lib/timeline-media");
-      const { duration, peaks } = await timelineWaveform(asset, request.signal);
+      const { duration, peaks } = await timelineWaveform(asset, request.signal, "analyzer");
       request.signal.throwIfAborted();
       const measurement = measureAnalyzerSourceAudio(asset.id, duration, peaks);
       saving = true;
@@ -111,7 +111,6 @@ export function AnalyzerWorkspace({
       if (audioRequest.current === request) audioRequest.current = null;
     }
   }
-  useEffect(() => setProjectId(""), [sourceSpeech?.provenance?.recordId, experiment]);
   async function recognizeSpeech() {
     if (speechController.current) return;
     const controller = new AbortController();
@@ -155,6 +154,12 @@ export function AnalyzerWorkspace({
     [asset, result, platform, audience, sourceAudio, sourceSpeech, experiment, selectedIds]
   );
   const tooManyActions = optimization.brief.length > AUTO_EDIT_DETAIL_LIMIT;
+  const projectScope = JSON.stringify([asset.id, platform, sourceSpeech?.provenance?.recordId,
+    experiment, optimization.brief]);
+  const projectId = createdProject?.scope === projectScope ? createdProject.id : "";
+  function setProjectId(id: string) {
+    setCreatedProject(id ? { id, scope: projectScope } : undefined);
+  }
   const cannotCreate = busy || pendingEvidence || noSelection || tooManyActions;
   return (
     <div className="space-y-5">
@@ -425,9 +430,10 @@ export function AnalyzerWorkspace({
               {ui("Choose improvements")} · {selectedIds?.length ?? candidates.length}/{candidates.length}
             </summary>
             <div className="mt-2 space-y-2">
-              {candidates.map(row => (
-                <label key={row.id} className="flex items-start gap-2 text-xs leading-relaxed">
+              {candidates.map((row, index) => (
+                <div key={row.id} className="flex items-start gap-2 text-xs leading-relaxed">
                   <input
+                    id={`analysis-improvement-${index}`}
                     className="mt-1 accent-primary"
                     type="checkbox"
                     disabled={busy}
@@ -441,13 +447,11 @@ export function AnalyzerWorkspace({
                       setProjectId("");
                     }}
                   />
-                  <span>
-                    <span className="font-semibold tabular-nums">
-                      {row.start.toFixed(2)}–{row.end.toFixed(2)}s · {row.label}
-                    </span>
-                    <span className="block text-muted-foreground">{row.action}</span>
-                  </span>
-                </label>
+                  <label htmlFor={`analysis-improvement-${index}`} className="font-semibold tabular-nums">
+                    {row.start.toFixed(2)}–{row.end.toFixed(2)}s · {row.label}
+                    <span className="block font-normal text-muted-foreground">{row.action}</span>
+                  </label>
+                </div>
               ))}
             </div>
           </details>

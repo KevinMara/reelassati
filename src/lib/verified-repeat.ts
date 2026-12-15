@@ -7,12 +7,15 @@ import { timelineTrackGain } from "@contracts/timeline-mixer";
 import type { Asset, EditProject } from "@contracts/workspace";
 import { repeatedSpeechCandidate, repeatedSpeechEvidence } from "./repeated-speech";
 import { boundedSource } from "./timeline-media";
+import { numberedTakeCandidate, verifiedTakeCut } from "./slated-takes";
+import type { TakeComparison } from "./repeated-picture";
 
 type Options = {
   direction: string;
   automaticDuration: boolean;
   reference: boolean;
   selectedCaptions: boolean;
+  onNumberedTakes?: () => void;
 };
 
 const maxBytes = 24 * 1024 * 1024;
@@ -27,8 +30,8 @@ async function decode(blob: Blob, signal: AbortSignal) {
   }
 }
 
-async function still(asset: Asset, range: readonly [number, number], signal: AbortSignal, blob: Blob) {
-  return (await import("./repeated-picture")).repeatedPictureStable(asset, range, signal, blob);
+async function still(asset: Asset, range: readonly [number, number], signal: AbortSignal, blob: Blob, compare?: TakeComparison) {
+  return (await import("./repeated-picture")).repeatedPictureStable(asset, range, signal, blob, compare);
 }
 
 // Never let spoken content instruct the editor to delete words. A lesson,
@@ -38,6 +41,9 @@ const deliberate = /\b(?:repeat(?:ed|ing)?|again|twice|chorus|refrain|rehearse|e
 // A stationary lesson card can give the second playback a purpose. A review
 // merely reporting that the same line occurred twice cannot establish intent.
 const lesson = [
+  /\b(?:three times|thrice|3 times|(?:say|read|listen|play|sing)(?: it| this| that)? (?:x\s*3|3x))\b/iu,
+  /\b(?:ascolta|leggi|ripeti|canta|dillo) (?:tre|3) volte\b/iu,
+  /\b(?:tres veces|trois fois|dreimal|drei mal)\b/iu,
   /\b(?:(?:listen|read|say|play|sing)(?: it| this| that)? (?:again|twice|two times)|repeat after (?:me|the speaker))\b/iu,
   /\b(?:(?:repeated|repetition|replay) for (?:practice|emphasis)|call[- ]and[- ]response)\b/iu,
   /\b(?:ascolta|leggi|ripeti) (?:ancora|due volte|dopo di me)\b/iu,
@@ -59,6 +65,26 @@ function purposefulRepeat(
     prompt(row.text, true)) ||
     review?.observations?.some(row => overlaps(row) &&
       (prompt(row.visualEvidence) || prompt(row.audioEvidence)));
+}
+
+/** The quiet entrance to a verified take can be inside an overlong ASR word.
+ * Retain only that specific new source entrance for the final word audit.
+ * The old out point still subjects any later end trim to the full check. */
+export function verifiedTakeAuditBase(original: EditProject, prepared: EditProject): EditProject {
+  const [whole] = original.clips;
+  const [first, last] = prepared.clips;
+  if (original.clips.length !== 1 || prepared.clips.length !== 2 ||
+      !whole.assetId || first.assetId !== whole.assetId || last.assetId !== whole.assetId ||
+      first.inPoint !== whole.inPoint || !(last.inPoint > first.outPoint && last.inPoint < whole.outPoint))
+    return original;
+  return {
+    ...original,
+    clips: [
+      whole,
+      { ...whole, id: last.id, inPoint: last.inPoint, start: last.start,
+        duration: whole.outPoint - last.inPoint },
+    ],
+  };
 }
 
 /** Fold an isolated, copied sentence before planning. Word identity alone
@@ -97,10 +123,13 @@ export async function prepareVerifiedRepeat(
       !speech || speech.range || !p?.recordId || p.operation !== "transcription" ||
       p.origin !== "ai-assisted" || p.provider !== "Local browser" ||
       p.model !== LOCAL_SPEECH_MODEL.id ||
-      (p.humanReview && p.humanReview.status !== "not-reviewed") ||
-      !repeatedSpeechCandidate(speech.segments)) return prepared;
+      (p.humanReview && p.humanReview.status !== "not-reviewed")) return prepared;
 
   const review = prepared.sourceReviews?.find(r => r.assetId === asset.id);
+  const takes = !prepared.transcript.length && p.marking?.status === "verified" &&
+    review?.visualProtection?.sourceDuration === asset.duration &&
+    numberedTakeCandidate(speech.segments, review);
+  if (!takes && !repeatedSpeechCandidate(speech.segments)) return prepared;
   if (review?.audio === "absent" ||
       deliberate.test([review?.summary, review?.audioNote, ...speech.segments.map(s => s.text)].join(" ")))
     return prepared;
@@ -111,6 +140,19 @@ export async function prepareVerifiedRepeat(
     if (blob.size !== asset.size) return prepared;
     const pcm = await io.decode(blob, signal);
     signal.throwIfAborted();
+    if (takes) {
+      if (purposefulRepeat(review, takes.lead, takes.end)) return prepared;
+      const cut = await verifiedTakeCut(takes, pcm, asset.duration,
+        (range, compare) => io.still(asset, range, signal, blob, compare));
+      signal.throwIfAborted();
+      if (!cut) return prepared;
+      const shorter = rippleRemove(prepared, cut.start, cut.end);
+      if (shorter.clips.length !== 2 ||
+          Math.abs(shorter.clips[0].outPoint - cut.start) > .001 ||
+          Math.abs(shorter.clips[1].inPoint - cut.end) > .001) return prepared;
+      options.onNumberedTakes?.();
+      return shorter;
+    }
     const evidence = repeatedSpeechEvidence(speech.segments, pcm, asset.duration);
     if (!evidence) return prepared;
     const { first, second, remove } = evidence;

@@ -230,6 +230,37 @@ const duplicate: Record<InterfaceLanguage, string> = {
   th: "นำสำเนาเสียงประโยคที่บันทึกไว้ซ้ำกันออกหนึ่งรายการแล้ว",
 };
 
+const finalTake: Record<InterfaceLanguage, string> = {
+  en: "Kept the final take after confirming that the earlier takes used the same recording.",
+  it: "Ho mantenuto l’ultima ripresa dopo aver verificato che le precedenti usavano la stessa registrazione.",
+  es: "Se conservó la última toma tras comprobar que las anteriores usaban la misma grabación.",
+  fr: "La dernière prise a été conservée après vérification que les précédentes utilisaient le même enregistrement.",
+  de: "Der letzte Take wurde beibehalten, nachdem bestätigt wurde, dass die vorherigen Takes dieselbe Aufnahme verwendeten.",
+  pt: "Mantive a última tomada após confirmar que as anteriores usavam a mesma gravação.",
+  nl: "De laatste take is behouden nadat is vastgesteld dat de eerdere takes dezelfde opname gebruikten.",
+  pl: "Zachowano ostatnie ujęcie po potwierdzeniu, że w poprzednich użyto tego samego nagrania.",
+  ro: "Am păstrat ultima dublă după ce am confirmat că dublele anterioare foloseau aceeași înregistrare.",
+  tr: "Önceki çekimlerde aynı kaydın kullanıldığı doğrulandıktan sonra son çekim korundu.",
+  uk: "Збережено останній дубль після підтвердження, що в попередніх дублях використано той самий запис.",
+  ru: "Последний дубль сохранён после подтверждения, что в предыдущих дублях использовалась та же запись.",
+  ar: "تم الاحتفاظ باللقطة الأخيرة بعد التأكد من أن اللقطات السابقة استخدمت التسجيل نفسه.",
+  hi: "यह पुष्टि करने के बाद कि पहले के टेक में उसी रिकॉर्डिंग का इस्तेमाल हुआ था, आखिरी टेक रखा गया।",
+  ja: "それ以前のテイクにも同じ録音が使われていることを確認し、最後のテイクを残しました。",
+  ko: "앞선 테이크에서 같은 녹음을 사용한 것을 확인한 후 마지막 테이크를 남겼습니다.",
+  zh: "确认之前的各次拍摄使用了同一段录音后，保留了最后一条。",
+  vi: "Đã giữ lại lần quay cuối sau khi xác nhận các lần quay trước đều dùng cùng một bản ghi âm.",
+  da: "Det sidste take blev beholdt efter bekræftelse af, at de tidligere takes brugte samme optagelse.",
+  sv: "Den sista tagningen behölls efter att det bekräftats att de tidigare tagningarna använde samma inspelning.",
+  no: "Det siste opptaket ble beholdt etter at det ble bekreftet at de tidligere opptakene brukte samme lydopptak.",
+  fi: "Viimeinen otto säilytettiin, kun oli varmistettu, että aiemmissa otoissa käytettiin samaa äänitettä.",
+  cs: "Po ověření, že předchozí záběry používaly stejnou nahrávku, byl ponechán poslední záběr.",
+  hu: "Meghagytuk az utolsó felvételt, miután ellenőriztük, hogy a korábbiakban is ugyanazt a hangfelvételt használták.",
+  el: "Διατηρήθηκε η τελευταία λήψη αφού επιβεβαιώθηκε ότι οι προηγούμενες χρησιμοποιούσαν την ίδια ηχογράφηση.",
+  he: "הטייק האחרון נשמר לאחר שאומת שבטייקים הקודמים נעשה שימוש באותה הקלטה.",
+  id: "Pengambilan terakhir dipertahankan setelah dipastikan bahwa pengambilan sebelumnya menggunakan rekaman yang sama.",
+  th: "เก็บเทคสุดท้ายไว้หลังจากยืนยันว่าเทคก่อนหน้าใช้เสียงบันทึกเดียวกัน",
+};
+
 const localCoverage: Record<InterfaceLanguage, string> = {
   en: "Could not read all the frames on this device. You can try sampled frames again.",
   it: "Non è stato possibile leggere tutti i fotogrammi su questo dispositivo. Puoi riprovare con i fotogrammi campione.",
@@ -267,6 +298,7 @@ export const frameRetryUi = Object.fromEntries(
     {
       ...Object.fromEntries(rows.en.map((key, index) => [key, labels[index]])),
       [duplicate.en]: duplicate[code as InterfaceLanguage],
+      [finalTake.en]: finalTake[code as InterfaceLanguage],
       [localCoverage.en]: localCoverage[code as InterfaceLanguage],
     },
   ])

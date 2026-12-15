@@ -421,7 +421,7 @@ export async function boundedSource(
     if (error instanceof Error && error.message === "Source too large.")
       throw error;
     const { platformApi } = await import("./platform-api");
-    const blob = await platformApi.downloadAssetBlob(asset.id, signal);
+    const blob = await platformApi.downloadAssetBlob(asset.id, signal, { maxBytes: maximum });
     if (!blob.size || blob.size > maximum) throw new Error("Source too large.");
     return blob;
   }
@@ -431,12 +431,20 @@ export function cachedTimelineWaveform(asset: Asset) {
   return waveformCache.peek(identity(asset));
 }
 
-export function timelineWaveform(asset: Asset, signal: AbortSignal) {
+export function timelineWaveform(asset: Asset, signal: AbortSignal, mode?: "analyzer") {
+  // Only an explicit Analyzer measurement may read a larger video container.
+  // Its work and peaks must not become available to automatic timeline readers.
+  const expanded = mode === "analyzer" && asset.kind === "video" &&
+    asset.status === "ready" && Number.isSafeInteger(asset.size) &&
+    asset.size > TIMELINE_MEDIA_LIMITS.audioBytes;
+  const maximum = expanded
+    ? Math.min(asset.size, TIMELINE_MEDIA_LIMITS.videoBytes)
+    : TIMELINE_MEDIA_LIMITS.audioBytes;
   return waveformCache.get(
-    identity(asset),
+    expanded ? "analyzer:" + identity(asset) : identity(asset),
     shared =>
       limited(shared, async () => {
-        checkSize(asset, TIMELINE_MEDIA_LIMITS.audioBytes);
+        checkSize(asset, maximum);
         if (
           !Number.isFinite(asset.duration) ||
           asset.duration! <= 0 ||
@@ -453,12 +461,16 @@ export function timelineWaveform(asset: Asset, signal: AbortSignal) {
         const timeout = setTimeout(cancel, 25_000);
         let context: AudioContext | undefined;
         try {
-          const blob = await boundedSource(asset, controller.signal);
+          const blob = await boundedSource(asset, controller.signal, maximum);
           controller.signal.throwIfAborted();
+          if (expanded && blob.size !== asset.size)
+            throw new Error("The measured video size has changed.");
           context = new AudioContext({ sampleRate: 8000 });
           if (context.sampleRate > 16000)
             throw new Error("Bounded audio decoding is unavailable.");
-          const audio = await context.decodeAudioData(await blob.arrayBuffer());
+          const bytes = await blob.arrayBuffer();
+          controller.signal.throwIfAborted();
+          const audio = await context.decodeAudioData(bytes);
           controller.signal.throwIfAborted();
           if (
             audio.duration > TIMELINE_MEDIA_LIMITS.audioSeconds ||
@@ -466,14 +478,17 @@ export function timelineWaveform(asset: Asset, signal: AbortSignal) {
             audio.length > 16000 * TIMELINE_MEDIA_LIMITS.audioSeconds
           )
             throw new Error("The decoded source exceeds the waveform limit.");
-          return await decodedWaveform(audio, controller.signal);
+          const wave = await decodedWaveform(audio, controller.signal);
+          controller.signal.throwIfAborted();
+          return wave;
         } finally {
           clearTimeout(timeout);
           shared.removeEventListener("abort", cancel);
           await context?.close().catch(() => undefined);
         }
       }),
-    signal
+    signal,
+    mode === "analyzer"
   );
 }
 
