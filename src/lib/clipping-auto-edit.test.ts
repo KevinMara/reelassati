@@ -1,10 +1,12 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   Asset,
   EditProject,
   WorkspaceDocument,
 } from "@contracts/workspace";
 import { createClippingProject } from "./clipping-project";
+import { shortCanvasColor } from "./short-canvas";
+import { sampleShortCanvas } from "./short-canvas-sampling";
 import { isEditableShort, prepareShortAutoEdit } from "./clipping-auto-edit";
 import { platformApi, verifyUploadRequestScope } from "./platform-api";
 import { encodeShortMedia } from "./clipping-media";
@@ -326,5 +328,94 @@ describe("optional bounded Auto-edit", () => {
     await expect(app.run()).rejects.toThrow("account changed");
     expect(platformApi.uploadAsset).not.toHaveBeenCalled();
     expect(app.updateWorkspace).not.toHaveBeenCalled();
+  });
+});
+
+describe("local canvas evidence without a second transfer", () => {
+  const localFile = new File(["my upload"], "input.mp4", { type: "video/mp4" });
+  const a = { ...source, createdAt: "source", size: localFile.size };
+  const upload = { id: a.id, createdAt: a.createdAt, file: localFile };
+  let delay = 0;
+  let loads = 0;
+
+  beforeEach(() => {
+    delay = loads = 0;
+    const pixels = new Uint8ClampedArray(320 * 180 * 4);
+    for (let i=0; i<pixels.length; i+=4) pixels.set([34,39,50,255],i);
+    pixels.fill(255,320*40*4+200,320*40*4+800);
+    class Video extends EventTarget {
+      videoWidth=1920;
+      videoHeight=1080;
+      duration=10;
+      t=0;
+      set src(url:string) {
+        expect(url).toBe("blob:current");
+        loads++;
+        this.dispatchEvent(new Event("loadedmetadata"));
+      }
+      set currentTime(t:number) {
+        this.t=t;
+        this.dispatchEvent(new Event("seeked"));
+      }
+      removeAttribute() {}
+      load() {}
+    }
+    vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:current");
+    vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+    vi.stubGlobal("document", {createElement: (tag:string) => tag === "video"
+      ? new Video() : {getContext:()=>({drawImage(){},getImageData:()=>({
+        data:pixels,width:320,height:180,
+      })})}});
+    vi.stubGlobal("VideoFrame", class {
+      timestamp:number;
+      constructor(v:Video){this.timestamp=(v.t+delay)*1e6;}
+      close(){}
+    });
+    vi.stubGlobal("fetch",vi.fn());
+  });
+  afterEach(() => {vi.restoreAllMocks();vi.unstubAllGlobals();});
+
+  it("uses only the selected local file even before the signed player is ready", async () => {
+    const signal = new AbortController().signal;
+    const local = {...a,duration:10};
+    const run = (item:typeof upload) => sampleShortCanvas(local,null,[],shortId,0,10,signal,item);
+    expect(await run({...upload,id:"other"})).toBeUndefined();
+    expect(await run({...upload,createdAt:"another"})).toBeUndefined();
+    expect(await run({...upload,file:new File([],"wrong.mp4")})).toBeUndefined();
+    expect(loads).toBe(0);
+    expect((await run(upload))?.color).toBe("#222732");
+    delay=1;
+    expect(await run(upload)).toBeUndefined();
+    expect(URL.revokeObjectURL).toHaveBeenCalledTimes(2);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("measures the encoded short on its own clock and preserves subtitle ownership", async () => {
+    const app = harness();
+    vi.mocked(platformApi.uploadAsset).mockResolvedValueOnce({...uploaded,createdAt:"fresh"});
+    const p = await app.run();
+    const [picture]=p.clips;
+    const assets=app.local().assets;
+    expect(picture.id).toBe(p.transcript[0].sourceClipId);
+    expect(shortCanvasColor(p,assets)).toBe("#222732");
+    expect(shortCanvasColor({...p,clips:[{...picture,id:"elsewhere"}]},assets)).toBeUndefined();
+    expect(shortCanvasColor(p,assets.map(x=>({...x,parentAssetId:"elsewhere"})))).toBeUndefined();
+    expect(await app.run()).toEqual(p);
+    expect(loads).toBe(1);
+    expect(platformApi.downloadAssetBlob).not.toHaveBeenCalled();
+    expect(platformApi.uploadAsset).toHaveBeenCalledTimes(1);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("never revives a black choice on the new version", async () => {
+    const original=make();
+    original.clips[0].canvasMatch={source:"old",projectId:original.id,
+      from:3600,to:3610,enabled:false,color:"#222732"};
+    const app=harness(original);
+    vi.mocked(platformApi.uploadAsset).mockResolvedValueOnce({...uploaded,createdAt:"fresh"});
+    const result=await app.run();
+    expect(result.clips[0].canvasMatch).toBeUndefined();
+    expect(original.clips[0].canvasMatch.enabled).toBe(false);
+    expect(loads).toBe(0);
   });
 });

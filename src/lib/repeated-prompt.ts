@@ -73,6 +73,14 @@ function classify(value: Shape, samples: Alphabet) {
   return letter;
 }
 
+// Share the local character classifier with the sampled status reader.
+export function readPlateLetter(
+  mask: Uint8Array, width: number, x: number, y: number, w: number, h: number
+) {
+  const value = shape(mask, width, x, y, w, h);
+  return value ? classify(value, letters()) : "?";
+}
+
 /** One source luma plane. Only a clear instruction can veto an otherwise
  * eligible copy. Motion and copy evidence remain separate mandatory checks. */
 export function hasRepeatPrompt(data: Uint8Array, width: number, height: number) {

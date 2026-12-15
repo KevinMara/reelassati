@@ -25,15 +25,16 @@ export interface EditorAudioCatalogEntry {
 // Zero-based frames of the loudest absolute sample across both channels at
 // 48 kHz, keyed by the shipped bytes. To verify, run node scripts/check-sfx-peaks.mjs.
 // The optional earlier local maximum reaches >=99% of the peak amplitude.
-const peakFrames = new Map<string, readonly [number, number?]>([
-  ["b1e0d611b585760e83fc5661d287460251768d1262d08cfbe075847a074a4609", [2775]], // check.mp3
-  ["50c332e62db4ffb1b08b3ed5481ac14cc0cd086309c69313a58e2540bf9a59cc", [16808, 8117]], // complete.mp3
-  ["db2e532e969cde14c5a15182a8213a9ff389325003731e791ba760a0bdc5c729", [2180]], // close.mp3
-  ["aa5d63f6a0b2090789b098abdcd254f3cb1627ed4b2901fdfc834747cb2cc802", [3808]], // collapse.mp3
-  ["a08ef03690a3f3558067e701d9112ae3f05808b35d059bef70a3758593824f1a", [6778]], // connect.mp3
-  ["55542a3dd4aa94f8b4e2a111e20649d0c14c1f9c478e95a143c5ed23f5869b90", [191]], // copy.mp3
-  ["6e91ff577aa011e48d9557d566fb258e242d61da3915ec3151efe71c7214dfea", [5324]], // checkpoint.mp3
-  ["bce4bd4abc21de63decb728b5f4087f0a37148c2068be147d88f4c9f765fe7fc", [26854]], // achievement.mp3
+// Optional third frame measures the first sample at 10% of the maximum.
+const peakFrames = new Map<string, readonly [number, number?, number?]>([
+  ["b1e0d611b585760e83fc5661d287460251768d1262d08cfbe075847a074a4609", [2775, undefined, 18]], // check.mp3
+  ["50c332e62db4ffb1b08b3ed5481ac14cc0cd086309c69313a58e2540bf9a59cc", [16808, 8117, 18]], // complete.mp3
+  ["db2e532e969cde14c5a15182a8213a9ff389325003731e791ba760a0bdc5c729", [2180, undefined, 51]], // close.mp3
+  ["aa5d63f6a0b2090789b098abdcd254f3cb1627ed4b2901fdfc834747cb2cc802", [3808, undefined, 53]], // collapse.mp3
+  ["a08ef03690a3f3558067e701d9112ae3f05808b35d059bef70a3758593824f1a", [6778, undefined, 17]], // connect.mp3
+  ["55542a3dd4aa94f8b4e2a111e20649d0c14c1f9c478e95a143c5ed23f5869b90", [191, undefined, 18]], // copy.mp3
+  ["6e91ff577aa011e48d9557d566fb258e242d61da3915ec3151efe71c7214dfea", [5324, undefined, 16]], // checkpoint.mp3
+  ["bce4bd4abc21de63decb728b5f4087f0a37148c2068be147d88f4c9f765fe7fc", [26854, undefined, 20]], // achievement.mp3
   ["80e96881049373a3deb9fc16cc6e1eac37698608bce78b1233117fec373b06d4", [2821]], // swish-01.wav
   ["72b9a26fd27d5bc0c0c3c6610ff92fd0d78525eaae0d709e4dfa83d2905290f8", [1885]], // swish-02.wav
   ["329975a59fe03ed8cf477cf71b6d22c3baa11c69bd8c84443d898725a9b3b464", [3328]], // swish-03.wav
@@ -70,6 +71,10 @@ export function hasMeasuredSoundPeak(entry: EditorAudioCatalogEntry) {
   const frames = peakFrames.get(entry.sha256);
   return entry.type === "sfx" && entry.license === "CC0-1.0" &&
     frames !== undefined && frameTime(frames[0]) < entry.duration;
+}
+
+export function catalogAttackFrame(entry: EditorAudioCatalogEntry) {
+  return hasMeasuredSoundPeak(entry) ? peakFrames.get(entry.sha256)?.[2] : undefined;
 }
 
 export function catalogSoundPeaks(entry: EditorAudioCatalogEntry): SoundPeaks {

@@ -105,7 +105,7 @@ type Beats = ReturnType<typeof pictureBeats>;
 
 // A planner may round the full effect up to the next hundredth. Execution
 // already stops at the source end. Do not extend the tolerance below it.
-function fullSoundSpan(span: number, duration: number) {
+export function fullSoundSpan(span: number, duration: number) {
   const roundedUp = Math.ceil(duration * 100 - 1e-9) / 100;
   return (
     Math.abs(span - duration) <= 0.002 ||

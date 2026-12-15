@@ -150,6 +150,17 @@ export interface TimelineClip {
   audioMix?: import("./audio-mix").ClipAudioMix;
   color: string;
   fit?: "contain" | "cover";
+  /** One source-bound, reversible swatch measured when creating this short. */
+  canvasMatch?: {
+    /** A bounded Auto-edit derivative keeps the source clip ID for captions. */
+    prepared?: { clipId: string; parentId: string };
+    source: string;
+    projectId: string;
+    from: number;
+    to: number;
+    color: string;
+    enabled: boolean;
+  };
   fadeIn?: number;
   fadeOut?: number;
   exposure?: number;

@@ -40,6 +40,7 @@ import {
 } from "@contracts/grade-only";
 import { reviewPauseCuts } from "@/lib/editor-pause-cuts";
 import { prepareVerifiedRepeat } from "@/lib/verified-repeat";
+import { measureAnswerHold } from "@/lib/answer-hold";
 import { preflightAutonomousCatalogMedia } from "@/lib/autonomous-catalog-preflight";
 import {
   resolveAutonomousSourceMetadata,
@@ -1017,7 +1018,7 @@ export function AutonomousEditor({
         // text for planner instructions, budget rules, activity and retries.
         const automaticChoices = !gradeOnly && delegatesEditChoices(style);
         let titleSurfaces: import("@contracts/title-surface").TitleSurfaces | undefined;
-        const [measuredLabelChanges, shotLight, sourceStills] = await Promise.all([
+        const [measuredLabelChanges, shotLight, sourceStills, answerHold] = await Promise.all([
           automaticChoices ? measureLabelChanges(working, runWorkspace.assets, signal) : [],
           automaticChoices && !referenceBrief
             ? measureShotLight(working, runWorkspace.assets, signal, undefined, value => { titleSurfaces = value; })
@@ -1025,6 +1026,11 @@ export function AutonomousEditor({
           useFrames
             ? planningStills(working, runWorkspace.assets, signal, undefined, "timed-frames", gradeOnly)
             : planningStills(working, runWorkspace.assets, signal),
+          automaticChoices && automaticDuration && durationMode === "none" && !reviewedDialogue &&
+              !referenceBrief && !chosenCaptions && !project.transcript.length && project.clips.length === 1
+            ? measureAnswerHold(working, runWorkspace.assets, signal, a =>
+                readyWaves.get(a.id) ?? cachedTimelineWaveform(a))
+            : [],
         ]);
         checkpoint();
         if (useFrames && !sourceStills.length) throw new Error(frameCoverageError);
@@ -1039,6 +1045,7 @@ export function AutonomousEditor({
             ...(useFrames ? { sourceMode: "timed-frames" as const } : {}),
             ...(measuredLabelChanges.length ? { measuredLabelChanges } : {}),
             ...(contactPeaks.length ? { contactPeaks } : {}),
+            ...(answerHold.length ? { answerHold } : {}),
             ...(!reviewedDialogue && prepared.speechRestarts?.length
               ? { speechRestarts: prepared.speechRestarts } : {}),
             ...(titleSurfaces ? { titleSurfaces } : {}),

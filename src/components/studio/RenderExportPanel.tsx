@@ -46,11 +46,11 @@ export function RenderExportPanel({
 }: {
   project: EditProject;
   onClose: () => void;
-  onBrief: () => void;
+  onBrief?: (signal: AbortSignal) => Promise<void>;
 }) {
   const ui = useUiText();
   const { user } = useAuth();
-  const { workspace, updateWorkspace, getWorkspaceSnapshot } = useWorkspace();
+  const { workspace, updateWorkspace, getWorkspaceSnapshot, saving, error: workspaceError } = useWorkspace();
   const attribution = editAttribution(project, workspace.assets);
   const sourceIds = editSourceAssetIds(project);
   const requiresMarking = Boolean(
@@ -88,6 +88,9 @@ export function RenderExportPanel({
   const [download, setDownload] = useState<File | null>(null);
   const [captionCount, setCaptionCount] = useState(0);
   const abort = useRef<AbortController | null>(null);
+  const briefJob = useRef<AbortController | null>(null);
+  const [readingBrief, setReadingBrief] = useState(false);
+  const [briefError, setBriefError] = useState("");
   const pending = useRef<Awaited<
     ReturnType<typeof import("@/lib/render-video").renderVideo>
   > | null>(null);
@@ -104,9 +107,33 @@ export function RenderExportPanel({
           exportScope.brandId !== brandId))
   );
   useEffect(
-    () => () => abort.current?.abort(),
+    () => () => {
+      abort.current?.abort();
+      briefJob.current?.abort();
+    },
     [project.id, workspace.profile.email, brandId, user?.id, workspaceChanged]
   );
+
+  const briefBlocked = busy || readingBrief || workspaceChanged || saving || !!workspaceError || !onBrief;
+  async function downloadBrief() {
+    if (briefBlocked || !onBrief || briefJob.current) return;
+    const job = new AbortController();
+    briefJob.current = job;
+    setReadingBrief(true);
+    setBriefError("");
+    try {
+      await onBrief(job.signal);
+    } catch (cause) {
+      if (!job.signal.aborted) {
+        const changed = "Your edit changed. Please try again with the current timeline.";
+        setBriefError(cause instanceof Error && cause.message === changed
+          ? changed : "Could not download the edit brief. Try again.");
+      }
+    } finally {
+      briefJob.current = null;
+      setReadingBrief(false);
+    }
+  }
 
   async function create() {
     if (busy || workspaceChanged) return;
@@ -438,7 +465,7 @@ export function RenderExportPanel({
         ) : (
           <button
             type="button"
-            disabled={busy}
+            disabled={busy || readingBrief}
             onClick={() => void (needsRefresh ? refreshExport() : create())}
             className="flex items-center justify-center gap-2 rounded-lg bg-primary p-3 font-medium text-primary-foreground disabled:opacity-60"
           >
@@ -485,13 +512,16 @@ export function RenderExportPanel({
             captionCount={captionCount}
           />
         )}
+        {briefError && <p role="alert" className="text-sm text-destructive">{ui(briefError)}</p>}
         <button
           type="button"
-          disabled={busy}
-          className="text-sm text-foreground/70 underline underline-offset-4"
-          onClick={onBrief}
+          disabled={briefBlocked}
+          aria-busy={readingBrief || saving}
+          className="text-sm text-foreground/70 underline underline-offset-4 disabled:opacity-60"
+          onClick={() => void downloadBrief()}
         >
-          {ui("Download edit brief instead")}
+          {readingBrief ? ui("Loading") : saving ? ui("Saving workspace…") :
+            workspaceError ? ui("Save failed") : ui("Download edit brief instead")}
         </button>
         <a
           href="/open-source.html"

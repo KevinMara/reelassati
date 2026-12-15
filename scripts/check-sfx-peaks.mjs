@@ -14,13 +14,13 @@ const { outputFiles } = buildSync({
   format: "esm",
   write: false,
 });
-const { editorAudioCatalog, catalogSoundPeaks } = await import(
+const { editorAudioCatalog, catalogSoundPeaks, catalogAttackFrame } = await import(
   "data:text/javascript;base64," +
     Buffer.from(outputFiles[0].contents).toString("base64")
 );
 
 const rate = 48000;
-function measure(file) {
+function measure(file, attack) {
   const pcm = execFileSync(
     "ffmpeg",
     [
@@ -52,6 +52,8 @@ function measure(file) {
     if (samples[i] > samples[peak]) peak = i;
   }
   if (!(samples[peak] > 0)) throw new Error(`No audio peak in ${file}`);
+  if (attack !== undefined && samples.findIndex(value => value >= samples[peak] * 0.1) !== attack)
+    throw new Error(`Measured attack changed in ${file}`);
   // First qualifying attack, refined to its local maximum. Treat hits less
   // than a video frame apart at 24 fps as a single event.
   let early = samples.findIndex(value => value >= samples[peak] * 0.99);
@@ -67,7 +69,7 @@ for (const entry of effects) {
   const file = resolve(root, "public/shared-assets/audio", entry.file);
   const hash = createHash("sha256").update(readFileSync(file)).digest("hex");
   if (hash !== entry.sha256) throw new Error(`File changed: ${entry.file}`);
-  const measured = measure(file);
+  const measured = measure(file, catalogAttackFrame(entry));
   const { peakSeconds, nearPeakSeconds } = catalogSoundPeaks(entry);
   const expected = [peakSeconds, nearPeakSeconds]
     .filter(seconds => seconds !== undefined)

@@ -1,3 +1,4 @@
+import { shortCanvasColor } from "@/lib/short-canvas";
 import { Magnet } from "lucide-react";
 import { useNativeTransitionPreviews } from "./useNativeTransitionPreviews";
 import {
@@ -394,14 +395,17 @@ export function TimelinePreview({
   const canvasRef = useRef<HTMLDivElement>(null);
   const [readiness, setReadiness] = useState<PreviewReadiness>("loading");
   const nativeBlocked = useRef(nativePreview.blocked);
-  nativeBlocked.current = nativePreview.blocked;
   const shownReadiness: PreviewReadiness = nativePreview.error
     ? "error"
     : nativePreview.blocked
       ? "loading"
       : readiness;
   const playbackIntent = useRef(playing);
-  playbackIntent.current = playing;
+  // Only expose committed playback state to the live media observer.
+  useLayoutEffect(() => {
+    nativeBlocked.current = nativePreview.blocked;
+    playbackIntent.current = playing;
+  }, [nativePreview.blocked, playing]);
   const readinessObserver = useRef<
     ReturnType<typeof observePreviewReadiness> | undefined
   >(undefined);
@@ -729,6 +733,7 @@ export function TimelinePreview({
           onDoubleClick={() => selected && onInspectClip?.(selected.id)}
           style={{
             transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
+            backgroundColor: shortCanvasColor(sourceProject, sourceAssets),
             pointerEvents: onSelectClip ? "auto" : "none",
             aspectRatio: aspect,
             width: fit?.width ?? "100%",
@@ -792,8 +797,9 @@ export function TimelinePreview({
                         canvasRef.current
                           ?.querySelectorAll<HTMLImageElement>("img")
                           .forEach(image => {
-                            if (image.complete && !image.naturalWidth)
-                              image.src = image.src;
+                            const source = image.getAttribute("src");
+                            if (source && image.complete && !image.naturalWidth)
+                              image.setAttribute("src", source);
                           });
                         readinessObserver.current?.refresh();
                       }}

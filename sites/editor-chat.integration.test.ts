@@ -846,6 +846,51 @@ describe("foreground K3 auto-edit planning", () => {
       expect(balance()).toBe(initialBalance - 10);
     } finally { nextOutput = original; }
   });
+  it("signs a sampled status accent only after matching the packet, named choice and registered silence", async () => {
+    const original = nextOutput;
+    const { project } = await input();
+    const { provenance } = await (await request("/api/transcripts/local", {
+      assetId: "source", projectId: project.id, segments: [], method: LOCAL_SILENCE_CHECK,
+    })).json();
+    const before = balance(), calls = providerCalls.length;
+    const tokenHash = createHash("sha256").update("DONE").digest("hex");
+    try {
+      for (const [align, valid, start] of [
+        ["start", true, 2.5], ["peak", true, 1.940542], ["start", false, 1.74],
+      ] as const) {
+        nextOutput = {
+          summary: "Confirm the state change in the sampled frames.", editorialCoverage: [],
+          changes: [{
+            type: "sound", start: 1.74, end: 2.65, targetClipIds: ["clip"],
+            label: "DONE accent", reason: "Confirm the DONE badge on first appearance.",
+            plateAlign: align, parameters: { assetId: "catalog:zen-achievement", volume: .22 },
+          }],
+        };
+        const response = await request("/api/ai/edit-plan", {
+          project: { ...project, duration: 4, clips: [{ ...project.clips[0], duration: 4, outPoint: 4 }],
+            sourceSpeech: [{ assetId: "source", segments: [], provenance }] },
+          command: "AUTONOMOUS COMPLETE EDIT.", graphicRequest: "", contentReview: true,
+          sourceMode: "timed-frames", selectedClipIds: [], range: {start: 0, end: 4},
+          sourceStills: [.04,1,1.96,2.50,3.83].map(sourceTime => ({clipId:"clip",sourceTime,url})),
+          sampledPlate: { clipId: "clip", sourceTime: valid ? 2.5 : 2.45, before: valid ? 2.458333 : 2.41, held: 2.625, tokenHash },
+        });
+        const result = await response.json();
+        expect(response.status, JSON.stringify(result.validation || result.reason)).toBe(200);
+        const messages = providerCalls.at(-1)!.messages as Array<{content: string}>;
+        const sent = JSON.parse(contextText(messages[1].content)).project;
+        expect(JSON.stringify(messages)).not.toContain(tokenHash);
+        expect(sent.sampledPlate).toEqual(valid ? { clipId:"clip", at:2.5 } : undefined);
+        expect(messages[0].content.includes("plateAlign=start")).toBe(valid);
+        expect(result.changes).toHaveLength(1);
+        expect(result.changes[0].start).toBe(start);
+        expect(result.changes[0].end - start).toBeCloseTo(.91,6);
+        expect(result.changes[0].provenance).toBeTruthy();
+        expect(JSON.stringify(result)).not.toContain(tokenHash);
+      }
+      expect(providerCalls).toHaveLength(calls+3);
+      expect(balance()).toBe(before-15);
+    } finally { nextOutput = original; }
+  });
   it("binds sampled silence to the owner's registered source and respects directed edits", async () => {
     const original = nextOutput;
     const { project } = await input();

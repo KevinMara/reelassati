@@ -5,6 +5,8 @@ import type {
   WorkspaceDocument,
 } from "@contracts/workspace";
 import { shortCaptions } from "./clipping-project";
+import { sampleOwnedCanvas } from "./short-canvas-sampling";
+import { shortCanvas } from "./short-canvas";
 import { encodeShortMedia } from "./clipping-media";
 import { savedSourceSpeech, sourceSpeechEligibility } from "@contracts/source-speech";
 import {
@@ -140,6 +142,7 @@ function boundedVersion(
       : {
           ...clip,
           assetId: asset.id,
+          canvasMatch: undefined,
           inPoint: clip.inPoint - start,
           outPoint: clip.outPoint - start,
         }
@@ -361,6 +364,21 @@ export async function prepareShortAutoEdit({
       end
     );
     signal.throwIfAborted();
+    // Only the newly encoded, untouched source range is eligible. Keep the
+    // old clip ID because captions refer to it. Never migrate the old swatch.
+    const [picture] = version.clips;
+    if (version.clips.length === 1 && picture.id === "clip-" + original.id &&
+        picture.track === "video" && picture.fit === "contain" && !picture.locked &&
+        !picture.hidden && !picture.visual && version.aspectRatio === "9:16" &&
+        version.transcript.length && !original.revisions.length && !original.editStyleTemplate &&
+        (!original.clips[0].canvasMatch || shortCanvas(original,[asset])?.enabled)) {
+      const match = await sampleOwnedCanvas(derivative,media.blob,[],versionId,0,end-start,signal);
+      if (match) {
+        picture.canvasMatch = { ...match, prepared: { clipId: picture.id, parentId: asset.id } };
+        if (!shortCanvas(version,[derivative])) delete picture.canvasMatch;
+      }
+      signal.throwIfAborted();
+    }
     await verifyUploadRequestScope(scope);
     const reconciled = await updateWorkspace(current => {
       signal.throwIfAborted();

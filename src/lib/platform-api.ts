@@ -869,9 +869,12 @@ export const platformApi = {
     }
   },
 
-  editBrief: (projectId: string) =>
+  editBrief: (projectId: string, options?: Pick<UploadRequestOptions, "scope" | "signal">) =>
     requestJson<{ filename: string; brief: Record<string, unknown> }>(
-      `/api/projects/${encodeURIComponent(projectId)}/edit-brief`
+      `/api/projects/${encodeURIComponent(projectId)}/edit-brief`,
+      { cache: "no-store", signal: options?.signal },
+      false,
+      options?.scope
     ),
 
   referralStats: () => requestJson<ReferralStats>("/api/referrals"),
@@ -1362,6 +1365,7 @@ export const platformApi = {
       measuredLabelChanges?: import("@contracts/picture-beats").MeasuredLabelChange[];
       contactPeaks?: import("@contracts/source-contact").ContactPeak[];
       speechRestarts?: import("@contracts/planning-speech").SpeechRestart[];
+      answerHold?: import("@contracts/answer-hold").AnswerHold[];
       reviewedDialogue?: import("@contracts/reviewed-dialogue").ReviewedDialogue;
       transitionPlanning?: boolean;
     },

@@ -10,6 +10,8 @@ export interface PlannerStill {
   clipId: string;
   sourceTime: number;
   url: string;
+  /** Local only. Encoded separately after all actual pictures fit. */
+  plate?: { before: number; held: number; tokenHash: string };
 }
 export const STILL_COUNT = 18;
 export const STILL_MAX = 160000;
@@ -17,18 +19,18 @@ export const STILL_PACKET = 900000;
 
 /** Leave room for the original edit request. Extra samples must never turn
  * a previously valid upload into a rejected 2 MB JSON body. */
-export function encodeEditRequest<T extends { sourceStills?: PlannerStill[]; contactPeaks?: readonly unknown[]; speechRestarts?: readonly unknown[] }>(
+export function encodeEditRequest<T extends { sourceStills?: PlannerStill[]; contactPeaks?: readonly unknown[]; speechRestarts?: readonly unknown[]; answerHold?: readonly unknown[] }>(
   input: T,
   requestId: string
 ) {
-  const { sourceStills, contactPeaks, speechRestarts, ...rest } = input;
+  const { sourceStills, contactPeaks, speechRestarts, answerHold, ...rest } = input;
   const body = JSON.stringify({ ...rest, requestId });
   const encoder = new TextEncoder();
   // Give the original request and actual sampled pictures first claim
   // on the packet. Optional measurements never displace either one.
   const withObservations = (base: string) => {
     let result = base;
-    for (const [field, values] of [["speechRestarts", speechRestarts], ["contactPeaks", contactPeaks]] as const) {
+    for (const [field, values] of [["speechRestarts", speechRestarts], ["contactPeaks", contactPeaks], ["answerHold", answerHold]] as const) {
       if (!values?.length) continue;
       const extra = result.slice(0, -1) + ',"' + field + '":' + JSON.stringify(values) + '}';
       if (encoder.encode(extra).length <= 2_000_000) result = extra;
@@ -38,16 +40,26 @@ export function encodeEditRequest<T extends { sourceStills?: PlannerStill[]; con
   if (!sourceStills?.length) return withObservations(body);
   let remaining = 2_000_000 - encoder.encode(body).length - 20;
   const kept: PlannerStill[] = [];
-  for (const f of sourceStills) {
+  const plates = [];
+  for (const { plate, ...f } of sourceStills) {
+    if (plate) plates.push({
+      clipId: f.clipId, sourceTime: f.sourceTime,
+      before: plate.before, held: plate.held, tokenHash: plate.tokenHash,
+    });
     const cost = encoder.encode(JSON.stringify(f)).length + 1;
     if (cost <= remaining) {
       kept.push(f);
       remaining -= cost;
     }
   }
-  return withObservations(kept.length
+  const encoded = withObservations(kept.length
     ? JSON.stringify({ ...rest, requestId, sourceStills: kept })
     : body);
+  if (plates.length === 1 && kept.length === sourceStills.length) {
+    const extra = encoded.slice(0, -1) + ',"sampledPlate":' + JSON.stringify(plates[0]) + '}';
+    if (encoder.encode(extra).length <= 2_000_000) return extra;
+  }
+  return encoded;
 }
 
 export function planningFootage(

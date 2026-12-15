@@ -1,3 +1,4 @@
+import { setShortCanvas, shortCanvas } from "@/lib/short-canvas";
 import { transformPreviewClip } from "@/lib/preview-transform";
 import { styleSaveKey, useStyleSaveProgress } from "@/lib/style-save-progress";
 import { PageGuideButton } from "@/components/help/PageGuide";
@@ -217,6 +218,7 @@ import {
   PlatformApiError,
 } from "@/lib/platform-api";
 import { stageLibraryProject } from "@/lib/library-project-append";
+import { currentEditBrief } from "@/lib/current-edit-brief";
 import { useWorkspace } from "@/providers/workspace";
 import { useFileDropZone } from "@/hooks/useFileDropZone";
 import type { ContentProvenance } from "@contracts/compliance";
@@ -2239,12 +2241,28 @@ export default function EditorPage() {
     }
   };
 
-  const downloadEditBrief = async () => {
+  const downloadEditBrief = async (signal: AbortSignal) => {
     if (!project) return;
     setBusyAction("export-brief");
     setLocalError(null);
     try {
-      const payload = await platformApi.editBrief(project.id);
+      const owner = workspace.profile.email.toLowerCase();
+      const brand = selectedBrand(owner);
+      const scope = await captureUploadRequestScope();
+      const payload = await currentEditBrief(
+        project,
+        () => {
+          const current = getWorkspaceSnapshot();
+          if (scope.ownerEmail !== owner || scope.brandId !== brand ||
+              current.profile.email.toLowerCase() !== owner || selectedBrand(owner) !== brand) return;
+          return current.projects.find(p => p.id === project.id);
+        },
+        () => platformApi.editBrief(project.id, { scope, signal }),
+        signal
+      );
+      signal.throwIfAborted();
+      if (!payload)
+        throw new Error("Your edit changed. Please try again with the current timeline.");
       const blob = new Blob([JSON.stringify(payload.brief, null, 2)], {
         type: "application/json",
       });
@@ -2256,14 +2274,8 @@ export default function EditorPage() {
       anchor.click();
       anchor.remove();
       window.setTimeout(() => URL.revokeObjectURL(href), 0);
-    } catch (cause) {
-      setLocalError(
-        cause instanceof Error
-          ? cause.message
-          : "The edit brief could not be prepared."
-      );
     } finally {
-      setBusyAction(null);
+      setBusyAction(action => action === "export-brief" ? null : action);
     }
   };
 
@@ -2465,6 +2477,7 @@ export default function EditorPage() {
     );
   }
 
+  const canvasMatch = shortCanvas(project, workspace.assets);
   const canvasContent = (
     <div className="grid gap-4">
       <label className="text-sm" htmlFor="editor-project-aspect-ratio">
@@ -2493,6 +2506,32 @@ export default function EditorPage() {
           className="mt-2"
         />
       </label>
+      {canvasMatch && (
+        <label className="text-sm" htmlFor="editor-canvas-color">
+          {ui("Canvas color")}
+          <CompactSelect
+            id="editor-canvas-color"
+            aria-label={ui("Canvas color")}
+            value={canvasMatch.enabled ? "source" : "black"}
+            disabled={Boolean(busyAction) || project.clips.some(c => c.track === "video" && c.locked)}
+            options={[
+              { value: "source", label: ui("Use source color") },
+              { value: "black", label: ui("Black") },
+            ]}
+            onValueChange={value =>
+              void saveProjectChange(
+                () => commitProject("Changed canvas color", p => {
+                  const changed = setShortCanvas(p, workspace.assets, canvasMatch, value === "source");
+                  if (!changed) throw new Error(ui("Could not change canvas color."));
+                  return changed;
+                }),
+                ui("Could not change canvas color.")
+              )
+            }
+            className="mt-2"
+          />
+        </label>
+      )}
       <label className="text-sm" htmlFor="editor-project-frame-rate">
         {ui("Project frame rate")}
         <CompactSelect
@@ -4329,7 +4368,7 @@ export default function EditorPage() {
         <RenderExportPanel
           project={project}
           onClose={() => setExportOpen(false)}
-          onBrief={() => void downloadEditBrief()}
+          onBrief={busyAction || titleDraft !== null ? undefined : downloadEditBrief}
         />
       )}
     </div>

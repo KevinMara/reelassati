@@ -1,8 +1,40 @@
 import { editorCoverageUi } from "./ui-editor-coverage";
+import { canvasColorUi } from "./ui-canvas-color";
 import { frameRetryUi } from "./ui-frame-retry";
 import { colorRangeUi } from "./ui-color-range";
 import { editorialStockUi } from "./ui-editorial-stock";
 import { PAUSE_HELD, SPEECH_TRIM_HELD, VISUAL_PAUSE_HELD } from "@contracts/editor-errors";
+
+const briefFailure: Record<string, string> = {
+  en: "Could not download the edit brief. Try again.",
+  it: "Impossibile scaricare le indicazioni di montaggio. Riprova.",
+  es: "No se pudieron descargar las instrucciones de edición. Inténtalo de nuevo.",
+  fr: "Impossible de télécharger les consignes de montage. Réessayez.",
+  de: "Die Schnittanweisungen konnten nicht heruntergeladen werden. Versuche es erneut.",
+  pt: "Não foi possível baixar as instruções de edição. Tente novamente.",
+  nl: "De montage-instructies konden niet worden gedownload. Probeer het opnieuw.",
+  pl: "Nie udało się pobrać instrukcji montażu. Spróbuj ponownie.",
+  ro: "Nu s-au putut descărca instrucțiunile de montaj. Încearcă din nou.",
+  tr: "Kurgu talimatları indirilemedi. Tekrar deneyin.",
+  uk: "Не вдалося завантажити інструкції з монтажу. Спробуйте ще раз.",
+  ru: "Не удалось скачать инструкции по монтажу. Попробуйте ещё раз.",
+  ar: "تعذر تنزيل تعليمات المونتاج. حاول مرة أخرى.",
+  hi: "एडिटिंग के निर्देश डाउनलोड नहीं हो सके। फिर कोशिश करें।",
+  ja: "編集指示書をダウンロードできませんでした。もう一度お試しください。",
+  ko: "편집 지침을 다운로드할 수 없습니다. 다시 시도하세요.",
+  zh: "无法下载剪辑说明。请重试。",
+  vi: "Không tải được hướng dẫn chỉnh sửa. Hãy thử lại.",
+  da: "Kunne ikke downloade klippevejledningen. Prøv igen.",
+  sv: "Det gick inte att ladda ner redigeringsanvisningarna. Försök igen.",
+  no: "Kunne ikke laste ned redigeringsinstruksjonene. Prøv igjen.",
+  fi: "Muokkausohjeiden lataaminen epäonnistui. Yritä uudelleen.",
+  cs: "Pokyny ke střihu se nepodařilo stáhnout. Zkuste to znovu.",
+  hu: "A vágási útmutató letöltése sikertelen. Próbáld újra.",
+  el: "Δεν ήταν δυνατή η λήψη των οδηγιών μοντάζ. Δοκιμάστε ξανά.",
+  he: "לא ניתן להוריד את הוראות העריכה. יש לנסות שוב.",
+  id: "Panduan penyuntingan tidak dapat diunduh. Coba lagi.",
+  th: "ดาวน์โหลดคำแนะนำการตัดต่อไม่ได้ โปรดลองอีกครั้ง",
+};
 
 const cameraContinuity: Record<string, string> = {
   en: "Adjusted the camera movement to keep the framing continuous.",
@@ -1321,6 +1353,8 @@ export const editorReceiptUi = Object.fromEntries(
     language,
     {
       ...editorCoverageUi[language],
+      ...canvasColorUi[language],
+      [briefFailure.en]: briefFailure[language],
       [cameraContinuity.en]: cameraContinuity[language],
       ...frameRetryUi[language],
       ...colorRangeUi[language],

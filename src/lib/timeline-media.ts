@@ -6,6 +6,7 @@ import {
 } from "@contracts/planning-footage";
 import { readDecodedFrame } from "./region-tracking";
 import { refineStateChange, statePixels } from "./planning-state-change";
+import { capturePlate, observedPlate, type PlateFrame } from "./planning-plate";
 
 // Decorative timeline previews never launch a paid job or an unbounded decode.
 export const TIMELINE_MEDIA_LIMITS = {
@@ -27,6 +28,7 @@ export interface TimelineWaveform {
 }
 export interface TimelineThumbnail {
   url: string;
+  plate?: import("@contracts/planning-footage").PlannerStill["plate"];
   /** Decoder presentation time, rather than the requested seek time. */
   sourceTime: number;
 }
@@ -465,7 +467,7 @@ export function timelineWaveform(asset: Asset, signal: AbortSignal) {
   );
 }
 
-function waitMedia(
+export function waitMedia(
   media: HTMLMediaElement | HTMLImageElement,
   event: "loadedmetadata" | "load" | "seeked",
   signal: AbortSignal,
@@ -621,7 +623,9 @@ export function timelineThumbnails(
             const draw = () =>
               context.drawImage(media, 0, 0, canvas.width, canvas.height);
             const frames: TimelineThumbnail[] = [];
-            const readPicture = async (time: number, signal: AbortSignal) => {
+            const readPicture = async (
+              time: number, signal: AbortSignal, probes?: PlateFrame[]
+            ) => {
               shared.throwIfAborted();
               let sourceTime = 0;
               if (video && typeof VideoFrame === "function") {
@@ -643,6 +647,7 @@ export function timelineThumbnails(
                       "The decoder did not present the requested source interval."
                     );
                   context.drawImage(frame, 0, 0, canvas.width, canvas.height);
+                  if (probes) capturePlate(frame, probes);
                 } finally {
                   frame.close();
                 }
@@ -707,13 +712,14 @@ export function timelineThumbnails(
                   shared,
                   AbortSignal.timeout(900),
                 ]);
+                const probes: PlateFrame[] = [];
                 const better = await refineStateChange(
                   frames,
                   pixels,
                   times,
                   async (time, index) => {
                     budget.throwIfAborted();
-                    const sourceTime = await readPicture(time, budget);
+                    const sourceTime = await readPicture(time, budget, probes);
                     const limit = Math.min(
                       frames[index].url.length,
                       STILL_PACKET / STILL_COUNT
@@ -729,8 +735,11 @@ export function timelineThumbnails(
                   better &&
                   !budget.aborted &&
                   better.frame.url.length <= frames[better.index].url.length
-                )
+                ) {
                   frames[better.index] = better.frame;
+                  const plate = await observedPlate(probes, better.frame.sourceTime);
+                  if (plate && !budget.aborted) frames[better.index].plate = plate;
+                }
               } catch {
                 // Preserve all original samples if optional refinement fails.
                 shared.throwIfAborted();

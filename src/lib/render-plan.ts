@@ -1,3 +1,4 @@
+import { shortCanvasColor } from "./short-canvas";
 import { matrixColorLookup } from "./color-grade";
 import { visualLayerSourceFilter } from "./visual-layer-rendering";
 import {
@@ -143,8 +144,10 @@ export function buildRenderPlan(
   const { width, height } = exportDimensions(project.aspectRatio, resolution);
   const args: string[] = ["-y", "-filter_complex_threads", "1"];
   const includeAudio = typeof options === "number" || !options.videoOnly;
+  const swatch = shortCanvasColor(project, assets);
+  const baseColor = swatch ? "0x" + swatch.slice(1) : "black";
   const filters = [
-    `color=c=black:s=${width}x${height}:r=${frameRate}:d=${number(duration)}[base]`,
+    `color=c=${baseColor}:s=${width}x${height}:r=${frameRate}:d=${number(duration)}[base]`,
   ];
   if (includeAudio)
     filters.push(

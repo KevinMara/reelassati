@@ -15,6 +15,8 @@ import { useWorkspace } from "@/providers/workspace";
 import { useUiText } from "@/lib/i18n/ui";
 import { shortSpeechWarning } from "@/lib/speech-cut-safety";
 import { clippingSpeech, createClippingProject } from "@/lib/clipping-project";
+import { observeShortPreview, sampleShortCanvas, type CanvasSample, type ShortUpload } from "@/lib/short-canvas-sampling";
+import { shortSource } from "@/lib/short-canvas";
 import { reusableShort, sameRecording, shortProjectId } from "@/lib/short-project-id";
 import { resolveVideoMetadata } from "@/lib/media-metadata";
 import { parseSubtitleFile } from "@/lib/subtitle-files";
@@ -108,6 +110,8 @@ function SourcePicker({ onOpenShort }: { onOpenShort: OpenShort }) {
   const [unplayableUrl, setUnplayableUrl] = useState("");
   const [error, setError] = useState("");
   const [uploading, setUploading] = useState(false);
+  // Scoped to the open owner/brand picker. Keep only the selected upload.
+  const [localUpload, setLocalUpload] = useState<ShortUpload>();
   const uploadRef = useRef<HTMLInputElement>(null);
   const uploadJob = useRef<AbortController | null>(null);
   useEffect(() => () => uploadJob.current?.abort(), []);
@@ -233,7 +237,11 @@ function SourcePicker({ onOpenShort }: { onOpenShort: OpenShort }) {
           ? current
           : { ...current, assets: [asset, ...current.assets] };
       });
-      if (!job.signal.aborted) setSourceId(asset.id);
+      if (!job.signal.aborted) {
+        setLocalUpload(file.size <= 16 * 1024 * 1024 && file.size === asset.size
+          ? { id: asset.id, createdAt: asset.createdAt, file } : undefined);
+        setSourceId(asset.id);
+      }
     } catch (e) {
       if (!job.signal.aborted)
         setError(e instanceof Error ? e.message : "Upload failed");
@@ -255,6 +263,7 @@ function SourcePicker({ onOpenShort }: { onOpenShort: OpenShort }) {
             disabled={uploading}
             onChange={e => {
               setUnplayableUrl("");
+              setLocalUpload(undefined);
               setSourceId(e.target.value);
             }}
           >
@@ -316,6 +325,7 @@ function SourcePicker({ onOpenShort }: { onOpenShort: OpenShort }) {
         <ClipReview
           key={measured.id}
           asset={measured}
+          localUpload={localUpload}
           preset={preset}
           onOpenShort={onOpenShort}
           onPreviewError={() => {
@@ -386,11 +396,13 @@ function previewGuard(video: HTMLVideoElement, start: number, end: number) {
 
 function ClipReview({
   asset,
+  localUpload,
   preset,
   onOpenShort,
   onPreviewError,
 }: {
   asset: Asset;
+  localUpload?: ShortUpload;
   preset: ShortClipPreset;
   onOpenShort: OpenShort;
   onPreviewError: () => void;
@@ -426,6 +438,8 @@ function ClipReview({
   }, [saved]);
   const subtitleInput = useRef<HTMLInputElement>(null);
   const player = useRef<HTMLVideoElement>(null);
+  const samples = useRef<CanvasSample[]>([]);
+  useEffect(() => { samples.current = []; }, [asset.id, asset.url]);
   const activePreview = useRef<{ id: string; cancel: () => void } | null>(null);
   useEffect(
     () => () => activePreview.current?.cancel(),
@@ -622,6 +636,11 @@ function ClipReview({
           return;
         }
       }
+      const [draft] = items;
+      const match = items.length === 1 && speech && !workspace.projects.some(p => p.id === draft.projectId)
+        ? await sampleShortCanvas(asset, player.current, samples.current, draft.projectId,
+            Number(draft.start), Number(draft.end), job.signal, localUpload)
+        : undefined;
       await updateWorkspace(current => {
         job.signal.throwIfAborted();
         const original = current.assets.find(
@@ -675,6 +694,14 @@ function ClipReview({
               projectId: d.projectId,
             })
           );
+          const added = additions.at(-1)!;
+          if (match && added.transcript.length && match.projectId === added.id &&
+              match.source === shortSource(measuredSource) &&
+              (!original.duration || original.duration === measuredSource.duration) &&
+              (!original.width || original.width === measuredSource.width) &&
+              (!original.height || original.height === measuredSource.height)) {
+            added.clips[0].canvasMatch = match;
+          }
           existing.add(d.projectId);
           if (speech) fullSpeechStored = true;
         }
@@ -734,6 +761,7 @@ function ClipReview({
         className="max-h-44 w-full rounded-lg bg-black"
         aria-label={asset.name}
         onError={onPreviewError}
+        onTimeUpdate={e => observeShortPreview(e.currentTarget, asset, samples.current)}
       />
       <div className="flex flex-wrap items-center gap-2">
         <button

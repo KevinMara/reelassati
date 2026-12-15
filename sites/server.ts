@@ -1,5 +1,7 @@
 import { ModelJsonError, parseModelObject } from "./model-json";
+import { plannerAnswerHold } from "../contracts/answer-hold";
 import { alignPictureBeats, pictureBeats } from "../contracts/picture-beats";
+import { sampledPlate, matchPlateSound, alignPlateSound, PLATE_DIRECTION } from "./sampled-plate";
 import { creativeDirection, DIRECTION_GUIDANCE } from "../contracts/creative-direction";
 import { plannerSourceContacts } from "../contracts/source-contact";
 import { guardEndingOffer } from "./ending-offer";
@@ -6982,8 +6984,10 @@ async function handleAi(
       contentReview?: boolean;
       graphicRequest?: string;
       measuredLabelChanges?: unknown;
+      sampledPlate?: unknown;
       contactPeaks?: unknown;
       speechRestarts?: unknown;
+      answerHold?: unknown;
       titleSurfaces?: unknown;
       sourceStills?: unknown;
       sourceMode?: unknown;
@@ -7324,13 +7328,20 @@ async function handleAi(
               return rows.results;
             })
           : undefined;
+        const answerHold = inferDirection && !grade && !reviewedDialogue
+          ? plannerAnswerHold(project, sourceEvidence, input.answerHold) : undefined;
+        const plate = frameRetry && sourceSilence && !grade && !measuredReveals.length
+          ? sampledPlate(project, input.sampledPlate, sourceEvidence, sourceSilence.placements)
+          : undefined;
         const projectContext = {
           ...baseProjectContext,
+          ...(answerHold ? { answerHold } : {}),
+          ...(plate ? { sampledPlate: { clipId: plate.clipId, at: plate.at } } : {}),
           ...(automaticTreatment ? { creativeDirection: automaticTreatment } : {}),
           ...(sourceSilence ? { sourceSilence } : {}),
         };
         const captionDirection = sourceSilence
-          ? baseCaptionDirection + "\n" + SOURCE_SILENCE_DIRECTION
+          ? baseCaptionDirection + "\n" + SOURCE_SILENCE_DIRECTION + (plate ? "\n" + PLATE_DIRECTION : "")
           : baseCaptionDirection;
         let { output, invocation } = await chatJson(
           env,
@@ -7632,6 +7643,9 @@ async function handleAi(
         } catch (error) {
           return rejectPlan(error, output.changes);
         }
+        const plateSound = plate
+          ? await matchPlateSound(plate, output.changes, sha256Hex)
+          : undefined;
         const compileChanges = (
           raw: unknown,
           retainOriginalIndexes = false
@@ -7664,6 +7678,7 @@ async function handleAi(
             true
           );
           changes = alignPictureBeats(changes, measuredReveals, duration, raw);
+          if (plateSound) changes = alignPlateSound(project, changes, raw, plateSound);
           if (automaticTreatment)
             changes = alignDemonstrationAccents(
               changes, project, input.measuredLabelChanges, raw, input.graphicRequest

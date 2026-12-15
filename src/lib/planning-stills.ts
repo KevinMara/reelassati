@@ -303,7 +303,10 @@ async function timedFrames(
         }
         total += url.length;
         if (total > STILL_PACKET) return [];
-        result.push({ clipId: clip.id, sourceTime, url });
+        result.push({
+          clipId: clip.id, sourceTime, url,
+          ...(frame.plate && !grade ? { plate: frame.plate } : {}),
+        });
       }
       if (
         !gradeSeen ||

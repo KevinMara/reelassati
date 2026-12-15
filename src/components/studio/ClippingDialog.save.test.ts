@@ -6,6 +6,8 @@ import type { Asset, WorkspaceDocument } from "@contracts/workspace";
 import * as shorts from "@contracts/short-clips";
 import * as clipping from "@/lib/clipping-project";
 import * as identity from "@/lib/short-project-id";
+import * as shortCanvas from "@/lib/short-canvas";
+import * as canvasSampling from "@/lib/short-canvas-sampling";
 import * as subtitles from "@/lib/subtitle-files";
 import { shortSpeechWarning } from "@/lib/speech-cut-safety";
 import { buildRenderPlan } from "@/lib/render-plan";
@@ -77,6 +79,7 @@ function dialog(start = initial()) {
     "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "fragment" },
     "@contracts/short-clips": shorts, "@contracts/local-speech-model": { LOCAL_SPEECH_MODEL: { maxSeconds: 1000 } },
     "@/lib/short-project-id": identity, "@/lib/clipping-project": clipping,
+    "@/lib/short-canvas": shortCanvas, "@/lib/short-canvas-sampling": canvasSampling,
     "@/lib/subtitle-files": subtitles, "@/lib/speech-cut-safety": { shortSpeechWarning },
     "@/providers/workspace": { useWorkspace: () => ({
       workspace: state.local, capabilities: {}, updateWorkspace: writes,
