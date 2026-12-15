@@ -5,6 +5,7 @@ import type {
   TimelineClip,
 } from "./workspace";
 import { normalizeVisual, visualFrame } from "./clip-visual";
+import { graphicFrameBoundary } from "./motion-graphics";
 import {
   protectedSourceBounds,
   visibleGraphicAt,
@@ -326,20 +327,19 @@ function visibleNamedEntrance(
 ) {
   const tick = clip.start + 1 / 30;
   if (clip.inPoint !== 0 || clip.graphic?.native || at > tick) return false;
-  // ASS events use centiseconds. Both the graphic clock and the exported
-  // event must have advanced on an actual frame before either clip ends.
+  // ASS now switches between output frames. Match the renderer's half-open
+  // frame bounds, including any earlier sound or retained source edge.
   const fps = draft.frameRate ?? 30;
-  const entrance = Math.max(tick, Math.round(tick * 100) / 100);
-  const frame = Math.ceil(entrance * fps - 1e-8) / fps;
-  const graphicEnd = Math.min(draft.duration, clip.start + clip.duration);
+  const first = graphicFrameBoundary(tick, fps);
   const end = Math.min(
-    graphicEnd,
-    Math.round(graphicEnd * 100) / 100,
+    draft.duration,
+    clip.start + clip.duration,
     clip.start + Math.min(clip.outPoint, clip.graphicDuration ?? clip.outPoint) / (clip.speed ?? 1),
     cue.start + cue.duration,
     cue.start + (cue.outPoint - cue.inPoint) / (cue.speed ?? 1)
   );
-  if (Math.max(tick, frame) >= end) return false;
+  if (!(first < graphicFrameBoundary(end, fps))) return false;
+  const frame = first / fps;
   // Probe just inside the state to avoid rounding e.g. (3.2 + 1/30) - 3.2
   // back down to the transparent frame. Never sample beyond a retained edge.
   const painted = (time: number) => {

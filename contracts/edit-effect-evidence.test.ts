@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Asset, EditOperation, EditProject } from "./workspace";
-import { assertExecutableEditPlan } from "./edit-planning-context";
+import { assertExecutableEditPlan, buildEditPlanningContext, resolveEditPlanningReferences } from "./edit-planning-context";
 import { compileDeclaredScaleMotion, ungroundedGraphicSounds } from "./edit-effect-evidence";
 import { buildRenderPlan } from "../src/lib/render-plan";
 import { GRAPHIC_PRESETS } from "./editor-presets";
@@ -314,8 +314,47 @@ describe("saved-style effect evidence", () => {
     const render = buildRenderPlan(final, portrait, new Set([sound.parameters.assetId!]));
     expect(render.args.join(" ")).toContain("adelay=3200:all=1");
     const frames = render.ass.split("\n").filter(line => line.startsWith("Dialogue:"));
-    expect(frames[0]).toMatch(/03\.20,0:00:03\.23,.*\\alpha&Hff&.*10 ANNI/);
-    expect(frames[1]).toMatch(/03\.23,0:00:03\.27,.*\\alpha&Hd5&.*10 ANNI/);
+    expect(frames[0]).toMatch(/03\.19,0:00:03\.23,.*\\alpha&Hff&.*10 ANNI/);
+    expect(frames[1]).toMatch(/03\.23,0:00:03\.26,.*\\alpha&Hd5&.*10 ANNI/);
+  });
+
+  it("keeps a short catalog hit whose tail includes the first painted frame", () => {
+    const start = 3.232;
+    const p: EditProject = {
+      ...project, sourceSpeech: [{ assetId: "source", segments: [
+        { id: "speech", start, end: start + .52, text: "Ten years", words: [
+          { text: "Ten", start, end: start + .23 },
+          { text: "years", start: start + .23, end: start + .52 },
+        ] },
+      ] }],
+      sourceReviews: [{
+        assetId: "source", reviewedAt: "", summary: "", captions: "absent", captionNote: "",
+        audio: "present", audioNote: "", moments: [],
+        visualProtection: { version: 1, sourceDuration: project.duration, coverage: "complete",
+          reviewedRanges: [{ start: 0, end: project.duration }], regions: [], observedText: [] },
+      }],
+    };
+    const title: EditOperation = {
+      ...cues[0], id: "title", label: "Time card", type: "graphic", start, end: start + 2.2,
+      parameters: { graphicMode: "create", graphic: normalizeGraphic({ kind: "text", text: "Ten years", y: 28, animation: "fade" }) },
+    };
+    const hit = resolveEditPlanningReferences([{
+      type: "sound", id: "hit", label: "Card entrance", status: "proposed",
+      reason: "Mark the spoken quantity", targetClipIds: [], intensity: "light", confidence: .9,
+      cue: { speechId: "speech:0", wordIndex: 0, align: "peak" },
+      parameters: { assetId: "catalog:swish-13", volume: .12, syncGraphicLabel: title.label },
+    }], buildEditPlanningContext(p, assets), p.duration)[0] as EditOperation;
+    expect(hit.start + hit.parameters!.syncGraphicSourceTime!).toBeCloseTo(start, 6);
+    expect(hit.end).toBeGreaterThan(98 / 30);
+    expect(hit.end).toBeLessThan(99 / 30);
+    const review = preflight(p, [title, hit]);
+    expect(review.changes).toEqual([title, hit]);
+    const final = executeAutonomousPlan(p, review.changes, assets);
+    const render = buildRenderPlan(final, assets, new Set(["catalog:swish-13"]));
+    expect(render.ass).toMatch(/03\.26,0:00:03\.29,.*\\alpha&Hd5&.*Ten years/);
+    expect(render.args.join(" ")).toContain("adelay=3209:all=1");
+    // At 24 fps the first painted frame is 3.29167, after the sound ends.
+    expect(preflight({ ...p, frameRate: 24 }, [title, hit]).omittedSounds).toHaveLength(1);
   });
 
   it("only credits the first painted entrance frame inside the retained graphic, sound and output", () => {
@@ -335,8 +374,8 @@ describe("saved-style effect evidence", () => {
     expect(missing({ ...title, start: start + .001 })).toBe(true);
     expect(missing({ ...title, label: "Other" })).toBe(true);
     expect(missing({ ...title, duration: tick - start })).toBe(true);
-    // At 3.234s the exported event rounds back to its 3.23s start.
-    expect(missing({ ...title, duration: .034 })).toBe(true);
+    // The 3.233333s presentation is inside this clip. An end exactly on that frame is excluded.
+    expect(missing({ ...title, duration: .034 })).toBe(false);
     expect(missing({ ...title, outPoint: .02 })).toBe(true);
     expect(missing(title, { ...audio, duration: tick - audio.start })).toBe(true);
     expect(missing(title, { ...audio, outPoint: .12 })).toBe(true);

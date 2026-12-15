@@ -7,7 +7,7 @@ import {
 import type { ExportFrameRate } from "@contracts/export-settings";
 import type { TimelineClip } from "@contracts/workspace";
 import { editorFont, editorFontMetrics } from "@contracts/editor-fonts";
-import { graphicFrame, normalizeGraphic } from "@contracts/motion-graphics";
+import { graphicFrame, graphicFrameBoundary, normalizeGraphic } from "@contracts/motion-graphics";
 import {
   isSpatialGraphic,
   spatialGraphicFrame,
@@ -49,14 +49,8 @@ export function graphicAssEvents(
       : "";
     const stop = Math.min(duration, clip.start + clip.duration);
     const fps = frameRate ?? 30;
-    // Clip edges and adjacent layers share the same half-open interval of
-    // output frames. Allow only floating-point noise around exact ticks.
-    const frameAt = (t: number) => {
-      const n = t * fps;
-      return Math.ceil(n - Number.EPSILON * 4 * Math.max(1, Math.abs(n)));
-    };
-    const first = frameRate ? frameAt(clip.start) : 0;
-    const last = frameRate ? frameAt(stop) : Math.ceil((stop - clip.start) * 30);
+    const first = frameRate ? graphicFrameBoundary(clip.start, fps) : 0;
+    const last = frameRate ? graphicFrameBoundary(stop, fps) : Math.ceil((stop - clip.start) * 30);
     if (last <= first) continue;
     // Like caption rendering, put each ASS boundary strictly between
     // presentations. Nearest-centisecond rounding can hold the prior pose

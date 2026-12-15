@@ -4,6 +4,14 @@ import {
   nativeGraphicTemplate,
   type NativeGraphicSettings,
 } from "./native-graphics";
+
+/** First presentation at or after a time. Use this for both edges of a
+ * half-open interval so export and sound placement use the same frames. */
+export function graphicFrameBoundary(seconds: number, fps: number) {
+  const n = seconds * fps;
+  return Math.ceil(n - Number.EPSILON * 4 * Math.max(1, Math.abs(n)));
+}
+
 export const GRAPHIC_KINDS = [
   "text",
   "callout",
@@ -143,10 +151,10 @@ export function normalizeGraphic(value: unknown): MotionGraphic | undefined {
   const text = (t: unknown, max: number, multiline = false) =>
     typeof t === "string"
       ? // Strip uploaded control bytes before rendering the graphic.
-        // eslint-disable-next-line no-control-regex
         t
           .replace(/\r\n?/g, "\n")
           .replace(
+            // eslint-disable-next-line no-control-regex
             multiline ? /[\u0000-\u0009\u000b-\u001f]/g : /[\u0000-\u001f]/g,
             " "
           )
