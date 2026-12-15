@@ -128,6 +128,9 @@ it.skipIf(!chrome)(
         "private-owner"
       );
       await page.click("a[href*='coaching']");
+      // The source also has open details and an Analyzer link. Wait for the
+      // route change before checking which CSV data survived the handoff.
+      await page.waitForSelector("a[href*='coaching']", { hidden: true });
       await page.waitForSelector("details[open] a[href*='analyze']");
       expect(await page.$("table")).toBeNull();
       expect(await page.$$eval("a", els => els.map(e => e.getAttribute("href")))).toEqual(links.slice(0, 2));
