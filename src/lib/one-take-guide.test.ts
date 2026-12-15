@@ -42,6 +42,22 @@ it("turns proof first into three planned narration cues in one take, without alt
   }
 });
 
+it("keeps a payoff-only ending without inventing a final invitation or leaving unused time", () => {
+  for (const draft of [saved(), saved(false)]) {
+    const fullScript = [draft.hook, draft.body].join(" ");
+    const script = { ...draft, cta: "", fullScript };
+    const guide = oneTakeGuide(script)!;
+    expect(guide.beats.map(beat => beat.field)).toEqual(["hook", "body"]);
+    expect(guide.beats[1].start).toBe(guide.beats[0].end);
+    expect(guide.beats[1].end).toBe(draft.duration);
+    expect(guide.shot.spoken).toBe(fullScript);
+    expect(guide.shot.visual).not.toMatch(/invitation|invito/);
+    expect(scriptVisualPlan(script)?.shots).toEqual([guide.shot]);
+    expect(scriptNarrationOutline({ ...script, cta: draft.cta })).toBeUndefined();
+    expect(scriptNarrationOutline({ ...script, body: "", fullScript: draft.hook })).toBeUndefined();
+  }
+});
+
 it("keeps unavailable, contradictory, stale, oversized and existing generated drafts separate", () => {
   const s = saved();
   expect(oneTakeGuide({...s,fullScript:s.hook})).toBeUndefined();

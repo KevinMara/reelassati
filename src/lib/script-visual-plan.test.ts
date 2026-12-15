@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { appendTextProvenanceMarker } from "@contracts/compliance";
 import type { ScriptDraft } from "@contracts/workspace";
 import {
+  updateScriptDraft,
   sameScriptSelection,
   scriptVisualPlan,
   scriptShotDirection,
@@ -61,6 +62,49 @@ function example(): ScriptDraft {
     },
   };
 }
+
+describe("script field edits", () => {
+  it("renames a draft without inserting an unspoken offer or losing the shot plan", () => {
+    const draft = example();
+    const marked = appendTextProvenanceMarker(draft.fullScript, "sample_token_123456789");
+    const saved = { ...draft, cta: "Commenta e riceverai un messaggio.", fullScript: marked };
+    const renamed = updateScriptDraft(saved, "title", "Prova due");
+    expect(renamed.title).toBe("Prova due");
+    expect(renamed.fullScript).toBe(draft.fullScript);
+    expect(renamed.cta).toBe(saved.cta);
+    expect(renamed.provenance).toBeUndefined();
+    expect(scriptVisualPlan(renamed)?.shots).toEqual(draft.writingPack!.beats);
+    expect(saved.fullScript).toBe(marked);
+  });
+
+  it("keeps an unused CTA out of successive hook and body edits until chosen", () => {
+    const draft = example();
+    const unspoken = appendTextProvenanceMarker(
+      [draft.hook, draft.body].join(" "), "sample_token_123456789"
+    );
+    const initial = { ...draft, fullScript: unspoken };
+    const hook = updateScriptDraft(initial, "hook", "Come si fa?");
+    const cleared = updateScriptDraft(hook, "body", "");
+    const changed = updateScriptDraft(cleared, "body", "Conta i secondi.");
+    expect(hook.fullScript).toBe([hook.hook, draft.body].join("\n\n"));
+    expect(changed.fullScript).toBe([hook.hook, changed.body].join("\n\n"));
+    expect(changed.cta).toBe(initial.cta);
+    expect(updateScriptDraft(changed, "cta", "Prova.").fullScript)
+      .toBe(changed.fullScript + "\n\nProva.");
+    expect(updateScriptDraft(draft, "body", "Conta.").fullScript)
+      .toBe([draft.hook, "Conta.", draft.cta].join("\n\n"));
+  });
+
+  it("retains a legacy narration exactly and still applies explicit spoken edits", () => {
+    const narration = "Una prova sola.\nCon queste condizioni, forse.";
+    const draft = { ...example(), fullScript: narration, writingPack: undefined };
+    const renamed = updateScriptDraft(draft, "title", "Condizioni");
+    expect(renamed.fullScript).toBe(narration);
+    const changed = updateScriptDraft(renamed, "cta", "");
+    expect(changed.fullScript).toBe([draft.hook, draft.body].join("\n\n"));
+    expect(updateScriptDraft(changed, "title", "Nuovo").fullScript).toBe(changed.fullScript);
+  });
+});
 
 describe("saved script handoff", () => {
   it("accepts a resealed draft, never an old opening or missing outline", () => {

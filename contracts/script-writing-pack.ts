@@ -218,7 +218,9 @@ the other part recognizably fixed. The test is a hypothesis, never an observed
 performance result. Give the viewer something specific worth passing on without
 adding an engagement request. Keep the customer's explicit constraints first.
 Write one coherent chosen script, beginning with its promise, providing context
-and concrete value beats, delivering the payoff and ending on one relevant CTA.
+and concrete value beats, then delivering the payoff. Include one relevant CTA
+only when the brief calls for one. Otherwise set cta to an empty string and
+end the narration and beat table at the payoff.
 Use the brief and available footage to choose a structure. In a reaction, give
 enough of the original material to understand the response. In a visual explanation,
 pair each step with something the audience can see. In a story, establish the
@@ -234,7 +236,10 @@ These are estimates for proposed narration, not observed transcript or
 reference timestamps, and must be retimed to recorded speech before editing.
 The spoken beat lines joined with spaces must match fullScript exactly apart
 from whitespace. Keep the chosen hook, body and CTA consistent with that narration.
-Give two distinct alternate CTA phrasings that match an available deliverable.
+Give two distinct alternate CTA phrasings that match an available deliverable
+when a CTA is requested. Otherwise use two neutral alternative closing lines
+in alternateCtas, without a request or sales pitch. Keep these options separate
+from the chosen narration. Never turn a conditional offer into a current one.
 Honor the requested platform, duration, language, tone, audience and brand voice.
 Use only supplied facts for results, statistics, testimonials or product claims;
 when facts are missing, use a question or demonstration instead of inventing

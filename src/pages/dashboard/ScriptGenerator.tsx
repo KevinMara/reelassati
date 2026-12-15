@@ -9,7 +9,7 @@ import { ExperimentNote } from "@/components/analytics/ExperimentNote";
 import { lazy, useLayoutEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { useNavigate, useSearchParams } from "react-router-dom";
-import { sameScriptSelection } from "@/lib/script-visual-plan";
+import { sameScriptSelection, updateScriptDraft } from "@/lib/script-visual-plan";
 import { oneTakeGuide, scriptNarrationOutline } from "@/lib/one-take-guide";
 import {
   AlertCircle,
@@ -114,10 +114,6 @@ const HOOK_PATTERNS = [
 ] as const;
 
 type SaveState = "idle" | "saving" | "saved" | "error";
-
-function composeFullScript(draft: ScriptDraft) {
-  return [draft.hook, draft.body, draft.cta].filter(Boolean).join("\n\n");
-}
 
 function createEvent(
   type: WorkspaceEvent["type"],
@@ -383,15 +379,9 @@ function DirectScriptSession() {
     field: "title" | "hook" | "body" | "cta",
     value: string
   ) => {
-    setGeneratedScript(current => {
-      if (!current) return current;
-      const next = { ...current, [field]: value };
-      return {
-        ...next,
-        fullScript: composeFullScript(next),
-        provenance: undefined,
-      };
-    });
+    setGeneratedScript(current =>
+      current ? updateScriptDraft(current, field, value) : current
+    );
     setSaveState("idle");
   };
 

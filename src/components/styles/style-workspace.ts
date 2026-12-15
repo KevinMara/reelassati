@@ -292,7 +292,11 @@ export function selectProjectEditingStyle(
     ...workspace,
     projects: workspace.projects.map(project =>
       project.id === projectId
-        ? { ...project, editStyleTemplate: structuredClone(template) }
+        ? {
+            ...project,
+            editStyleTemplate: structuredClone(template),
+            referenceStyleBrief: undefined,
+          }
         : project
     ),
   };

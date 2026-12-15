@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { normalizeScriptWritingPack } from "./script-writing-pack";
+import {
+  normalizeScriptWritingPack,
+  SCRIPT_WRITING_PACK_GUIDANCE,
+} from "./script-writing-pack";
 
 function pack() {
   return {
@@ -38,6 +41,22 @@ function pack() {
     alternateCtas: ["Save the steps for later.", "Try the steps yourself."],
   };
 }
+
+it("keeps a no-CTA payoff and both optional closings separate", () => {
+  const value = pack();
+  value.beats.pop();
+  value.beats[1].end = 30;
+  value.scriptText = value.beats.map(beat => beat.spoken).join(" ");
+  value.alternateCtas = ["That is the result.", "The demonstration is complete."];
+  const plan = normalizeScriptWritingPack(value, 30);
+  expect(plan?.scriptText).toBe(value.scriptText);
+  expect(plan?.alternateCtas).toEqual(value.alternateCtas);
+  const guidance = SCRIPT_WRITING_PACK_GUIDANCE.replace(/\s+/g, " ");
+  expect(guidance).toContain("only when the brief calls for one");
+  expect(guidance).toContain("set cta to an empty string");
+  expect(guidance).toContain("two neutral alternative closing lines");
+  expect(guidance).not.toContain("ending on one relevant CTA");
+});
 
 describe("bounded planned script writing pack", () => {
   it("sorts creative ranks and preserves separate planned narration, text and visuals", () => {

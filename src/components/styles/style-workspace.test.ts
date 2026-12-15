@@ -178,6 +178,25 @@ describe("style workspace persistence", () => {
     expect(removed.editorStyles).toBe(workspace.editorStyles);
   });
 
+  it("clears the active direct reference only when opening a saved Style on that project", () => {
+    const workspace = saveWorkspaceStyle(empty(), draft("editing"), "create");
+    workspace.projects = [
+      { id: "chosen", clips: [], referenceStyleBrief: "Direct pacing",
+        lastCommand: "Keep my opening", proposedChanges: [{ id: "pending" }] },
+      { id: "other", clips: [], referenceStyleBrief: "Separate example" },
+    ] as unknown as EditProject[];
+    expect(() => selectProjectEditingStyle(workspace, "missing", "chosen")).toThrow("changed");
+    const next = selectProjectEditingStyle(workspace, "editing", "chosen");
+    expect(workspace.projects[0].referenceStyleBrief).toBe("Direct pacing");
+    expect(next.projects[0].referenceStyleBrief).toBeUndefined();
+    expect(next.projects[0].lastCommand).toBe("Keep my opening");
+    expect(next.projects[0].proposedChanges).toBe(workspace.projects[0].proposedChanges);
+    expect(next.projects[1]).toBe(workspace.projects[1]);
+    const reopened = JSON.parse(JSON.stringify(next)).projects[0];
+    expect(reopened.editStyleTemplate.id).toBe("editing");
+    expect(reopened).not.toHaveProperty("referenceStyleBrief");
+  });
+
   it("attaches a detached saved profile only to the chosen project and never runs an edit", () => {
     const workspace = saveWorkspaceStyle(empty(), draft("editing"), "create");
     workspace.projects = [

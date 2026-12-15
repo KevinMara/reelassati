@@ -13,6 +13,28 @@ const words = (value: string) =>
 const outline = (script: ScriptDraft) =>
   normalizeScriptWritingPack(script.writingPack, script.duration);
 
+// The editable fields can differ from the actual narration. A rename must
+// preserve the words and line breaks while dropping the old projection marker.
+export function updateScriptDraft(
+  current: ScriptDraft,
+  field: "title" | "hook" | "body" | "cta",
+  value: string
+): ScriptDraft {
+  const next = { ...current, [field]: value };
+  // An unused CTA may still be in the draft. Changing the opening or body
+  // cannot opt into it. Keep the editable field for an explicit selection.
+  const spoken = withoutTextProvenanceMarker(current.fullScript ?? "");
+  const unspoken = field !== "cta" && !!current.cta &&
+    words(spoken) === words([current.hook, current.body].join(" "));
+  return {
+    ...next,
+    fullScript: field === "title"
+      ? spoken
+      : [next.hook, next.body, unspoken ? "" : next.cta].filter(Boolean).join("\n\n"),
+    provenance: undefined,
+  };
+}
+
 // The server can reseal edited narration. A matching ID alone is insufficient.
 export function sameScriptSelection(draft: ScriptDraft, saved?: ScriptDraft) {
   return (

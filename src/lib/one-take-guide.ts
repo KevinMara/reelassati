@@ -23,15 +23,17 @@ export function scriptNarrationOutline(script?: ScriptDraft | null) {
       script.duration < 8 || script.duration > 180 ||
       ![script.hook, script.body, script.cta, script.fullScript]
         .every(s => typeof s === "string" && s.length <= 24_000)) return;
-  const parts = [script.hook, script.body, script.cta].map(clean);
-  const [opening, body, cta] = parts;
+  const [opening, body, cta] = [script.hook, script.body, script.cta].map(clean);
+  const parts = cta ? [opening, body, cta] : [opening, body];
   const narration = clean(script.fullScript);
-  if (!opening || !body || !cta || narration !== parts.join(" ")) return;
+  if (!opening || !body || narration !== parts.join(" ")) return;
   const counts = parts.map(s => /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}]/u.test(s)
     ? [...s.replace(/\s/gu, "")].length : s.split(" ").length);
-  const total = counts[0] + counts[1] + counts[2];
+  const total = counts.reduce((sum, count) => sum + count, 0);
   const clock = (n: number) => Math.round(script.duration * 10 * n / total) / 10;
-  const times = [0, clock(counts[0]), clock(total - counts[2]), script.duration];
+  const times = [0, clock(counts[0])];
+  if (cta) times.push(clock(counts[0] + counts[1]));
+  times.push(script.duration);
   if (counts.some((_, i) => times[i + 1] - times[i] < 0.4)) return;
   const fields = ["hook", "body", "cta"] as const;
   return {
@@ -90,10 +92,10 @@ export function oneTakeGuide(script?: ScriptDraft | null) {
     beats: beats.map((beat, i) => ({
       ...beat, visual: i === 1 && camera ? camera + " " + visuals[i] : visuals[i],
     })),
-    // One production clip with three narration cues, never three shots.
+    // One production clip. Only describe the cues that are actually spoken.
     shot: {
       start: 0, end: script.duration, spoken: narration,
-      visual: (subject ? subject + ". " : "") + visuals.join(" "), screenText: "",
+      visual: (subject ? subject + ". " : "") + visuals.slice(0, beats.length).join(" "), screenText: "",
     },
   };
 }
