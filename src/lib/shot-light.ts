@@ -1,4 +1,5 @@
 import type { Asset, EditProject } from "@contracts/workspace";
+import { measureSubjectTravel } from "@contracts/subject-travel";
 import {
   plainPicture,
   samePictureRatio,
@@ -17,6 +18,7 @@ type Sample = {
   warm?: number;
   magenta?: number;
   surface?: { ratio: number; levels: number[] };
+  image?: ImageData;
 };
 
 /** Approximate luma at the center of the decoded thumbnail. Keep both tails:
@@ -146,10 +148,10 @@ async function sample(asset: Asset, times: number[], signal: AbortSignal) {
     ctx.drawImage(image, 0, 0);
     const x = Math.floor(canvas.width / 10),
       y = Math.floor(canvas.height / 10);
-    const levels = surfaceLevels(
-      ctx.getImageData(0, 0, canvas.width, canvas.height)
-    );
+    const rgba = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    const levels = surfaceLevels(rgba);
     samples.push({
+      image: rgba,
       ...(levels
         ? { surface: { ratio: canvas.width / canvas.height, levels } }
         : {}),
@@ -164,7 +166,7 @@ async function sample(asset: Asset, times: number[], signal: AbortSignal) {
 
 function describe(samples: Sample[], from: number, to: number) {
   const typical = (
-    key: keyof Required<Omit<Sample, "warm" | "magenta" | "surface">>
+    key: keyof Required<Omit<Sample, "warm" | "magenta" | "surface" | "image">>
   ) =>
     samples.map(s => s[key]).sort((a, b) => a - b)[
       Math.floor(samples.length / 2)
@@ -258,11 +260,20 @@ export async function measureShotLight(
         p => p.surface && samePictureRatio(p.surface.ratio, project.aspectRatio)
       )
     ) {
+      // Reuse the filmstrip decode. No additional read and no pixel buffers
+      // in the request, even when the light change detector abstains.
+      const frames = coarse.flatMap(({ image, time }) => image ? [{
+        time, pixels: image.data, width: image.width, height: image.height,
+      }] : []);
+      const travel = frames.length === coarse.length && !project.transcript?.length
+        ? measureSubjectTravel(frames) : undefined;
+      signal.throwIfAborted();
       onSurfaces({
         assetId: asset.id,
         clipId: c.id,
         aspectRatio: project.aspectRatio,
         frames: coarse.map(p => ({ time: p.time, levels: p.surface!.levels })),
+        ...(travel ? { highlight: travel.points } : {}),
       });
     }
     const step = lightStep(coarse);

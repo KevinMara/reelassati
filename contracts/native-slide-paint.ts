@@ -32,6 +32,11 @@ const plates = [
   },
 ];
 
+/** Both plates remain painted for this artwork even when a label is blank. */
+export function hasCrossingPlates(nativeId?: string) {
+  return nativeGraphicTemplate(nativeId)?.sha256 === crossing;
+}
+
 export function nativeSlidePaint(
   g: MotionGraphic,
   elapsed: number,

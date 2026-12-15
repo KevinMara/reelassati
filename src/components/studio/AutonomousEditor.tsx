@@ -27,6 +27,7 @@ import {
   retainEditorChatMessages,
 } from "@contracts/editor-chat-state";
 import { applyAutonomousCaptionTreatment } from "@contracts/editorial-captions";
+import { placeFreshAutomaticCaptions } from "@contracts/automatic-caption-placement";
 import { automaticCaptionProtection } from "@contracts/automatic-caption-protection";
 import { measureLabelChanges } from "@/lib/measure-label-changes";
 import { ReviewedDialogueFile, useReviewedDialogue } from "./ReviewedDialogueFile";
@@ -73,6 +74,7 @@ import {
 import { resolveChatCatalogAudio } from "@/lib/editor-chat-catalog-audio";
 import { StudioSelect } from "@/components/ui/studio-select";
 import { getUiLocale, useUiText } from "@/lib/i18n/ui";
+import { editorStepCount } from "@/lib/i18n/editor-steps";
 import { v4 as createUuid } from "uuid";
 import { publishAutonomousSteps } from "@/lib/autonomous-live-publish";
 import {
@@ -836,6 +838,14 @@ export function AutonomousEditor({
           ),
           captions: captions && !chosenCaptions,
           speechTiming: true,
+          measureCatalogSilence: delegatesEditChoices(style) && !reviewedDialogue &&
+              !chosenCaptions && !referenceBrief && !pendingStyleExamples.length
+            ? async asset => {
+                const { measureCatalogSourceSilence } = await import("@/lib/local-transcription");
+                checkpoint();
+                return measureCatalogSourceSilence(asset, project.id, scope, signal, checkpoint);
+              }
+            : undefined,
           reviewLanguage: getUiLocale(),
           context: JSON.stringify([
             destination,
@@ -1063,7 +1073,8 @@ export function AutonomousEditor({
         const [measuredLabelChanges, shotLight, sourceStills, answerHold] = await Promise.all([
           automaticChoices ? measureLabelChanges(working, runWorkspace.assets, signal,
             automaticDuration && durationMode === "none" &&
-            !reviewedDialogue && !referenceBrief && !chosenCaptions) : [],
+            !reviewedDialogue && !chosenCaptions &&
+            referenceBrief === (working.referenceStyleBrief ?? "")) : [],
           automaticChoices && !referenceBrief
             ? measureShotLight(working, runWorkspace.assets, signal, undefined, value => { titleSurfaces = value; })
             : "",
@@ -1517,6 +1528,16 @@ export function AutonomousEditor({
           appliedOperations.push({ type: operation.type });
         }
       );
+      if (captions && !chosenCaptions) {
+        const placed = placeFreshAutomaticCaptions(project, working, allAssets, style, checkpoint);
+        if (placed !== working) {
+          working = placed;
+          // Publication can be interrupted between steps. Keep the final
+          // automatic placement on every saved snapshot of this track.
+          for (const step of steps)
+            step.project = { ...step.project, captionAppearance: working.captionAppearance };
+        }
+      }
       const problems = auditAutomatedEdit(auditBase, working, allAssets, undefined, graphicReview.preservedRoleBadges, delegatesEditChoices(style));
       if (problems.length)
         throw new Error(
@@ -1650,7 +1671,7 @@ export function AutonomousEditor({
       {!!completedSteps.length && (
         <details className="text-xs text-muted-foreground">
           <summary className="cursor-pointer">
-            {completedSteps.length} {ui("steps")}
+            {editorStepCount(ui, completedSteps.length)}
           </summary>
           <ol className="mt-2 space-y-2 border-l border-border pl-3">
             {completedSteps.map((label, index) => (

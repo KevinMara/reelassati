@@ -1,3 +1,4 @@
+import { editorStepLabels } from "../editor-steps";
 import { editorCoverageUi } from "./ui-editor-coverage";
 import { canvasColorUi } from "./ui-canvas-color";
 import { frameRetryUi } from "./ui-frame-retry";
@@ -1441,6 +1442,7 @@ export const editorReceiptUi = Object.fromEntries(
       "Show details": detailCopy[language][0],
       "Show less": detailCopy[language][1],
       steps: detailCopy[language][2],
+      ...editorStepLabels(language, detailCopy[language][2]),
       "Analyze the source video again to refresh its observations before finding sections.":
         refreshSourceObservations[language],
       ...Object.fromEntries(

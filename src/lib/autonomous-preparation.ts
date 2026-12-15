@@ -1,6 +1,7 @@
 import type { Asset, EditProject } from "@contracts/workspace";
 import { isAutonomousSpeechSource, reportSpeechRows, sourceSpeechEligibility, type SourceSpeech } from "@contracts/source-speech";
 import { isMeasuredSourceSilence } from "@contracts/analyzer-speech";
+import { isPrimaryFootage } from "@contracts/timeline-layers";
 import { mayNeedItalianSpeech, refreshBorrowedSpeech, sourceSpeechCache } from "./local-speech-cache";
 import {
   normalizeReview,
@@ -212,6 +213,26 @@ function withMeasuredSilence(review: SourceReview): SourceReview {
   });
 }
 
+/** The shared catalog also contains music, overlays and sound effects. Only a
+ * fresh, full primary picture can opt in to a measurement without recognition. */
+function soleCatalogPicture(project: EditProject, asset: Asset) {
+  const clip = project.clips[0];
+  return Boolean(
+    asset.kind === "video" && asset.status === "ready" && asset.catalog?.kind === "video" &&
+    asset.variantGroupId === "shared-catalog:" + asset.catalog.id &&
+    !asset.catalog.alpha && (!asset.catalog.blendMode || asset.catalog.blendMode === "normal") &&
+    !project.transcript.length && !project.proposedChanges?.length && !project.lastCommand &&
+    !project.trackSettings?.length && !project.referenceStyleBrief && !project.editStyleTemplate &&
+    !project.analyzerOptimization && project.clips.length === 1 &&
+    clip.assetId === asset.id && clip.track === "video" && isPrimaryFootage(clip) &&
+    !clip.locked && !clip.muted && !clip.hidden && !clip.linkId && !clip.graphic &&
+    !clip.audioMix && !clip.shotTransition && !clip.visual && (clip.volume ?? 1) === 1 &&
+    (clip.speed ?? 1) === 1 && clip.start === 0 && clip.inPoint === 0 &&
+    clip.outPoint === asset.duration && clip.duration === asset.duration &&
+    clip.duration === project.duration && clip.duration > 0
+  );
+}
+
 function reconcileMeasuredSpeech(
   review: SourceReview,
   segments: EditProject["transcript"]
@@ -308,6 +329,7 @@ export async function prepareAutonomousSources(input: {
   checkpoint: () => void;
   review: (asset: Asset) => Promise<Review>;
   transcribe: (asset: Asset, observed?: SourceReview) => Promise<Transcript>;
+  measureCatalogSilence?: (asset: Asset) => Promise<SourceSpeech | undefined>;
   waveform?: (asset: Asset) => Promise<TimelineWaveform>;
   onMeasuredWaveform?: (assetId: string, wave: TimelineWaveform) => void;
 }) {
@@ -435,6 +457,28 @@ export async function prepareAutonomousSources(input: {
           : review
       );
     const review = working.sourceReviews?.find(r => r.assetId === asset.id);
+    if (
+      input.measureCatalogSilence && input.speechTiming && !savedSpeech &&
+      review?.audio !== "present" && soleCatalogPicture(working, asset)
+    ) {
+      const rows = working.sourceSpeech?.filter(s => s.assetId === asset.id) ?? [];
+      if (rows.length && (rows.length !== 1 || !ownSilence)) continue;
+      const measured = savedTiming ?? await input.measureCatalogSilence(asset);
+      input.checkpoint();
+      if (!measured || !silenceForAsset(measured) || measured.localRecognition ||
+          measured.provenance?.marking?.status !== "verified" ||
+          !sourceSpeechEligibility(working, asset.id, input.workspaceProjects, reports)(measured))
+        continue;
+      if (!ownSilence) {
+        await input.onSourceSpeech?.(measured);
+        input.checkpoint();
+        working.sourceSpeech = [...(working.sourceSpeech ?? []), measured];
+      }
+      working.sourceReviews = working.sourceReviews?.map(row =>
+        row.assetId === asset.id ? withMeasuredSilence(row) : row
+      );
+      continue;
+    }
     if (
       isAutonomousSpeechSource(asset) &&
       (input.speechTiming || input.captions) &&

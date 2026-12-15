@@ -56,6 +56,79 @@ async function decodedChannelsAreSilent(audio: AudioBuffer, signal: AbortSignal)
   return true;
 }
 
+async function decodeOriginal(source: Blob, signal: AbortSignal) {
+  const context = new AudioContext();
+  try {
+    const bytes = await whileActive(signal, () => source.arrayBuffer());
+    return await whileActive(signal, () => context.decodeAudioData(bytes)).catch(cause => {
+      signal.throwIfAborted();
+      throw new LocalSpeechUnavailable("The media has no decodable audio.", { cause }, "decode");
+    });
+  } finally {
+    await context.close();
+  }
+}
+
+/** Optional measurement only. A silent catalog picture can be the whole edit.
+ * Never run recognition, download a speech model or register an empty guess. */
+export async function measureCatalogSourceSilence(
+  asset: Asset,
+  projectId: string,
+  scope: UploadRequestScope,
+  signal: AbortSignal,
+  checkpoint: () => void
+) {
+  signal.throwIfAborted();
+  const item = asset.catalog;
+  if (!item || item.kind !== "video" || asset.kind !== "video" ||
+      asset.variantGroupId !== "shared-catalog:" + item.id ||
+      !asset.duration || asset.duration !== item.duration ||
+      asset.duration > TIMELINE_MEDIA_LIMITS.audioSeconds ||
+      !item.media || item.media.contentType !== asset.contentType ||
+      asset.size !== item.media.bytes || !Number.isSafeInteger(asset.size) ||
+      asset.size <= 0 || asset.size > TIMELINE_MEDIA_LIMITS.audioBytes ||
+      !globalThis.crypto?.subtle || typeof AudioContext === "undefined") return;
+  const page = new AbortController();
+  const stop = () => page.abort();
+  const current = AbortSignal.any([signal, page.signal]);
+  window.addEventListener("pagehide", stop, { once: true });
+  try {
+    const source = await whileActive(current, () => localSpeechSource(asset, current, scope))
+      .catch(cause => {
+        current.throwIfAborted();
+        if (cause instanceof LocalSpeechUnavailable) return;
+        throw cause;
+      });
+    if (!source || source.size !== asset.size) return;
+    const digest = await whileActive(current, async () =>
+      crypto.subtle.digest("SHA-256", await source.arrayBuffer())
+    );
+    if (Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, "0")).join("") !== item.media.sha256)
+      return;
+    const decoded = await decodeOriginal(source, current).catch(() => {
+      current.throwIfAborted();
+      return undefined;
+    });
+    // A missing track, a truncated decoder result and a silent excerpt are unknown.
+    if (!decoded || !Number.isFinite(decoded.duration) || decoded.duration <= 0 ||
+        !Number.isSafeInteger(decoded.sampleRate) || decoded.sampleRate <= 0 ||
+        Math.abs(decoded.length / decoded.sampleRate - asset.duration) > 1 / decoded.sampleRate + 1e-6 ||
+        !(await decodedChannelsAreSilent(decoded, current))) return;
+    current.throwIfAborted();
+    checkpoint();
+    const { segments, provenance } = await whileActive(current, () =>
+      platformApi.registerLocalTranscript(
+        { assetId: asset.id, projectId, segments: [], method: LOCAL_SILENCE_CHECK },
+        { scope, signal: current }
+      )
+    );
+    current.throwIfAborted();
+    return { assetId: asset.id, segments, provenance };
+  } finally {
+    window.removeEventListener("pagehide", stop);
+  }
+}
+
 /** Local inference runs only while this foreground caller owns the worker. */
 export async function transcribeMediaLocally(
   asset: Asset,
@@ -102,19 +175,7 @@ export async function transcribeMediaLocally(
     const source = await whileActive(current, () =>
       localSpeechSource(asset, current, scope)
     );
-    const context = new AudioContext();
-    let decoded: AudioBuffer;
-    try {
-      const bytes = await whileActive(current, () => source.arrayBuffer());
-      decoded = await whileActive(current, () =>
-        context.decodeAudioData(bytes)
-      ).catch(cause => {
-        current.throwIfAborted();
-        throw new LocalSpeechUnavailable("The media has no decodable audio.", { cause }, "decode");
-      });
-    } finally {
-      await context.close();
-    }
+    const decoded = await decodeOriginal(source, current);
     current.throwIfAborted();
     if (!Number.isFinite(decoded.duration) || decoded.duration <= 0)
       throw new LocalSpeechUnavailable("The media has no decodable audio.", undefined, "decode");

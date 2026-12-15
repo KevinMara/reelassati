@@ -396,7 +396,7 @@ export function graphicRequestScope(
   return { intent, replacementRegions };
 }
 
-function graphicPaintBounds(
+export function graphicPaintBounds(
   clip: TimelineClip,
   time: number,
   canvas: { width: number; height: number },
@@ -461,7 +461,7 @@ export function visibleGraphicAt(
 
 /** Match CaptionLayer's stacked blocks and the same per-unit motion frame used
  * by ASS. Blur/glow expand the envelope, rather than inventing clear space. */
-function motionCaptionBounds(
+export function motionCaptionBounds(
   segments: readonly TranscriptSegment[],
   preset: CaptionPreset,
   time: number,

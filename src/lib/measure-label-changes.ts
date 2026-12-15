@@ -1,4 +1,5 @@
 import { readMp4VideoTimingByRange } from "@contracts/analysis-proxy";
+import { strikeTargets } from "@contracts/strike-option";
 import { numberChanges } from "@contracts/number-state";
 import { demonstrationChanges } from "@contracts/demonstration-accents";
 import type { Asset, EditProject } from "@contracts/workspace";
@@ -13,7 +14,7 @@ import {
   TIMELINE_MEDIA_LIMITS,
 } from "./timeline-media";
 
-type Target = ReturnType<typeof labelChanges>[number] & { demonstration?: true; state?: "strike" | "replace" };
+type Target = ReturnType<typeof labelChanges>[number] & { demonstration?: true; reviewedAt?: string; state?: "strike" | "replace" };
 type Patch = { width?: number; time: number; pixels: Uint8ClampedArray; detail?: Patch };
 
 function contrast(a: Patch, b: Patch) {
@@ -142,6 +143,53 @@ export function strokeEdge(frames: Patch[]) {
   return edge;
 }
 
+// Compare the struck state on both sides of the hold. A red underline or
+// progress rule is insufficient: require ink on both sides of the stroke
+// and actual changes to that ink in separated parts of the field.
+type Edge = { before: Patch; after: Patch };
+export function crossedDigits(strike: Edge, replacement: Edge) {
+  const {before,after} = strike, w = before.width;
+  if (!w || ![after,replacement.before,replacement.after].every(p =>
+      p.width === w && p.pixels.length === before.pixels.length) ||
+      !(contrast(after,replacement.before) <= 2)) return false;
+  const h = before.pixels.length / (4*w);
+  const red = (a: Uint8ClampedArray, i: number) =>
+    a[i] > 145 && a[i] - Math.max(a[i+1],a[i+2]) >= 85;
+  const change = (a: Patch, b: Patch, i: number) =>
+    Math.max(...[0,1,2].map(c => Math.abs(a.pixels[i+c]-b.pixels[i+c])));
+  // Estimate the panel color from the left/right margins, away from digits.
+  const background = [0,1,2].map(c => {
+    const values: number[] = [];
+    for (let y = 0; y < h; y++)
+      for (const x of [0,w-1]) values.push(before.pixels[4*(y*w+x)+c]);
+    return values.sort((a,b) => a-b)[Math.floor(values.length/2)];
+  });
+  const ink = (x: number,y: number) => y >= 0 && y < h &&
+    background.some((v,c) => Math.abs(before.pixels[4*(y*w+x)+c]-v) >= 92);
+  let columns = 0, crossed = 0, left = w, right = 0, replacementPixels = 0;
+  for (let x = 0; x < w; x++) {
+    let top = h, bottom = -1, covered = false;
+    for (let y = 0; y < h; y++) {
+      const i = 4*(y*w+x);
+      if (red(after.pixels,i) && !red(before.pixels,i) && change(before,after,i) >= 45 &&
+          red(replacement.before.pixels,i) && !red(replacement.after.pixels,i)) {
+        top = Math.min(top,y);
+        bottom = y;
+        covered ||= ink(x,y);
+      } else if (change(before,replacement.after,i) >= 70) replacementPixels++;
+    }
+    if (bottom < 0) continue;
+    columns++;
+    if (covered && ink(x,top-1) && ink(x,top-2) && ink(x,bottom+1)) {
+      crossed++;
+      left = Math.min(left,x);
+      right = x;
+    }
+  }
+  return columns >= w*.55 && crossed >= w*.18 && right-left >= w*.45 &&
+    replacementPixels >= w*h*.04;
+}
+
 export function quietWindow(wave: { duration: number; peaks: Float32Array }, at: number, end: number) {
   const d = wave.duration / wave.peaks.length;
   if (!(d > 0 && d <= .018 && at >= .05 && end <= wave.duration+.02)) return;
@@ -202,7 +250,8 @@ export async function measureLabelChanges(
   const out: MeasuredLabelChange[] = [];
   const grouped = new Map<string, Target[]>();
   const labels = labelChanges(project);
-  const numbers = checkNumbers ? numberChanges(project) : [];
+  const numbers = checkNumbers ? [...numberChanges(project), ...strikeTargets(project)] : [];
+  const capture = new Map<string, { before: Patch; after: Patch; target: Target; sourceTime: number; quietUntil?: number }>();
   for (const t of [...labels, ...demonstrationChanges(project), ...numbers]) {
     const k = JSON.stringify([t.clip.id, t.text.start]);
     const g = grouped.get(k) ?? [];
@@ -309,10 +358,19 @@ export async function measureLabelChanges(
             const frame = frameTimes.findIndex(t => Math.abs(t-sourceTime) < .000002);
             if (frame < 1 || ![edges[j]!.before, ...patches[index]].some(
               f => Math.abs(f.time - frameTimes![frame-1]) < .000002)) continue;
+            const target = targets[j];
+            if (target.reviewedAt && state === "replace") {
+              capture.set(state, { ...edges[j]!, target, sourceTime });
+              continue;
+            }
             const wave = await timelineWaveform(localAsset, local);
             if (!localAsset.duration || Math.abs(wave.duration-localAsset.duration) > .02) continue;
             const quietUntil = quietWindow(wave, sourceTime, clip.outPoint);
             if (quietUntil != null) {
+              if (target.reviewedAt) {
+                capture.set(state, { ...edges[j]!, target, sourceTime, quietUntil });
+                continue;
+              }
               const evidence = { ...row, state, quietUntil };
               out.push(evidence);
             }
@@ -331,6 +389,14 @@ export async function measureLabelChanges(
     if (localAsset) URL.revokeObjectURL(localAsset.url);
   }
   signal.throwIfAborted();
+  const strike = capture.get("strike"), replacement = capture.get("replace");
+  if (strike && replacement && crossedDigits(strike, replacement)) {
+    for (const { target, sourceTime, quietUntil } of [strike,replacement]) {
+      const fact = { clipId: target.clip.id, assetId: target.clip.assetId, textId: target.text.id,
+        state: target.state, reviewedAt: target.reviewedAt, crossedInk: true, sourceTime, quietUntil };
+      out.push(fact);
+    }
+  }
   return out.sort(
     (a, b) => a.sourceTime - b.sourceTime || a.textId.localeCompare(b.textId)
   );

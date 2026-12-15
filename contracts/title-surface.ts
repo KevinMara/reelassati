@@ -16,6 +16,8 @@ export type TitleSurfaces = {
   assetId: string;
   aspectRatio: EditProject["aspectRatio"];
   frames: { time: number; levels: number[] }[];
+  /** Optional, normalized screen coordinates from these same twelve images. */
+  highlight?: { time: number; x: number; y: number }[];
 };
 
 /** 50 coarse averages of linear luminance per existing decode. Keep the

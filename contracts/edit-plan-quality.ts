@@ -1,5 +1,6 @@
 import { delegatesEditChoices } from "./automatic-direction";
 import { automaticCardFits } from "./automatic-card-fit";
+import { hasCrossingPlates } from "./native-slide-paint";
 import { planningCueRoles, unboundGraphicDecisions, type SavedGraphicSource } from "./saved-graphic-sources";
 import { projectedSourceRegions } from "./graphic-planning-space";
 import type { Asset, EditOperation, EditProject } from "./workspace";
@@ -42,9 +43,11 @@ export function changedNativeCuePresentation(before: EditOperation[], after: Edi
   for (const change of after) {
     const previous = before.find(op => op.id === change.id)?.parameters?.graphic;
     const final = change.parameters?.graphic;
-    if (!previous?.native || !final?.native || previous.native.id !== final.native.id ||
-        nativeCuePresentation(previous) === nativeCuePresentation(final)) continue;
-    updated.set(change.id, nativeCuePresentation(final));
+    if (!previous?.native || !final?.native || previous.native.id !== final.native.id) continue;
+    const changedSize = previous.size !== final.size;
+    if (!changedSize && nativeCuePresentation(previous) === nativeCuePresentation(final)) continue;
+    updated.set(change.id, nativeCuePresentation(final) +
+      (changedSize ? `, size ${Number(final.size.toFixed(3))}` : ""));
   }
   return updated;
 }
@@ -118,6 +121,14 @@ export function reviewEditPlanGraphics(
       const expected = roles.get(change.id);
       const actual = change.parameters?.graphic?.text?.trim().toLowerCase();
       const graphic = change.parameters?.graphic;
+      if (graphic && delegatesEditChoices(request) && change.type === "graphic" &&
+          change.parameters?.graphicMode !== "update" && hasCrossingPlates(graphic.native?.id) &&
+          !graphic.secondaryText?.trim()) {
+        decisions.push({ operationId: change.id, label: change.label, issues: [{
+          reason: "text-readability",
+          detail: "Both plates remain visible. Use two distinct grounded labels if useful, choose a single-field treatment or withdraw this cue. Do not invent a badge.",
+        }] });
+      }
       const alternateCue = actual && alternateNames.has(actual) && graphic &&
         change.parameters?.graphicMode !== "update" && !graphic.secondaryText?.trim() &&
         nativeGraphicTemplate(graphic.native?.id)?.presentation === "lower-third";
@@ -510,6 +521,28 @@ export function finalizeEditPlanGraphics(
       const candidate = sameAnchor ? source : repositionGraphic(source, position.x, position.y);
       if (!candidate || candidate === operation) continue;
       if (tryPlacement([candidate])) break;
+    }
+    // An editable plate can be slightly too wide for every clear lane on a
+    // new canvas. Only after trying its authored scale, allow an unprompted
+    // Style build to fit a new lower third. Check the original lettering,
+    // full entrance/exit, speech, protected picture and accepted peer edits.
+    if (rejected.has(operation.id) && request === "" && !savedSources.length &&
+        isSavedNativeCreate(operation, fitSources) && source === operation &&
+        graphic.native && nativeGraphicTemplate(graphic.native.id)?.presentation === "lower-third" &&
+        !graphic.rotation && !graphic.motion?.length && !graphic.composition &&
+        !project.editStyleTemplate?.examples?.some(example => example.feedbackNotes?.trim()) &&
+        decision.issues.every(issue => layoutIssues.has(issue.reason))) {
+      for (const ratio of [15 / 16, 7 / 8]) {
+        const scaled = { ...graphic, size: Number((graphic.size * ratio).toFixed(3)) };
+        if (nativeGraphicTextProblems(scaled, project.aspectRatio).length) break;
+        const resize = { ...operation, parameters: { ...operation.parameters, graphic: scaled } };
+        for (const { x, y } of [{ x: graphic.x, y: graphic.y }, ...positions]) {
+          checkpoint();
+          const candidate = repositionGraphic(resize, x, y);
+          if (candidate && tryPlacement([candidate])) break;
+        }
+        if (!rejected.has(operation.id)) break;
+      }
     }
     if (rejected.has(operation.id) && delegatesEditChoices(request) &&
         !savedSources.length && !graphic.native &&

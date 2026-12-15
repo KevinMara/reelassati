@@ -607,6 +607,66 @@ describe("bounded graphic quality correction", () => {
     expect(change).toEqual(before);
   });
 
+  it("fits a saved plate between a display and controls only on an undirected new title", { timeout: 20_000 }, () => {
+    const binding = { exampleId: "chosen", layerId: "layer-3" };
+    const nativeId = "motion-8fe360f467f8";
+    const layer = { ...binding, nativeId, palette: [] };
+    const footage = { ...asset, width: 270, height: 480 };
+    const review = project.sourceReviews![0];
+    const proof: EditProject = {
+      ...project, captionStyle: "editorial-compact",
+      transcript: [{ id: "speech", start: 1, end: 2, text: "Room 12", sourceClipId: "picture" }],
+      sourceSpeech: [{ ...project.sourceSpeech![0], segments: [{
+        id: "speech", start: 1, end: 3, text: "Room 12",
+        words: [{ text: "Room", start: 1, end: 1.4 }, { text: "12", start: 1.4, end: 2 }],
+      }] }],
+      sourceReviews: [{ ...review, visualProtection: {
+        ...review.visualProtection!, regions: [
+          { id: "board", kind: "text", start: 0, end: 10, confidence: .95,
+            rect: { x: .1, y: .09, width: .5, height: .55 } },
+          { id: "control", kind: "demonstration", start: 0, end: 10, confidence: .95,
+            rect: { x: .06, y: .76, width: .88, height: .1 } },
+        ],
+      } }],
+    };
+    const cue = { ...operation("title", "graphic", {
+      graphicMode: "create", styleSource: binding,
+      graphic: normalizeGraphic({ kind: "text", text: "Room", secondaryText: "12",
+        native: { id: nativeId, values: {}, enter: 2 / 3, exit: .5 },
+        x: 34, y: 82.5, size: 5.6, animation: "none" })!,
+    }), end: 4 };
+    const original = structuredClone(cue);
+    const place = (request: string, id = nativeId) =>
+      finalizeEditPlanGraphics(proof, [grade, cue], [footage], request, checkpoint, [], [{...layer, nativeId: id}]);
+    const result = place("");
+    expect(result.qualityReview.repairedOperationIds).toEqual(["title"]);
+    expect(result.changes[0]).toBe(grade);
+    const adjusted = result.changes[1];
+    const {x, y, size} = adjusted.parameters!.graphic!;
+    expect(size).toBeLessThan(5.6);
+    expect(size).toBeGreaterThanOrEqual(4.9);
+    expect(adjusted).toEqual({...cue, parameters:{...cue.parameters,
+      graphic:{...cue.parameters!.graphic, x, y, size}}});
+    expect(reviewEditPlanGraphics(proof, result.changes, [footage], "", checkpoint).omitted).toEqual([]);
+    expect(changedNativeCuePresentation([cue], [adjusted]).get(cue.id)).toContain("size " + size);
+    expect(place("Keep the title size unchanged.").changes).toEqual([grade]);
+    expect(place("", "different-layer").changes).toEqual([grade]);
+    const empty = { ...adjusted, parameters: { ...adjusted.parameters, graphic: {
+      ...adjusted.parameters!.graphic!, text: "Room 12", secondaryText: "",
+    } } };
+    const emptyReview = reviewEditPlanGraphics(proof, [empty], [footage], "", checkpoint);
+    expect(emptyReview.omitted[0]?.issues[0]?.detail).toContain("Both plates");
+    expect(reviewEditPlanGraphics(proof, [empty], [footage], "Leave the second label blank.", checkpoint)
+      .omitted.flatMap(d => d.issues).some(issue => issue.detail.includes("Both plates"))).toBe(false);
+    // A taller display leaves no usable lane. A shorter one already fits.
+    const board = proof.sourceReviews![0].visualProtection!.regions[0].rect;
+    board.height = .56;
+    expect(place("").changes).toEqual([grade]);
+    board.height = .54;
+    expect(place("").changes[1]?.parameters?.graphic?.size).toBe(5.6);
+    expect(cue).toEqual(original);
+  });
+
   it("translates an entire animated path and rechecks every frame without clamping its geometry", () => {
     const graphic = normalizeGraphic({
       ...safe.parameters.graphic!,

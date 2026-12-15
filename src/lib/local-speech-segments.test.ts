@@ -6,7 +6,7 @@ import {
   getTranscriptCutWords,
   buildTranscriptCutPlan,
 } from "./transcript-cuts";
-import { transcribeMediaLocally } from "./local-transcription";
+import { measureCatalogSourceSilence, transcribeMediaLocally } from "./local-transcription";
 import i18n from "./i18n";
 import { loadUiLocale } from "./i18n/load-ui-locale";
 
@@ -324,6 +324,64 @@ describe("foreground local transcription lifetime", () => {
     await vi.waitFor(() => expect(workers).toHaveLength(1));
     return workers[0];
   };
+
+  const picture = {
+    ...asset, kind: "video", variantGroupId: "shared-catalog:sample", size: 5,
+    status: "ready", contentType: "video/mp4",
+    catalog: {
+      kind: "video", id: "sample", duration: 2,
+      media: {
+        bytes: 5, contentType: "video/mp4",
+        sha256: "6ed8919ce20490a5e3ad8630a4fab69475297abd07db73918dd5f36fcfaeb11b",
+      },
+    },
+  } as Asset;
+  const scope = { ownerId: "owner", ownerEmail: "owner@example.com", brandId: "default" };
+  const probe = (signal = new AbortController().signal) =>
+    measureCatalogSourceSilence(picture, "project", scope, signal, vi.fn());
+
+  it.each(["zero", "quiet", "opposite", "missing", "partial", "wrong-bytes"] as const)(
+    "only registers measured full catalog silence with no recognition (%s)", async kind => {
+      const length = kind === "partial" ? 16000 : 32000;
+      const left = new Float32Array(length), right = new Float32Array(length);
+      if (kind === "quiet") right[length - 1] = 1e-30;
+      if (kind === "opposite") { left[0] = 0.1; right[0] = -0.1; }
+      if (kind === "wrong-bytes") localApi.downloadAssetBlob.mockResolvedValue(new Blob(["other"]));
+      if (kind === "missing") decode.mockRejectedValue(new Error("No sound track"));
+      else decode.mockResolvedValue({
+        duration: length / 16000, length, sampleRate: 16000, numberOfChannels: 2,
+        getChannelData: (channel: number) => [left, right][channel],
+      });
+      const mix = vi.fn(), fetchModel = vi.fn();
+      vi.stubGlobal("OfflineAudioContext", mix);
+      vi.stubGlobal("fetch", fetchModel);
+      const result = await probe();
+      if (kind === "zero") {
+        expect(result?.segments).toEqual([]);
+        expect(localApi.registerLocalTranscript).toHaveBeenCalledExactlyOnceWith(
+          { assetId: picture.id, projectId: "project", segments: [], method: LOCAL_SILENCE_CHECK },
+          expect.objectContaining({ scope })
+        );
+      } else {
+        expect(result).toBeUndefined();
+        expect(localApi.registerLocalTranscript).not.toHaveBeenCalled();
+      }
+      expect(close).toHaveBeenCalledTimes(kind === "wrong-bytes" ? 0 : 1);
+      expect(mix).not.toHaveBeenCalled();
+      expect(fetchModel).not.toHaveBeenCalled();
+      expect(workers).toHaveLength(0);
+    }
+  );
+
+  it("stops a catalog measurement on page exit before registration", async () => {
+    decode.mockImplementation(async () => {
+      page.dispatchEvent(new Event("pagehide"));
+      return { duration: 2 };
+    });
+    await expect(probe()).rejects.toMatchObject({ name: "AbortError" });
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(localApi.registerLocalTranscript).not.toHaveBeenCalled();
+  });
 
   it("registers an empty transcript for all-zero original channels without starting Whisper", async () => {
     const zeros = new Float32Array(32_000);

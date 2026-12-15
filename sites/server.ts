@@ -15,7 +15,9 @@ import { planningEvidence, type SourceEvidence } from "../contracts/edit-decisio
 import { demonstrationInset } from "../contracts/demonstration-inset";
 import { demonstrationFocus, FOCUS_NOTE } from "../contracts/demonstration-focus";
 import { CAMERA_CONTINUITY_NOTE, settleAutomaticPush } from "../contracts/automatic-push";
+import { highlightTravel, preserveHighlightTravel, TRAVEL_DIRECTION, TRAVEL_NOTE } from "../contracts/preserve-highlight-travel";
 import { EDGE_NOTE, edgeRelease, easeEdgePush } from "../contracts/edge-passage";
+import { strikeOption, selectedStrike, STRIKE_DIRECTION } from "../contracts/strike-option";
 import { alignNumberSounds, correctionSoundDirection } from "../contracts/number-state";
 import { alignDemonstrationAccents } from "../contracts/demonstration-accents";
 import { compileDeclaredScaleMotion, isGraphicLinkedSound } from "../contracts/edit-effect-evidence";
@@ -7262,6 +7264,10 @@ async function handleAi(
     ].join(" ") : "";
     const baseCaptionDirection = [
       inferDirection ? DIRECTION_GUIDANCE : "",
+      inferDirection && !grade && !project.referenceStyleBrief?.trim() &&
+        graphicSources.some(source => source.nativeId)
+        ? "For the selected Style, compare an actual editable layer from savedGraphicSources with leaving the picture clear. Match its editorial job to a moment in this footage. For a useful title, bind templateExampleId and templateClipId and use concise target words that preserve negation and context. Where a design paints two plates, use both for meaningful, supported words or skip the design. Never invent filler. Keep the entrance, hold and exit in a clear lane beside the proof. A box drawn over the evidence does not reproduce an authored title. If a cue would repeat visible words, disclose an answer early or crowd the captions, omit it. Describe the compromise accurately."
+        : "",
       inferDirection && !grade && !reviewedDialogue && !frameRetry
         ? correctionSoundDirection(project, input.measuredLabelChanges, input.graphicRequest) : "",
       sampledDirection,
@@ -7352,17 +7358,36 @@ async function handleAi(
         const plate = frameRetry && sourceSilence && !grade && !measuredReveals.length
           ? sampledPlate(project, input.sampledPlate, sourceEvidence, sourceSilence.placements)
           : undefined;
+        const measuredStrike = automaticTreatment && !sourceSilence && !frameRetry && !grade && !reviewedDialogue &&
+            stringValue(input.command).includes(
+              "Reference style evidence: " + (project.referenceStyleBrief || "No reference supplied") +
+              ". " + OPEN_DURATION + " " + DETECT_ENDING
+            )
+          ? strikeOption(project, input.measuredLabelChanges, input.graphicRequest, sourceEvidence)
+          : undefined;
+        const travel = automaticTreatment && !grade && !reviewedDialogue && !frameRetry &&
+            !planningContext.speechEvidence.length &&
+            stringValue(input.command).includes(OPEN_DURATION + " " + DETECT_ENDING)
+          ? highlightTravel(project, presetWorkspace.assets, sourceEvidence, input.graphicRequest, input.titleSurfaces)
+          : undefined;
         const projectContext = {
           ...baseProjectContext,
+          ...(travel ? { highlightTravel: { clipId: travel.clipId, samples: travel.points.map(p =>
+            [p.time, p.x, p.y].map(n => Number(n.toFixed(4))) ), units: "timeline seconds, x and y fractions" } } : {}),
+          ...(measuredStrike ? { measuredStrike } : {}),
           ...(answerHold ? { answerHold } : {}),
           ...(stationaryHold ? { stationaryHold } : {}),
           ...(plate ? { sampledPlate: { clipId: plate.clipId, at: plate.at } } : {}),
           ...(automaticTreatment ? { creativeDirection: automaticTreatment } : {}),
           ...(sourceSilence ? { sourceSilence } : {}),
         };
-        const captionDirection = sourceSilence
-          ? baseCaptionDirection + "\n" + SOURCE_SILENCE_DIRECTION + (plate ? "\n" + PLATE_DIRECTION : "")
-          : baseCaptionDirection;
+        const captionDirection = [
+          baseCaptionDirection,
+          sourceSilence ? SOURCE_SILENCE_DIRECTION : "",
+          plate ? PLATE_DIRECTION : "",
+          measuredStrike ? STRIKE_DIRECTION : "",
+          travel ? TRAVEL_DIRECTION : "",
+        ].filter(Boolean).join("\n");
         let { output, invocation } = await chatJson(
           env,
           user,
@@ -8438,7 +8463,8 @@ async function handleAi(
           const anchored = focus && changes.includes(focus) && inferDirection && !grade && !reviewedDialogue
             ? demonstrationFocus(qualityProject, changes, qualityAssets, checkpoint)
             : undefined;
-          const settled = anchored ?? room ?? settleAutomaticPush(qualityProject, changes, input.graphicRequest);
+          const protectedTravel = !anchored && !room ? preserveHighlightTravel(travel, changes) : undefined;
+          const settled = anchored ?? room ?? protectedTravel ?? settleAutomaticPush(qualityProject, changes, input.graphicRequest);
           if (settled) {
             try {
               assertExecutableEditPlan(settled);
@@ -8451,8 +8477,8 @@ async function handleAi(
                   !reviewed.omittedSounds?.length && !reviewed.omitted.length) {
                 const repaired = settled.filter((op, i) => op !== changes[i]).map(op => op.id);
                 changes = settled;
-                const note = anchored ? FOCUS_NOTE : room ? EDGE_NOTE : CAMERA_CONTINUITY_NOTE;
-                if (anchored) {
+                const note = anchored ? FOCUS_NOTE : room ? EDGE_NOTE : protectedTravel ? TRAVEL_NOTE : CAMERA_CONTINUITY_NOTE;
+                if (anchored || protectedTravel) {
                   editorialNotes = [];
                   summary = `Prepared ${changes.length} changes. ${note}`;
                 } else summary += " " + note;
@@ -8549,11 +8575,37 @@ async function handleAi(
             }
           }
         }
+        // Optional sound selection is separate from signed and authored cues.
+        // Wait until graphic review has removed any unsafe overlays and links.
+        const strike = selectedStrike(measuredStrike, output.strikeAccent, changes);
+        if (strike && !preservedScenes.length) {
+          try {
+            const [sound] = compileChanges([strike]);
+            const candidate = [...changes, sound];
+            assertExecutableEditPlan(candidate);
+            assertPlannedAutonomousComposition(qualityProject, candidate);
+            const review = preflightAutonomousPlan(
+              qualityProject, candidate, qualityAssets, checkpoint, { request: graphicRequest }, [], true
+            );
+            if (!review.omitted.length && !review.omittedSounds?.length &&
+                review.changes.length === candidate.length &&
+                review.changes.every((op, i) => op.id === candidate[i].id)) {
+              changes = candidate;
+              const prior = summary.replace(/^Prepared \d+ changes[.;] ?/, "");
+              summary = "Prepared " + changes.length + " changes. " + prior + " " + sound.reason;
+            }
+          } catch (error) {
+            checkpoint();
+            if (!(error instanceof EditPlanValidationError)) throw error;
+          }
+        }
+
         const synced = changes.filter(c => c.type === "sound" && alignedConfirmations.has(c.reason));
         if (synced.length) {
           // A draft explanation may still identify the approximate scene edge.
           const notes = [...new Set(synced.map(c => c.reason))];
           if (changes.some(c => c.reason === FOCUS_NOTE)) notes.push(FOCUS_NOTE);
+          if (changes.some(c => c.reason === TRAVEL_NOTE)) notes.push(TRAVEL_NOTE);
           if (!qualityReview?.withdrawn.length && !qualityReview?.omittedSounds?.length)
             summary = `Prepared ${changes.length} changes. ${notes.join(" ")}`;
           editorialNotes = [];

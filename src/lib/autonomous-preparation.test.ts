@@ -172,6 +172,72 @@ describe("measured silence during Auto-edit", () => {
     } as SourceSpeech["provenance"],
   };
 
+  const primary = () => {
+    const asset = {
+      ...source, status: "ready", variantGroupId: "shared-catalog:stock-id",
+      catalog: { id: "stock-id", kind: "video", blendMode: "normal" },
+    } as Asset;
+    const measured = structuredClone(silence);
+    Object.assign(measured.provenance!, { marking: { status: "verified" } });
+    return {
+      ...fixture(), speechTiming: true, sources: [asset],
+      savedReports: [savedReport()],
+      project: {
+        ...structuredClone(project), duration: 4, proposedChanges: [],
+        clips: [{ ...project.clips[0], track: "video" as const, lane: 1 }],
+      } as EditProject,
+      measureCatalogSilence: vi.fn(async () => measured),
+      onSourceSpeech: vi.fn(),
+    };
+  };
+  it("retains a sole catalog picture's measured silence without transcribing or repeating it", async () => {
+    const first = primary();
+    const { working } = await prepareAutonomousSources(first);
+    expect(first.transcribe).not.toHaveBeenCalled();
+    expect(first.measureCatalogSilence).toHaveBeenCalledTimes(1);
+    expect(first.onSourceSpeech).toHaveBeenCalledTimes(1);
+    expect(working.sourceSpeech).toHaveLength(1);
+    expect(working.sourceReviews?.[0].audio).toBe("absent");
+    expect(working.transcript).toEqual([]);
+    const retry = primary();
+    const next = await prepareAutonomousSources({ ...retry, project: working, sourceMode: "timed-frames" });
+    expect(retry.measureCatalogSilence).not.toHaveBeenCalled();
+    expect(retry.onSourceSpeech).not.toHaveBeenCalled();
+    expect(next.working.sourceReviews?.[0].audio).toBe("absent");
+  });
+  it("never promotes an unverified registration to silence", async () => {
+    const input = primary();
+    input.measureCatalogSilence.mockResolvedValue(silence);
+    const { working } = await prepareAutonomousSources(input);
+    expect(working.sourceReviews?.[0].audio).toBe("unknown");
+    expect(input.onSourceSpeech).not.toHaveBeenCalled();
+  });
+  it.each([
+    { track: "overlay" }, { track: "audio" }, { lane: 2 }, { primaryFootage: false },
+    { linkId: "sound" }, { muted: true }, { hidden: true }, { locked: true },
+    { transitionHandle: true }, { volume: 0 }, { inPoint: 1 }, { speed: 2 },
+  ])("excludes other placements from catalog measurement %j", async change => {
+    const input = primary();
+    Object.assign(input.project.clips[0], change);
+    await prepareAutonomousSources(input);
+    expect(input.measureCatalogSilence).not.toHaveBeenCalled();
+    expect(input.transcribe).not.toHaveBeenCalled();
+  });
+  it.each(["audio", "broll", "style", "prior-edit", "present", "missing-id"])(
+    "leaves catalog exclusions intact for %s", async kind => {
+      const input = primary();
+      if (kind === "audio") input.sources[0].kind = "audio";
+      if (kind === "broll") input.project.clips.push({ ...input.project.clips[0], id: "extra" });
+      if (kind === "style") input.project.referenceStyleBrief = "Example";
+      if (kind === "prior-edit") input.project.proposedChanges.push({ status: "accepted" } as EditOperation);
+      if (kind === "present") input.savedReports[0].result.review!.audio = "present";
+      if (kind === "missing-id") input.sources[0].catalog = undefined;
+      await prepareAutonomousSources(input);
+      expect(input.measureCatalogSilence).not.toHaveBeenCalled();
+      expect(input.transcribe).not.toHaveBeenCalled();
+    }
+  );
+
   it("saves a silent recording once and keeps planning evidence on reopen", async () => {
     const report = savedReport();
     const save = vi.fn<(item: SourceSpeech) => Promise<void>>().mockResolvedValue(undefined);

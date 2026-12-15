@@ -14,6 +14,7 @@ import {
   TooltipContent,
 } from "@/components/ui/tooltip";
 import { useUiText } from "@/lib/i18n/ui";
+import { editorStepCount } from "@/lib/i18n/editor-steps";
 import {
   useEffect,
   useLayoutEffect,
@@ -1194,12 +1195,9 @@ export function EditorChat({
                       ) && (
                         <details className="mt-3 text-xs text-muted-foreground">
                           <summary className="cursor-pointer">
-                            {
-                              message.plan.actions.filter(action =>
-                                ["completed", "skipped"].includes(action.status)
-                              ).length
-                            }{" "}
-                            {ui("steps")}
+                            {editorStepCount(ui, message.plan.actions.filter(action =>
+                              ["completed", "skipped"].includes(action.status)
+                            ).length)}
                           </summary>
                           <ol className="mt-2 space-y-2 border-l border-border pl-3">
                             {message.plan.actions
@@ -1268,7 +1266,7 @@ export function EditorChat({
                       {!!message.activity?.steps.length && (
                         <details className="mt-3 text-xs text-muted-foreground">
                           <summary className="cursor-pointer">
-                            {message.activity.steps.length} {ui("steps")}
+                            {editorStepCount(ui, message.activity.steps.length)}
                           </summary>
                           <ol className="mt-2 space-y-2 border-l border-border pl-3">
                             {message.activity.steps.map((step, index) => (
@@ -2170,7 +2168,7 @@ function RunControls({
           {ui("Your plan is ready to review")}
         </p>
         <p className="mt-1 text-xs leading-relaxed text-foreground/65">
-          {plan.actions.length} {ui("steps · up to")} {quotedTotal}{" "}
+          {editorStepCount(ui, plan.actions.length)} · {ui("Up to")} {quotedTotal}{" "}
           {ui(
             "credits including planning. Nothing has been changed. Optional extras follow your approval preference."
           )}
