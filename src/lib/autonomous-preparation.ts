@@ -1,5 +1,5 @@
 import type { Asset, EditProject } from "@contracts/workspace";
-import { reportSpeechRows, sourceSpeechEligibility, type SourceSpeech } from "@contracts/source-speech";
+import { isAutonomousSpeechSource, reportSpeechRows, sourceSpeechEligibility, type SourceSpeech } from "@contracts/source-speech";
 import { isMeasuredSourceSilence } from "@contracts/analyzer-speech";
 import { mayNeedItalianSpeech, refreshBorrowedSpeech, sourceSpeechCache } from "./local-speech-cache";
 import {
@@ -31,18 +31,7 @@ import {
 } from "@contracts/analyzer-report";
 import { normalizeVideoStructure } from "@contracts/video-analysis";
 
-/** Sound-design assets are not dialogue, including vocal SFX such as a shout.
- * Use recorded origin, never duration or filenames, to make this decision. */
-export function isAutonomousSpeechSource(asset: Asset) {
-  return (
-    (asset.kind === "video" || asset.kind === "audio") &&
-    !asset.variantGroupId?.startsWith("builtin-audio:") &&
-    !asset.variantGroupId?.startsWith("shared-catalog:") &&
-    asset.provenance?.operation !== "audio-generation"
-  );
-}
-
-export { savedSourceSpeech } from "@contracts/source-speech";
+export { isAutonomousSpeechSource, savedSourceSpeech } from "@contracts/source-speech";
 
 function audiblePlacements(project: EditProject, asset: Asset) {
   return effectiveTimelineClips(project).filter(

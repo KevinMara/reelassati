@@ -355,7 +355,10 @@ export function finalizeEditPlanGraphics(
   assets: Asset[],
   request: string,
   checkpoint: () => void,
-  savedSources: readonly SavedGraphicSource[] = []
+  savedSources: readonly SavedGraphicSource[] = [],
+  // Optional Style examples can prove a particular title's identity without
+  // requiring every other graphic in the composition to use that example.
+  fitSources: readonly SavedGraphicSource[] = []
 ): { changes: EditOperation[]; qualityReview: EditPlanQualityReview } {
   const adjustedBadges = new Set<string>();
   if (nativeBadgeColorDirection(request) === "adjust") {
@@ -461,7 +464,9 @@ export function finalizeEditPlanGraphics(
       !["text", "callout"].includes(graphic.kind)
     )
       continue;
-    const verified = canRepairSavedNativeTitle(operation, decision, savedSources, request);
+    const verified = canRepairSavedNativeTitle(operation, decision, savedSources, request) ||
+      (request === "" && isSavedNativeCreate(operation, fitSources) &&
+        decision.issues.every(issue => issue.reason === "text-readability" || layoutIssues.has(issue.reason)));
     const role = verified ? roles.get(operation.id) : undefined;
     const directed = requestedEditorialCueLabels(request).length > 0 || automaticGraphicIntent(request, graphic) === "requested";
     const canMove = delegated || (verified && directed && !hasPlacementDirection(request));

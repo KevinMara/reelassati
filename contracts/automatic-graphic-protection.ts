@@ -12,6 +12,7 @@ import {
   type MotionGraphic,
 } from "./motion-graphics";
 import { graphicShapes, graphicShapePixels } from "./graphic-layout";
+import { nativeSlidePaint } from "./native-slide-paint";
 import { graphicSelectionBounds } from "./graphic-selection";
 import { effectiveTimelineClips } from "./timeline-mixer";
 import { normalizeSourceVisualEvidence } from "./source-visual-evidence";
@@ -131,14 +132,18 @@ type CopyEvidence = { text: string; before: string };
 // speaker, or a later independent positive mention is a separate witness.
 const negatedPrefix =
   /(?:^|[\s,;:])(?:no|not|never|cannot|[a-z]+n['’]t|without|non|mai|senza|pas|jamais|sans|nunca|sin|nicht|kein(?:e|en|er|es)?|não|sem|niet)(?:\s+(?:yet|even|been|be|being|get|got|currently|necessarily|fully|è|più|ancora|mai|stato|stata|sono|ha|ya|es|está|est|été|encore|mehr|bereits|foi)){0,3}\s+$/u;
+// A source label can also lose an immediately negated origin ("not from
+// platform three"). Keep this local to each occurrence and its clause.
+const negatedOrigin =
+  /(?:^|[\s,;:])(?:non\s+(?:(?:dal|dalla|dallo|dai|dagli|dalle)\s+|dall['’]\s*)|not\s+from(?:\s+the)?\s+)$/u;
 function supportsCopy({ text, before }: CopyEvidence, part: string) {
   const raw = normalizeCopy(text);
   const tokens = [...raw.matchAll(copyTokens)];
   const wanted = part.split(" ");
   return tokens.some((token, i) => {
     if (!wanted.every((word, j) => tokens[i + j]?.[0] === word)) return false;
-    const prefix = normalizeCopy(before) + " " + raw.slice(0, token.index);
-    return !negatedPrefix.test(prefix.slice(-100));
+    const prefix = (normalizeCopy(before) + " " + raw.slice(0, token.index)).slice(-100);
+    return !negatedPrefix.test(prefix) && !negatedOrigin.test(prefix);
   });
 }
 
@@ -394,11 +399,17 @@ export function graphicRequestScope(
 function graphicPaintBounds(
   clip: TimelineClip,
   time: number,
-  canvas: { width: number; height: number }
+  canvas: { width: number; height: number },
+  includeSlides = false
 ): PaintArea[] {
   const g = normalizeGraphic(clip.graphic)!;
   const whole = graphicSelectionBounds(clip, time, canvas.width, canvas.height);
   if (!whole) return [];
+  if (includeSlides && g.native) {
+    const elapsed = clip.inPoint + (time - clip.start) * (clip.speed ?? 1);
+    const duration = clip.graphicDuration ?? clip.outPoint ?? clip.duration;
+    return [whole, ...nativeSlidePaint(g, elapsed, duration, canvas)];
+  }
   if (
     g.secondaryText ||
     !["rectangle", "highlight", "line", "ellipse", "star"].includes(g.kind)
@@ -856,7 +867,7 @@ export function automaticGraphicProblems(
       canvas.height
     );
     if (!bounds) continue;
-    const painted = graphicPaintBounds(graphicClip, time, canvas);
+    const painted = graphicPaintBounds(graphicClip, time, canvas, true);
     if (frame.opacity >= 0.75) visibleTime += (times[index + 1] ?? time) - time;
     for (const { clip, asset, evidence, covered: hasCoverage } of sources) {
       if (time < clip.start || time >= clip.start + clip.duration) continue;
@@ -880,7 +891,11 @@ export function automaticGraphicProblems(
         sourceSize,
         canvas
       );
-      if (!sourceBounds || !intersection(bounds, sourceBounds)) continue;
+      if (
+        !sourceBounds ||
+        (!intersection(bounds, sourceBounds) &&
+          !painted.some(area => intersection(area, sourceBounds)))
+      ) continue;
       if (!hasCoverage)
         record(
           unknown(
@@ -950,14 +965,9 @@ export function automaticGraphicProblems(
         peer.inPoint + (time - peer.start) * (peer.speed ?? 1),
         peer.graphicDuration ?? peer.outPoint ?? peer.duration
       );
-      if (
-        peerFrame.opacity > 0.05 &&
-        painted.some(area =>
-          graphicPaintBounds(peer, time, canvas).some(peerArea =>
-            paintIntersects(area, peerArea)
-          )
-        )
-      )
+      if (peerFrame.opacity <= 0.05) continue;
+      const peerAreas = graphicPaintBounds(peer, time, canvas, true);
+      if (painted.some(area => peerAreas.some(peerArea => paintIntersects(area, peerArea))))
         record({
           reason: "competing-text",
           detail: "The graphic overlaps another visible graphic.",

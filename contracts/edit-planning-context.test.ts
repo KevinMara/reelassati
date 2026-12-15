@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { captureEditStyle } from "./edit-style-template";
 import {
   buildEditPlanningContext,
+  EDIT_PLANNING_CAPABILITIES,
   catalogSoundPeakSeconds,
   resolveEditPlanningReferences,
   assertExecutableEditPlan,
@@ -135,6 +136,23 @@ function fixture() {
 }
 
 describe("evidence-backed auto-edit planning", () => {
+  it("uses reviewed music openings without naming a default soundtrack", () => {
+    const { context } = fixture();
+    expect(EDIT_PLANNING_CAPABILITIES).not.toMatch(/catalog:[\w-]+/);
+    const reviewed = context.freeSounds.filter(s => "openingReview" in s);
+    expect(reviewed.map(s => s.assetId)).toEqual(expect.arrayContaining([
+      "catalog:chill-lofi", "catalog:lofi-hip-hop", "catalog:subtle-bass",
+      "catalog:midnight-cruiser", "catalog:enchanted-tiki-86",
+    ]));
+    for (const sound of reviewed) {
+      expect(sound).toMatchObject({
+        type: "music",
+        openingReview: { endSeconds: 16, heard: expect.any(String) },
+        sourceRanges: [{ start: 0, end: sound.duration }],
+      });
+    }
+  });
+
   it("compiles the live audio-plus-catalog music bed into an insertion and preserves source voice", () => {
     const { project, assets } = fixture();
     const duration = 28.350708;

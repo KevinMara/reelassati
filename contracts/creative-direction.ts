@@ -148,6 +148,12 @@ const cues: [Form, RegExp][] = [
     /\b(?:talking head|speaks? to (?:the )?camera|presenter|parla (?:alla|in) camera|persona che parla|presentatore|habla a c[aá]mara|face caméra)\b/u,
   ],
 ];
+// In a picture description an inscription can accompany a real gesture.
+// Drop only the quoted label and its qualifier. The rest still goes through
+// the same negation and OCR checks, without interpreting a label as action.
+const labelledProp =
+  /^(\s*(?:(?:il|la|un|una) (?:presentatore|presentatrice|persona|donna|uomo) )?(?:solleva|mostra|svela|rivela) +[\p{L} ]{1,80} con (?:(?:un|una|il|la) )?(?:post[- ]?it|etichetta|cartellino|biglietto)(?: \p{L}+)? )(?:"[^"\n]+"|“[^”\n]+”|«[^»\n]+»|'[^'\n]+'|‘[^’\n]+’) scritt[oa] a mano(?= *(?:[.;!?\n]|$))/iu;
+
 function signals(text: string) {
   const facts = text
     .normalize("NFC")
@@ -168,6 +174,13 @@ function signals(text: string) {
   const found = cues
     .filter(([, re]) => facts.some(s => re.test(s)))
     .map(([k]) => k);
+  // A pointer can also be a physical dial or sign. Require both visible
+  // motion and interface context before treating it as a cursor.
+  if (!found.includes("demonstration") && facts.some(s =>
+    /\b(?:pointer (?:moves|drags|hovers)|(?:drags|moves) (?:the |a )?pointer)\b/u.test(s) &&
+    /\b(?:mouse|on[ -]screen|menu|toolbar|controls?|slider|buttons?|list|report|thumbnail|selected text|interface|fields?)\b/u.test(s) &&
+    !/\b(?:clock|compass|dial|gauge|needle|laser)\b/u.test(s)
+  )) found.push("demonstration");
   const actions: [Form, RegExp][] = [
     ["reaction", /(?:吹き出す|笑いをこらえ|忍住笑|捂嘴|웃음을 참|вздрогнул|يكتم ضحك|हँसी रोक)/u],
     [
@@ -196,12 +209,41 @@ function signals(text: string) {
   return found;
 }
 
+// Keep a short question and the complete reply together when the usual
+// first / middle / last sample would drop part of either. A run is only
+// speech evidence. It does not establish a speaker, an action or a cut.
+type MeasuredHold = { clipId: string; questionEnd: number; replyStart: number };
+function answerRuns(
+  speech: ReturnType<typeof buildEditorialSpeechEvidence>,
+  hold: MeasuredHold
+) {
+  const runs: { clipId: string; at: number; until: number; basis: string }[] = [];
+  if (speech.length <= 3 || new Set(speech.map(s => s.speaker)).size !== 1) return;
+  for (const [i, s] of speech.entries()) {
+    const prev = speech[i - 1];
+    if (s.partial || !s.words.length || !(s.end > s.start) ||
+        (prev && s.start < prev.end - 1e-6)) return;
+    if (prev && s.clipId === prev.clipId &&
+        Math.abs(s.start - prev.end) <= 1e-6 &&
+        Math.abs(s.sourceStart - prev.sourceEnd) <= 1e-6) {
+      runs.at(-1)!.until = round(s.end);
+    } else {
+      runs.push({ clipId: s.clipId, at: round(s.start), until: round(s.end), basis: "timed words" });
+      if (runs.length > 3) return;
+    }
+  }
+  if (runs[0].clipId === hold.clipId && runs[0].until === round(hold.questionEnd) &&
+      runs[1]?.clipId === hold.clipId && runs[1].at === round(hold.replyStart))
+    return runs;
+}
+
 export function creativeDirection(
   project: EditProject,
   brand?: Partial<BrandKit>,
   measured = buildEditorialSpeechEvidence(project),
   contacts: readonly SourceContact[] = [],
-  labels?: PairedLabelInput
+  labels?: PairedLabelInput,
+  hold?: MeasuredHold
 ) {
   const visible = effectiveTimelineClips(project);
   const clips = visible
@@ -276,7 +318,7 @@ export function creativeDirection(
       )
         continue;
       seen = true;
-      for (const key of signals(o.visualEvidence))
+      for (const key of signals(o.visualEvidence.replace(labelledProp, "$1")))
         put(key, {
           clipId: clip.id,
           at,
@@ -446,6 +488,19 @@ export function creativeDirection(
   const options = shortlist
     .sort((a, b) => b.score - a.score)
     .map(({ form, anchors }) => ({ form, anchors, ...treatments[form] }));
+  const explanation = options[0];
+  if (hold && explanation?.form === "explanation" && !project.editStyleTemplate &&
+      !project.referenceStyleBrief?.trim() && !project.transcript.length &&
+      !project.sourceReviews?.some(r => r.assetId === measured[0]?.assetId && r.captions === "present") &&
+      map.get("explanation")?.every(m => m.basis === "timed words")) {
+    const runs = answerRuns(measured, hold);
+    if (runs) {
+      explanation.anchors = runs;
+      explanation.opening = "Try the answer on mute. Check whether the opening image communicates the question. A topic heading or progress indicator alone cannot prove an action.";
+      explanation.cut = "If the answer teaches a process, favor a readable explanation timed to the full reply over decorative movement. Keep prerequisites, order, negations, final conditions and complete speech.";
+      explanation.finish = "Prefer existing readable proof. Add editable text only with supported wording, timing and clear placement. Never point to an unseen action. Preserve uncertain material and flag any missing coverage privately in the summary.";
+    }
+  }
   options.push({ form: "preserve", anchors: [], ...treatments.preserve });
   const field = (v: unknown, n: number) =>
     typeof v === "string" ? v.trim().slice(0, n) : undefined;

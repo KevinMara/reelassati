@@ -163,10 +163,49 @@ describe("meaning and repetition of automatic titles", () => {
     ["Ce produit n'est pas validé", "Validé"],
     ["No está confirmado", "Confirmado"],
     ["Nicht erlaubt", "Erlaubt"],
+    ["Non dal binario 3", "Binario 3"],
+    ["Non dalla porta 4", "Porta 4"],
+    ["Non dall’uscita 2", "Uscita 2"],
+    ["Not from the red entrance", "Red entrance"],
+    ["Not from platform 3", "Platform 3"],
   ])("does not turn %s into %s", (sourceText, excerpt) => {
     const p = scene(sourceText);
     expect(reasons(p, cue(excerpt))).toContain("unsupported-source-copy");
     expect(reasons(p, cue(sourceText))).not.toContain("unsupported-source-copy");
+  });
+
+  it("checks a negated origin on the word clock without blocking the correction or an independent mention", () => {
+    const p = scene("Non dal binario 3");
+    p.sourceSpeech![0].segments[0].words = [
+      { text: "Non", start: 1, end: 1.2 }, { text: "dal", start: 1.2, end: 1.4 },
+      { text: "binario", start: 1.4, end: 1.8 }, { text: "3", start: 1.8, end: 2.2 },
+    ];
+    expect(reasons(p, cue("Binario 3", 1.41))).toContain("unsupported-source-copy");
+    const correction = scene("Non dal binario 3, parte dal binario 7.");
+    expect(reasons(correction, cue("Binario 3"))).toContain("unsupported-source-copy");
+    expect(reasons(correction, cue("Binario 7"))).not.toContain("unsupported-source-copy");
+    for (const text of [
+      "Non dal binario 3. Ora parte dal binario 3.",
+      "Non solo dal binario 3.", "Non dal molo. Binario 3.",
+    ]) expect(reasons(scene(text), cue("Binario 3"))).not.toContain("unsupported-source-copy");
+  });
+
+  it("keeps speech, observed text and deliberate human wording separate for a negated origin", () => {
+    const p = scene("Non dal binario 3");
+    const card = cue("Binario 3");
+    const review = (request: string) => filterAutonomousGraphics(p, [operation(card)], [asset], { request });
+    expect(review("Add graphics").changes).toHaveLength(0);
+    expect(review('Add the title "Binario 3"').changes).toHaveLength(1);
+    const observed = (text: string) => evidence({
+      observedText: [{ id: "board", start: 1, end: 2, text, confidence: 1 }],
+    });
+    p.sourceReviews![0].visualProtection = observed("Binario 3");
+    expect(reasons(p, card)).not.toContain("unsupported-source-copy");
+    expect(reasons(p, card)).toContain("repeated-source-text");
+    p.sourceReviews![0].visualProtection = observed("Non dal binario 3");
+    expect(reasons(p, card)).toContain("unsupported-source-copy");
+    p.sourceSpeech![0].segments[0].text = "Parte dal binario 3";
+    expect(reasons(p, card)).not.toContain("unsupported-source-copy");
   });
 
   it("uses an immediate lead-in only to veto, never to supply out-of-window words", () => {

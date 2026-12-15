@@ -2,6 +2,17 @@ import type { Asset, EditProject, WorkspaceDocument } from "./workspace";
 
 export type SourceSpeech = NonNullable<EditProject["sourceSpeech"]>[number];
 
+/** Sound-design assets are not dialogue, including vocal SFX such as a shout.
+ * Use recorded origin, never duration or filenames, to make this decision. */
+export function isAutonomousSpeechSource(asset: Asset) {
+  return (
+    (asset.kind === "video" || asset.kind === "audio") &&
+    !asset.variantGroupId?.startsWith("builtin-audio:") &&
+    !asset.variantGroupId?.startsWith("shared-catalog:") &&
+    asset.provenance?.operation !== "audio-generation"
+  );
+}
+
 /** Rejection evidence only. A report for another asset cannot veto this recording. */
 export function reportSpeechRows(reports: WorkspaceDocument["analyzerReports"]) {
   return (reports ?? []).flatMap(report =>

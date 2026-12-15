@@ -3325,6 +3325,91 @@ describe("foreground K3 auto-edit planning", () => {
     }
   });
 
+  it.each(["blank", "directed", "partial", "malformed", "only-title"] as const)(
+    "discards an invalid layout repair only for independent blank Style work (%s)",
+    async mode => {
+      const body = await graphicInput();
+      const graphic = normalizeGraphic({
+        kind: "callout", text: "30 domande", x: 50, y: 40, size: 5, animation: "none",
+      })!;
+      const example = {
+        ...body.project,
+        clips: [...body.project.clips, {
+          ...body.project.clips[0], id: "card", track: "overlay" as const, graphic,
+        }],
+      };
+      const profile = captureEditStyle(example);
+      body.project.editStyleTemplate = {
+        id: "style", name: "Study", source: "edit", profile,
+        examples: [{ id: "sample", name: "Source", source: "edit", profile,
+          feedback: "keep", blueprint: captureEditBlueprint(example) }],
+      };
+      // The title cannot be placed safely anywhere on the source.
+      body.project.sourceReviews![0].visualProtection!.regions[0].rect =
+        { x: 0, y: 0, width: 1, height: 1 };
+      const before = balance(), calls = providerCalls.length;
+      let reasons: string[] = [];
+      providerOutputFactory = payload => {
+        const { feedback } = qualityInput(payload);
+        if (!feedback) {
+          const draft = graphicDraft();
+          return {
+            ...draft,
+            editorialCoverage: [{
+              sceneId: "scene:0",
+              purpose: "Explain the demonstrated number",
+              decision: "improve",
+              reason: "The explanation requires the source-supported emphasis.",
+              evidence: { speechIds: ["speech:0"], observationIndexes: [] },
+              operationIndexes: [mode === "only-title" ? 0 : 2],
+            }],
+            changes: [
+              ...(mode === "only-title" ? [] : draft.changes.slice(0, 2)),
+              { ...draft.changes[2], parameters: { graphicMode: "create", graphic } },
+            ],
+          };
+        }
+        const prior = feedback.rejected[0];
+        reasons = prior.issues.map(i => i.reason);
+        return {
+          summary: "Invalid correction was accepted",
+          editorialNotes: [{ kind: "limitation", text: "Invalid correction was accepted" }],
+          corrections: mode === "malformed" ? [] : [{
+            operationId: prior.operationId,
+            operation: { ...prior.operation, type: "style", parameters: { opacity: 0 } },
+          }],
+        };
+      };
+      try {
+        const response = await request("/api/ai/edit-plan", {
+          ...body, contentReview: true, range: { start: 0, end: mode === "partial" ? 29 : 30 },
+          graphicRequest: mode === "directed" ? "Keep the title centered" : "",
+        });
+        const result = await response.json();
+        expect(reasons).toContain("source-overlap");
+        expect(providerCalls.length).toBe(calls + 2);
+        if (mode === "blank") {
+          expect(response.status, JSON.stringify(result.validation)).toBe(200);
+          expect(result.changes.map((c: EditOperation) => c.type)).toEqual(["style", "sound"]);
+          expect(result.changes[0].parameters).toMatchObject({ contrast: 1.03 });
+          expect(result.changes[0].parameters).not.toHaveProperty("opacity");
+          expect(result.changes[0].provenance).toBeDefined();
+          expect(result.qualityReview.withdrawn).toHaveLength(1);
+          expect(JSON.stringify(result)).not.toContain("Invalid correction was accepted");
+          expect(result.editorialCoverage.status).toBe("partial");
+          expect(result.summary).toContain("left out");
+          expect(balance()).toBe(before - 5);
+        } else {
+          expect(response.status).toBe(422);
+          expect(result.validation.reason).toBe(mode === "malformed"
+            ? "graphic_refinement_invalid" : "graphic_refinement_scope");
+          expect(balance()).toBe(before);
+        }
+      } finally {
+        providerOutputFactory = undefined;
+      }
+    }
+  );
   it.each(["malformed", "new-media", "new-target"])(
     "rejects %s corrections without retry, signature or charge",
     async kind => {

@@ -220,7 +220,7 @@ export function buildRenderPlan(
   const captions = projectDisplayCaptions(project).filter(
     s => s.text.trim() && s.end > s.start && s.start < duration
   );
-  const graphics = graphicAssEvents(effectiveClips, width, height, duration);
+  const graphics = graphicAssEvents(effectiveClips, width, height, duration, frameRate);
   const orderedGraphics = orderedGraphicLayers(project, effectiveClips);
   const hasNative = orderedGraphics.some(c => c.graphic?.native);
   const assFiles: Array<{ filename: string; data: string }> = [];
@@ -281,7 +281,7 @@ export function buildRenderPlan(
           `[${visual}][nativegraphic${index}]overlay=eof_action=pass:shortest=0:enable='gte(t,${number(clip.start)})*lt(t,${number(clip.start + graphicDuration)})'[${label}]`
         );
       } else {
-        const events = graphicAssEvents([clip], width, height, duration);
+        const events = graphicAssEvents([clip], width, height, duration, frameRate);
         if (!events) continue;
         const filename = `graphic-${index}.ass`;
         assFiles.push({ filename, data: header + events });

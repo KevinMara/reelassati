@@ -7317,12 +7317,15 @@ async function handleAi(
         const contacts = inferDirection && !reviewedDialogue
           ? plannerSourceContacts(project, presetWorkspace.assets, input.graphicRequest, sourceEvidence, input.contactPeaks)
           : [];
+        const answerHold = inferDirection && !grade && !reviewedDialogue
+          ? plannerAnswerHold(project, sourceEvidence, input.answerHold) : undefined;
         const automaticTreatment = inferDirection
           ? creativeDirection(
               project, presetWorkspace.brandKit, planningContext.speechEvidence, contacts,
               !reviewedDialogue && measuredReveals.length >= 2
                 ? { direction: input.graphicRequest, packet: sourceEvidence, beats: measuredReveals }
-                : undefined
+                : undefined,
+              captionStyling && input.graphicRequest === "" ? answerHold : undefined
             )
           : undefined;
         const sourceSilence = automaticTreatment && !reviewedDialogue &&
@@ -7342,8 +7345,6 @@ async function handleAi(
               return rows.results;
             })
           : undefined;
-        const answerHold = inferDirection && !grade && !reviewedDialogue
-          ? plannerAnswerHold(project, sourceEvidence, input.answerHold) : undefined;
         const stationaryHold = frameRetry && sourceSilence && !grade &&
             stringValue(input.command).includes(OPEN_DURATION + " " + DETECT_ENDING)
           ? plannerStationaryHold(project, sourceEvidence, sourceSilence.placements, input.stationaryHold)
@@ -7794,6 +7795,11 @@ async function handleAi(
         // clients default to automatic protection, never inferred permission.
         const graphicRequest = stringValue(input.graphicRequest);
         const requestedGraphicSources = requestsSavedGraphicDesign(graphicRequest, output.nativeGraphicDirectionQuote) ? graphicSources : [];
+        // A selected Style is useful evidence on a blank full Build. It does
+        // not make every new graphic an explicit design request.
+        const optionalStyleSources = inferDirection && input.graphicRequest === "" &&
+          !project.referenceStyleBrief?.trim() && !requestedGraphicSources.length
+          ? graphicSources : [];
         // An otherwise useful plan must not be discarded for one malformed cue.
         // One scoped correction within this foreground reservation; never a
         // transport retry or an open-ended model loop. Valid edits stay unchanged.
@@ -8114,7 +8120,8 @@ async function handleAi(
                 qualityAssets,
                 graphicRequest,
                 checkpoint,
-                requestedGraphicSources
+                requestedGraphicSources,
+                optionalStyleSources
               );
               const replacements = new Map(
                 placed.changes.map(operation => [operation.id, operation])
@@ -8179,15 +8186,25 @@ async function handleAi(
           const onlyMissingStyle = graphicReview.omitted.every(item =>
             item.issues.every(issue => issue.reason === "unverified-style-source")
           );
-          const canKeepOtherEdits = requestedGraphicSources.length > 0 &&
+          const independentEdit = graphicReview.changes.some(change =>
+            change.type !== "graphic" && !isGraphicLinkedSound(change)
+          );
+          const canKeepOtherEdits = independentEdit && requestedGraphicSources.length > 0 &&
             graphicReview.omitted.every(item =>
               item.issues.every(issue =>
                 ["text-readability", "unsupported-source-copy", "repeated-source-text", "source-overlap", "competing-text"].includes(issue.reason)
               ) && changes.some(change =>
                 change.id === item.operationId && change.parameters?.styleSource
               )
-            ) && graphicReview.changes.some(change =>
-              change.type !== "graphic" && !isGraphicLinkedSound(change)
+            );
+          const optionalStyleLayout = optionalStyleSources.length > 0 && independentEdit &&
+            graphicReview.omitted.every(item =>
+              item.issues.length > 0 && item.issues.every(issue =>
+                ["text-readability", "source-overlap", "competing-text"].includes(issue.reason)
+              ) && changes.some(change =>
+                change.id === item.operationId && change.type === "graphic" &&
+                change.parameters?.graphicMode === "create" && change.parameters.graphic
+              )
             );
           const corrected = await chatJson(
             env,
@@ -8218,6 +8235,8 @@ async function handleAi(
             ) throw error;
             return undefined;
           });
+          // A discarded correction must not own the original plan's signature.
+          const draftInvocation = invocation;
           if (corrected) invocation = corrected.invocation;
           try {
             validationStage = "graphic_refinement";
@@ -8228,6 +8247,7 @@ async function handleAi(
               summary,
               qualityReview: { repairedOperationIds: [], withdrawn: [] },
             };
+            let acceptedCorrection = false;
             if (corrected) {
               try {
                 repaired = mergeGraphicRefinement(
@@ -8242,13 +8262,16 @@ async function handleAi(
                   graphicRequest,
                   requestedGraphicSources
                 );
+                acceptedCorrection = true;
               } catch (error) {
                 checkpoint();
                 // Discard the whole out-of-scope correction. Finalize only the
                 // original independently checked operations and report omissions.
                 if (!(error instanceof EditPlanValidationError) ||
-                    (!onlyMissingStyle && !(canKeepOtherEdits && error.reason === "graphic_refinement_scope")))
+                    (!onlyMissingStyle && !((canKeepOtherEdits || optionalStyleLayout) &&
+                      error.reason === "graphic_refinement_scope")))
                   throw error;
+                invocation = draftInvocation;
               }
             }
             changes = repaired.changes;
@@ -8269,9 +8292,9 @@ async function handleAi(
             };
             // Earlier notes may describe graphics that were just withdrawn.
             // Only the corrected proposal may provide notes for this result.
-            editorialNotes = normalizeEditorialNotes(
-              corrected?.output.editorialNotes
-            );
+            editorialNotes = acceptedCorrection
+              ? normalizeEditorialNotes(corrected?.output.editorialNotes)
+              : [];
             validationStage = "graphic_refinement";
             assertExecutableEditPlan(changes);
             assertAutonomousTrimSemantics(project, changes);
@@ -8282,7 +8305,8 @@ async function handleAi(
               qualityAssets,
               graphicRequest,
               checkpoint,
-              requestedGraphicSources
+              requestedGraphicSources,
+              optionalStyleSources
             );
             for (const [id, text] of changedNativeCuePresentation(changes, finalized.changes)) mechanicallyRevisedCues.set(id, text);
             changes = finalized.changes;

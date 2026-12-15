@@ -308,6 +308,32 @@ function closingCard(text: string) {
      /\b(?:button|cta|call to action|pulsante|bottone|botón)\b/iu.test(text));
 }
 
+function adjacentCard(
+  scene: Pick<ShortClipObservation, "start" | "end">, text: string,
+  wordEnd: number, duration: number, preset: ShortClipPreset
+) {
+  return scene.start >= wordEnd && scene.start - wordEnd <= settings[preset].gap &&
+    duration - scene.end <= .1 && scene.end - scene.start <= 6 && closingCard(text);
+}
+
+/** A separate opt-in after local speech measurement. Never change discovery or ranking. */
+export function optionalClosingCard(
+  clip: ShortClipCandidate, measuredEnd: number, duration: number, preset: ShortClipPreset,
+  observations: readonly { start: number; end: number; visualEvidence?: string }[]
+) {
+  if (clip.evidence !== "speech" || !validShortClipRange(clip.start, clip.end, duration) ||
+      !validShortClipRange(clip.end, measuredEnd, duration)) return;
+  const tail = observations.filter(o => o.start >= clip.end);
+  const card = tail[0];
+  if (tail.length !== 1 || card.start < measuredEnd ||
+      !validShortClipRange(card.start, card.end, duration) ||
+      card.end - clip.start > settings[preset].maximum ||
+      observations.some(o => o !== card && (o.end > card.start ||
+        (o.end > measuredEnd && tutorialAction.test(o.visualEvidence ?? "")))) ||
+      !adjacentCard(card, card.visualEvidence?.trim() ?? "", clip.end, duration, preset)) return;
+  return { speechEnd: measuredEnd, cardEnd: card.end };
+}
+
 export function discoverShortClips(
   input: ShortClipDiscoveryInput
 ): ShortClipCandidate[] {
@@ -327,8 +353,7 @@ export function discoverShortClips(
     const text = scene.text?.trim();
     if (!text || !validShortClipRange(scene.start, scene.end, duration))
       continue;
-    if (hasSpeech && last && scene.start >= last.end && scene.start - last.end <= settings[preset].gap &&
-        duration - scene.end <= .1 && scene.end - scene.start <= 6 && closingCard(text)) continue;
+    if (hasSpeech && last && adjacentCard(scene, text, last.end, duration, preset)) continue;
     const extent=completeObservation(units,containing(units, scene.start)?.start ?? scene.start,
       containing(units, scene.end)?.end ?? scene.end,preset);
     if(!extent)continue;

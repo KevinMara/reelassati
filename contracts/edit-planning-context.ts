@@ -49,6 +49,16 @@ const round = (value: number) => Math.round(value * 1e6) / 1e6;
 
 export { catalogSoundPeakSeconds } from "./editor-audio-catalog";
 
+// Direct listening to the first 16 seconds of these shipped masters only.
+// These approximate observations do not set cue times or extend source ranges.
+const musicOpenings = new Map([
+  ["335ecc8bbbc5bc0a95ba505500ff7bd66d025be190ff4e2fb0cf974b7ffe1d7f", "Sparse taps open into a sustained chord around 3.3 s, then a soft repeating beat."],
+  ["c5217fa77b612d3d627a5400e28133df7a90aed4a479faf3d4240e02e4908219", "Quiet piano chords alternate with short high phrases. No strong drum entrance in this opening."],
+  ["efbd5f34c988e69e516d2af0769c795134f710cae8f035a80ddb565e505e6690", "Exposed plucked bass, audible rests and a brief flurry of notes around 3 s. The pattern returns."],
+  ["9662c96676cf1c392644264f2ec12929b94c320b92eaec7a25e2be61d76367da", "A swell leads to syncopated bass and bright tones. A drum fill opens into a fuller groove near 10 s."],
+  ["5ce9df7becca8d7707a407090ea3124f2c7a6de4cb85b4ecd57124bcb19e9000", "A soft swell under rounded, repeating high notes. The rolling pulse continues without a sharp break."],
+]);
+
 /** All clocks here are explicit. Scenes partition actual footage/observation
  * boundaries; they are not generated story claims or a fixed shot-duration grid.
  * A speech ID names one timeline occurrence, including its trim and speed. */
@@ -266,6 +276,9 @@ export function buildEditPlanningContext(
         tags: entry.tags,
         type: entry.type,
         ...catalogSoundPeaks(entry),
+        ...(entry.type === "music" && musicOpenings.has(entry.sha256)
+          ? { openingReview: { endSeconds: 16, heard: musicOpenings.get(entry.sha256) } }
+          : {}),
         sourceRanges: [{ start: 0, end: entry.duration }],
       })),
       ...sharedCatalog
@@ -1044,9 +1057,12 @@ evidenced gap removal use silence ripple cuts; inserted pictures, graphics and s
 are projected through those cuts together with the source.
 Audio mixing and audio insertion are distinct: type=audio changes only the volume
 of existing targetClipIds and must not include assetId. To ADD music or an SFX use
-type=sound with parameters.assetId, even for a full-length music bed. For example,
-{type:"sound",start:0,end:12,targetClipIds:[],parameters:{assetId:"catalog:chill-lofi",volume:0.18}}
-adds a quiet music lane and preserves source speech volume. To duck existing music,
+type=sound with parameters.assetId and targetClipIds:[], even for a full-length
+music bed. Keep any requested track, level, offset or exclusion. For an open
+choice compare the original mix or silence with contrasting eligible tracks.
+Match musical changes to this footage. List order and titles do not establish fit.
+When present, openingReview describes only the start through endSeconds on the
+file clock. Do not infer the rest. Preserve speech volume. To duck existing music,
 target its actual audio clip with type=audio; never target the speaking video merely
 because the new bed should be quiet. sourceIn selects the audio-file offset in seconds.
 Music beds default to a 0.25-second entrance and a 0.75-second ending fade (shortened

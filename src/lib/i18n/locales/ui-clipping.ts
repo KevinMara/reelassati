@@ -789,9 +789,43 @@ const rows = {
   ],
 } satisfies Record<Exclude<InterfaceLanguage, "en">, TranslationRow<typeof keys>>;
 
+const closingCard: Record<InterfaceLanguage, string> = {
+  en: "Include the original end card",
+  it: "Includi la schermata finale originale",
+  es: "Incluir la pantalla final original",
+  fr: "Inclure l’écran de fin d’origine",
+  de: "Ursprüngliches Schlussbild einbeziehen",
+  pt: "Incluir a tela final original",
+  nl: "Oorspronkelijk eindscherm opnemen",
+  pl: "Dołącz oryginalny ekran końcowy",
+  ro: "Include ecranul final original",
+  tr: "Orijinal bitiş ekranını dahil et",
+  uk: "Додати оригінальну кінцеву заставку",
+  ru: "Включить исходную конечную заставку",
+  ar: "تضمين شاشة النهاية الأصلية",
+  hi: "मूल समापन स्क्रीन शामिल करें",
+  ja: "元の終了画面を含める",
+  ko: "원본의 종료 화면 포함",
+  zh: "包含原视频的片尾画面",
+  vi: "Bao gồm màn hình kết thúc gốc",
+  da: "Medtag den oprindelige slutskærm",
+  sv: "Ta med den ursprungliga slutskärmen",
+  no: "Ta med den opprinnelige sluttskjermen",
+  fi: "Sisällytä alkuperäinen loppuruutu",
+  cs: "Zahrnout původní závěrečnou obrazovku",
+  hu: "Az eredeti záróképernyő hozzáadása",
+  el: "Συμπερίληψη της αρχικής οθόνης τέλους",
+  he: "כלול את מסך הסיום המקורי",
+  id: "Sertakan layar akhir asli",
+  th: "รวมหน้าจอปิดท้ายของวิดีโอต้นฉบับ",
+};
+
 export const clippingUi = Object.fromEntries(
   Object.entries(rows).map(([locale, values]) => [
     locale,
-    Object.fromEntries(keys.map((key, index) => [key, values[index]])),
+    {
+      ...Object.fromEntries(keys.map((key, index) => [key, values[index]])),
+      [closingCard.en]: closingCard[locale as InterfaceLanguage],
+    },
   ])
 );

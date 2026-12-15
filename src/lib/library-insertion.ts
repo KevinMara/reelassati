@@ -1,6 +1,6 @@
 import type { Asset, EditProject, TimelineClip } from "@contracts/workspace";
 import { LOCAL_SILENCE_CHECK, LOCAL_SPEECH_MODEL } from "@contracts/local-speech-model";
-import type { SourceSpeech } from "@contracts/source-speech";
+import { isAutonomousSpeechSource, type SourceSpeech } from "@contracts/source-speech";
 import { refreshBorrowedSpeech, sourceSpeechCache } from "./local-speech-cache";
 import { sharedCatalogClipDefaults } from "@contracts/shared-media-catalog";
 import { allocateTimelineLane, type TimelineLane } from "./timeline-lanes";
@@ -19,7 +19,7 @@ export async function speechForAddedMedia(
   recognize: () => Promise<Pick<SourceSpeech, "segments" | "provenance" | "localRecognition">>
 ): Promise<SourceSpeech | undefined> {
   if (
-    (asset.kind !== "video" && asset.kind !== "audio") ||
+    !isAutonomousSpeechSource(asset) || catalogEffectForAsset(asset) ||
     !Number.isFinite(asset.duration) || asset.duration! <= 0 ||
     asset.duration! > LOCAL_SPEECH_MODEL.maxSeconds ||
     project.sourceSpeech?.some(record => record.assetId === asset.id)

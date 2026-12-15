@@ -45,6 +45,19 @@ describe("Library → timeline insertion", () => {
     expect(target.transcript[0].text).toBe("Keep my caption");
     expect(target.sourceSpeech).toEqual([]);
   });
+  it("does not start local speech for a saved sound effect or music, even after a rename", async () => {
+    const recognize = vi.fn(async () => ({ segments: words }));
+    const sound = { ...asset, kind: "audio" as const, name: "Interview", duration: 0.26229 };
+    for (const variantGroupId of ["builtin-audio:zen-check", "shared-catalog:stock-id", "builtin-audio:chill-lofi"]) {
+      expect(await speechForAddedMedia(
+        { ...sound, variantGroupId }, withSpeech("editing"), [], recognize
+      )).toBeUndefined();
+    }
+    expect(recognize).not.toHaveBeenCalled();
+    // A real upload with the same name and length remains eligible.
+    await speechForAddedMedia({ ...sound, name: "Zen check" }, withSpeech("editing"), [], recognize);
+    expect(recognize).toHaveBeenCalledTimes(1);
+  });
   it("reuses the exact Library source and completed silence, and leaves an existing record alone", async () => {
     const record = { assetId: asset.id, segments: words };
     const silence = { assetId: asset.id, segments: [],

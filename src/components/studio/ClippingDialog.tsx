@@ -5,6 +5,7 @@ import type { Asset, EditProject, WorkspaceDocument } from "@contracts/workspace
 import type { SourceSpeech } from "@contracts/source-speech";
 import {
   discoverShortClips,
+  optionalClosingCard,
   validShortClipRange,
   type ShortClipPreset,
 } from "@contracts/short-clips";
@@ -51,6 +52,7 @@ type ClipDraft = {
   start: string;
   end: string;
   selected: boolean;
+  includeCard?: boolean;
 };
 type OpenShort = (project: EditProject, autoEdit: boolean) => void;
 
@@ -463,11 +465,11 @@ function ClipReview({
     .flatMap(p => p.sourceReviews ?? [])
     .filter(r => r.assetId === asset.id)
     .sort((a,b)=>b.reviewedAt.localeCompare(a.reviewedAt))[0];
-  const suggestions = useMemo(() => {
+  const { suggestions, observations } = useMemo(() => {
     const observations = review?.observations?.length
       ? review.observations
       : report?.result.insights;
-    return discoverShortClips({
+    const suggestions = discoverShortClips({
       duration,
       preset,
       segments: speech?.segments,
@@ -483,6 +485,7 @@ function ClipReview({
             text: m.note,
           })),
     });
+    return { suggestions, observations };
   }, [duration, preset, speech?.segments, review, report]);
   // Keep the original suggestion key. A late measurement can only supply
   // an untouched default, never replace either edge of a manual range.
@@ -511,21 +514,35 @@ function ClipReview({
     };
   }, [releaseKey, measuredEnd?.key]);
   const release = measuredEnd?.key === releaseKey ? measuredEnd : undefined;
+  const last = suggestions.at(-1);
+  const sameDuration = (n: number) => Math.abs(n - duration) <= .001;
+  const currentPicture = review?.observations?.length
+    ? sameDuration(review.visualProtection?.sourceDuration ?? duration)
+    : report && sameDuration(report.duration) &&
+      sameDuration(report.result.review?.visualProtection?.sourceDuration ?? duration);
+  const card = last && last.id === target?.id && release?.end !== undefined && observations && currentPicture
+    ? optionalClosingCard(last, release.end, duration, preset, observations)
+    : undefined;
   const [changes, setChanges] = useState<Record<string, Partial<ClipDraft>>>(
     {}
   );
   const drafts = suggestions.map((c, i) => {
     const key = [preset, c.id, c.start, c.end].join(":");
+    const edit = changes[key];
+    // Both numeric fields stay authoritative, even if measurement finishes late.
+    const untouched = edit?.end === undefined || (edit.includeCard !== undefined &&
+      edit.end === String(edit.includeCard ? card?.cardEnd : card?.speechEnd));
     return {
       id: key,
       start: String(c.start),
       end: String(c.id === target?.id ? release?.end ?? c.end : c.end),
       measuring: c.id === target?.id && !release && changes[key]?.end === undefined,
+      card: c === last && untouched ? card : undefined,
       title: (
         c.excerpt || asset.name.replace(/\.[^.]+$/, "") + " · " + (i + 1)
       ).slice(0, 100),
       selected: true,
-      ...changes[key],
+      ...edit,
     };
   });
   const selected = drafts.filter(d => d.selected);
@@ -542,7 +559,7 @@ function ClipReview({
       activePreview.current.cancel();
     const draft = drafts.find(d => d.id === id);
     const edges = draft && ("start" in value || "end" in value)
-      ? { start: draft.start, end: draft.end }
+      ? { start: draft.start, end: draft.end, includeCard: undefined }
       : {};
     setChanges(s => ({ ...s, [id]: { ...s[id], ...edges, ...value } }));
   };
@@ -926,6 +943,20 @@ function ClipReview({
                 <Play size={14} />
                 {ui("Preview")}
               </button>
+              {d.selected && d.card && (
+                <label className="flex min-h-11 w-full cursor-pointer items-center gap-2 text-sm">
+                  <input
+                    type="checkbox"
+                    className="size-4 shrink-0"
+                    checked={!!d.includeCard}
+                    onChange={e => change(d.id, {
+                      includeCard: e.target.checked,
+                      end: String(e.target.checked ? d.card!.cardEnd : d.card!.speechEnd),
+                    })}
+                  />
+                  {ui("Include the original end card")} · {clock(d.card.cardEnd)}
+                </label>
+              )}
             </div>
             {d.selected && valid(d) &&
               (nearSpeech(Number(d.start)) || nearSpeech(Number(d.end))) && (

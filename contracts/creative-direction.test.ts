@@ -87,12 +87,48 @@ it("keeps a static call to action from outranking the observed reveal", () => {
   }
 });
 
+it("keeps a visible lift with a handwritten prop label without treating its words as actions", () => {
+  const shot = "Solleva cartella con post-it arancione 'clicca' scritto a mano.";
+  for (const text of [
+    shot,
+    "La donna mostra un oggetto con biglietto ‘clicca qui’ scritto a mano.",
+    "Un uomo svela un pacco con un cartellino ‘scoppia a ridere’ scritto a mano.",
+    "Solleva una busta con etichetta blu «sussulta» scritta a mano; cartello fermo.",
+  ]) {
+    const d = creativeDirection(makeProject(text));
+    expect(d.options.map(o => o.form), text).toEqual(["reveal", "preserve"]);
+    expect(d.options[0].anchors).toEqual([
+      { at: 4, until: 7.5, basis: "picture", clipId: "take" },
+    ]);
+  }
+  for (const text of [
+    "Non " + shot,
+    "Scritta sul foglio: " + shot,
+    "OCR: " + shot,
+    "Titolo: " + shot,
+    "Post-it con 'Solleva cartella' scritto a mano.",
+    "Solleva cartella con post-it non leggibile scritto a mano.",
+    "Solleva cartella con post-it 'A' scritto a mano senza movimento.",
+    "Solleva cartella con post-it non 'A' scritto a mano.",
+  ]) {
+    expect(creativeDirection(makeProject(text)).options.map(o => o.form), text)
+      .toEqual(["preserve"]);
+  }
+  const p = makeProject(shot);
+  p.clips[0].inPoint = 7;
+  expect(creativeDirection(p).options.map(o => o.form)).toEqual(["preserve"]);
+});
+
 it("retains real input actions and screen changes, leaving unknowns to visual judgment", () => {
   for (const action of [
     "Una mano clicca sul pulsante. La schermata cambia.",
     "Il cursore si sposta verso la casella.",
     "A hand clicks the button.",
     "The slider moves to the right.",
+    "The pointer moves from the thumbnail to selected text.",
+    "The pointer moves through a list above the presenter.",
+    "The pointer moves over alignment and colour controls.",
+    "The pointer moves over a result on the report.",
     "Il appuie sur le bouton.",
     "Pulsa el botón.",
     "Die Nutzerin klickt auf die Schaltfläche.",
@@ -104,7 +140,15 @@ it("retains real input actions and screen changes, leaving unknowns to visual ju
       form: "demonstration", anchors: [{ clipId: "take", at: 4, until: 7.5 }],
     });
   }
-  for (const text of ["Il pulsante non viene premuto.", "The slider does not move.", "画面にボタン。", "…"])
+  for (const text of [
+    "Il pulsante non viene premuto.", "The slider does not move.", "画面にボタン。", "…",
+    "A pointer on the toolbar.",
+    "The pointer moves on a gauge in the controls.",
+    "The laser pointer moves over a paper report.",
+    "A fixed button marked “The pointer moves through a list”.",
+    "The pointer moves. A static list is in the corner.",
+    "No pointer moves over the controls."
+  ])
     expect(creativeDirection(makeProject(text)).options.map(o => o.form), text).toEqual(["preserve"]);
 });
 

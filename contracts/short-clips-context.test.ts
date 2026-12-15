@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { discoverShortClips, validShortClipRange } from "./short-clips";
+import { discoverShortClips, optionalClosingCard, validShortClipRange } from "./short-clips";
 import type { TranscriptSegment } from "./workspace";
 
 function line(start: number, end: number, text: string, speaker = "host"): TranscriptSegment {
@@ -24,6 +24,43 @@ const card = { start: 21.7, end: 25, text: "Sfondo bianco, testo e pulsante ross
 const ranges = (clips: ReturnType<typeof discoverShortClips>) => clips.map(c => [c.start, c.end, c.evidence]);
 
 describe("clip discovery with linked speech and a separate closing card", () => {
+  const [last] = discoverShortClips({ duration: 25, preset: "general", segments: conditions });
+  const closing = { start: card.start, end: card.end, visualEvidence: card.text };
+  it.each(["interview", "general"] as const)("offers an independent %s end only after the measured word", preset => {
+    const observed = [{ start: 17, end: closing.start, visualEvidence: "Speaker." }, closing];
+    expect(optionalClosingCard(last, 21.24, 25, preset, observed)).toEqual({ speechEnd: 21.24, cardEnd: 25 });
+    expect(last.end).toBe(21);
+    for (const end of [21, 20, Number.NaN, Infinity, 21.8]) {
+      expect(optionalClosingCard(last, end, 25, preset, observed)).toBeUndefined();
+    }
+    for (const evidence of ["observation", "time-range"] as const) {
+      expect(optionalClosingCard({ ...last, evidence }, 21.24, 25, preset, observed)).toBeUndefined();
+    }
+  });
+
+  it("requires one adjacent and unambiguous observed visual card", () => {
+    for (const observed of [
+      [], [closing, closing], [{ ...closing, visualEvidence: "" }],
+      [{ ...closing, visualEvidence: "End card. The cursor clicks a button." }],
+      [{ ...closing, visualEvidence: "The speaker waves." }],
+      [{ ...closing, start: 23.5 }], [{ ...closing, end: 24.7 }],
+      [{ ...closing, end: 25.01 }], [{ ...closing, start: 20.99 }],
+      [{ ...closing, start: NaN }], [{ ...closing, end: Infinity }],
+      [{ start: 21.3, end: 21.6, visualEvidence: "A new scene." }, closing],
+      [{ start: 19, end: 23, visualEvidence: "A second shot." }, closing],
+      [{ start: 20, end: 21.7, visualEvidence: "The cursor selects a control." }, closing],
+    ]) expect(optionalClosingCard(last, 21.24, 25, "general", observed)).toBeUndefined();
+    expect(optionalClosingCard(last, 21.24, 28, "general", [{ ...closing, end: 28 }])).toBeUndefined();
+  });
+
+  it.each([["general", 60], ["interview", 75]] as const)("applies the %s limit to the whole selected range", (preset, max) => {
+    const clip = { ...last, start: 2, end: max - 2 };
+    const offer = (end: number) => optionalClosingCard(clip, max - 1.8, end, preset,
+      [{ ...closing, start: max - 1, end }]);
+    expect(offer(max + 2)?.cardEnd).toBe(max + 2);
+    expect(offer(max + 2.001)).toBeUndefined();
+  });
+
   it.each(["interview", "general"] as const)("keeps the existing %s speech arc on the word clock", preset => {
     const input = { duration: 25, preset, segments: conditions, observations: [...scenes, card] };
     const clips = discoverShortClips(input);

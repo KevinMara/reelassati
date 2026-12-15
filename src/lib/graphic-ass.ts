@@ -4,6 +4,7 @@ import {
   graphicShapePixels,
   graphicCardLayout,
 } from "@contracts/graphic-layout";
+import type { ExportFrameRate } from "@contracts/export-settings";
 import type { TimelineClip } from "@contracts/workspace";
 import { editorFont, editorFontMetrics } from "@contracts/editor-fonts";
 import { graphicFrame, normalizeGraphic } from "@contracts/motion-graphics";
@@ -25,7 +26,8 @@ export function graphicAssEvents(
   clips: TimelineClip[],
   width: number,
   height: number,
-  duration: number
+  duration: number,
+  frameRate?: ExportFrameRate
 ) {
   const events: string[] = [];
   for (const clip of clips) {
@@ -45,17 +47,41 @@ export function graphicAssEvents(
     const fontTags = face
       ? `\\q2\\fn${face.family}\\b${face.bold ? 1 : 0}\\i${face.italic ? 1 : 0}`
       : "";
-    const end = Math.min(duration, clip.start + clip.duration);
+    const stop = Math.min(duration, clip.start + clip.duration);
+    const fps = frameRate ?? 30;
+    // Clip edges and adjacent layers share the same half-open interval of
+    // output frames. Allow only floating-point noise around exact ticks.
+    const frameAt = (t: number) => {
+      const n = t * fps;
+      return Math.ceil(n - Number.EPSILON * 4 * Math.max(1, Math.abs(n)));
+    };
+    const first = frameRate ? frameAt(clip.start) : 0;
+    const last = frameRate ? frameAt(stop) : Math.ceil((stop - clip.start) * 30);
+    if (last <= first) continue;
+    // Like caption rendering, put each ASS boundary strictly between
+    // presentations. Nearest-centisecond rounding can hold the prior pose
+    // for an extra frame. Keep the old text timestamps for free-time callers.
+    const stamp = (frame: number) =>
+      frameRate
+        ? Math.max(0, Math.ceil((frame * 100) / fps) - 1) / 100
+        : clip.start + frame / 30;
+    const end = frameRate ? stamp(last) : stop;
     const layer =
       (clipLaneKind(clip) === "text" ? 2000 : 1000) + clipLaneNumber(clip);
     const graphicDuration =
       clip.graphicDuration ?? clip.outPoint ?? clip.duration;
-    const graphicElapsed = (elapsed: number) =>
-      clip.inPoint + elapsed * (clip.speed ?? 1);
+    const graphicElapsed = (frame: number) => {
+      const speed = clip.speed ?? 1;
+      if (!frameRate) return clip.inPoint + (frame / 30) * speed;
+      const source = clip.inPoint + ((frame - clip.start * fps) / fps) * speed;
+      // Subtraction at an exact source tick can otherwise round the shared
+      // 30 Hz graphic clock down one pose. Keep genuine subframe offsets.
+      return source + Number.EPSILON * 4 * Math.max(1, Math.abs(source), Math.abs(clip.start * speed));
+    };
     if (isSpatialGraphic(g)) {
       let previousPaths: string[] = [],
         previousKey = "",
-        since = clip.start;
+        since = stamp(first);
       const emitSpatial = (until: number) => {
         if (until <= since) return;
         for (const path of previousPaths)
@@ -63,11 +89,11 @@ export function graphicAssEvents(
             `Dialogue: ${layer},${assTime(since)},${assTime(until)},Default,,0,0,0,,${path}`
           );
       };
-      for (let frame = 0; frame < Math.ceil((end - clip.start) * 30); frame++) {
-        const start = clip.start + frame / 30;
+      for (let frame = first; frame < last; frame++) {
+        const start = stamp(frame);
         const spatial = spatialGraphicFrame(
           g,
-          graphicElapsed(frame / 30),
+          graphicElapsed(frame),
           graphicDuration
         );
         const alpha = Math.round((1 - spatial.opacity) * 255)
@@ -104,7 +130,7 @@ export function graphicAssEvents(
     let previous = "",
       previousShapes: string[] = [],
       previousSecondary = "",
-      since = clip.start;
+      since = stamp(first);
     const emit = (until: number) => {
       if (until > since) {
         for (const shape of previousShapes)
@@ -121,9 +147,9 @@ export function graphicAssEvents(
           );
       }
     };
-    for (let frame = 0; frame < Math.ceil((end - clip.start) * 30); frame++) {
-      const t = clip.start + frame / 30;
-      const f = graphicFrame(g, graphicElapsed(frame / 30), graphicDuration);
+    for (let frame = first; frame < last; frame++) {
+      const t = stamp(frame);
+      const f = graphicFrame(g, graphicElapsed(frame), graphicDuration);
       const alpha = Math.round((1 - f.opacity) * 255)
         .toString(16)
         .padStart(2, "0");
@@ -137,7 +163,7 @@ export function graphicAssEvents(
       } else tags += "\\bord0";
       const shapes = graphicShapes(
         g,
-        graphicElapsed(frame / 30),
+        graphicElapsed(frame),
         graphicDuration,
         height / width
       ).map(shape => {
