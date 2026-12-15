@@ -36,6 +36,81 @@ const recognize = async (_samples: Float32Array, language: string) =>
   language === "en" ? first : second;
 
 describe("isolated language recovery for collapsed local speech timings", () => {
+  it("tries one longer quiet margin only on a mismatched corroborating turn", async () => {
+    const read = vi.fn(async (samples: Float32Array, lang: string) =>
+      lang === "en" && samples.length === 2.64 * rate
+        ? { ...first, text: " Anychange?" }
+        : recognize(samples, lang)
+    );
+    const languages = vi.fn(detect);
+    const recovered = await recoverSeparatedTurns(
+      audio,
+      collapsed,
+      "en",
+      languages,
+      read
+    );
+    expect(read.mock.calls.map(([s, lang]) => [s.length / rate, lang])).toEqual(
+      [
+        [2.64, "en"],
+        [2.96, "en"],
+        [2.64, "it"],
+      ]
+    );
+    expect(languages).toHaveBeenCalledTimes(3);
+    expect(recovered?.text).toBe("Any changes? Non oggi.");
+    const words = parseLocalTranscriptSegments(
+      localSpeechSegments(recovered!, 10),
+      10
+    ).flatMap(s => s.words!);
+    expect(words[0].start).toBeCloseTo(0.82);
+    expect(words[1].end).toBeCloseTo(2.72);
+    expect(words[2].start).toBeCloseTo(5.08);
+    expect(words[3].end).toBeCloseTo(6.68);
+  });
+  it("requires the same language, exact original words and valid clocks after widening", async () => {
+    const different = { ...first, text: " A different answer" };
+    const changed = vi.fn(async () => different);
+    const languageChange = (samples: Float32Array) =>
+      samples.length === 2.96 * rate ? Promise.resolve("it") : detect(samples);
+    expect(
+      await recoverSeparatedTurns(
+        audio,
+        collapsed,
+        "en",
+        languageChange,
+        changed
+      )
+    ).toBeUndefined();
+    expect(changed).toHaveBeenCalledTimes(1);
+    changed.mockClear();
+    expect(
+      await recoverSeparatedTurns(audio, collapsed, "en", detect, changed)
+    ).toBeUndefined();
+    expect(changed).toHaveBeenCalledTimes(2);
+    const badClock = async (samples: Float32Array) =>
+      samples.length === 2.96 * rate ? collapsed : different;
+    await expect(
+      recoverSeparatedTurns(audio, collapsed, "en", detect, badClock)
+    ).rejects.toThrow();
+  });
+  it("preserves the first turn and offsets a confirmed second turn from its own crop", async () => {
+    const again = { ...collapsed, text: second.text };
+    const result = await recoverSeparatedTurns(
+      audio,
+      again,
+      "it",
+      detect,
+      (samples, lang) =>
+        lang === "it" && samples.length === 2.64 * rate
+          ? Promise.resolve({ ...second, text: " Oggi." })
+          : recognize(samples, lang)
+    );
+    expect(result?.text).toBe("Any changes? Non oggi.");
+    const words = localSpeechSegments(result!, 10).flatMap(s => s.words!);
+    expect(words[0].start).toBeCloseTo(0.98);
+    expect(words[2].start).toBeCloseTo(4.92);
+  });
   it("keeps the original question, reply and negation and offsets only measured word times", async () => {
     expect(() => localSpeechSegments(collapsed, 10)).toThrow();
     const read = vi.fn(recognize);

@@ -16,9 +16,12 @@ export type EditorRunStage =
 export function editorRunDiagnostic(stage: EditorRunStage, error: unknown) {
   const row =
     error && typeof error === "object"
-      ? (error as { status?: unknown; name?: unknown; deliveryIssue?: unknown })
+      ? (error as { status?: unknown; name?: unknown; deliveryIssue?: unknown; speechIssue?: unknown })
       : {};
   const delivery = editDeliveryIssue(row.deliveryIssue);
+  const speechIssue = stage === "speech"
+    ? ["source", "decode", "worker", "recognition", "word-clock"].find(code => code === row.speechIssue)
+    : undefined;
   return {
     stage,
     status:
@@ -29,6 +32,7 @@ export function editorRunDiagnostic(stage: EditorRunStage, error: unknown) {
         ? row.status
         : null,
     ...(delivery ? { delivery } : {}),
+    ...(speechIssue ? { speechIssue } : {}),
     kind: delivery ? "transport-or-client" :
       row.name === "AbortError"
         ? "cancelled"

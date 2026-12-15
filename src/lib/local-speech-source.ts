@@ -11,7 +11,8 @@ import { LocalSpeechUnavailable } from "./local-speech-cache";
 const RANGE_BYTES = 1024 * 1024;
 const incomplete = () =>
   new LocalSpeechUnavailable(
-    "The full source could not be read. Refresh your Library and try local transcription again."
+    "The full source could not be read. Refresh your Library and try local transcription again.",
+    undefined, "source"
   );
 
 /** Retry an interrupted full response through the same signed file the player

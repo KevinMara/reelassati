@@ -110,14 +110,14 @@ export async function transcribeMediaLocally(
         context.decodeAudioData(bytes)
       ).catch(cause => {
         current.throwIfAborted();
-        throw new LocalSpeechUnavailable("The media has no decodable audio.", { cause });
+        throw new LocalSpeechUnavailable("The media has no decodable audio.", { cause }, "decode");
       });
     } finally {
       await context.close();
     }
     current.throwIfAborted();
     if (!Number.isFinite(decoded.duration) || decoded.duration <= 0)
-      throw new LocalSpeechUnavailable("The media has no decodable audio.");
+      throw new LocalSpeechUnavailable("The media has no decodable audio.", undefined, "decode");
     if (decoded.duration > LOCAL_SPEECH_MODEL.maxSeconds)
       throw new Error("Local transcription supports clips up to 10 minutes.");
     const waveform = measureCaptionWaveform && decoded.duration <= TIMELINE_MEDIA_LIMITS.audioSeconds
@@ -192,7 +192,8 @@ export async function transcribeMediaLocally(
       activeWorker.onerror = activeWorker.onmessageerror = () => {
         fail(
           new LocalSpeechUnavailable(
-            "The local speech engine could not run in this browser. No paid fallback was started."
+            "The local speech engine could not run in this browser. No paid fallback was started.",
+            undefined, "worker"
           )
         );
       };
@@ -227,7 +228,7 @@ export async function transcribeMediaLocally(
               : event.data.output
           );
         } else if (event.data.type === "error") {
-          fail(new LocalSpeechUnavailable(event.data.message));
+          fail(new LocalSpeechUnavailable(event.data.message, undefined, "recognition"));
         }
       };
       try {
@@ -250,7 +251,7 @@ export async function transcribeMediaLocally(
     try {
       segments = localSpeechSegments(output, decoded.duration);
     } catch (cause) {
-      throw new LocalSpeechUnavailable("Speech timings could not be verified for this source.", { cause });
+      throw new LocalSpeechUnavailable("Speech timings could not be verified for this source.", { cause }, "word-clock");
     }
     return await register(segments);
   } finally {

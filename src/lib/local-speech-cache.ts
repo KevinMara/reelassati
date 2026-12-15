@@ -8,7 +8,18 @@ import { isItalianSpeech, ITALIAN_RANGE } from "./local-speech-range";
 
 /** Source or decoder unavailable before registration. Abort, ownership,
  * registration and workspace errors must still reach the caller. */
-export class LocalSpeechUnavailable extends Error {}
+export class LocalSpeechUnavailable extends Error {
+  readonly speechIssue?: "source" | "decode" | "worker" | "recognition" | "word-clock";
+
+  constructor(
+    message: string,
+    options?: ErrorOptions,
+    speechIssue?: LocalSpeechUnavailable["speechIssue"]
+  ) {
+    super(message, options);
+    this.speechIssue = speechIssue;
+  }
+}
 
 function priorLocalPass(row: SourceSpeech, revision: string) {
   const p = row.provenance;

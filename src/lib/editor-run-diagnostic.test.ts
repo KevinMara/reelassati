@@ -2,6 +2,14 @@ import { describe, expect, it } from "vitest";
 import { editorRunDiagnostic } from "./editor-run-diagnostic";
 
 describe("editor run diagnostics", () => {
+  it("identifies local speech failures without emitting words, URLs or arbitrary values", () => {
+    const error = { speechIssue: "word-clock", message: "private audio", cause: "private URL" };
+    expect(editorRunDiagnostic("speech", error)).toEqual({
+      stage: "speech", status: null, kind: "request-or-validation", speechIssue: "word-clock",
+    });
+    expect(editorRunDiagnostic("apply", error)).not.toHaveProperty("speechIssue");
+    expect(editorRunDiagnostic("speech", { speechIssue: "private" })).not.toHaveProperty("speechIssue");
+  });
   it("retains only allowlisted delivery reasons", () => {
     expect(
       editorRunDiagnostic("planning", {

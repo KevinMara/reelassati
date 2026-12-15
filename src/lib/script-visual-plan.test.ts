@@ -107,6 +107,40 @@ describe("script field edits", () => {
 });
 
 describe("saved script handoff", () => {
+  it.each([
+    ["it", "Premi il tasto.", "Esempio 2", "Condividi il risultato."],
+    ["ja", "もう一度。", "どうやって？", "もう一度。"],
+  ])("keeps repeated proof lines when an unused CTA stays silent (%s)", (language, line, hook, cta) => {
+    const draft = example();
+    const pack = draft.writingPack!;
+    draft.language = language;
+    draft.body = line + " " + line;
+    draft.cta = cta;
+    pack.hooks[2].spoken = hook;
+    pack.beats[1].spoken = line;
+    pack.beats[2].spoken = line;
+    pack.scriptText = draft.hook + " " + draft.body;
+    draft.fullScript = appendTextProvenanceMarker(pack.scriptText, "sample_token_123456789");
+    const changed = updateScriptDraft(draft, "hook", hook);
+    expect(changed.fullScript).toBe(hook + "\n\n" + draft.body);
+    const reopened: ScriptDraft = JSON.parse(JSON.stringify(changed));
+    reopened.fullScript = appendTextProvenanceMarker(changed.fullScript, "sample_token_123456789");
+    expect(sameScriptSelection(changed, reopened)).toBe(true);
+    expect(scriptVisualPlan(reopened)).toEqual({
+      opening: hook, edited: true, screenText: "Domanda 2", shots: pack.beats.slice(1),
+    });
+    expect(scriptVisualPlan(updateScriptDraft(changed, "body", line))).toBeUndefined();
+    expect(scriptVisualPlan(updateScriptDraft(changed, "hook", "Unranked"))).toBeUndefined();
+    reopened.writingPack!.hooks[0].spoken = "Different original";
+    expect(scriptVisualPlan(reopened)).toBeUndefined();
+  });
+
+  it("does not reuse a plan after dropping a previously spoken CTA", () => {
+    const draft = example();
+    draft.fullScript = draft.hook + " " + draft.body;
+    expect(scriptVisualPlan(updateScriptDraft(draft, "hook", "Esempio 2"))).toBeUndefined();
+  });
+
   it("accepts a resealed draft, never an old opening or missing outline", () => {
     const draft = example();
     const saved = {

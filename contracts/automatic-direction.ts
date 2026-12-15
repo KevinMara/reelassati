@@ -33,3 +33,9 @@ export function delegatesEditChoices(request: unknown): boolean {
     .replace(/,? (?:please|per favore)$/u, "");
   return delegations.has(direction);
 }
+
+/** A whole-request delegation such as "auto" shouldn't inject automotive
+ * stock hints. Preserve the resolved command when the request is absent. */
+export function automaticCatalogQuery(request: unknown, resolvedDirection: string): string {
+  return delegatesEditChoices(request) ? "" : resolvedDirection;
+}

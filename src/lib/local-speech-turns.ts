@@ -26,7 +26,7 @@ function isolatedTurns(audio: Float32Array) {
   return turns.map(t => {
     const from = Math.max(0, t.start - 16 * block);
     const to = Math.min(audio.length, t.end + 16 * block);
-    return { offset: from / rate, samples: audio.subarray(from, to) };
+    return { offset: from / rate, samples: audio.subarray(from, to), from, to };
   });
 }
 
@@ -64,8 +64,25 @@ export async function recoverSeparatedTurns(
   const chunks: NonNullable<LocalSpeechOutput["chunks"]> = [];
   const text: string[] = [];
   const phraseStarts: number[] = [];
-  for (const [i, { offset, samples }] of turns.entries()) {
-    const output = await transcribe(samples, languages[i]);
+  for (const [i, turn] of turns.entries()) {
+    let { offset, samples } = turn;
+    let output = await transcribe(samples, languages[i]);
+    // A clipped context can merge two words even when the full pass heard
+    // both. Only on the corroborating turn, try one more acoustic reading
+    // with an extra 160 ms of silence context on either side. The two
+    // windows remain disjoint even at the minimum 1.25 s separation.
+    if (
+      languages[i] === language &&
+      output.text.trim() !== baseline.text.trim()
+    ) {
+      const from = Math.max(0, turn.from - 8 * block);
+      const to = Math.min(audio.length, turn.to + 8 * block);
+      if (from === turn.from && to === turn.to) return;
+      samples = audio.subarray(from, to);
+      if ((await detect(samples)) !== language) return;
+      output = await transcribe(samples, language);
+      offset = from / rate;
+    }
     const seconds = samples.length / rate;
     if (
       !output.text.trim() ||

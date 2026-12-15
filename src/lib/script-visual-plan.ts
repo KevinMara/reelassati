@@ -87,7 +87,12 @@ export function scriptVisualPlan(script?: ScriptDraft) {
   if (edited) {
     // Reuse only whole downstream proposals after a known opening swap.
     // Never invent a visual for the new promise or rewrite the stored plan.
-    const tail = words([script.body, script.cta].join(" "));
+    // The editable CTA can be unused. Require the exact same spoken
+    // ending after a ranked opening in both versions.
+    const body = words(script.body ?? "");
+    const tail = current === target + " " + body
+      ? body
+      : words([script.body, script.cta].join(" "));
     if (
       !chosen ||
       !tail ||

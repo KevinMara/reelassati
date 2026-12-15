@@ -7,7 +7,7 @@ import { creativeDirection, DIRECTION_GUIDANCE } from "../contracts/creative-dir
 import { plannerSourceContacts } from "../contracts/source-contact";
 import { guardEndingOffer } from "./ending-offer";
 import { reviewedDialogueForPlan, REVIEWED_DIALOGUE_GUIDANCE } from "../contracts/reviewed-dialogue";
-import { delegatesEditChoices, DETECT_ENDING, OPEN_DURATION } from "../contracts/automatic-direction";
+import { automaticCatalogQuery, delegatesEditChoices, DETECT_ENDING, OPEN_DURATION } from "../contracts/automatic-direction";
 import {
   compileGradeOnly, gradeOnlyContext, gradeOnlyScope, GRADE_ONLY_DIRECTION,
 } from "./grade-only-plan";
@@ -7120,7 +7120,7 @@ async function handleAi(
       env,
       grade ? [] : await sharedCatalogPool(
         env,
-        catalogDirection,
+        automaticCatalogQuery(input.graphicRequest, catalogDirection),
         project.clips.flatMap(clip =>
           clip.colorLut ? [clip.colorLut.id] : []
         ),
