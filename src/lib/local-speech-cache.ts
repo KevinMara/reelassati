@@ -1,10 +1,12 @@
 import {
   LOCAL_SPEECH_MODEL,
+  LOCAL_WINDOW_RECOGNITION,
   LOCAL_WORD_RECOGNITION,
 } from "@contracts/local-speech-model";
 import { savedSourceSpeech, sourceSpeechEligibility, type SourceSpeech } from "@contracts/source-speech";
 import type { Asset, EditProject } from "@contracts/workspace";
 import { isItalianSpeech, ITALIAN_RANGE } from "./local-speech-range";
+import { sharedWordIndex } from "./local-speech-overlap";
 
 /** Source or decoder unavailable before registration. Abort, ownership,
  * registration and workspace errors must still reach the caller. */
@@ -60,10 +62,14 @@ export function sourceSpeechCache(
   const saved = savedSourceSpeech(project, asset.id, projects, additional);
   const language = saved?.localRecognition?.language;
   const italian = mayNeedItalianSpeech(saved);
-  const policy = italian ? ITALIAN_RANGE : LOCAL_WORD_RECOGNITION;
+  const multiWindow = !!asset.duration && asset.duration > 30 && /^(en|english)$/i.test(language ?? "");
+  const policy = italian ? ITALIAN_RANGE
+    : multiWindow ? LOCAL_WINDOW_RECOGNITION : LOCAL_WORD_RECOGNITION;
   if (
     !saved ||
     project.sourceSpeech?.includes(saved) ||
+    (multiWindow && (saved.parentSpeechRecordId ||
+      saved.localRecognition?.revision !== LOCAL_WORD_RECOGNITION.revision)) ||
     (language && !italian && !/^(en|english)$/i.test(language)) ||
     !priorLocalPass(saved, policy.revision) ||
     project.transcript.length ||
@@ -109,6 +115,7 @@ export function sourceSpeechCache(
   )
     return { saved, refresh: false };
   const words = saved.segments.flatMap(s => s.words!);
+  if (multiWindow) return { saved, refresh: sharedWordIndex(words, asset.duration) !== undefined };
   const refresh = words
     .slice(2, -2)
     .some(w => /^[a-z]{4,}[,.!?;:]?$/.test(w.text));
@@ -128,7 +135,8 @@ export async function refreshBorrowedSpeech<
     if (mayNeedItalianSpeech(previous)) {
       if (stamp.revision === ITALIAN_RANGE.revision && isItalianSpeech(stamp.language))
         return fresh;
-    } else if (stamp.revision === LOCAL_WORD_RECOGNITION.revision &&
+    } else if ((stamp.revision === LOCAL_WORD_RECOGNITION.revision ||
+                stamp.revision === LOCAL_WINDOW_RECOGNITION.revision) &&
                /^(en|english)$/i.test(stamp.language)) {
       return fresh;
     }

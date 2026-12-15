@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { EditProject } from "@contracts/workspace";
-import { currentEditBrief } from "./current-edit-brief";
+import { currentEditBrief, editBriefHold } from "./current-edit-brief";
 import { INTERFACE_LANGUAGE_CODES } from "@contracts/interface-language";
 import { editorReceiptUi } from "./i18n/locales/ui-editor-receipts";
 
@@ -56,6 +56,36 @@ const server = (overrides = {}) => ({
 const previous = server({ duration: 10, clips: clips.slice(0, 4) });
 
 describe("current server edit brief", () => {
+  it("allows a saved brief during insertion speech only, without clearing other editor holds", () => {
+    const ui = (key: string) => key;
+    expect(editBriefHold(null, null, ui)).toBeUndefined();
+    expect(editBriefHold("local-speech", null, ui)).toBeUndefined();
+    expect(editBriefHold("local-speech", "", ui)).toBe("Project title · Draft");
+    expect(editBriefHold(null, "New title", ui)).toBe("Project title · Draft");
+    for (const action of ["upload", "library-handoff", "library-asset"])
+      expect(editBriefHold(action, null, ui)).toBe("Importing…");
+    for (const action of ["transcribe", "create", "duplicate-project", "export-brief", "prepare-short", "other"])
+      expect(editBriefHold(action, null, ui)).toBe("Working…");
+  });
+
+  it("drops a brief if insertion speech arrives mid-read and then accepts the matching saved reply", async () => {
+    const signal = new AbortController().signal;
+    const sourceSpeech = [{ assetId: "a0", segments: [{ id: "s", start: 0, end: 1, text: "Three" }] }];
+    const latest = { ...project, sourceSpeech };
+    const previous = server();
+    let current = project;
+    const interrupted = vi.fn(async () => {
+      current = latest;
+      return previous;
+    });
+    expect(await currentEditBrief(project, () => current, interrupted, signal)).toBeUndefined();
+    expect(interrupted).toHaveBeenCalledOnce();
+    const saved = server({ sourceSpeech });
+    const retry = vi.fn().mockResolvedValueOnce(previous).mockResolvedValueOnce(saved);
+    expect(await currentEditBrief(latest, () => current, retry, signal)).toBe(saved);
+    expect(retry).toHaveBeenCalledTimes(2);
+  });
+
   it("explains a failed download in every translated interface", () => {
     for (const code of INTERFACE_LANGUAGE_CODES.filter(code => code !== "en")) {
       const key = "Could not download the edit brief. Try again.";

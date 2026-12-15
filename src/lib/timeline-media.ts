@@ -7,6 +7,7 @@ import {
 import { readDecodedFrame } from "./region-tracking";
 import { refineStateChange, statePixels } from "./planning-state-change";
 import { foregroundBox } from "./foreground-box";
+import { captionPeriodicity } from "./caption-pulse";
 import { capturePlate, observedPlate, type PlateFrame } from "./planning-plate";
 
 // Decorative timeline previews never launch a paid job or an unbounded decode.
@@ -26,6 +27,8 @@ export const TIMELINE_MEDIA_LIMITS = {
 export interface TimelineWaveform {
   /** Absolute linear amplitude, not an invented or normalized pattern. */
   peaks: Float32Array;
+  /** Local-only periodicity scores, one byte per peak. */
+  periodicity?: Uint8Array;
   duration: number;
 }
 export interface TimelineThumbnail {
@@ -111,6 +114,9 @@ export async function decodedWaveform(audio: AudioBuffer, signal: AbortSignal) {
     audio.sampleRate,
     TIMELINE_MEDIA_LIMITS.waveformBins
   );
+  const step = waveform.duration / waveform.peaks.length;
+  if (channels.length <= 2 && audio.sampleRate >= 8000 && step > 0.016 && step <= 0.017)
+    waveform.periodicity = new Uint8Array(waveform.peaks.length);
   for (const channel of channels)
     for (let from = 0; from < channel.length; from += 65536) {
       signal.throwIfAborted();
@@ -120,6 +126,9 @@ export async function decodedWaveform(audio: AudioBuffer, signal: AbortSignal) {
         from,
         Math.min(channel.length, from + 65536)
       );
+      if (waveform.periodicity)
+        captionPeriodicity(waveform.periodicity, channel, audio.sampleRate,
+          from, Math.min(channel.length, from + 65536));
       await new Promise<void>(resolve => setTimeout(resolve, 0));
     }
   return waveform;
@@ -303,7 +312,7 @@ export class TimelineMediaCache<T> {
 }
 
 const waveformCache = new TimelineMediaCache<TimelineWaveform>(
-  wave => wave.peaks.byteLength,
+  wave => wave.peaks.byteLength + (wave.periodicity?.byteLength ?? 0),
   32,
   2 * 1024 * 1024
 );

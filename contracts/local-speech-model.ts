@@ -15,3 +15,9 @@ export const LOCAL_WORD_RECOGNITION = {
   revision: "word-split-v1",
   maxSeconds: 27,
 } as const;
+
+/** Multi-window English can have a duplicated word at a decoder join. */
+export const LOCAL_WINDOW_RECOGNITION = {
+  revision: "word-overlap-v1",
+  maxSeconds: LOCAL_SPEECH_MODEL.maxSeconds,
+} as const;

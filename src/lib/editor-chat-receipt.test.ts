@@ -1,10 +1,84 @@
 import { expect, it } from "vitest";
+import { createInstance } from "i18next";
+import { normalizeEditorChatState } from "@contracts/editor-chat-state";
+import { INTERFACE_LANGUAGE_CODES } from "@contracts/interface-language";
+import { editorReceiptUi } from "./i18n/locales/ui-editor-receipts";
 import type {
   EditorChatMessage,
   EditorChatAction,
 } from "@contracts/editor-chat";
-import { editorChatReceipt } from "./editor-chat-receipt";
+import { editorChatReceipt, editorCreditReceipt } from "./editor-chat-receipt";
 const ui = (text: string) => text;
+
+const review = { id: "review", credits: 10, status: "settled" };
+const release = { id: "plan", credits: 5, status: "released" };
+const reserve = { ...release, status: "reserved" };
+
+function reopen(creditReceipts: unknown, creditReceiptsComplete: boolean) {
+  return normalizeEditorChatState({
+    mode: "auto",
+    messages: [{
+      id: "edit", role: "assistant", createdAt: new Date(0).toISOString(),
+      text: "Something went wrong", activity: { kind: "auto-edit", steps: [] },
+      status: "failed", usedCredits: 99, creditReceipts, creditReceiptsComplete,
+    }],
+  })!.messages[0];
+}
+
+it("distinguishes confirmed partial costs from final totals after reload", async () => {
+  const instance = createInstance();
+  await instance.init({ lng: "en", fallbackLng: false, resources: {} });
+  const t = instance.getFixedT(null, "ui");
+  const label = (receipts: unknown, complete = true) =>
+    editorCreditReceipt(reopen(receipts, complete), t);
+  const partial = "10 cr confirmed · total unavailable";
+  expect(label([review], false)).toBe(partial);
+  expect(label([review, reserve])).toBe(partial);
+  expect(label([review, release])).toBe("10 cr");
+  expect(label([review, review, reserve, { ...release, status: "settled" }])).toBe("15 cr");
+  expect(label([release])).toBe("0 cr");
+  expect(label([])).toBe("0 cr");
+  expect(label([], false)).toBe("Credit total unavailable");
+  expect(label([release], false)).toBe("Credit total unavailable");
+  expect(label([reserve])).toBe("Credit total unavailable");
+  expect(label(undefined)).toBe("Credit total unavailable");
+  expect(label([{ ...review, status: ["settled"] }])).toBe("Credit total unavailable");
+  expect(label([review, { ...release, credits: -1 }])).toBe(partial);
+  expect(label([review, ...Array(100).fill(release)])).toBe("Credit total unavailable");
+  const incomplete = reopen([review], false);
+  for (const status of ["stopped", "failed", "partial", "ready", "completed"] as const)
+    expect(editorCreditReceipt({ ...incomplete, status }, t)).toBe(partial);
+  for (const status of ["planning", "running"] as const)
+    expect(editorCreditReceipt({ ...incomplete, status }, t)).toBe("… cr");
+});
+
+it("localizes missing and partial receipts in every interface language", async () => {
+  const instance = createInstance();
+  await instance.init({
+    lng: "en", fallbackLng: "en", defaultNS: "ui", keySeparator: false, nsSeparator: false,
+    resources: Object.fromEntries(INTERFACE_LANGUAGE_CODES.map(code =>
+      [code, { ui: code === "en" ? {} : editorReceiptUi[code] }]
+    )),
+  });
+  const t = instance.getFixedT(null, "ui");
+  const failed = reopen([review], false);
+  const missing = reopen([], false);
+  for (const language of INTERFACE_LANGUAGE_CODES) {
+    await instance.changeLanguage(language);
+    const confirmed = editorCreditReceipt(failed, t);
+    const unavailable = editorCreditReceipt(missing, t);
+    expect(confirmed, language).toContain("10");
+    expect(unavailable, language).toBeTruthy();
+    expect(confirmed + unavailable, language).not.toMatch(/…|\{\{|99|review|plan/);
+    if (language !== "en")
+      expect(confirmed + unavailable, language).not.toContain("unavailable");
+    if (language === "it") {
+      expect(confirmed).toBe("Confermati 10 cr · totale non disponibile");
+      expect(unavailable).toBe("Totale crediti non disponibile");
+    }
+  }
+});
+
 const message = (actions: Partial<EditorChatAction>[], status = "completed") =>
   ({
     text: "Add an impressive callout",

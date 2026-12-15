@@ -1,4 +1,5 @@
 import type { InterfaceLanguage } from "@contracts/interface-language";
+import { videoOnlyUi } from "./ui-video-only";
 import {
   CAMERA_CONTINUITY_NOTE,
   EDGE_NOTE,
@@ -527,6 +528,37 @@ const usedCredits: Record<string, string> = {
   he: "קרדיטים שנוצלו",
   id: "Kredit terpakai",
   th: "เครดิตที่ใช้",
+};
+
+const incompleteCredits: Record<string, [string, string]> = {
+  en: ["Credit total unavailable", "{{credits}} cr confirmed · total unavailable"],
+  it: ["Totale crediti non disponibile", "Confermati {{credits}} cr · totale non disponibile"],
+  es: ["Total de créditos no disponible", "{{credits}} cr confirmados · total no disponible"],
+  fr: ["Total des crédits indisponible", "{{credits}} cr confirmés · total indisponible"],
+  de: ["Gesamtverbrauch nicht verfügbar", "{{credits}} cr bestätigt · Gesamtsumme nicht verfügbar"],
+  pt: ["Total de créditos indisponível", "{{credits}} cr confirmados · total indisponível"],
+  nl: ["Totaal aantal credits niet beschikbaar", "{{credits}} cr bevestigd · totaal niet beschikbaar"],
+  pl: ["Suma kredytów niedostępna", "Potwierdzono {{credits}} cr · suma niedostępna"],
+  ro: ["Totalul creditelor nu este disponibil", "{{credits}} cr confirmate · total indisponibil"],
+  tr: ["Toplam kredi bilgisi yok", "{{credits}} kredi doğrulandı · toplam bilinmiyor"],
+  uk: ["Загальна кількість кредитів невідома", "Підтверджено {{credits}} кр. · загальна сума невідома"],
+  ru: ["Общее число кредитов неизвестно", "Подтверждено {{credits}} кр. · общая сумма неизвестна"],
+  ar: ["إجمالي الأرصدة المستخدمة غير متاح", "تم تأكيد استخدام {{credits}} من الأرصدة · الإجمالي غير متاح"],
+  hi: ["कुल क्रेडिट की जानकारी उपलब्ध नहीं है", "{{credits}} क्रेडिट की पुष्टि हुई · कुल राशि उपलब्ध नहीं है"],
+  ja: ["合計クレジット数は不明です", "{{credits}} クレジット確定・合計は不明です"],
+  ko: ["총 크레딧을 확인할 수 없음", "{{credits}} 크레딧 확인됨 · 총액 확인 불가"],
+  zh: ["无法确认所用点数总额", "已确认 {{credits}} 点 · 总额未知"],
+  vi: ["Chưa rõ tổng số tín dụng", "Đã xác nhận {{credits}} tín dụng · chưa rõ tổng số"],
+  da: ["Samlet kreditforbrug ukendt", "{{credits}} cr bekræftet · samlet forbrug ukendt"],
+  sv: ["Total kreditförbrukning okänd", "{{credits}} cr bekräftade · totalsumma okänd"],
+  no: ["Totalt kredittforbruk ukjent", "{{credits}} cr bekreftet · totalbeløp ukjent"],
+  fi: ["Krediittien kokonaismäärä ei tiedossa", "Vahvistettu {{credits}} cr · kokonaismäärä ei tiedossa"],
+  cs: ["Celkový počet kreditů není znám", "Potvrzeno {{credits}} cr · celkový počet není znám"],
+  hu: ["A kreditek végösszege nem ismert", "{{credits}} kredit megerősítve · a végösszeg nem ismert"],
+  el: ["Άγνωστο σύνολο μονάδων", "Επιβεβαιωμένες μονάδες {{credits}} · άγνωστο σύνολο"],
+  he: ["סך הקרדיטים אינו ידוע", "אושרו {{credits}} קרדיטים · הסכום הכולל אינו ידוע"],
+  id: ["Total kredit tidak tersedia", "{{credits}} kredit dikonfirmasi · total tidak tersedia"],
+  th: ["ไม่ทราบยอดเครดิตรวม", "ยืนยันแล้ว {{credits}} เครดิต · ไม่ทราบยอดรวม"],
 };
 
 const detailCopy: Record<string, [string, string, string]> = {
@@ -1548,6 +1580,7 @@ export const editorReceiptUi = Object.fromEntries(
     language,
     {
       ...editorCoverageUi[language],
+      ...videoOnlyUi[language],
       ...canvasColorUi[language],
       "Hold to see this shot without color or motion edits": shotPeek[language],
       [briefFailure.en]: briefFailure[language],
@@ -1562,6 +1595,8 @@ export const editorReceiptUi = Object.fromEntries(
       "Choose fewer improvements to continue.": fewerImprovements[language],
       ...editorialStockUi[language],
       "Credits used": translation,
+      [incompleteCredits.en[0]]: incompleteCredits[language][0],
+      [incompleteCredits.en[1]]: incompleteCredits[language][1],
       [PAUSE_HELD]: keptPause[language],
       [VISUAL_PAUSE_HELD]: keptPicture[language],
       [SPEECH_TRIM_HELD]: speechCutCopy[language][0],

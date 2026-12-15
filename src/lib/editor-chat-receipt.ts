@@ -1,5 +1,26 @@
 import type { EditorChatMessage } from "@contracts/editor-chat";
+import { creditReceiptSummary } from "@contracts/credit-receipt";
 import type { EditProject } from "@contracts/workspace";
+import type { TFunction } from "i18next";
+
+/** A missing receipt is not a pending request or proof that a step was free. */
+export function editorCreditReceipt(
+  message: Pick<
+    EditorChatMessage,
+    "status" | "creditReceipts" | "creditReceiptsComplete"
+  >,
+  ui: TFunction<"ui">
+) {
+  if (message.status === "planning" || message.status === "running") return "… cr";
+  const receipts = message.creditReceipts;
+  const { credits, reserved } = creditReceiptSummary(receipts);
+  if (!Number.isSafeInteger(credits)) return ui("Credit total unavailable");
+  if (message.creditReceiptsComplete === true && receipts && !reserved)
+    return `${credits} cr`;
+  return credits > 0
+    ? ui("{{credits}} cr confirmed · total unavailable", { credits })
+    : ui("Credit total unavailable");
+}
 
 /** Execution state owns the headline; planning prose stays in the details. */
 export function editorChatReceipt(

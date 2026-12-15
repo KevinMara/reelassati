@@ -914,6 +914,8 @@ export function AutonomousEditor({
             runWorkspace.assets.find(asset => asset.id === source.id)!
           ),
           captions: captions && !chosenCaptions,
+          automaticCaptionLayout: delegatesEditChoices(style) && !reviewedDialogue &&
+            !chosenCaptions && !referenceBrief && !pendingStyleExamples.length,
           speechTiming: true,
           measureCatalogSilence: delegatesEditChoices(style) && !reviewedDialogue &&
               !chosenCaptions && !referenceBrief && !pendingStyleExamples.length

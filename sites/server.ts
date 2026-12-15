@@ -6128,6 +6128,12 @@ async function runPaidAiAction(
         .first<{ status: string }>();
       return hold?.status === "reserved" || hold?.status === "settled";
     };
+  const releaseFailedAction = () => {
+    // This request is returning an error. Its own release must not look like
+    // an external cancellation while we attach the final credit receipt.
+    if (input.analysisControl) input.analysisControl.onCheck = undefined;
+    return releaseCreditReservation(env, reservation);
+  };
   try {
     input.analysisControl?.signal.throwIfAborted();
     const response = await action(reservation);
@@ -6142,11 +6148,11 @@ async function runPaidAiAction(
       if (!input.settledDuringAction)
         await settleCreditReservation(env, reservation);
     } else {
-      await releaseCreditReservation(env, reservation);
+      await releaseFailedAction();
     }
     return await responseWithCreditReceipt(env, user, response, reservation);
   } catch (cause) {
-    await releaseCreditReservation(env, reservation).catch(() => undefined);
+    await releaseFailedAction().catch(() => undefined);
     if (cause instanceof Response)
       throw await responseWithCreditReceipt(env, user, cause, reservation);
     throw cause;

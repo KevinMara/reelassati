@@ -1,6 +1,9 @@
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { build } from "esbuild";
+import postcss from "postcss";
 import puppeteer, { type Browser, type Page } from "puppeteer-core";
+import tailwindcss from "tailwindcss";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 const chrome = [
@@ -13,11 +16,17 @@ const chrome = [
 // Two yellow 32×32 frames at 2 fps, VP9. The real browser must decode the file.
 const video = "GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJChYECGFOAZwEAAAAAAAHNEU2bdLpNu4tTq4QVSalmU6yBoU27i1OrhBZUrmtTrIHGTbuMU6uEElTDZ1OsggETTbuMU6uEHFO7a1OsggG37AEAAAAAAABZAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVSalmoCrXsYMPQkBNgIRMYXZmV0GETGF2ZkSJiECPQAAAAAAAFlSua8iuAQAAAAAAAD/XgQFzxYgAAAAAAAAAAZyBACK1nIN1bmSIgQCGhVZfVlA5g4EBI+ODhB3NZQDgkLCBILqBIJqBAlWwhFW5gQESVMNn1HNz0WPAi2PFiAAAAAAAAAABZ8icRaOHRU5DT0RFUkSHj0xhdmMgbGlidnB4LXZwOWfIoUWjiERVUkFUSU9ORIeTMDA6MDA6MDEuMDAwMDAwMDAwAB9DtnXG54EAo6yBAACAgkmDQgAB8AH2ADgkHBhKAAAwYAAAEN//+7rfP/////UiN////0gAAKOTgQH0AIYAQJKcAFAAAAMgAABDQBxTu2uRu4+zgQC3iveBAfGCAWzwgQM=";
 
+// A one-second, 32×32 VP9 MP4, two yellow frames with no audio stream.
+const videoOnly = "AAAAHGZ0eXBpc29tAAACAGlzb21pc28ybXA0MQAAAvZtb292AAAAbG12aGQAAAAAAAAAAAAAAAAAAAPoAAAD6AABAAABAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACAAACRXRyYWsAAABcdGtoZAAAAAMAAAAAAAAAAAAAAAEAAAAAAAAD6AAAAAAAAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAEAAAAAAIAAAACAAAAAAACRlZHRzAAAAHGVsc3QAAAAAAAAAAQAAA+gAAAAAAAEAAAAAAb1tZGlhAAAAIG1kaGQAAAAAAAAAAAAAAAAAAEAAAABAAFXEAAAAAAAtaGRscgAAAAAAAAAAdmlkZQAAAAAAAAAAAAAAAFZpZGVvSGFuZGxlcgAAAAFobWluZgAAABR2bWhkAAAAAQAAAAAAAAAAAAAAJGRpbmYAAAAcZHJlZgAAAAAAAAABAAAADHVybCAAAAABAAABKHN0YmwAAACoc3RzZAAAAAAAAAABAAAAmHZwMDkAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAAAIAAgAEgAAABIAAAAAAAAAAEPTGF2YyBsaWJ2cHgtdnA5AAAAAAAAAAAAAAAAAAAAAAAY//8AAAAUdnBjQwEAAAAACoICAgIAAAAAAApmaWVsAQAAAAAQcGFzcAAAAAEAAAABAAAAFGJ0cnQAAAAAAAABuAAAAAAAAAAYc3R0cwAAAAAAAAABAAAAAgAAIAAAAAAUc3RzcwAAAAAAAAABAAAAAQAAABxzdHNjAAAAAAAAAAEAAAABAAAAAgAAAAEAAAAcc3RzegAAAAAAAAAAAAAAAgAAACgAAAAPAAAAFHN0Y28AAAAAAAAAAQAAAyIAAAA9dWR0YQAAADVtZXRhAAAAAAAAACFoZGxyAAAAAAAAAABtZGlyYXBwbAAAAAAAAAAAAAAAAAhpbHN0AAAACGZyZWUAAAA/bWRhdIJJg0IAAfAB9gA4JBwYXgAAMGAAABDf//tjIP/////Cg0////o0AACGAECSnABRgAADIAAAQ0A=";
+
 describe.skipIf(!chrome)("Library and Analyzer video links", () => {
   let browser: Browser, page: Page;
+  let bundle: string, dialogCss: string;
   beforeAll(async () => {
     const stubs = `
       import {editorNov1Ui} from "./src/lib/i18n/locales/ui-editor-nov1";
+      import {editorReceiptUi} from "./src/lib/i18n/locales/ui-editor-receipts";
+      import {italianUi} from "./src/lib/i18n/locales/ui-it";
       import {VIDEO_ANALYSIS_SCHEMA_VERSION} from "./contracts/video-analysis";
       import {createElement} from "react";
       const source=(id,duration,patch={})=>({id,duration,name:"Imported video.webm",kind:"video",
@@ -32,7 +41,8 @@ describe.skipIf(!chrome)("Library and Analyzer video links", () => {
       window.probe={saved:[],timeline:[],requests:0,uploads:0,analysis:0};
       export const platformApiUrl=path=>"https://fixture.invalid"+path;
       crypto.randomUUID ??= () => "local-event";
-      export const useUiText = () => key => editorNov1Ui.it[key] || key;
+      export const useUiText = () => key => editorNov1Ui.it[key] || editorReceiptUi.it[key] ||
+        (key==="Cancel" ? italianUi.Cancel : key);
       export const translateUi = useUiText(), getUiLocale = () => "it";
       export const useTranslation = () => ({i18n:{language:"it"}});
       export const useWorkspace = () => ({
@@ -48,7 +58,13 @@ describe.skipIf(!chrome)("Library and Analyzer video links", () => {
       export const captureUploadRequestScope = async () => scope, selectedBrand = () => "fixture",
         verifyUploadRequestScope = async current => { if(current!==scope) fail() }, PlatformApiError = Error;
       export const platformApi = {
-        fetchSocialVideo:async()=>{window.probe.requests++;return new Response(null,{status:422})},
+        fetchSocialVideo:async url=>{
+          window.probe.requests++;
+          if (new URL(url).hostname==="www.instagram.com")
+            return new Response(Uint8Array.from(atob("${videoOnly}"), c=>c.charCodeAt(0)),
+              {headers:{"Content-Type":"video/mp4"}});
+          return new Response(null,{status:422});
+        },
         uploadAsset:async(file,kind,progress,_,options)=>{
           await verifyUploadRequestScope(options.scope);
           window.probe.uploads++;progress(100);
@@ -59,6 +75,7 @@ describe.skipIf(!chrome)("Library and Analyzer video links", () => {
       export const AnalyzerWorkspace = () => null, StudioSelect = props => createElement("select",props),
         AiProvenanceBadge = () => null;
       const icon = () => null;
+      export const XIcon = icon, VolumeX = props => createElement("svg",props);
       export {icon as AlertCircle, icon as Check, icon as ChevronRight, icon as Film, icon as Gauge,
         icon as Link2, icon as Loader2, icon as Search, icon as Sparkles, icon as Upload, icon as WandSparkles};
       export default {};
@@ -99,7 +116,13 @@ describe.skipIf(!chrome)("Library and Analyzer video links", () => {
     page = await browser.newPage();
     await page.setOfflineMode(true);
     await page.setContent("<main></main>");
-    await page.addScriptTag({ content: result.outputFiles[0].text });
+    bundle = result.outputFiles[0].text;
+    await page.addScriptTag({ content: bundle });
+    // Generate the dialog's real sizing and wrapping utilities, not a mock layout.
+    const content = ["src/components/ui/dialog.tsx", "src/hooks/useVideoOnlyChoice.tsx"]
+      .map(file => ({ raw: readFileSync(join(process.cwd(), file), "utf8"), extension: "tsx" }));
+    dialogCss = (await postcss([tailwindcss({ content })])
+      .process("@tailwind base; @tailwind utilities;", { from: undefined })).css;
     await page.click('[data-tour="analysis-source"] button[aria-pressed=false]');
   }, 90000);
   afterAll(async () => { await browser?.close(); }, 60000);
@@ -238,6 +261,103 @@ describe.skipIf(!chrome)("Library and Analyzer video links", () => {
     else
       expect(await page.evaluate(() => document.body.innerText)).toContain("My original.webm");
   }, 45000);
+
+  it.each(["Library", "Analyzer"].flatMap(surface =>
+    ["original", "keep", "cancel", "escape"].map(choice => [surface, choice])
+  ))("%s asks before saving a video-only post · %s", async (surface, choice) => {
+    const mobile = await browser.newPage();
+    try {
+      await mobile.setOfflineMode(true);
+      mobile.setDefaultTimeout(7500);
+      await mobile.setViewport({ width: 360, height: 640 });
+      await mobile.setContent("<main></main>");
+      await mobile.addStyleTag({ content: dialogCss });
+      await mobile.addScriptTag({ content: bundle });
+      const library = surface === "Library";
+      const field = library ? 'input[aria-label="Link video"]' : "#public-video-url";
+      const action = library ? 'button[aria-label="Importa"]' : '[data-tour="analysis-run"]';
+      if (!library)
+        await mobile.click('[data-tour="analysis-source"] button[aria-pressed=false]');
+      await mobile.focus(field);
+      await mobile.keyboard.sendCharacter("https://www.instagram.com/reel/AbcXYZ12_3-/?tracking=private");
+      await mobile.focus(action);
+      await mobile.keyboard.press("Enter");
+
+      const dialog = '[role="dialog"]';
+      const focused = () => mobile.evaluate(() => document.activeElement?.textContent);
+      const state = () => mobile.evaluate("window.probe");
+      const pending = { requests: 1, uploads: 0, analysis: 0, timeline: [], saved: [] };
+      await mobile.waitForSelector(dialog, { visible: true, timeout: 10000 });
+      await mobile.waitForFunction(() => document.activeElement ===
+        document.querySelector('[role="dialog"] button'), { timeout: 5000 });
+      expect(await state()).toEqual(pending);
+      expect(await mobile.$eval(dialog, el => {
+        const label = (name: string) => document.getElementById(el.getAttribute(name) || "")?.textContent;
+        const box = el.getBoundingClientRect();
+        return {
+          title: label("aria-labelledby"), detail: label("aria-describedby"),
+          buttons: Array.from(el.querySelectorAll("button"), button => button.textContent),
+          fits: innerWidth === 360 && box.left >= 0 && box.right <= innerWidth &&
+            box.top >= 0 && box.bottom <= innerHeight && el.scrollWidth <= el.clientWidth &&
+            Array.from(el.querySelectorAll("button")).every(button => {
+              const rect = button.getBoundingClientRect();
+              return rect.height >= 36 && rect.top >= box.top && rect.bottom <= box.bottom &&
+                rect.left >= box.left && rect.right <= box.right && button.scrollWidth <= button.clientWidth;
+            }),
+        };
+      })).toEqual({
+        title: "Nessuna traccia audio",
+        detail: "Questa copia non ha una traccia audio. Se il post ha l’audio, carica il video originale per conservarlo.",
+        buttons: ["Carica il video originale", "Usa senza audio", "Annulla"],
+        fits: true,
+      });
+
+      if (choice === "original") {
+        const [picker] = await Promise.all([
+          mobile.waitForFileChooser({ timeout: 5000 }),
+          mobile.keyboard.press("Enter"),
+        ]);
+        await picker.cancel();
+        expect(await state()).toEqual(pending);
+        await mobile.$eval(dialog + ' input[type="file"]', (el, data) => {
+          const transfer = new DataTransfer();
+          const bytes = Uint8Array.from(atob(data), c => c.charCodeAt(0));
+          transfer.items.add(new File([bytes], "My original.webm", { type: "video/webm" }));
+          (el as HTMLInputElement).files = transfer.files;
+          el.dispatchEvent(new Event("change", { bubbles: true }));
+        }, video);
+      } else if (choice === "escape") {
+        await mobile.keyboard.press("Escape");
+      } else {
+        await mobile.keyboard.press("Tab");
+        expect(await focused()).toBe("Usa senza audio");
+        if (choice === "cancel") {
+          await mobile.keyboard.press("Tab");
+          expect(await focused()).toBe("Annulla");
+        }
+        await mobile.keyboard.press("Enter");
+      }
+      await mobile.waitForSelector(dialog, { hidden: true, timeout: 5000 });
+      if (choice === "cancel" || choice === "escape") {
+        await mobile.waitForSelector(action + ":enabled", { timeout: 5000 });
+        expect(await state()).toEqual(pending);
+        return;
+      }
+      await mobile.waitForFunction("window.probe.saved.length > 0", { timeout: 10000 });
+      if (!library) await mobile.waitForSelector("#existing-video", { timeout: 5000 });
+      const original = choice === "original";
+      expect(await state()).toEqual({
+        ...pending, uploads: 1,
+        saved: [expect.objectContaining({
+          name: original ? "My original.webm" : "Imported video.mp4",
+          contentType: original ? "video/webm" : "video/mp4",
+          size: Buffer.from(original ? video : videoOnly, "base64").length, duration: 1,
+        })],
+      });
+    } finally {
+      await mobile.close();
+    }
+  }, 30000);
 
   it("removes the original upload option when the post changes", async () => {
     const field = 'input[aria-label="Link video"]';

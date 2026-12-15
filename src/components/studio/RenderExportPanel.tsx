@@ -43,10 +43,12 @@ export function RenderExportPanel({
   project,
   onClose,
   onBrief,
+  briefHold,
 }: {
   project: EditProject;
   onClose: () => void;
   onBrief?: (signal: AbortSignal) => Promise<void>;
+  briefHold?: string;
 }) {
   const ui = useUiText();
   const { user } = useAuth();
@@ -114,7 +116,9 @@ export function RenderExportPanel({
     [project.id, workspace.profile.email, brandId, user?.id, workspaceChanged]
   );
 
-  const briefBlocked = busy || readingBrief || workspaceChanged || saving || !!workspaceError || !onBrief;
+  const briefBlocked = busy || readingBrief || workspaceChanged || saving || !!workspaceError || !!briefHold || !onBrief;
+  const waitingForEdit = !busy && !readingBrief && !workspaceChanged && !saving && !workspaceError
+    ? briefHold : undefined;
   async function downloadBrief() {
     if (briefBlocked || !onBrief || briefJob.current) return;
     const job = new AbortController();
@@ -513,8 +517,15 @@ export function RenderExportPanel({
           />
         )}
         {briefError && <p role="alert" className="text-sm text-destructive">{ui(briefError)}</p>}
+        {waitingForEdit && (
+          <p id={`${settingsId}-brief-status`} role="status" className="text-center text-sm text-muted-foreground">
+            {waitingForEdit}
+          </p>
+        )}
         <button
           type="button"
+          title={waitingForEdit}
+          aria-describedby={waitingForEdit ? `${settingsId}-brief-status` : undefined}
           disabled={briefBlocked}
           aria-busy={readingBrief || saving}
           className="text-sm text-foreground/70 underline underline-offset-4 disabled:opacity-60"

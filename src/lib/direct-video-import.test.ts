@@ -3,6 +3,7 @@ import {
   fetchDirectVideo, importDirectVideo, INVALID_VIDEO_ORIGINAL, probePlayableVideo, UnavailableSocialPost,
 } from "./direct-video-import";
 import { PUBLIC_VIDEO_MAX_BYTES } from "@contracts/public-video";
+import * as mp4Timing from "@contracts/analysis-proxy";
 import { INTERFACE_LANGUAGE_CODES } from "@contracts/interface-language";
 import * as platform from "./platform-api";
 import { loadUiLocale } from "./i18n/load-ui-locale";
@@ -28,6 +29,9 @@ describe("video import feedback", () => {
       const keys = [
         "Paste the full HTTPS link to a public video post or an MP4, MOV or WebM file.",
         "Upload original video",
+        "No audio track",
+        "This copy has no audio track. If the post has sound, upload the original video to keep it.",
+        "Use without audio",
         INVALID_VIDEO_ORIGINAL,
         "Downloading video · {{size}}",
         "Checking video duration and playback…",
@@ -82,6 +86,43 @@ describe("user original for an unavailable public page", () => {
   const post = "https://www.youtube.com/watch?v=JOhiWY7XmoY&tracking=private";
   const scope = { ownerId: "test", ownerEmail: "test@example.com", brandId: "default" };
   const original = new File([mp4], "My source.mp4", { type: "video/mp4" });
+
+  it.each(["use", "replace", "cancel", "switch", "unknown", "audio"] as const)(
+    "resolves a known video-only social copy before upload (%s)", async mode => {
+      fakeVideo();
+      const resolve = vi.spyOn(platformApi, "fetchSocialVideo").mockResolvedValueOnce(new Response(mp4));
+      const verify = vi.spyOn(platform, "verifyUploadRequestScope").mockResolvedValue(undefined);
+      const upload = vi.spyOn(platformApi, "uploadAsset").mockImplementation(async file => ({
+        id: "stored", name: file.name, size: file.size, kind: "video",
+        contentType: file.type, url: "/private-asset", status: "ready",
+        createdAt: "2026-12-12T00:00:00Z",
+      }));
+      vi.spyOn(mp4Timing, "readMp4VideoTimingByRange").mockResolvedValue(
+        mode === "unknown" ? null : {
+          duration: 8, videoDuration: 8, frameTimes: new Float64Array(), displayAspect: 1,
+          width: 720, height: 720, rotation: 0, audioDuration: mode === "audio" ? 8 : null,
+        }
+      );
+      const onVideoOnly = vi.fn(async () => {
+        expect(upload).not.toHaveBeenCalled();
+        if (mode === "cancel") return;
+        if (mode === "switch") verify.mockRejectedValueOnce(new Error("workspace changed"));
+        return mode === "replace" ? original : "keep" as const;
+      });
+      const run = importDirectVideo(post, { scope, onVideoOnly });
+      if (mode === "cancel" || mode === "switch") {
+        await expect(run).rejects.toThrow(mode === "switch" ? /workspace changed/ : /cancel/i);
+        expect(upload).not.toHaveBeenCalled();
+      } else {
+        const asset = await run;
+        expect(upload).toHaveBeenCalledOnce();
+        if (mode === "replace") expect(upload.mock.calls[0][0]).toBe(original);
+        else expect(asset.name).toBe("Imported video.mp4");
+      }
+      expect(resolve).toHaveBeenCalledOnce();
+      expect(onVideoOnly).toHaveBeenCalledTimes(mode === "unknown" || mode === "audio" ? 0 : 1);
+    }
+  );
 
   it("only offers recovery on a social resolver 422, never a session or direct-file failure", async () => {
     const resolve = vi.spyOn(platformApi, "fetchSocialVideo");

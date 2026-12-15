@@ -1,4 +1,5 @@
 import type { Asset } from "@contracts/workspace";
+import { readMp4VideoTimingByRange } from "@contracts/analysis-proxy";
 import { getUiLocale, translateUi } from "./i18n/ui";
 import {
   socialVideoSource,
@@ -33,6 +34,9 @@ export class UnavailableSocialPost extends Error {
 
 export const INVALID_VIDEO_ORIGINAL =
   "Choose a playable MP4, MOV or WebM file up to 120 seconds and 256 MB.";
+
+export type VideoOnlyChoice = File | "keep" | undefined;
+export class VideoImportCancelled extends Error {}
 
 /** Inspect a locally owned blob; loadeddata proves a decodable picture, not just a declared MIME. */
 export async function probePlayableVideo(
@@ -244,6 +248,7 @@ export async function importDirectVideo(
     scope?: UploadRequestScope;
     onProgress?: (detail: string) => void;
     original?: File;
+    onVideoOnly?: (signal: AbortSignal) => Promise<VideoOnlyChoice>;
   } = {}
 ): Promise<Asset> {
   const scope = options.scope ?? (await captureUploadRequestScope());
@@ -254,9 +259,34 @@ export async function importDirectVideo(
     throw new Error(SOCIAL_VIDEO_UNAVAILABLE);
   if (original)
     options.onProgress?.(translateUi("Checking video duration and playback…"));
-  const local = original ? await checkOriginal(original, options.signal) : undefined;
-  const media = local ??
+  let local = original ? await checkOriginal(original, options.signal) : undefined;
+  let media = local ??
     (await fetchDirectVideo(value, options.signal, options.onProgress, scope));
+  const social = !original && socialVideoSource(value);
+  if (social && media.file.type === "video/mp4") {
+    const file = media.file;
+    const timing = await readMp4VideoTimingByRange(file.size, (offset, length) => {
+      options.signal?.throwIfAborted();
+      return file.slice(offset, offset + length).arrayBuffer();
+    });
+    options.signal?.throwIfAborted();
+    // Unknown metadata is not evidence of a missing track. A confirmed
+    // video-only rendition needs a decision before it reaches Library.
+    if (timing?.audioDuration === null) {
+      if (!options.onVideoOnly) throw new UnavailableSocialPost(social.provider);
+      await verifyUploadRequestScope(scope);
+      const signal = options.signal ?? new AbortController().signal;
+      signal.throwIfAborted();
+      const choice = await options.onVideoOnly(signal);
+      signal.throwIfAborted();
+      if (!choice) throw new VideoImportCancelled("Import cancelled");
+      if (choice !== "keep") {
+        options.onProgress?.(translateUi("Checking video duration and playback…"));
+        local = await checkOriginal(choice, signal);
+        media = local;
+      }
+    }
+  }
   options.signal?.throwIfAborted();
   await verifyUploadRequestScope(scope);
   options.signal?.throwIfAborted();

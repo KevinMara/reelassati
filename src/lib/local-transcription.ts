@@ -3,7 +3,7 @@ import { localSpeechSource } from "./local-speech-source";
 import type { SourceReview } from "@contracts/source-review";
 import { transcriptionWitnesses } from "./local-speech-refrain";
 import type { Asset, TranscriptSegment } from "@contracts/workspace";
-import { LOCAL_SILENCE_CHECK, LOCAL_SPEECH_MODEL, LOCAL_WORD_RECOGNITION } from "@contracts/local-speech-model";
+import { LOCAL_SILENCE_CHECK, LOCAL_SPEECH_MODEL, LOCAL_WINDOW_RECOGNITION, LOCAL_WORD_RECOGNITION } from "@contracts/local-speech-model";
 import { LocalSpeechUnavailable } from "./local-speech-cache";
 import { isItalianSpeech, ITALIAN_RANGE } from "./local-speech-range";
 import { decodedWaveform, TIMELINE_MEDIA_LIMITS } from "./timeline-media";
@@ -201,7 +201,9 @@ export async function transcribeMediaLocally(
         ...(recognizedLanguage && { localRecognition: {
           revision: isItalianSpeech(recognizedLanguage)
             ? ITALIAN_RANGE.revision
-            : LOCAL_WORD_RECOGNITION.revision,
+            : decoded.duration > 30 && /^(en|english)$/i.test(recognizedLanguage)
+              ? LOCAL_WINDOW_RECOGNITION.revision
+              : LOCAL_WORD_RECOGNITION.revision,
           language: recognizedLanguage,
         } }),
       };

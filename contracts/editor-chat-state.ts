@@ -541,7 +541,13 @@ export function normalizeEditorChatState(
         ? { releasedPlanTimeoutReceiptId: latestReceipt.id }
         : {}),
       ...(typeof row.creditReceiptsComplete === "boolean"
-        ? { creditReceiptsComplete: row.creditReceiptsComplete }
+        ? {
+            // A filtered or truncated ledger can only establish a subtotal.
+            creditReceiptsComplete:
+              row.creditReceiptsComplete &&
+              Array.isArray(row.creditReceipts) &&
+              receipts?.length === row.creditReceipts.length,
+          }
         : {}),
       ...(record(row.activity)?.kind === "auto-edit"
         ? {

@@ -4,10 +4,12 @@ import { Link2, Upload, Loader2 } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import type { Asset } from "@contracts/workspace";
 import { useVideoLinkValidation } from "@/hooks/useVideoLinkValidation";
+import { useVideoOnlyChoice } from "@/hooks/useVideoOnlyChoice";
 import {
   importDirectVideo,
   INVALID_VIDEO_ORIGINAL,
   UnavailableSocialPost,
+  VideoImportCancelled,
 } from "@/lib/direct-video-import";
 import { SocialOriginalUpload } from "./SocialOriginalUpload";
 import {
@@ -31,6 +33,7 @@ export function DirectVideoImport({
   const inputId = useId();
   const [url, setUrl] = useState("");
   const link = useVideoLinkValidation(url);
+  const videoOnly = useVideoOnlyChoice();
   const [busy, setBusy] = useState(false);
   const [detail, setDetail] = useState("");
   const [unavailable, setUnavailable] = useState<UnavailableSocialPost>();
@@ -65,6 +68,7 @@ export function DirectVideoImport({
         signal: abort.signal,
         scope,
         original,
+        onVideoOnly: videoOnly.ask,
         onProgress: value => {
           if (generation.current === id) setDetail(value);
         },
@@ -82,7 +86,9 @@ export function DirectVideoImport({
       }
     } catch (error) {
       if (generation.current !== id || abort.signal.aborted) return;
-      if (error instanceof UnavailableSocialPost) {
+      if (error instanceof VideoImportCancelled) {
+        setDetail("");
+      } else if (error instanceof UnavailableSocialPost) {
         setUnavailable(error);
         setDetail("");
       } else {
@@ -157,6 +163,7 @@ export function DirectVideoImport({
           </button>
         ) : null}
       </div>
+      {videoOnly.dialog}
       {unavailable && (
         <SocialOriginalUpload
           provider={unavailable.provider}

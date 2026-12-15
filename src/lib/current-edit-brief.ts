@@ -2,6 +2,18 @@ import { acceptedChangesForBrief, type EditProject } from "@contracts/workspace"
 
 type Response = { filename: string; brief: Record<string, unknown> };
 
+/** Insertion saves the timeline before optional local speech recognition.
+ * A late speech write still goes through the full snapshot checks below. */
+export function editBriefHold(
+  action: string | null, draft: string | null, ui: (key: string) => string
+) {
+  if (draft !== null) return `${ui("Project title")} · ${ui("Draft")}`;
+  if (!action || action === "local-speech") return;
+  return action === "upload" || action.startsWith("library-")
+    ? ui("Importing…")
+    : ui("Working…");
+}
+
 // Only decisions included by createAuthoritativeEditBrief. The server owns
 // transcript markers and provenance. Never rebuild a download from local data.
 const fields = [

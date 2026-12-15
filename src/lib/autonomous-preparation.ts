@@ -12,6 +12,7 @@ import {
   type SourceReview,
 } from "@contracts/source-review";
 import { mapChatTranscript } from "./editor-chat-execution";
+import { captionRestarts, readableCaptionEnds } from "./caption-restart";
 import type { TimelineWaveform } from "./timeline-media";
 import {
   MAX_SPEECH_RESTARTS,
@@ -319,6 +320,7 @@ export async function prepareAutonomousSources(input: {
   workspaceProjects?: readonly EditProject[];
   onSourceSpeech?: (speech: SourceSpeech) => Promise<void>;
   captions: boolean;
+  automaticCaptionLayout?: boolean;
   speechTiming?: boolean;
   reviewLanguage?: string;
   context: string;
@@ -566,12 +568,26 @@ export async function prepareAutonomousSources(input: {
       // Check after source-to-timeline mapping. An overlay may obscure
       // only part of a recording. Never split a phrase or its word clocks.
       const protection = automaticCaptionProtection(working, unverifiedPictures);
-      const cues = mapChatTranscript(
+      const mapCues = (segments: SourceSpeech["segments"]) => mapChatTranscript(
         { ...working, clips: targets },
         asset.id,
-        result.segments,
+        segments,
         waveform
       ).filter(cue => !protection.overlaps(cue));
+      const original = mapCues(result.segments);
+      const timed = captionRestarts(measured, waveform);
+      let cues = original;
+      if (timed !== result.segments) {
+        const candidate = mapCues(timed);
+        // A crop, repeated placement, or text protection can exclude part of
+        // a regrouped phrase. Keep every displayed word on each placement.
+        const text = (rows: SourceSpeech["segments"], id: string) =>
+          rows.filter(row => row.sourceClipId === id).map(row => row.text).join(" ");
+        if (targets.every(c => text(original, c.id) === text(candidate, c.id)))
+          cues = candidate;
+      }
+      if (input.automaticCaptionLayout && input.sources.length === 1)
+        cues = readableCaptionEnds(working, measured, original, cues, protection);
       if (cues.length && result.provenance)
         working.transcriptProvenance = result.provenance;
       working.transcript.push(...cues);

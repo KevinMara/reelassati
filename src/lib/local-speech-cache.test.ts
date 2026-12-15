@@ -74,6 +74,35 @@ const fresh = () =>
   vi.fn(async () => ({ ...current, transcript: current.segments[0].text }));
 
 describe("borrowed source speech and local recognition revisions", () => {
+  it("rechecks a borrowed English overlap once without replacing the donor or reviewed captions", async () => {
+    const asset = { ...source, duration: 45 };
+    const before = record("They flew over over four cities.");
+    before.localRecognition = stamp;
+    const line = before.segments[0];
+    line.start = 25.5;
+    line.end = 28;
+    for (const [i, w] of line.words!.entries()) {
+      w.start = [25.5, 26, 26.5, 26.52, 27, 27.5][i];
+      w.end = [26, 26.5, 27, 27, 27.5, 28][i];
+    }
+    const checked = structuredClone(before);
+    checked.localRecognition!.revision = "word-overlap-v1";
+    checked.provenance!.recordId = "current";
+    checked.segments[0].words!.splice(3, 1);
+    checked.segments[0].text = "They flew over four cities.";
+    const check = vi.fn(async () => checked);
+    const previous = donor(before);
+    const original = structuredClone(before);
+    expect(await speechForAddedMedia(asset, draft, [previous], check)).toEqual(checked);
+    expect(await speechForAddedMedia(asset, draft, [previous, donor(checked)], check)).toEqual(checked);
+    expect(await speechForAddedMedia(asset, previous, [], check)).toBeUndefined();
+    expect(before).toEqual(original);
+    const stale = { ...checked, localRecognition: stamp };
+    expect(await speechForAddedMedia(asset, draft, [donor(stale)], check)).toBe(stale);
+    before.provenance!.humanReview = { status: "reviewed" };
+    expect(await speechForAddedMedia(asset, draft, [previous], check)).toBe(before);
+    expect(check).toHaveBeenCalledOnce();
+  });
   it("refreshes an older Library source once, saves the new clock and leaves the donor untouched", async () => {
     const insert = fresh(),
       previous = donor(),

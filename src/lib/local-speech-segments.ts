@@ -85,7 +85,7 @@ export function localSpeechSegments(
   // DTW can place several lexical tokens at the same measured instant. Retain
   // every token as one indivisible multiword entry with the adjacent measured
   // interval; never invent an internal boundary or emit a zero-length cut.
-  const words: typeof measured = [];
+  const timed: typeof measured = [];
   let pending: typeof measured = [];
   const joinText = (parts: string[]) =>
     parts.join(" ").replace(/\s+([,.;:!?…])/gu, "$1");
@@ -94,7 +94,7 @@ export function localSpeechSegments(
       pending.push(word);
       continue;
     }
-    words.push(
+    timed.push(
       pending.length
         ? {
             text: joinText([...pending.map(item => item.text), word.text]),
@@ -106,7 +106,7 @@ export function localSpeechSegments(
     pending = [];
   }
   if (pending.length) {
-    const previous = words.at(-1);
+    const previous = timed.at(-1);
     if (!previous)
       throw new Error(
         "The local model returned speech without usable word timings. No paid fallback was started."
@@ -119,22 +119,39 @@ export function localSpeechSegments(
   }
   const segments: TranscriptSegment[] = [];
   const starts = new Set(output.phraseStarts);
+  // A decoder chunk like ",000" continues the preceding number. Keep both
+  // measured outer edges as one selectable word, including for word captions.
+  // Count the original slots so an in-cue join cannot pull in the next phrase.
+  const words: typeof timed = [];
+  const slots = [0];
+  for (const [i, word] of timed.entries()) {
+    const previous = words.at(-1);
+    if (
+      previous && previous.end === word.start && !starts.has(word.start) &&
+      /^(?:[.,٫٬．，]\p{Nd}+)+[%٪％\p{Sc}]?[.,;:!?…。！？،؟]?$/u.test(word.text) &&
+      /^[+\-−\p{Sc}]?\p{Nd}+(?:[.,٫٬．，]\p{Nd}+)*$/u.test(previous.text)
+    ) {
+      previous.text += word.text;
+      previous.end = word.end;
+    } else words.push(word);
+    slots[words.length] = i + 1;
+  }
   const newPhrase = (i: number) =>
     i === words.length || starts.has(words[i].start) || /[.!?]$/.test(words[i - 1].text);
   for (let index = 0; index < words.length;) {
     let end = index + 1;
     while (
       end < words.length &&
-      end - index < 7 &&
+      slots[end + 1] - slots[index] <= 7 &&
       words[end].end - words[index].start < 3.2 &&
       !newPhrase(end)
     )
       end++;
     // When the seven-word limit alone would leave a one-word flash, split
     // the recovered phrase between two measured words instead.
-    if (starts.size && end - index === 7 && !newPhrase(end) &&
+    if (starts.size && !newPhrase(end) && slots[end + 1] - slots[index] > 7 &&
         newPhrase(end + 1) && words[end].end - words[end].start < 0.75)
-      end = index + 4;
+      end = index + Math.ceil((end - index) / 2);
     const group = words.slice(index, end);
     segments.push({
       id: crypto.randomUUID(),

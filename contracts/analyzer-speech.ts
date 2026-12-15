@@ -2,6 +2,7 @@ import { parseLocalTranscriptSegments } from "./local-transcript";
 import {
   LOCAL_SILENCE_CHECK,
   LOCAL_SPEECH_MODEL,
+  LOCAL_WINDOW_RECOGNITION,
   LOCAL_WORD_RECOGNITION,
 } from "./local-speech-model";
 import type { SourceSpeech } from "./source-speech";
@@ -29,7 +30,8 @@ export function sourceRecognitionStamp(
   if (!whisperLanguages.has(language)) return {};
   const known = language === "it"
     ? ["italian-range-v1", "italian-range-v2", "italian-speech-v3", "italian-speech-v4"].includes(revision)
-    : revision === LOCAL_WORD_RECOGNITION.revision;
+    : revision === LOCAL_WORD_RECOGNITION.revision ||
+      (language === "en" && revision === LOCAL_WINDOW_RECOGNITION.revision);
   return known ? { localRecognition: { language, revision } } : {};
 }
 

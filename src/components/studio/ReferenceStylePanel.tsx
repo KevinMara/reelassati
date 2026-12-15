@@ -21,7 +21,8 @@ import {
   type UploadRequestScope,
 } from "@/lib/platform-api";
 import { selectedBrand } from "@/lib/workspace-scope";
-import { importDirectVideo, privateVideoSaveProgress } from "@/lib/direct-video-import";
+import { importDirectVideo, privateVideoSaveProgress, VideoImportCancelled } from "@/lib/direct-video-import";
+import { useVideoOnlyChoice } from "@/hooks/useVideoOnlyChoice";
 import { resolveMediaDuration } from "@/lib/media-metadata";
 import { validateFileSelection } from "@/lib/file-validation";
 import {
@@ -67,6 +68,7 @@ function ReferenceStyleSession({
   const aspects =
     purpose === "script" ? SCRIPT_REFERENCE_ASPECTS : EDIT_REFERENCE_ASPECTS;
   const [assetId, setAssetId] = useState("");
+  const videoOnly = useVideoOnlyChoice();
   const [url, setUrl] = useState("");
   const [selected, setSelected] = useState<string[]>([...aspects]);
   const [busy, setBusy] = useState(false);
@@ -191,8 +193,10 @@ function ReferenceStyleSession({
         );
       await task(scope, abort.signal, current, progress);
     } catch (cause) {
-      if (mounted.current && generation.current === id && !abort.signal.aborted)
-        setError(ui(editorFailureMessage(cause)));
+      if (mounted.current && generation.current === id && !abort.signal.aborted) {
+        if (cause instanceof VideoImportCancelled) setDetail("");
+        else setError(ui(editorFailureMessage(cause)));
+      }
     } finally {
       if (mounted.current && generation.current === id) {
         setBusy(false);
@@ -283,6 +287,7 @@ function ReferenceStyleSession({
       const imported = await importDirectVideo(url, {
         scope,
         signal,
+        onVideoOnly: videoOnly.ask,
         onProgress: progress,
       });
       current();
@@ -550,6 +555,7 @@ function ReferenceStyleSession({
           <WandSparkles aria-hidden="true" className="h-3.5 w-3.5" />
         </button>
       </fieldset>
+      {videoOnly.dialog}
       {busy && (
         <button
           type="button"

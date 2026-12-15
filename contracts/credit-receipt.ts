@@ -10,11 +10,12 @@ export function readCreditReceipt(value: unknown): CreditReceipt | undefined {
   const row = value as Partial<CreditReceipt>;
   if (
     typeof row.id !== "string" ||
-    !row.id ||
+    !row.id.trim() ||
     row.id.length > 120 ||
     !Number.isSafeInteger(row.credits) ||
     Number(row.credits) < 0 ||
-    !["reserved", "settled", "released"].includes(String(row.status))
+    typeof row.status !== "string" ||
+    !["reserved", "settled", "released"].includes(row.status)
   )
     return;
   return {
@@ -31,12 +32,17 @@ export function mergeCreditReceipt(
   return [...receipts.filter(item => item.id !== receipt.id), receipt];
 }
 
+export function creditReceiptSummary(receipts: CreditReceipt[] = []) {
+  const latest = new Map(receipts.map(receipt => [receipt.id, receipt]));
+  let credits = 0;
+  let reserved = false;
+  for (const receipt of latest.values()) {
+    if (receipt.status === "settled") credits += receipt.credits;
+    if (receipt.status === "reserved") reserved = true;
+  }
+  return { credits, reserved };
+}
+
 export function creditReceiptTotal(receipts: CreditReceipt[] = []) {
-  return [
-    ...new Map(receipts.map(receipt => [receipt.id, receipt])).values(),
-  ].reduce(
-    (total, receipt) =>
-      total + (receipt.status === "settled" ? receipt.credits : 0),
-    0
-  );
+  return creditReceiptSummary(receipts).credits;
 }

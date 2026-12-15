@@ -13,6 +13,7 @@ export interface SpeechCutBoundary {
 const quietPeak = 0.008;
 const audiblePeak = 0.024;
 const maxRelease = 0.35;
+export { maxRelease as MAX_SPEECH_RELEASE };
 export const MAX_CHAT_SPEECH_BOUNDARIES = 200;
 
 export function parseSpeechCutBoundaries(raw: unknown): SpeechCutBoundary[] {

@@ -1,11 +1,10 @@
 import { composerToken, rankComposerCommands } from "@/lib/composer-commands";
-import { creditReceiptTotal } from "@contracts/credit-receipt";
 import { ConciseResponse } from "./ConciseResponse";
 import { EditorialNotes } from "./EditorialNotes";
 import { useEditorRetryClock } from "./useEditorRetryClock";
 import { EditorialCoverage, StyleExampleSources } from "./EditorialCoverage";
 import { editorFailureMessage } from "@contracts/editor-errors";
-import { editorChatReceipt } from "@/lib/editor-chat-receipt";
+import { editorChatReceipt, editorCreditReceipt } from "@/lib/editor-chat-receipt";
 import { displayAutoEditInput } from "@/lib/auto-edit-direction";
 import { ReferenceGuidance } from "./ReferenceGuidance";
 import { persistedAutonomousReceipt, savedAutoEditPlan, savedContentDecisions } from "@/lib/autonomous-result-receipt";
@@ -1285,22 +1284,11 @@ export function EditorChat({
                         </details>
                       )}
                       <div
-                        className="mt-2 flex items-center gap-1 text-[10px] leading-none text-foreground/40"
+                        className="mt-2 flex items-center gap-1 text-[11px] leading-snug text-muted-foreground"
                         title={ui("Credits used")}
                       >
                         <span aria-hidden="true">·</span>
-                        <span>
-                          {message.creditReceiptsComplete === true &&
-                          !["planning", "running"].includes(
-                            message.status ?? ""
-                          ) &&
-                          !message.creditReceipts?.some(
-                            receipt => receipt.status === "reserved"
-                          )
-                            ? creditReceiptTotal(message.creditReceipts)
-                            : "…"}{" "}
-                          cr
-                        </span>
+                        <span>{editorCreditReceipt(message, ui)}</span>
                       </div>
                     </div>
                   )}

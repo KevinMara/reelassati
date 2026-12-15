@@ -225,7 +225,7 @@ import {
   PlatformApiError,
 } from "@/lib/platform-api";
 import { stageLibraryProject } from "@/lib/library-project-append";
-import { currentEditBrief } from "@/lib/current-edit-brief";
+import { currentEditBrief, editBriefHold } from "@/lib/current-edit-brief";
 import { useWorkspace } from "@/providers/workspace";
 import { useFileDropZone } from "@/hooks/useFileDropZone";
 import type { ContentProvenance } from "@contracts/compliance";
@@ -2270,7 +2270,8 @@ export default function EditorPage() {
 
   const downloadEditBrief = async (signal: AbortSignal) => {
     if (!project) return;
-    setBusyAction("export-brief");
+    // The modal owns its read lock. Never replace a running insertion task.
+    setBusyAction(action => action ?? "export-brief");
     setLocalError(null);
     try {
       const owner = workspace.profile.email.toLowerCase();
@@ -4446,7 +4447,8 @@ export default function EditorPage() {
         <RenderExportPanel
           project={project}
           onClose={() => setExportOpen(false)}
-          onBrief={busyAction || titleDraft !== null ? undefined : downloadEditBrief}
+          onBrief={downloadEditBrief}
+          briefHold={editBriefHold(busyAction, titleDraft, ui)}
         />
       )}
     </div>

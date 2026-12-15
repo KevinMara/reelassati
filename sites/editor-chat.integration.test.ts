@@ -10,6 +10,7 @@ import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import worker from "./server";
 import {
+  ANALYZER_HEARTBEAT_MS,
   ANALYZER_STREAM_TYPE,
   EDIT_PLAN_DEADLINE_MS,
 } from "../contracts/analyzer-transport";
@@ -4234,6 +4235,47 @@ describe("foreground K3 auto-edit planning", () => {
       } finally {
         providerFailure = undefined;
         failureLog.mockRestore();
+      }
+    }
+  );
+  it.each(["normal", "during receipt"] as const)(
+    "keeps the released plan receipt and billing explanation with a %s heartbeat",
+    async timing => {
+      const body = await input();
+      const before = balance(), calls = providerCalls.length;
+      const log = vi.spyOn(console, "error").mockImplementation(() => {});
+      const read = Statement.prototype.first;
+      let advanced = false;
+      vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+      const receipt = vi.spyOn(Statement.prototype, "first").mockImplementation(
+        async function (this: Statement) {
+          if (timing === "during receipt" && !advanced &&
+              this.sql.startsWith("SELECT id, amount, status FROM credit_ledger WHERE id =")) {
+            advanced = true;
+            // The provider failed and this request just released its own hold.
+            await vi.advanceTimersByTimeAsync(ANALYZER_HEARTBEAT_MS);
+          }
+          return read.call(this);
+        }
+      );
+      providerFailure = { status: 402, payload: { error: { code: 402, message: "private details" } } };
+      try {
+        const response = await request("/api/ai/edit-plan", body);
+        const failure = await response.json();
+        expect(advanced).toBe(timing === "during receipt");
+        expect(response.status, JSON.stringify(failure)).toBe(503);
+        expect(failure).toMatchObject({
+          reason: "provider_billing_unavailable",
+          creditReceipt: { status: "released", credits: 0 },
+        });
+        expect(JSON.stringify(failure)).not.toContain("private details");
+        expect(balance()).toBe(before);
+        expect(providerCalls.length).toBe(calls + 1);
+      } finally {
+        providerFailure = undefined;
+        vi.useRealTimers();
+        receipt.mockRestore();
+        log.mockRestore();
       }
     }
   );

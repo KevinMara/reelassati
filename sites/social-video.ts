@@ -8,6 +8,7 @@ import {
   type SocialVideoProvider,
 } from "../contracts/social-video";
 import { PUBLIC_VIDEO_MAX_BYTES } from "../contracts/public-video";
+import { preferInstagramAudio } from "./instagram-rendition";
 import { publicPlayerUrls } from "./public-player-sources";
 
 // Workers may send no User-Agent. Identify the app on public Facebook pages
@@ -239,7 +240,7 @@ export function socialMediaCandidates(
 
 /** A public Instagram widget can also describe suggested videos and carousel
  * children. Only its requested top-level video can become the imported asset. */
-function instagramWidgetCandidates(html: string, shortcode: string): string[] {
+function instagramWidgetCandidates(html: string, shortcode: string, verified: () => void): string[] {
   let structured = false;
   for (const match of html.matchAll(/"contextJSON"\s*:\s*("(?:\\.|[^"\\])*")/g)) {
     let widget;
@@ -256,13 +257,39 @@ function instagramWidgetCandidates(html: string, shortcode: string): string[] {
     const video = widget.gql_data?.shortcode_media;
     if (video?.shortcode === shortcode && video.__typename === "GraphVideo" &&
         video.is_video === true && typeof video.video_url === "string" &&
-        allowedSocialMediaUrl(video.video_url, "instagram"))
+        allowedSocialMediaUrl(video.video_url, "instagram")) {
+      if (widget.context.copyright_blocked === false && video.has_audio !== false &&
+          !video.is_private && !video.owner?.is_private && !video.copyright_blocked) verified();
       return [video.video_url];
+    }
   }
   if (structured) return [];
   // Older embeds publish their own media in page-level OpenGraph tags.
   const metadata = (html.match(/<meta\b[^>]*>/gi) ?? []).join("\n");
   return socialMediaCandidates(metadata, "instagram");
+}
+
+// Recovery is deliberately narrower than initial discovery. Only the exact
+// top-level, public post may supply renditions. Never follow suggestions,
+// embedded child IDs, separate sound URLs or arbitrary player references.
+function instagramAlternatives(html: string, code: string): string[] {
+  for (const match of html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)) {
+    let post;
+    try {
+      post = JSON.parse(match[1])?.data?.xig_polaris_media?.if_not_gated_logged_out;
+    } catch { continue; }
+    if (post?.code !== code || post.media_type !== 2) continue;
+    if (post.copyright_blocked || post.is_private || post.user?.is_private || post.owner?.is_private ||
+        post.has_audio === false || !Array.isArray(post.video_versions)) return [];
+    const urls = new Set<string>();
+    for (const version of post.video_versions.slice(0, 4)) {
+      const url = version?.url;
+      if (version?.copyright_blocked || version?.is_private || version?.has_audio === false) continue;
+      if (typeof url === "string" && allowedSocialMediaUrl(url, "instagram")) urls.add(url);
+    }
+    return [...urls];
+  }
+  return [];
 }
 
 type FailureStage =
@@ -324,12 +351,16 @@ async function boundedText(
 ) {
   if (!response.body) throw new SocialVideoError("post-body", response.status);
   const reader = response.body.getReader();
+  const abort = () => { void reader.cancel(signal.reason).catch(() => undefined); };
+  signal.addEventListener("abort", abort, { once: true });
   const decoder = new TextDecoder();
   let size = 0,
     text = "";
   try {
     for (;;) {
+      signal.throwIfAborted();
       const { done, value } = await reader.read();
+      signal.throwIfAborted();
       if (done) break;
       size += value.byteLength;
       if (size > maxBytes)
@@ -342,6 +373,7 @@ async function boundedText(
       ? error
       : fetchFailure(signal, "post-body", response.status);
   } finally {
+    signal.removeEventListener("abort", abort);
     await reader.cancel().catch(() => undefined);
     reader.releaseLock();
   }
@@ -359,9 +391,10 @@ async function publicPostHtml(
   provider: SocialVideoProvider,
   signal: AbortSignal,
   fetcher: typeof fetch,
-  requestedId?: string
+  requestedId?: string,
+  redirectLimit = 3
 ): Promise<{ html: string; url: URL }> {
-  for (let redirects = 0; redirects <= 3; redirects++) {
+  for (let redirects = 0; redirects <= redirectLimit; redirects++) {
     signal.throwIfAborted();
     const response = await fetcher(pageUrl, {
       redirect: "manual",
@@ -419,6 +452,8 @@ async function publicPostHtml(
   throw new SocialVideoError("post-redirect");
 }
 
+// Do not queue another recovered movie behind a slow consumer in this isolate.
+let stagedReplies = 0;
 export async function fetchSocialVideo(
   value: string,
   signal: AbortSignal,
@@ -443,7 +478,11 @@ export async function fetchSocialVideo(
     fetcher,
     requestedId
   );
-  let candidates = isInstagram && postId ? instagramWidgetCandidates(page.html, postId) : socialMediaCandidates(
+  let verifiedWidget = false;
+  let postHtml: string | undefined;
+  let candidates = isInstagram && postId ? instagramWidgetCandidates(page.html, postId, () => {
+    verifiedWidget = true;
+  }) : socialMediaCandidates(
     page.html,
     source.provider,
     source.provider === "x" ? postId : requestedId ?? playerPostId(page.url, source.provider)
@@ -458,6 +497,7 @@ export async function fetchSocialVideo(
       fetcher,
       postId
     );
+    postHtml = post.html;
     candidates = socialMediaCandidates(post.html, source.provider, postId);
   }
   let failure = new SocialVideoError(
@@ -522,10 +562,40 @@ export async function fetchSocialVideo(
       }
       let bytes = 0;
       const reader = response.body.getReader();
+      const staged = !stagedReplies && isInstagram && postId && redirects === 0 && (verifiedWidget || postHtml)
+        ? await preferInstagramAudio(response, reader, signal, async optional => {
+            const html = postHtml ?? (await publicPostHtml(
+              source.url, source.provider, optional, fetcher, postId, 0
+            )).html;
+            const versions = instagramAlternatives(html, postId);
+            if (!verifiedWidget && !versions.includes(candidate)) return [];
+            return versions.filter(url => url !== candidate);
+          }, fetcher)
+        : [];
+      let held = staged.length > 0;
+      const release = () => {
+        if (!held) return;
+        held = false;
+        stagedReplies--;
+        staged.length = 0;
+        signal.removeEventListener("abort", abandon);
+      };
+      const abandon = () => {
+        release();
+        void reader.cancel(signal.reason).catch(() => undefined);
+      };
+      if (held) {
+        stagedReplies++;
+        signal.addEventListener("abort", abandon, { once: true });
+        if (signal.aborted) abandon();
+      }
       const body = new ReadableStream<Uint8Array>({
         async pull(controller) {
           try {
-            const { done, value } = await reader.read();
+            signal.throwIfAborted();
+            const { done, value } = staged.length
+              ? { done: false as const, value: staged.shift()! }
+              : await reader.read();
             if (done) {
               controller.close();
               return;
@@ -538,7 +608,9 @@ export async function fetchSocialVideo(
                 candidates.length
               );
             controller.enqueue(value);
+            if (!staged.length) release();
           } catch (cause) {
+            release();
             const error =
               cause instanceof SocialVideoError
                 ? cause
@@ -554,6 +626,7 @@ export async function fetchSocialVideo(
           }
         },
         cancel(reason) {
+          release();
           return reader.cancel(reason);
         },
       });

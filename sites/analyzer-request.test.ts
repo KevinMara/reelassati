@@ -7,12 +7,48 @@ import {
 import { unwrapAnalyzerResponse } from "../src/lib/analyzer-response";
 import {
   ANALYZER_DEADLINE_MS,
+  ANALYZER_HEARTBEAT_MS,
   EDIT_PLAN_DEADLINE_MS,
 } from "../contracts/analyzer-transport";
 
 afterEach(() => vi.useRealTimers());
 
 describe("foreground analyzer transport", () => {
+  it.each([
+    { pending: true, reject: false },
+    { pending: true, reject: true },
+    { pending: false, reject: false },
+    { pending: false, reject: true },
+  ])("honors only a check that still owns the hold ($pending, $reject)", async ({ pending, reject }) => {
+    vi.useFakeTimers();
+    let control!: AnalysisControl;
+    let checked!: () => void;
+    let finish!: () => void;
+    const cleanup = vi.fn(async () => undefined);
+    const outcome = unwrapAnalyzerResponse(foregroundAnalysisResponse(
+      new Request("https://test/api/ai/edit-plan"),
+      async (_, active) => {
+        control = active;
+        active.onAbort(cleanup);
+        active.onCheck = () => new Promise<boolean>((resolve, fail) => {
+          checked = () => reject ? fail(new Error("ledger read failed")) : resolve(false);
+        });
+        await new Promise<void>(resolve => { finish = resolve; });
+        return Response.json({ reason: "provider_billing_unavailable" }, { status: 503 });
+      }
+    ));
+    await vi.advanceTimersByTimeAsync(ANALYZER_HEARTBEAT_MS);
+    if (!pending) control.onCheck = undefined;
+    checked();
+    await vi.advanceTimersByTimeAsync(0);
+    finish();
+    const result = await outcome;
+    expect(control.signal.aborted).toBe(pending);
+    expect(cleanup).toHaveBeenCalledTimes(pending ? 1 : 0);
+    expect(result.status).toBe(pending ? 502 : 503);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it("preserves only the replay marker across the streamed result", async () => {
     const result = await unwrapAnalyzerResponse(
       foregroundAnalysisResponse(

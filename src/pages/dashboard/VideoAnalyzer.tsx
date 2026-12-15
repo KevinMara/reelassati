@@ -47,7 +47,8 @@ import {
   PlatformApiError,
 } from "@/lib/platform-api";
 import { useVideoLinkValidation } from "@/hooks/useVideoLinkValidation";
-import { importDirectVideo, UnavailableSocialPost } from "@/lib/direct-video-import";
+import { importDirectVideo, UnavailableSocialPost, VideoImportCancelled } from "@/lib/direct-video-import";
+import { useVideoOnlyChoice } from "@/hooks/useVideoOnlyChoice";
 import { SocialOriginalUpload } from "@/components/studio/SocialOriginalUpload";
 import { selectedBrand } from "@/lib/workspace-scope";
 import type { UploadRequestScope } from "@/lib/platform-api";
@@ -109,13 +110,32 @@ function createEvent(
 }
 
 export default function VideoAnalyzer() {
+  const { workspace } = useWorkspace();
+  const owner = workspace.profile.email.toLowerCase();
+  const brand = selectedBrand(owner);
+  const [search] = useSearchParams();
+  const requested = search.get("asset");
+  const initial = requested ? workspace.assets.find(asset =>
+    asset.id === requested && asset.kind === "video" && asset.status === "ready"
+  ) : undefined;
+  // A new route or workspace owns a fresh selection, including any pending
+  // choice of original media. Never transfer an analysis or dialog across it.
+  return <AnalyzerSession
+    key={JSON.stringify([owner, brand, requested, initial?.id])}
+    owner={owner} brand={brand} initial={initial}
+  />;
+}
+
+function AnalyzerSession({ owner, brand, initial }: {
+  owner: string; brand: string; initial?: Asset;
+}) {
   const ui = useUiText();
   const { i18n } = useTranslation("ui");
   const { workspace, capabilities, loading, updateWorkspace } = useWorkspace();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [sourceMode, setSourceMode] = useState<SourceMode>("upload");
   const [file, setFile] = useState<File | null>(null);
-  const [sourceAsset, setSourceAsset] = useState<Asset | null>(null);
+  const [sourceAsset, setSourceAsset] = useState<Asset | null>(initial ?? null);
   const [publicUrl, setPublicUrl] = useState("");
   const [unavailable, setUnavailable] = useState<{
     post: UnavailableSocialPost;
@@ -133,30 +153,14 @@ export default function VideoAnalyzer() {
   const [error, setError] = useState<string | Error | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [analysisStage, setAnalysisStage] = useState("");
+  const videoOnly = useVideoOnlyChoice();
   const [analyzedAsset, setAnalyzedAsset] = useState<Asset | null>(null);
   const controller = useRef<AbortController | null>(null);
   const generation = useRef(0);
   const analyzedScope = useRef<UploadRequestScope | null>(null);
-  const owner = workspace.profile.email.toLowerCase();
-  const brand = selectedBrand(owner);
   const recoverable = unavailable?.owner === owner && unavailable.brand === brand
     ? unavailable.post
     : undefined;
-  const [search] = useSearchParams();
-  const requestedAsset = search.get("asset");
-  const openedSource = useRef("");
-  useEffect(() => {
-    if (!requestedAsset || loading) return;
-    const key = JSON.stringify([owner, brand, requestedAsset]);
-    if (openedSource.current === key) return;
-    const asset = workspace.assets.find(a => a.id === requestedAsset && a.kind === "video" && a.status === "ready");
-    if (!asset) return;
-    openedSource.current = key;
-    setSourceMode("upload");
-    setUnavailable(undefined);
-    setFile(null);
-    setSourceAsset(asset);
-  }, [requestedAsset, loading, owner, brand, workspace.assets]);
   useEffect(
     () => () => {
       generation.current++;
@@ -265,12 +269,18 @@ export default function VideoAnalyzer() {
       )
         return;
       let asset = sourceAsset;
+      let changedSource = false;
       if (!asset) {
         if (sourceMode === "url")
           asset = await importDirectVideo(publicUrl, {
             signal: abort.signal,
             scope,
             original,
+            onVideoOnly: async signal => {
+              const choice = await videoOnly.ask(signal);
+              changedSource = true;
+              return choice;
+            },
             onProgress: stage => {
               if (id === generation.current) setAnalysisStage(stage);
             },
@@ -295,13 +305,13 @@ export default function VideoAnalyzer() {
       if (id !== generation.current || abort.signal.aborted) return;
       setSourceAsset(readyAsset);
       setUnavailable(undefined);
-      if (original) {
+      if (original || changedSource) {
         setSourceMode("upload");
         setPublicUrl("");
         setFile(null);
       }
       // Supplying a file never resumes a previous request for paid analysis.
-      if (estimateOnly || original) {
+      if (estimateOnly || original || changedSource) {
         setNotice(
           ui("Analyze video · {{credits}} credits", {
             credits: timedCreditCost(
@@ -389,6 +399,7 @@ export default function VideoAnalyzer() {
       });
     } catch (cause) {
       if (id === generation.current && !abort.signal.aborted) {
+        if (cause instanceof VideoImportCancelled) return;
         if (cause instanceof UnavailableSocialPost)
           setUnavailable({ post: cause, owner, brand });
         else
@@ -416,7 +427,8 @@ export default function VideoAnalyzer() {
           item.duration &&
           Math.abs(item.duration - report.duration) <= 0.25
       );
-      if (id !== generation.current || !asset) return;
+      if (id !== generation.current || !asset ||
+          scope.ownerEmail !== owner || scope.brandId !== brand) return;
       analyzedScope.current = scope;
       setAnalyzedAsset(asset);
       setSourceAsset(asset);
@@ -531,9 +543,7 @@ export default function VideoAnalyzer() {
   };
 
   const reportAsset =
-    analyzedAsset &&
-    analyzedScope.current?.ownerEmail === owner &&
-    analyzedScope.current.brandId === brand
+    analyzedAsset
       ? workspace.assets.find(
           asset =>
             asset.id === analyzedAsset.id &&
@@ -969,6 +979,7 @@ export default function VideoAnalyzer() {
             >
               {link.message || ui("Paste a video or social link")}
             </p>
+            {videoOnly.dialog}
             {recoverable && (
               <SocialOriginalUpload
                 provider={recoverable.provider}

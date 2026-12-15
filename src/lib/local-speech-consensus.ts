@@ -2,6 +2,7 @@ import { LOCAL_SPEECH_MODEL, LOCAL_WORD_RECOGNITION } from "@contracts/local-spe
 import type { LocalSpeechOutput } from "./local-speech-segments";
 import { isItalianSpeech, refineItalianRange, type VerifyPhrase } from "./local-speech-range";
 import { recognizeItalianWords } from "./local-speech-italian";
+import { confirmSharedWord } from "./local-speech-overlap";
 
 type Chunk = NonNullable<LocalSpeechOutput["chunks"]>[number];
 type NearTie = { word: string; alternative: string };
@@ -138,11 +139,13 @@ export async function transcribeWithSpeechConsensus(
         : recognize(samples),
       verifyPhrase
     );
-  if (
-    !/^(en|english)$/i.test(language) ||
-    audio.length > LOCAL_WORD_RECOGNITION.maxSeconds * LOCAL_SPEECH_MODEL.sampleRate
-  )
-    return recognize(audio);
+  if (!/^(en|english)$/i.test(language)) return recognize(audio);
+  if (audio.length > LOCAL_WORD_RECOGNITION.maxSeconds * LOCAL_SPEECH_MODEL.sampleRate) {
+    const full = await recognize(audio);
+    return audio.length > 30 * LOCAL_SPEECH_MODEL.sampleRate
+      ? confirmSharedWord(audio, full, recognize)
+      : full;
+  }
   const ties: NearTie[] = [];
   const baseline = await recognize(audio, (_, scores) => {
     const tie = nearTie(scores.data, decode);

@@ -121,19 +121,20 @@ export function foregroundAnalysisResponse(
       write({ type: "pending" });
       heartbeat = setInterval(() => {
         write({ type: "pending" });
-        if (closed || checking || !control.onCheck) return;
+        const check = control.onCheck;
+        if (closed || checking || !check) return;
         checking = true;
-        void control
-          .onCheck()
+        // A terminal response can retire this check while its ledger read is in flight.
+        void check()
           .then(
             active => {
-              if (!closed && !active)
+              if (!closed && control.onCheck === check && !active)
                 cancel(
                   new DOMException("Analysis request canceled", "AbortError")
                 );
             },
             () => {
-              if (!closed)
+              if (!closed && control.onCheck === check)
                 cancel(
                   new DOMException(
                     "Analysis request state unavailable",
