@@ -1,12 +1,13 @@
 import { ModelJsonError, parseModelObject } from "./model-json";
 import { plannerAnswerHold } from "../contracts/answer-hold";
+import { plannerStationaryHold } from "../contracts/stationary-hold";
 import { alignPictureBeats, pictureBeats } from "../contracts/picture-beats";
 import { sampledPlate, matchPlateSound, alignPlateSound, PLATE_DIRECTION } from "./sampled-plate";
 import { creativeDirection, DIRECTION_GUIDANCE } from "../contracts/creative-direction";
 import { plannerSourceContacts } from "../contracts/source-contact";
 import { guardEndingOffer } from "./ending-offer";
 import { reviewedDialogueForPlan, REVIEWED_DIALOGUE_GUIDANCE } from "../contracts/reviewed-dialogue";
-import { delegatesEditChoices } from "../contracts/automatic-direction";
+import { delegatesEditChoices, DETECT_ENDING, OPEN_DURATION } from "../contracts/automatic-direction";
 import {
   compileGradeOnly, gradeOnlyContext, gradeOnlyScope, GRADE_ONLY_DIRECTION,
 } from "./grade-only-plan";
@@ -4082,8 +4083,9 @@ async function recordGeneratedAssetDeliveryBlock(
   }).catch(() => undefined);
 }
 
-function openRouterHeaders(env: SitesEnvironment): HeadersInit {
+function openRouterHeaders(env: SitesEnvironment, reportRoute = false): HeadersInit {
   return {
+    ...(reportRoute ? { "X-OpenRouter-Metadata": "enabled" } : {}),
     Authorization: `Bearer ${env.OPENROUTER_API_KEY}`,
     "Content-Type": "application/json",
     "HTTP-Referer": "https://reelassati.chatgpt.site",
@@ -4324,6 +4326,13 @@ async function chatJson(
     await analysisControl?.onInvocation?.(invocation.id);
     analysisControl?.signal.throwIfAborted();
     if (analysisControl) analysisControl.diagnosticStage = "provider-request";
+    // Ask for route evidence on the existing native K3 request only.
+    // No additional request, fallback or provider payload is persisted.
+    const nativeK3Video =
+      selectedModel === DEFAULT_ANALYSIS_MODEL &&
+      Boolean(analysisControl || editing) &&
+      Array.isArray(userContent) &&
+      userContent.some(part => part?.type === "video_url");
     const response = await fetch(
       `${useKimiSubscription ? KIMI_CODE_BASE : OPENROUTER_BASE}/chat/completions`,
       {
@@ -4331,7 +4340,7 @@ async function chatJson(
         signal: analysisControl?.signal,
         headers: useKimiSubscription
           ? kimiCodeHeaders(env)
-          : openRouterHeaders(env),
+          : openRouterHeaders(env, nativeK3Video),
         body: JSON.stringify({
           model: selectedModel,
           messages: [
@@ -4376,10 +4385,7 @@ async function chatJson(
                     ? {
                         data_collection: "deny",
                         max_price: { prompt: 3, completion: 15 },
-                        ...(Array.isArray(userContent) &&
-                        userContent.some(part => part?.type === "video_url")
-                          ? { only: ["moonshotai"] }
-                          : {}),
+                        ...(nativeK3Video ? { only: ["moonshotai"] } : {}),
                       }
                     : foregroundK3
                       ? { order: ["moonshotai"] }
@@ -6991,6 +6997,7 @@ async function handleAi(
       contactPeaks?: unknown;
       speechRestarts?: unknown;
       answerHold?: unknown;
+      stationaryHold?: unknown;
       titleSurfaces?: unknown;
       sourceStills?: unknown;
       sourceMode?: unknown;
@@ -7333,12 +7340,17 @@ async function handleAi(
           : undefined;
         const answerHold = inferDirection && !grade && !reviewedDialogue
           ? plannerAnswerHold(project, sourceEvidence, input.answerHold) : undefined;
+        const stationaryHold = frameRetry && sourceSilence && !grade &&
+            stringValue(input.command).includes(OPEN_DURATION + " " + DETECT_ENDING)
+          ? plannerStationaryHold(project, sourceEvidence, sourceSilence.placements, input.stationaryHold)
+          : undefined;
         const plate = frameRetry && sourceSilence && !grade && !measuredReveals.length
           ? sampledPlate(project, input.sampledPlate, sourceEvidence, sourceSilence.placements)
           : undefined;
         const projectContext = {
           ...baseProjectContext,
           ...(answerHold ? { answerHold } : {}),
+          ...(stationaryHold ? { stationaryHold } : {}),
           ...(plate ? { sampledPlate: { clipId: plate.clipId, at: plate.at } } : {}),
           ...(automaticTreatment ? { creativeDirection: automaticTreatment } : {}),
           ...(sourceSilence ? { sourceSilence } : {}),
@@ -7681,7 +7693,7 @@ async function handleAi(
             true
           );
           changes = alignPictureBeats(changes, measuredReveals, duration, raw);
-          if (plateSound) changes = alignPlateSound(project, changes, raw, plateSound);
+          if (plateSound) changes = alignPlateSound(project, changes, raw, plateSound, stationaryHold?.alternative);
           if (automaticTreatment)
             changes = alignDemonstrationAccents(
               changes, project, input.measuredLabelChanges, raw, input.graphicRequest

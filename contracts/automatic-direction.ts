@@ -1,3 +1,6 @@
+export const OPEN_DURATION = "No requested duration constraint. Choose the finished length from the available footage, brief, genre and story; do not impose a hidden exact target or derive one from the source or timeline duration.";
+export const DETECT_ENDING = "Detect the last meaningful ending from source evidence and finish on a complete thought, action or payoff.";
+
 /** Editing direction only. A complete, unqualified delegation can use the
  * same footage measurements as a blank Auto-edit. Never strip qualifiers
  * or use this as consent for media purchases. Keep the actual user text. */

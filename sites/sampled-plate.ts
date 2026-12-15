@@ -8,6 +8,7 @@ import {
 } from "../contracts/editor-audio-catalog";
 import { isGraphicLinkedSound } from "../contracts/edit-effect-evidence";
 import { fullSoundSpan } from "../contracts/picture-beats";
+import { isNumericGrade } from "../contracts/grade-only";
 
 export const PLATE_DIRECTION = [
   "project.sampledPlate is a client-reported candidate for the first display of one stable status label. Its at value is a timeline second. Confirm the new, readable word in the supplied still against the earlier image. A change alone requires no sound.",
@@ -199,7 +200,8 @@ export function alignPlateSound(
   project: EditProject,
   changes: EditOperation[],
   raw: unknown,
-  match: Match
+  match: Match,
+  repeated?: Pick<EditOperation, "start" | "end" | "targetClipIds">
 ) {
   const { index, clipId, at, align } = match;
   const sound = changes[index],
@@ -209,6 +211,7 @@ export function alignPlateSound(
     !Array.isArray(raw) ||
     raw.length !== changes.length ||
     raw[index] !== match.row ||
+    changes.filter(c => c.type === "silence").length > 1 ||
     changes.some(
       c =>
         c.status !== "proposed" ||
@@ -216,6 +219,16 @@ export function alignPlateSound(
         c.provenance ||
         !(
           c.type === "sound" ||
+          // A full-film color correction leaves the clock untouched. A
+          // verified earlier hold ripples the picture and this cue together.
+          (c.type === "style" && isNumericGrade(c.parameters) &&
+            c.start === 0 && c.end === project.duration &&
+            c.targetClipIds.length === project.clips.length &&
+            project.clips.every(v => c.targetClipIds.includes(v.id))) ||
+          (c.type === "silence" && repeated && c.start === repeated.start &&
+            c.end === repeated.end && c.end <= clip.start &&
+            c.targetClipIds.length === 1 &&
+            c.targetClipIds[0] === repeated.targetClipIds[0]) ||
           (c.type === "style" &&
             c.parameters?.scaleMove &&
             Object.keys(c.parameters).every(
@@ -243,7 +256,8 @@ export function alignPlateSound(
     sounds.some(
       c =>
         isGraphicLinkedSound(c) ||
-        Object.keys(c.parameters ?? {}).some(k => !flat.has(k))
+        Object.keys(c.parameters ?? {}).some(k =>
+          !flat.has(k) && !(k === "sourceIn" && c.parameters?.sourceIn === 0))
     )
   )
     return changes;
@@ -292,7 +306,8 @@ export function alignPlateSound(
       !project.clips.every(c => bed.targetClipIds.includes(c.id)) ||
       !(gain > 0 && gain <= 0.25) ||
       !(
-        (bed.parameters?.fadeIn ?? 0.25) < Math.min(start, sound.start) &&
+        (bed.parameters?.fadeIn ?? 0.25) < Math.min(start, sound.start) -
+          (changes.some(c => c.type === "silence") && repeated ? repeated.end - repeated.start : 0) &&
         bed.end - (bed.parameters?.fadeOut ?? 0.75) > through
       )
     )

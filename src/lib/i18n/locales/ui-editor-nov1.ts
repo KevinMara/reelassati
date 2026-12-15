@@ -1,4 +1,5 @@
 import type { InterfaceLanguage } from "@contracts/interface-language";
+import { speechCaptionUi } from "./ui-speech-captions";
 import { reviewedDialogueUi } from "./ui-reviewed-dialogue";
 
 const keys = [
@@ -583,6 +584,7 @@ export const editorNov1Ui = Object.fromEntries(
     );
     copy[videoLinkHelp.en] = videoLinkHelp[code as InterfaceLanguage];
     copy[sameSourceCaptions.en] = sameSourceCaptions[code as InterfaceLanguage];
+    Object.assign(copy, speechCaptionUi(code as InterfaceLanguage));
     Object.assign(copy, reviewedDialogueUi(code as InterfaceLanguage));
     originalVideo.en.forEach((key, index) => {
       copy[key] = originalVideo[code as InterfaceLanguage][index];

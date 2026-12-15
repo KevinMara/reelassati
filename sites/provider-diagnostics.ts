@@ -13,6 +13,9 @@ export type ProviderDiagnostics = {
   upstreamRequestId?: string;
   upstreamCode?: string;
   errorType?: string;
+  routeAttempt?: "none" | "one" | "multiple";
+  limitKind?: "engine-overload" | "quota" | "rate";
+  retryAfterSeconds?: number;
   billingLimitSource?: OpenRouterBillingLimit;
   reportedIssue?:
     | "response-schema"
@@ -147,6 +150,30 @@ function diagnosticField(value: unknown): string | undefined {
     .join("");
 }
 
+// Only fixed categories from OpenRouter's routing metadata and Kimi's
+// documented 429 types may reach internal logs. Missing routing metadata
+// is common at the API edge and does not establish zero attempts.
+function rateDiagnostics(
+  attempt: unknown,
+  providerCode: unknown,
+  rawType: unknown,
+  headers: Headers
+): ProviderDiagnostics {
+  const result: ProviderDiagnostics = {};
+  if (typeof attempt === "number" && Number.isSafeInteger(attempt) && attempt >= 0)
+    result.routeAttempt = attempt === 0 ? "none" : attempt === 1 ? "one" : "multiple";
+  const category = (value: unknown) =>
+    value === "engine_overloaded_error" ? "engine-overload" as const :
+    value === "exceeded_current_quota_error" ? "quota" as const :
+    value === "rate_limit_reached_error" ? "rate" as const : undefined;
+  const code = category(providerCode), raw = category(rawType);
+  if (result.routeAttempt !== "none" && !(code && raw && code !== raw) && (code || raw))
+    result.limitKind = code ?? raw;
+  const seconds = providerRetryAfterSeconds(headers.get("Retry-After"));
+  if (seconds !== undefined) result.retryAfterSeconds = seconds;
+  return result;
+}
+
 export function openRouterErrorDiagnostics(
   payload: unknown,
   headers: Headers,
@@ -203,9 +230,10 @@ export function openRouterErrorDiagnostics(
         /insufficient (?:funds|credits|balance)|(?:credits|balance) (?:are |is )?(?:exhausted|insufficient)|negative (?:credit )?balance/i.test(message))
       billingIssue = "provider-credit-balance";
   }
+  const isRateLimit = (httpStatus ?? Number(error.code)) === 429;
   const reportedIssue = billingIssue ?? (
     /rate[ _-]?limit|too many requests|RESOURCE_EXHAUSTED/i.test(message) ||
-    Number(error.code) === 429
+    isRateLimit
       ? "rate-limit"
       : /response[_ .-]?(?:schema|format)|json[_ .-]?schema/i.test(message)
         ? "response-schema"
@@ -247,6 +275,9 @@ export function openRouterErrorDiagnostics(
       /^gen-\d{8,16}-[A-Za-z0-9]{8,64}$/.test(value)
   );
   return {
+    ...(isRateLimit ? rateDiagnostics(
+      object(root.openrouter_metadata).attempt, metadata.provider_code, upstream.type, headers
+    ) : {}),
     ...(errorType ? { errorType } : {}),
     ...(billingLimitSource ? { billingLimitSource } : {}),
     ...(upstreamRequestId

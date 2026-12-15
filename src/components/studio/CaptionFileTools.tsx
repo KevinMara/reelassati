@@ -30,17 +30,6 @@ export function CaptionFileTools({
     );
     setPending(null);
   };
-  const download = () => {
-    const blob = new Blob([exportSrt(segments, duration)], {
-      type: "application/x-subrip;charset=utf-8",
-    });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = "captions.srt";
-    link.click();
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-  };
   return (
     <div className="space-y-2">
       <div className="flex flex-wrap gap-2">
@@ -52,15 +41,7 @@ export function CaptionFileTools({
           <Upload size={13} />
           {ui("Import SRT / VTT")}
         </button>
-        <button
-          type="button"
-          disabled={!segments.length}
-          onClick={download}
-          className="inline-flex items-center gap-1.5 rounded-lg border border-border px-2.5 py-2 text-xs disabled:opacity-40"
-        >
-          <Download size={13} />
-          {ui("Download SRT")}
-        </button>
+        <CaptionDownload segments={segments} duration={duration} />
       </div>
       <input
         ref={input}
@@ -125,5 +106,37 @@ export function CaptionFileTools({
         </p>
       )}
     </div>
+  );
+}
+
+export function CaptionDownload({
+  segments,
+  duration,
+}: {
+  segments: readonly TranscriptSegment[];
+  duration: number;
+}) {
+  const ui = useUiText();
+  const download = () => {
+    const blob = new Blob([exportSrt(segments, duration)], {
+      type: "application/x-subrip;charset=utf-8",
+    });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "captions.srt";
+    link.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+  return (
+    <button
+      type="button"
+      disabled={!segments.length}
+      onClick={download}
+      className="inline-flex items-center gap-1.5 rounded-lg border border-border px-2.5 py-2 text-xs disabled:opacity-40"
+    >
+      <Download size={13} />
+      {ui("Download SRT")}
+    </button>
   );
 }

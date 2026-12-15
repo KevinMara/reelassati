@@ -43,6 +43,13 @@ import {
   splitCaption,
   mergeCaptions,
 } from "@/lib/caption-editing";
+import { SpeechCaptionActions } from "@/components/studio/SpeechCaptionActions";
+import {
+  applySpeechCaptions,
+  speechCaptionDraft,
+  speechCaptionStatus,
+  type SpeechCaptionDraft,
+} from "@/lib/speech-caption-draft";
 import { CaptionFileTools } from "@/components/studio/CaptionFileTools";
 import { ClipInspector } from "@/components/studio/ClipInspector";
 import { saveInspectorGraphic } from "@/lib/save-inspector-graphic";
@@ -446,6 +453,7 @@ export default function EditorPage() {
   const [transcriptDraft, setTranscriptDraft] = useState<TranscriptSegment[]>(
     requestedProject?.transcript.map(segment => ({ ...segment })) ?? []
   );
+  const [speechDraft, setSpeechDraft] = useState<SpeechCaptionDraft>();
   const captionCursors = useRef<Record<string, number>>({});
   const transcriptBase = useRef<{ projectId: string; value: string } | null>(
     null
@@ -484,6 +492,12 @@ export default function EditorPage() {
   const project = useMemo(
     () => workspace.projects.find(item => item.id === selectedProjectId),
     [selectedProjectId, workspace.projects]
+  );
+  const availableSpeech = useMemo(
+    () => project && leftTool === "captions" && !transcriptDraft.length && !transcriptConflict
+      ? speechCaptionDraft(project, workspace)
+      : undefined,
+    [project, leftTool, transcriptDraft.length, transcriptConflict, workspace]
   );
   const [playbackClock] = useState(() =>
     createTimelinePlaybackClock(rawPlayhead, project?.duration ?? 0, {
@@ -529,6 +543,7 @@ export default function EditorPage() {
   );
   if (editorStateScope !== sectionsRunKey) {
     setEditorStateScope(sectionsRunKey);
+    setSpeechDraft(undefined);
     setFindingSections(false);
     setReelBusy(false);
     setAutoEditSummary("");
@@ -942,7 +957,7 @@ export default function EditorPage() {
 
   const commitProject = async (
     label: string,
-    transform: (currentProject: EditProject) => EditProject
+    transform: (currentProject: EditProject, currentWorkspace: WorkspaceDocument) => EditProject
   ) => {
     if (!project) return;
     const owner = workspace.profile.email.toLowerCase();
@@ -963,7 +978,7 @@ export default function EditorPage() {
             ...item,
             clips: item.clips.map(clip => ({ ...clip })),
             transcript: item.transcript.map(segment => ({ ...segment })),
-          });
+          }, current);
           const next = {
             ...transformed,
             duration:
@@ -2147,6 +2162,12 @@ export default function EditorPage() {
   const mutateTranscript = (
     updater: (current: TranscriptSegment[]) => TranscriptSegment[]
   ) => {
+    if (speechDraft) {
+      setSpeechDraft(draft => draft && {
+        ...draft, checked: false, lines: updater(draft.lines),
+      });
+      return;
+    }
     setTranscriptionProvenance(null);
     setTranscriptDraft(updater);
   };
@@ -2809,9 +2830,35 @@ export default function EditorPage() {
         )}
     </div>
   );
+  const editorLines = speechDraft?.lines ?? transcriptDraft;
+  const speechBusy = saving || Boolean(busyAction) || reelBusy || autoEditing;
+  const addSpeechCaptions = async () => {
+    if (!speechDraft || speechBusy) return;
+    const saved = await saveProjectChange(
+      () => commitProject("Transcript updated", (current, sources) => {
+        const updated = applySpeechCaptions(current, sources, speechDraft, () => createId("caption"));
+        if (!updated)
+          throw new Error(ui("Your edit changed. Please try again with the current timeline."));
+        return updated;
+      }),
+      "The transcript revision could not be saved."
+    );
+    if (saved?.projects.some(p => p.id === project.id && p.transcript.length))
+      setSpeechDraft(draft => draft === speechDraft ? undefined : draft);
+  };
   const captionsContent = (
     <>
-      <TranscriptCutPanel
+      {availableSpeech && !speechDraft && (
+        <button
+          type="button"
+          disabled={speechBusy}
+          onClick={() => setSpeechDraft(availableSpeech)}
+          className="mb-3 w-full rounded-lg border border-primary/30 bg-primary/5 px-3 py-2.5 text-sm font-medium text-primary disabled:opacity-50"
+        >
+          {ui("Draft captions from saved speech")}
+        </button>
+      )}
+      {!speechDraft && <TranscriptCutPanel
         project={project}
         assets={workspace.assets}
         busy={Boolean(busyAction)}
@@ -2834,9 +2881,20 @@ export default function EditorPage() {
             setExtraSelection([]);
           }
         }}
-      />
+      />}
       {
         <div>
+          {speechDraft ? (
+            <div className="mb-3 space-y-2 rounded-xl border border-primary/30 bg-primary/5 p-3 text-sm">
+              <p role="status">
+                {ui("Draft from recognized words in this cut. Check the text and picture before adding captions.")}
+              </p>
+              <button type="button" disabled={speechBusy} onClick={() => setSpeechDraft(undefined)}
+                className="text-xs font-medium text-primary underline disabled:opacity-50">
+                {ui("Cancel")}
+              </button>
+            </div>
+          ) : <>
           <details className="mb-4 rounded-xl border border-border p-3">
             <summary className="cursor-pointer text-sm font-medium">
               {ui("Caption style library")}
@@ -2986,8 +3044,9 @@ export default function EditorPage() {
             </div>
           ) : null}
 
-          <div className="space-y-2">
-            {transcriptDraft.map((segment, index) => (
+          </>}
+          <fieldset disabled={Boolean(speechDraft && speechBusy)} className="min-w-0 space-y-2">
+            {editorLines.map((segment, index) => (
               <div
                 key={segment.id}
                 className="rounded-xl border border-border bg-background/55 p-3"
@@ -2996,7 +3055,7 @@ export default function EditorPage() {
                   <input
                     type="number"
                     min={0}
-                    step={0.1}
+                    step="any"
                     value={segment.start}
                     onChange={event =>
                       mutateTranscript(current =>
@@ -3019,7 +3078,7 @@ export default function EditorPage() {
                   <input
                     type="number"
                     min={0}
-                    step={0.1}
+                    step="any"
                     value={segment.end}
                     onChange={event =>
                       mutateTranscript(current =>
@@ -3051,6 +3110,7 @@ export default function EditorPage() {
                   </button>
                 </div>
                 <textarea
+                  aria-label={ui("Type the spoken line")}
                   value={segment.text}
                   onSelect={event => {
                     captionCursors.current[segment.id] =
@@ -3116,16 +3176,16 @@ export default function EditorPage() {
                       "Place the playhead at the spoken break, then put the text cursor before the next phrase. Split keeps those words and uses your chosen time; it does not guess word timing."
                     )}
                   </EditorInfo>
-                  {index < transcriptDraft.length - 1 && (
+                  {index < editorLines.length - 1 && (
                     <button
                       type="button"
                       disabled={
                         segment.sourceClipId !==
-                        transcriptDraft[index + 1]?.sourceClipId
+                        editorLines[index + 1]?.sourceClipId
                       }
                       title={
                         segment.sourceClipId !==
-                        transcriptDraft[index + 1]?.sourceClipId
+                        editorLines[index + 1]?.sourceClipId
                           ? ui(
                               "Keep captions from different source clips separate."
                             )
@@ -3148,7 +3208,7 @@ export default function EditorPage() {
                     </button>
                   )}
                 </div>
-                {captionIssues(segment, transcriptDraft, project.duration).map(
+                {captionIssues(segment, editorLines, project.duration).map(
                   issue => (
                     <p
                       key={issue}
@@ -3160,8 +3220,19 @@ export default function EditorPage() {
                 )}
               </div>
             ))}
-          </div>
+          </fieldset>
 
+          {speechDraft ? (
+            <SpeechCaptionActions
+              draft={speechDraft}
+              duration={project.duration}
+              status={speechCaptionStatus(project, availableSpeech, speechDraft)}
+              busy={speechBusy}
+              onCheck={checked => setSpeechDraft({ ...speechDraft, checked })}
+              onCancel={() => setSpeechDraft(undefined)}
+              onSave={() => void addSpeechCaptions()}
+            />
+          ) : <>
           {transcriptDraft.length === 0 && (
             <div className="rounded-xl border border-dashed border-border p-6 text-center text-sm leading-5 text-foreground/70">
               {ui(
@@ -3176,6 +3247,7 @@ export default function EditorPage() {
           >
             {ui("Save transcript revision")}
           </button>
+          </>}
         </div>
       }
     </>

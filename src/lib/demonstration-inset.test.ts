@@ -176,6 +176,109 @@ describe("portrait demonstration detail", () => {
     g.text = "Custom text";
     expect(attempt()).toBeUndefined();
   });
+  it.each(["top", "bottom"] as const)(
+    "includes the adjacent action in a timed detail opposite %s captions",
+    position => {
+      const { project, change, asset, view } = fixture();
+      project.captionAppearance = { position };
+      const label = view.regions[0];
+      // The control is visible throughout, but a status appears only during
+      // part of the recording. The project trims two seconds from the head.
+      project.clips[0].inPoint = 2;
+      project.duration = project.clips[0].duration = change.end = 10;
+      label.start = 4;
+      label.end = 8;
+      label.rect = { x: 0.6, y: 0.68, width: 0.12, height: 0.05 };
+      view.observedText = [view.observedText[1]];
+      const focus = {
+        id: "detail",
+        type: "graphic",
+        label: "Focus on Saving",
+        reason: "Show the state",
+        start: 2,
+        end: 6,
+        targetClipIds: ["main"],
+        parameters: {
+          graphicMode: "create",
+          graphic: {
+            kind: "highlight",
+            text: "",
+            animation: "fade",
+            x: 66,
+            y: 70.5,
+            width: 16,
+            height: 8,
+            strokeWidth: 0.5,
+          },
+        },
+      } as EditOperation;
+      const attempt = () =>
+        demonstrationInset(project, [change], [asset], [], focus);
+      const detail = attempt()!;
+      expect(detail.parameters!.sourceIn).toBe(4);
+      const checked = preflightAutonomousPlan(
+        project,
+        [change, detail],
+        [asset],
+        () => {},
+        { request: "" },
+        [],
+        true
+      );
+      expect(checked.omitted).toEqual([]);
+      const applied = executeAutonomousPlan(project, checked.changes, [asset]);
+      const layer = applied.clips.find(c => c.id === detail.id)!;
+      expect(layer).toMatchObject({
+        start: 2,
+        inPoint: 4,
+        outPoint: 8,
+        muted: true,
+      });
+      const v = layer.visual!;
+      expect(v.scale).toBe(3);
+      const projected = (sourceY: number) =>
+        50 + ((sourceY - 0.5) * 100 * 81) / 256;
+      expect(v.polygon[0].y).toBeLessThan(projected(0.59));
+      for (const p of v.polygon) {
+        const y = 50 + v.y + (p.y - 50) * v.scale;
+        const margin = position === "bottom" ? y : 100 - y;
+        expect(margin).toBeGreaterThan(10);
+        expect(margin).toBeLessThan(30);
+      }
+
+      // An adjacent field or a second demonstration blocks only expansion.
+      // A protected neighbor inside the label crop prevents the inset entirely.
+      const neighbor = {
+        ...label,
+        id: "neighbor",
+        start: 7.95,
+        rect: { ...label.rect, y: 0.59, height: 0.03 },
+      };
+      view.regions.push(neighbor);
+      const tight = attempt()!.parameters!.visual!;
+      expect(tight.polygon![0].y).toBeCloseTo(projected(0.635));
+      neighbor.kind = "demonstration";
+      expect(attempt()!.parameters!.visual).toEqual(tight);
+      neighbor.kind = "text";
+      neighbor.rect.y = 0.66;
+      expect(attempt()).toBeUndefined();
+      view.regions.pop();
+      label.start = 4.01;
+      expect(attempt()).toBeUndefined();
+      label.start = 4;
+      label.end = 7.99;
+      expect(attempt()).toBeUndefined();
+      label.end = 8;
+      view.observedText[0].end = 7.99;
+      expect(attempt()).toBeUndefined();
+      view.observedText[0].end = 8;
+      // A label at the opposite edge expands down instead of up.
+      label.rect.y = 0.25;
+      focus.parameters!.graphic!.y = 27.5;
+      const mirror = attempt()!.parameters!.visual!;
+      expect(mirror.polygon![2].y).toBeGreaterThan(projected(0.39));
+    }
+  );
   it.each(["bottom", "top"] as const)(
     "preserves real pixels, chronology and one voice with %s captions",
     position => {

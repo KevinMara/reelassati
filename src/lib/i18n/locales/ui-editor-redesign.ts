@@ -167,6 +167,38 @@ const sectionConflict: Record<string, string> = {
   th: "ส่วนนี้เปลี่ยนไประหว่างที่คุณแก้ไข โปรดเปิดใหม่เพื่อใช้เวอร์ชันล่าสุด",
 };
 
+// Estimate labels the projected spoken duration in Scripts and Video.
+const creationCopy: Record<InterfaceLanguage, [string, string]> = {
+  en: ["Estimate", "The project could not be created."],
+  it: ["Stima", "Impossibile creare il progetto."],
+  es: ["Estimación", "No se pudo crear el proyecto."],
+  fr: ["Estimation", "Impossible de créer le projet."],
+  de: ["Schätzung", "Das Projekt konnte nicht erstellt werden."],
+  pt: ["Estimativa", "Não foi possível criar o projeto."],
+  nl: ["Schatting", "Het project kon niet worden gemaakt."],
+  pl: ["Szacowany czas", "Nie udało się utworzyć projektu."],
+  ro: ["Estimare", "Proiectul nu a putut fi creat."],
+  tr: ["Tahmin", "Proje oluşturulamadı."],
+  uk: ["Орієнтовний час", "Не вдалося створити проєкт."],
+  ru: ["Примерное время", "Не удалось создать проект."],
+  ar: ["المدة التقديرية", "تعذر إنشاء المشروع."],
+  hi: ["अनुमान", "प्रोजेक्ट नहीं बनाया जा सका।"],
+  ja: ["目安", "プロジェクトを作成できませんでした。"],
+  ko: ["예상 시간", "프로젝트를 만들 수 없습니다."],
+  zh: ["预计时长", "无法创建项目。"],
+  vi: ["Ước tính", "Không thể tạo dự án."],
+  da: ["Anslået tid", "Projektet kunne ikke oprettes."],
+  sv: ["Beräknad tid", "Det gick inte att skapa projektet."],
+  no: ["Anslått tid", "Kunne ikke opprette prosjektet."],
+  fi: ["Arvio", "Projektin luominen epäonnistui."],
+  cs: ["Odhad", "Projekt se nepodařilo vytvořit."],
+  hu: ["Becsült idő", "Nem sikerült létrehozni a projektet."],
+  el: ["Εκτίμηση", "Δεν ήταν δυνατή η δημιουργία του έργου."],
+  he: ["הערכת זמן", "לא ניתן היה ליצור את הפרויקט."],
+  id: ["Perkiraan", "Proyek tidak dapat dibuat."],
+  th: ["เวลาโดยประมาณ", "ไม่สามารถสร้างโปรเจกต์ได้"],
+};
+
 export const editorRedesignUi: Record<string, Record<string, string>> = {};
 // Proper names remain unchanged in every interface language.
 function add(language: string, text: string) {
@@ -175,7 +207,10 @@ function add(language: string, text: string) {
     throw new Error(
       "Editor locale length mismatch: " + language + " " + row.length
     );
+  const [estimate, projectError] = creationCopy[language as InterfaceLanguage];
   editorRedesignUi[language] = {
+    Estimate: estimate,
+    "The project could not be created.": projectError,
     ...Object.fromEntries(keys.map((key, index) => [key, row[index]])),
     ...editorControlUi[language as InterfaceLanguage],
     ...editorStyleCardUi[language as InterfaceLanguage],

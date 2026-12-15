@@ -41,6 +41,7 @@ import {
 import { reviewPauseCuts } from "@/lib/editor-pause-cuts";
 import { prepareVerifiedRepeat } from "@/lib/verified-repeat";
 import { measureAnswerHold } from "@/lib/answer-hold";
+import { measureStationaryHold } from "@/lib/stationary-hold";
 import { preflightAutonomousCatalogMedia } from "@/lib/autonomous-catalog-preflight";
 import {
   resolveAutonomousSourceMetadata,
@@ -1036,6 +1037,12 @@ export function AutonomousEditor({
         ]);
         checkpoint();
         if (useFrames && !sourceStills.length) throw localFrameFailure;
+        const stationaryHold = useFrames && automaticChoices && automaticDuration &&
+          durationMode === "none" && !reviewedDialogue && !referenceBrief &&
+          !chosenCaptions && !project.transcript.length && working.clips.length >= 3
+          ? await measureStationaryHold(working, runWorkspace.assets, sourceStills, signal)
+          : undefined;
+        checkpoint();
         const contactPeaks = automaticChoices && !referenceBrief && !reviewedDialogue
           ? measureSourceContacts(working, runWorkspace.assets, style, a =>
               readyWaves.get(a.id) ?? cachedTimelineWaveform(a))
@@ -1048,6 +1055,7 @@ export function AutonomousEditor({
             ...(measuredLabelChanges.length ? { measuredLabelChanges } : {}),
             ...(contactPeaks.length ? { contactPeaks } : {}),
             ...(answerHold.length ? { answerHold } : {}),
+            ...(stationaryHold ? { stationaryHold } : {}),
             ...(!reviewedDialogue && prepared.speechRestarts?.length
               ? { speechRestarts: prepared.speechRestarts } : {}),
             ...(titleSurfaces ? { titleSurfaces } : {}),

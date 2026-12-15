@@ -21,11 +21,17 @@ export const STILL_PACKET = 900000;
 
 /** Leave room for the original edit request. Extra samples must never turn
  * a previously valid upload into a rejected 2 MB JSON body. */
-export function encodeEditRequest<T extends { sourceStills?: PlannerStill[]; contactPeaks?: readonly unknown[]; speechRestarts?: readonly unknown[]; answerHold?: readonly unknown[] }>(
+export function encodeEditRequest<T extends {
+  sourceStills?: PlannerStill[];
+  contactPeaks?: readonly unknown[];
+  speechRestarts?: readonly unknown[];
+  answerHold?: readonly unknown[];
+  stationaryHold?: import("./stationary-hold").StationaryHold;
+}>(
   input: T,
   requestId: string
 ) {
-  const { sourceStills, contactPeaks, speechRestarts, answerHold, ...rest } = input;
+  const { sourceStills, contactPeaks, speechRestarts, answerHold, stationaryHold, ...rest } = input;
   const body = JSON.stringify({ ...rest, requestId });
   const encoder = new TextEncoder();
   // Give the original request and actual sampled pictures first claim
@@ -57,12 +63,17 @@ export function encodeEditRequest<T extends { sourceStills?: PlannerStill[]; con
       remaining -= cost;
     }
   }
-  const encoded = withObservations(kept.length
+  let encoded = withObservations(kept.length
     ? JSON.stringify({ ...rest, requestId, sourceStills: kept })
     : body);
   if (plates.length === 1 && kept.length === sourceStills.length) {
     const extra = encoded.slice(0, -1) + ',"sampledPlate":' + JSON.stringify(plates[0]) + '}';
-    if (encoder.encode(extra).length <= 2_000_000) return extra;
+    if (encoder.encode(extra).length <= 2_000_000) encoded = extra;
+  }
+  if (stationaryHold && kept.length === sourceStills.length &&
+      new Set(kept.map(f => f.clipId)).size >= 3) {
+    const extra = encoded.slice(0, -1) + ',"stationaryHold":' + JSON.stringify(stationaryHold) + '}';
+    if (encoder.encode(extra).length <= 2_000_000) encoded = extra;
   }
   if (!plates.length && kept.length === sourceStills.length &&
       kept.every(f => f.clipId === kept[0].clipId)) {

@@ -193,6 +193,22 @@ it("binds only the independently named status and the declared anchor before sig
       )
     ).toBeUndefined();
 });
+it("keeps a named hit on the picture through a grade and the measured preceding ripple only", async () => {
+  const grade = { ...bed, id: "color", type: "style", parameters: { contrast: 1.04 } } as EditOperation;
+  const cut = { ...bed, id: "hold", type: "silence", start: 7.6, end: 10,
+    targetClipIds: ["3"], parameters: {} } as EditOperation;
+  const rows = [...raw, grade, cut];
+  const match = (await matchPlateSound(observed, rows, hash))!;
+  const ops = [...actual, grade, cut];
+  expect(alignPlateSound(project, ops, rows, match)).toBe(ops);
+  const aligned = alignPlateSound(project, ops, rows, match, cut);
+  expect(aligned[2].start).toBe(11.940542);
+  expect(aligned.filter(c => c.id !== "fx")).toEqual([bed, push, grade, cut]);
+  for (const patch of [{ end: 9.9 }, { start: 7.4 }, { targetClipIds: ["1"] }])
+    expect(alignPlateSound(project, ops, rows, match, { ...cut, ...patch })).toBe(ops);
+  const crop = [...actual, { ...grade, parameters: { scale: 1.1 } }, cut];
+  expect(alignPlateSound(project, crop, rows, match, cut)).toBe(crop);
+});
 it("preserves competing sounds, fades through the hit, signed work and other timeline decisions", async () => {
   const match = (await matchPlateSound(observed, raw, hash))!;
   for (const c of [

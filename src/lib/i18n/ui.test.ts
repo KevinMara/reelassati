@@ -15,6 +15,18 @@ function placeholders(text: string) {
 }
 
 describe("interface localization", () => {
+  it("localizes spoken time estimates and project creation failures in both catalogs", async () => {
+    for (const code of INTERFACE_LANGUAGE_CODES) {
+      if (code === "en") continue;
+      const catalog = await loadUiLocale(code);
+      for (const key of ["Estimate", "The project could not be created."]) {
+        expect(catalog[key], code).toBeTruthy();
+        expect(catalog[key], code).not.toBe(key);
+        expect(uiLocales[code][key], code).toBe(catalog[key]);
+      }
+    }
+  });
+
   it("uses the chosen language for Brand DNA preset descriptions and validation", async () => {
     const labels = [
       "Fast emphasis for high-energy cuts",

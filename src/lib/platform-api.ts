@@ -1382,6 +1382,7 @@ export const platformApi = {
       contactPeaks?: import("@contracts/source-contact").ContactPeak[];
       speechRestarts?: import("@contracts/planning-speech").SpeechRestart[];
       answerHold?: import("@contracts/answer-hold").AnswerHold[];
+      stationaryHold?: import("@contracts/stationary-hold").StationaryHold;
       reviewedDialogue?: import("@contracts/reviewed-dialogue").ReviewedDialogue;
       transitionPlanning?: boolean;
     },

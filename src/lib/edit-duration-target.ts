@@ -1,3 +1,5 @@
+import { DETECT_ENDING, OPEN_DURATION } from "@contracts/automatic-direction";
+
 export type EditDurationTarget =
   | { mode: "none" }
   | { mode: "range"; minimumSeconds: number; maximumSeconds: number };
@@ -43,9 +45,9 @@ export function editDurationDirection(
   const preference =
     target.mode === "range"
       ? `Preferred finished duration range: ${target.minimumSeconds}–${target.maximumSeconds} seconds. This is a soft, content-aware preference, not an exact target or a hard cutoff. Aim inside the range when the available footage and story support it. If the range cannot be reached without harming meaning or inventing material, preserve the content and explain the tradeoff.`
-      : "No requested duration constraint. Choose the finished length from the available footage, brief, genre and story; do not impose a hidden exact target or derive one from the source or timeline duration.";
+      : OPEN_DURATION;
   const ending = detectMeaningfulEnding
-    ? "Detect the last meaningful ending from source evidence and finish on a complete thought, action or payoff."
+    ? DETECT_ENDING
     : "Automatic meaningful-ending detection is off. Preserve the intended ending unless a specific edit is justified by the brief and source evidence.";
   return `${preference} ${ending} Never pad, repeat or stretch footage to fill time, cut speech mid-word, remove necessary context, or force every style into a faster edit. Preserve intentional pauses, complete speech, locked clips and source meaning.`;
 }

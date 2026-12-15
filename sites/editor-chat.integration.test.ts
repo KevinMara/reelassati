@@ -140,6 +140,7 @@ const env = {
   ASSETS: { fetch: () => new Response("static") },
 };
 const providerCalls: Record<string, unknown>[] = [];
+let lastRouterMetadata: string | null = null;
 let providerOutputFactory:
   ((payload: Record<string, unknown>) => Record<string, unknown>) | undefined;
 // A captured public endpoint contract, not a fabricated successful completion.
@@ -469,6 +470,7 @@ beforeAll(async () => {
         return new Response("Platform access limited", {
           status: trendVerificationStatus,
         });
+      lastRouterMetadata = new Headers(init?.headers).get("X-OpenRouter-Metadata");
       providerCalls.push(JSON.parse(String(init?.body || "{}")));
       const responseOutput =
         providerOutputFactory?.(providerCalls.at(-1)!) ?? nextOutput;
@@ -500,7 +502,7 @@ beforeAll(async () => {
             headers: { "Content-Type": "text/event-stream" },
           });
         if (providerStreamFailure === "rate-limit")
-          return new Response('data: {"error":{"code":429,"message":"private upstream detail"}}\n\n', {
+          return new Response('data: {"error":{"code":429,"message":"private upstream detail","metadata":{"provider_code":"engine_overloaded_error"}},"openrouter_metadata":{"attempt":1,"summary":"PRIVATE"}}\n\n', {
             headers: {"Content-Type":"text/event-stream","Retry-After":"41"},
           });
         if (providerStreamFailure)
@@ -675,6 +677,7 @@ describe("foreground K3 auto-edit planning", () => {
         expect(wire).not.toContain(body.command);
         expect(wire).not.toContain("presetCatalog");
         expect(wire.includes("video_url")).toBe(!sampled);
+        expect(lastRouterMetadata).toBe(sampled ? null : "enabled");
         expect(providerCalls).toHaveLength(calls + (sampled ? 2 : 1));
         expect(balance()).toBe(before - (sampled ? 10 : 5));
       }
@@ -890,6 +893,74 @@ describe("foreground K3 auto-edit planning", () => {
       expect(providerCalls).toHaveLength(calls+3);
       expect(balance()).toBe(before-15);
     } finally { nextOutput = original; }
+  });
+  it("offers a repeated state only with registered silence on both joins and delegated timing", async () => {
+    const original = nextOutput;
+    const current = async () => (await (await request("/api/workspace")).json()).workspace as WorkspaceDocument;
+    const workspace = await current(), initial = workspace.projects[0], owner = "owner@example.com";
+    const ids = ["hold-left", "hold-center", "hold-right"];
+    const assets = ids.map(id => {
+      asset(id, owner, "video", "video/mp4", mp4(3));
+      return { ...workspace.assets[0], id, name: id + ".mp4", duration: 3, url: "/api/assets/" + id };
+    });
+    const clips = ids.map((assetId, i) => ({
+      ...initial.clips[0], assetId, id: "v" + i, duration: 3, outPoint: 3, start: 3 * i,
+    }));
+    const project = { ...initial, clips, duration: 9 };
+    try {
+      const saved = await request("/api/workspace", { workspace: {
+        ...workspace, projects: [project], assets: [...workspace.assets, ...assets],
+      } }, owner, "PUT");
+      expect(saved.status).toBe(200);
+      const sourceSpeech = [];
+      for (const assetId of ids) {
+        const row = await request("/api/transcripts/local", {
+          assetId, projectId: project.id, segments: [], method: LOCAL_SILENCE_CHECK,
+        });
+        expect(row.status).toBe(200);
+        sourceSpeech.push({ assetId, segments: [], provenance: (await row.json()).provenance });
+      }
+      const { editDurationDirection } = await import("../src/lib/edit-duration-target");
+      const hold = { clipId: "v1", start: 3.1, end: 6, extra: "FORGED-HINT" };
+      const cut = { type: "silence", start: 3.1, end: 6, targetClipIds: ["v1"] };
+      for (const scenario of ["selected", "kept", "duration", "unregistered", "directed"] as const) {
+        const selected = scenario === "selected";
+        const proof = structuredClone(sourceSpeech);
+        if (scenario === "unregistered") proof[2].provenance.recordId = "unknown";
+        nextOutput = {
+          summary: "Keep both actions clear.", editorialCoverage: [],
+          changes: selected ? [{ ...cut, reason: "The same held state remains across both joins." }]
+            : [{ type: "style", start: 0, end: 9, targetClipIds: clips.map(c => c.id), parameters: { saturation: 0.95 } }],
+        };
+        const response = await request("/api/ai/edit-plan", {
+          project: { ...project, sourceSpeech: proof },
+          command: "AUTONOMOUS COMPLETE EDIT. " + editDurationDirection({ mode: "none" }, scenario !== "duration"),
+          graphicRequest: scenario === "directed" ? "Keep the whole pause" : "",
+          contentReview: true, sourceMode: "timed-frames", selectedClipIds: [], range: { start: 0, end: 9 },
+          sourceStills: clips.flatMap(c => [.08,1.5,2.85].map(sourceTime => ({clipId:c.id,sourceTime,url}))),
+          stationaryHold: hold,
+        });
+        const result = await response.json();
+        expect(response.status, JSON.stringify(result.validation || result.reason)).toBe(200);
+        const messages = providerCalls.at(-1)!.messages as Array<{content: string}>;
+        const sent = JSON.parse(contextText(messages[1].content)).project;
+        expect(JSON.stringify(sent)).not.toContain("FORGED-HINT");
+        expect(sent.stationaryHold?.alternative).toEqual(selected || scenario === "kept" ? cut : undefined);
+        expect(result.changes).toHaveLength(1);
+        expect(result.changes[0].type).toBe(selected ? "silence" : "style");
+        expect(result.changes[0].provenance).toBeTruthy();
+      }
+    } finally {
+      nextOutput = original;
+      const restored = await request("/api/workspace", { workspace: {
+        ...workspace, revision: (await current()).revision,
+      } }, owner, "PUT");
+      for (const id of ids) {
+        sqlite.prepare("DELETE FROM assets WHERE id = ?").run(id);
+        objects.delete(id);
+      }
+      expect(restored.status).toBe(200);
+    }
   });
   it("signs a restrained return only for a matching automatic sampled approach", async () => {
     const original = nextOutput, before = balance(), calls = providerCalls.length;
@@ -4647,6 +4718,55 @@ describe("authenticated paid editing chat route", () => {
     });
     expect(balance()).toBe(before - 5);
     expect(providerCalls.length).toBe(calls + 1);
+  });
+  it.each(["http", "stream"] as const)("logs bounded K3 route evidence for a %s 429 without replay", async kind => {
+    const calls = providerCalls.length, before = balance();
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    if (kind === "stream") providerStreamFailure = "rate-limit";
+    else providerFailure = {
+      status: 429, headers: { "Retry-After": "41" },
+      payload: {
+        error: { code: 429, message: "PRIVATE" },
+        openrouter_metadata: { attempt: 0, summary: "PRIVATE", endpoints: { available: ["PRIVATE"] } },
+      },
+    };
+    try {
+      const response = await request("/api/ai/analyze", {
+        assetId: "source", focus: AUTONOMOUS_SOURCE_REVIEW_FOCUS,
+      });
+      const body = await response.json();
+      expect(response.status).toBe(429);
+      expect(body).toMatchObject({
+        code: "provider_rate_limited", retryAfterSeconds: 41,
+        creditReceipt: { status: "released", credits: 0 },
+      });
+      expect(JSON.stringify(body)).not.toMatch(/PRIVATE|private upstream|openrouter_metadata|routeAttempt|limitKind|engine-overload/);
+      expect(providerCalls).toHaveLength(calls + 1);
+      expect(balance()).toBe(before);
+      const payload = providerCalls.at(-1)!;
+      expectAuthorCompatibleK3(payload);
+      expect(payload).toMatchObject({
+        stream: true, reasoning: { effort: "low" }, max_tokens: 13952,
+        response_format: { type: "json_schema", json_schema: { strict: true } },
+        provider: { only: ["moonshotai"] },
+      });
+      expect(sqlite.prepare(
+        "SELECT status, error_code FROM ai_invocations WHERE purpose='video-analysis' ORDER BY rowid DESC LIMIT 1"
+      ).get()).toMatchObject({ status: "failed", error_code: "provider_429" });
+      expect(lastRouterMetadata).toBe("enabled");
+      const logged = log.mock.calls.find(([, details]) => details?.reference === body.reference)?.[1];
+      expect(logged).toMatchObject({
+        operation: kind === "stream" ? "provider-stream" : "provider-request",
+        status: 429, diagnostics: { retryAfterSeconds: 41,
+          ...(kind === "stream" ? { routeAttempt: "one", limitKind: "engine-overload" } : { routeAttempt: "none" }),
+        },
+      });
+      expect(JSON.stringify(logged)).not.toMatch(/PRIVATE|private upstream|openrouter_metadata|engine_overloaded_error/);
+    } finally {
+      providerFailure = undefined;
+      providerStreamFailure = undefined;
+      log.mockRestore();
+    }
   });
   it("retains safe diagnostics and releases a rejected review without buying another provider call", async () => {
     const before = balance(),

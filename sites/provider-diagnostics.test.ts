@@ -59,6 +59,44 @@ describe("bounded provider error diagnostics", () => {
       ).reportedIssue
     ).toBe("provider-key-limit");
   });
+  it.each([
+    ["engine_overloaded_error", "engine-overload"],
+    ["exceeded_current_quota_error", "quota"],
+    ["rate_limit_reached_error", "rate"],
+  ] as const)("classifies a structured %s without retaining provider text", (code, category) => {
+    for (const fields of [
+      { provider_code: code },
+      { raw: JSON.stringify({ error: { type: code, message: "PRIVATE" } }) },
+    ]) {
+      const result = openRouterErrorDiagnostics({
+        openrouter_metadata: { attempt: 2, summary: "PRIVATE", attempts: [{ provider: "PRIVATE" }] },
+        error: { code: 429, message: "PRIVATE", metadata: { ...fields, error_type: "rate_limit_exceeded" } },
+      }, new Headers({ "Retry-After": "17" }));
+      expect(result).toEqual({
+        errorType: "rate_limit_exceeded", upstreamCode: "429", reportedIssue: "rate-limit",
+        routeAttempt: "multiple", limitKind: category, retryAfterSeconds: 17,
+      });
+    }
+  });
+  it("keeps unavailable route state unknown and ignores invalid or unrelated fields", () => {
+    for (const attempt of [undefined, null, false, "0", -1, 0.1, 1e30, { private: "PRIVATE" }]) {
+      const result = openRouterErrorDiagnostics({
+        openrouter_metadata: { attempt, region: "PRIVATE" },
+        error: { message: "engine_overloaded_error", metadata: { provider_code: "PRIVATE", raw: "PRIVATE" } },
+      }, new Headers({ "Retry-After": "86401" }), 429);
+      expect(result).toEqual({ reportedIssue: "rate-limit" });
+    }
+    const payload = {
+      openrouter_metadata: { attempt: 1 },
+      error: { code: 402, metadata: { provider_code: "engine_overloaded_error" } },
+    };
+    expect(openRouterErrorDiagnostics(payload, new Headers({ "Retry-After": "5" }), 402))
+      .toEqual({ upstreamCode: "402" });
+    expect(openRouterErrorDiagnostics({
+      error: { code: 429, metadata: { provider_code: "engine_overloaded_error",
+        raw: JSON.stringify({ error: { type: "rate_limit_reached_error" } }) } },
+    }, new Headers())).not.toHaveProperty("limitKind");
+  });
   it("retains canonical streamed errors without leaking unknown metadata", () => {
     expect(openRouterErrorDiagnostics({error: {code: 502, metadata: {
       error_type: "provider_unavailable", provider_code: "UNAVAILABLE",
