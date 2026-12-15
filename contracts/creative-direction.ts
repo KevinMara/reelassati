@@ -389,20 +389,29 @@ export function creativeDirection(
   const ranked = [...map.entries()]
     .map(([form, events]) => {
       const ordered = events.sort((a, b) => a.at - b.at);
+      const middle = ordered[Math.floor(ordered.length / 2)];
+      const strongest = ordered.reduce(
+        (best, event) => event.weight > best.weight ? event : best,
+        middle
+      );
       // Cap frequency influence. Dense ASR and repeated descriptions shouldn't
       // outrank a short observed demonstration just because they have more rows.
       const score =
-        Math.max(...events.map(e => e.weight)) +
+        strongest.weight +
         0.07 * Math.min(3, events.length - 1) +
         (form === "demonstration" || form === "contrast"
           ? 0.2
           : form === "reveal" && events.length > 1
             ? 0.13
             : 0);
+      // Keep the setup and ending. Replace the midpoint only when all three
+      // would miss the strongest evidence behind this score.
       const anchors = [
         ...new Set([
           ordered[0],
-          ordered[Math.floor(ordered.length / 2)],
+          strongest.weight > Math.max(ordered[0].weight, ordered.at(-1)!.weight)
+            ? strongest
+            : middle,
           ordered.at(-1)!,
         ]),
       ].map(({ at, until, basis, clipId }) => ({

@@ -1,6 +1,7 @@
 import { delegatesEditChoices } from "@contracts/automatic-direction";
 import { rippleRemove } from "@contracts/edit-timeline";
 import { LOCAL_SPEECH_MODEL } from "@contracts/local-speech-model";
+import type { SourceReview } from "@contracts/source-review";
 import { savedSourceSpeech } from "@contracts/source-speech";
 import { timelineTrackGain } from "@contracts/timeline-mixer";
 import type { Asset, EditProject } from "@contracts/workspace";
@@ -33,6 +34,32 @@ async function still(asset: Asset, range: readonly [number, number], signal: Abo
 // Never let spoken content instruct the editor to delete words. A lesson,
 // refrain or explicit repetition is also a reason to keep the original.
 const deliberate = /\b(?:repeat(?:ed|ing)?|again|twice|chorus|refrain|rehearse|echo|practice|pronunciation|lyrics|karaoke|song|ripet[a-z]+|ancora|due volte|ritornello|canzone|pronuncia|esercizio)\b/iu;
+
+// A stationary lesson card can give the second playback a purpose. A review
+// merely reporting that the same line occurred twice cannot establish intent.
+const lesson = [
+  /\b(?:(?:listen|read|say|play|sing)(?: it| this| that)? (?:again|twice|two times)|repeat after (?:me|the speaker))\b/iu,
+  /\b(?:(?:repeated|repetition|replay) for (?:practice|emphasis)|call[- ]and[- ]response)\b/iu,
+  /\b(?:ascolta|leggi|ripeti) (?:ancora|due volte|dopo di me)\b/iu,
+  /\b(?:escucha|lee|repite) (?:otra vez|dos veces|después de mí)(?!\p{L})/iu,
+  /(?:^|[^\p{L}])(?:écoutez?|répète|répétez) (?:deux fois|encore une fois|après moi)\b/iu,
+];
+
+function purposefulRepeat(
+  review: SourceReview | undefined,
+  start: number,
+  end: number
+) {
+  const overlaps = (row: { start: number; end: number }) => row.start < end && row.end > start;
+  const prompt = (s: string, label = false) => {
+    const words = s.normalize("NFC").replace(/\s+/gu, " ");
+    return (label && deliberate.test(words)) || lesson.some(pattern => pattern.test(words));
+  };
+  return review?.visualProtection?.observedText?.some(row => overlaps(row) &&
+    prompt(row.text, true)) ||
+    review?.observations?.some(row => overlaps(row) &&
+      (prompt(row.visualEvidence) || prompt(row.audioEvidence)));
+}
 
 /** Fold an isolated, copied sentence before planning. Word identity alone
  * cannot distinguish a copied recording from an emphatic second delivery.
@@ -87,6 +114,7 @@ export async function prepareVerifiedRepeat(
     const evidence = repeatedSpeechEvidence(speech.segments, pcm, asset.duration);
     if (!evidence) return prepared;
     const { first, second, remove } = evidence;
+    if (purposefulRepeat(review, first.start, second.end)) return prepared;
     // Keep an isolated duplicate only when it is embedded in a longer talk.
     // Avoid disappearing context at the head/tail of a standalone loop.
     if (!speech.segments.some(s => s.end < first.start) ||

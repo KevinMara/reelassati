@@ -12,14 +12,19 @@ export function CreditBalanceChip({ refreshKey }: { refreshKey: string }) {
 
   useEffect(() => {
     let active = true;
+    let latest = 0;
     const refresh = () => {
+      // The balance comes from the ledger. An older request may still be
+      // waiting on billing configuration after a newer receipt arrives.
+      const request = ++latest;
+      setCredits(null);
       void platformApi
         .billingSummary()
         .then(result => {
-          if (active) setCredits(result.billing.availableCredits);
+          if (active && request === latest) setCredits(result.billing.availableCredits);
         })
         .catch(() => {
-          if (active) setCredits(null);
+          if (active && request === latest) setCredits(null);
         });
     };
     refresh();

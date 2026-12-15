@@ -1,7 +1,7 @@
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { Check, Play, Scissors } from "lucide-react";
 import { Link } from "react-router-dom";
-import type { Asset, EditProject } from "@contracts/workspace";
+import type { Asset, EditProject, WorkspaceDocument } from "@contracts/workspace";
 import type { SourceSpeech } from "@contracts/source-speech";
 import {
   discoverShortClips,
@@ -15,6 +15,7 @@ import { useWorkspace } from "@/providers/workspace";
 import { useUiText } from "@/lib/i18n/ui";
 import { shortSpeechWarning } from "@/lib/speech-cut-safety";
 import { clippingSpeech, createClippingProject } from "@/lib/clipping-project";
+import { reusableShort, sameRecording, shortProjectId } from "@/lib/short-project-id";
 import { resolveVideoMetadata } from "@/lib/media-metadata";
 import { parseSubtitleFile } from "@/lib/subtitle-files";
 import {
@@ -54,17 +55,6 @@ function clock(seconds: number) {
     Math.floor(ms / 60000),
     ((ms % 60000) / 1000).toFixed(2).padStart(5, "0"),
   ].join(":");
-}
-
-async function shortId(assetId: string, start: number, end: number) {
-  const source = new TextEncoder().encode(
-    JSON.stringify([assetId, start, end])
-  );
-  const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", source));
-  return (
-    "project-short-" +
-    Array.from(hash.slice(0, 16), n => n.toString(16).padStart(2, "0")).join("")
-  );
 }
 
 export function ClippingDialog({
@@ -406,7 +396,7 @@ function ClipReview({
   onPreviewError: () => void;
 }) {
   const ui = useUiText();
-  const { workspace, updateWorkspace, capabilities } = useWorkspace();
+  const { workspace, updateWorkspace, capabilities, getWorkspaceSnapshot } = useWorkspace();
   const duration = asset.duration!;
   const [customSpeech, setCustomSpeech] = useState<SourceSpeech>();
   const [busy, setBusy] = useState("");
@@ -562,6 +552,7 @@ function ClipReview({
       }
       if (!job.signal.aborted) {
         setCustomSpeech(next);
+        setSaved(undefined);
         setChanges({});
         setProgress("");
       }
@@ -585,12 +576,32 @@ function ClipReview({
     setBusy("save");
     setError("");
     try {
+      const stale = () =>
+        new Error(ui("Your edit changed. Please try again with the current timeline."));
+      if (customSpeech && !speech) throw stale();
       const items = await Promise.all(
         selected.map(async d => ({
           ...d,
-          projectId: await shortId(asset.id, Number(d.start), Number(d.end)),
+          projectId: await shortProjectId(
+            asset.id, Number(d.start), Number(d.end), workspace, speech
+          ),
         }))
       );
+      // Check both the existing-project shortcut and the actual write snapshot.
+      // Two tabs may have independently chosen the first unused range key.
+      function verifySelection(current: WorkspaceDocument) {
+        const latest = clippingSpeech(current, asset.id, customSpeech);
+        if (
+          (customSpeech && !latest) ||
+          (latest !== speech && JSON.stringify(latest) !== JSON.stringify(speech))
+        ) throw stale();
+        for (const d of items) {
+          const found = current.projects.find(p => p.id === d.projectId);
+          if (found && !reusableShort(
+            found, current, asset.id, Number(d.start), Number(d.end), speech
+          )) throw stale();
+        }
+      }
       const ids = [...new Set(items.map(d => d.projectId))];
       if (ids.every(id => workspace.projects.some(p => p.id === id))) {
         const scope = await captureUploadRequestScope();
@@ -603,6 +614,10 @@ function ClipReview({
           );
         }
         if (ids.every(id => server.projects.some(p => p.id === id))) {
+          verifySelection(server);
+          const current = getWorkspaceSnapshot();
+          if (!ids.every(id => current.projects.some(p => p.id === id))) throw stale();
+          verifySelection(current);
           showSaved(ids);
           return;
         }
@@ -620,17 +635,7 @@ function ClipReview({
           throw new Error(
             "Your account or brand changed. Reopen the intended workspace."
           );
-        // A concurrent review or correction must not commit stale words
-        // or silently change the transcript behind the selected suggestions.
-        const latestSpeech = clippingSpeech(current, asset.id, customSpeech);
-        if (
-          (customSpeech && !latestSpeech) ||
-          (latestSpeech !== speech &&
-            JSON.stringify(latestSpeech) !== JSON.stringify(speech))
-        )
-          throw new Error(
-            ui("Your edit changed. Please try again with the current timeline.")
-          );
+        verifySelection(current);
         const measuredSource = {
           ...original,
           duration,
@@ -650,16 +655,11 @@ function ClipReview({
             )
           )
           .filter(record => record.assetId === asset.id && !record.range);
-        const speechJson =
-          speech && completeSpeech.length
-            ? JSON.stringify(speech.segments)
-            : undefined;
-        let fullSpeechStored = completeSpeech.some(
-          record =>
-            record === speech ||
-            (record.provenance?.humanReview?.status !== "rejected" &&
-              record.provenance?.recordId === speech?.provenance?.recordId &&
-              JSON.stringify(record.segments) === speechJson)
+        // A manually supplied file may cover only one passage. Keep corrections
+        // local to new shorts when there is already a usable full recording.
+        let fullSpeechStored = !!speech && (
+          (!!customSpeech && !customSpeech.provenance && !!clippingSpeech(current, asset.id)) ||
+          completeSpeech.some(record => sameRecording(record, speech))
         );
         const additions: EditProject[] = [];
         for (const d of items) {

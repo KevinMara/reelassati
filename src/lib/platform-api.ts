@@ -239,6 +239,15 @@ async function requestJson<T>(
     }
     if (!response.ok) {
       const body = (parsed ?? {}) as ApiErrorBody;
+      const receipt = readCreditReceipt(body.creditReceipt);
+      // The toolbar may have read the balance during a reservation. Even
+      // a failed request can carry a final, account-changing receipt.
+      if (
+        typeof window !== "undefined" &&
+        init?.method === "POST" && /^\/api\/(ai|trends|video)/.test(path) &&
+        (receipt?.status === "released" || receipt?.status === "settled")
+      )
+        window.dispatchEvent(new Event("reelassati:credits-changed"));
       const failure = new PlatformApiError(
         body.error || body.message || `Request failed (${response.status})`,
         response.status,
@@ -269,11 +278,10 @@ async function requestJson<T>(
       failure.releasedEditorPlan =
         path === "/api/ai/editor-chat" &&
         [422, 502, 503, 504].includes(response.status) &&
-        readCreditReceipt(body.creditReceipt)?.status === "released";
+        receipt?.status === "released";
       // Transport deadlines can precede ledger cleanup. A 504 without this
       // request's own final receipt is never evidence that credits were released.
       if (path === "/api/ai/edit-plan" && response.status === 504) {
-        const receipt = readCreditReceipt(body.creditReceipt);
         if (receipt?.status === "released") failure.releasedPlanTimeoutReceiptId = receipt.id;
       }
       throw failure;
@@ -898,7 +906,7 @@ export const platformApi = {
     }),
 
   billingSummary: () =>
-    requestJson<{ billing: BillingSummary }>("/api/billing/summary"),
+    requestJson<{ billing: BillingSummary }>("/api/billing/summary", { cache: "no-store" }),
   claimOwnerRefill: () =>
     requestJson<{
       billing: BillingSummary;

@@ -6,6 +6,7 @@ import {
 import type { Asset } from "@contracts/workspace";
 import { withFfmpegLease } from "./ffmpeg-lease";
 import { renderEngineBytes } from "./render-engine-bytes";
+import { hasRepeatPrompt } from "./repeated-prompt";
 
 const maxBytes = 32 * 1024 * 1024;
 const sourcePath = "/source/media";
@@ -106,12 +107,15 @@ async function inspect(
         video.height !== timing.height || Number(video.nb_frames) !== timing.frameTimes.length)
       return false;
 
-    // Both branches consume the same native decode. Only small per-frame
-    // statistics leave the worker. Never allocate a whole raw movie in JS.
+    // Both checks share one decode. Read at most one source luma plane for
+    // a lesson prompt, and only after every picture passes the stability test.
+    const inspectText = typeof OffscreenCanvas !== "undefined";
     const difference = "blend=all_mode=difference:repeatlast=1,signalstats,metadata=mode=print:file=";
     const graph = [
       "[0:v:0]trim=start_frame=" + frames.first + ":end_frame=" + frames.end + ",split[raw][low]",
-      "[raw]split[a][b]", "[b]trim=end_frame=1[ref]",
+      inspectText ? "[raw]split=3[a][b][input]" : "[raw]split[a][b]",
+      ...(inspectText ? ["[input]trim=end_frame=1,extractplanes=y[label]"] : []),
+      "[b]trim=end_frame=1[ref]",
       "[a][ref]" + difference + "raw.txt[direct]",
       "[low]boxblur=1:1:0:0,split[c][d]", "[d]trim=end_frame=1[near]",
       "[c][near]" + difference + "low.txt[local]",
@@ -121,10 +125,15 @@ async function inspect(
       "-filter_complex_threads", "1", "-noautorotate", "-i", sourcePath,
       "-filter_complex", graph, "-map", "[direct]", "-map", "[local]",
       "-an", "-vsync", "0", "-f", "null", "-",
+      ...(inspectText ? ["-map", "[label]", "-threads", "1", "-f", "rawvideo", "label.y"] : []),
     ], 12_000);
     if (status !== 0) return false;
-    return stableStats(await ffmpeg.readFile("raw.txt", "utf8"), frames.times, false) &&
-      stableStats(await ffmpeg.readFile("low.txt", "utf8"), frames.times, true);
+    if (!stableStats(await ffmpeg.readFile("raw.txt", "utf8"), frames.times, false) ||
+        !stableStats(await ffmpeg.readFile("low.txt", "utf8"), frames.times, true)) return false;
+    if (!inspectText) return true;
+    const plane = await ffmpeg.readFile("label.y");
+    return plane instanceof Uint8Array && plane.length === timing.width * timing.height &&
+      !hasRepeatPrompt(plane, timing.width, timing.height);
   } finally {
     signal.removeEventListener("abort", stop);
     stop();

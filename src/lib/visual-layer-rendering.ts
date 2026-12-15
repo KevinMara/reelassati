@@ -62,7 +62,9 @@ export function visualLayerSourceFilter(
   const fit =
     clip.fit === "cover"
       ? `scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height}`
-      : `scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:color=black@0`;
+      // Pad on the full pixel grid. Subsampled output can round an odd
+      // scaled side down, dropping the last row or column of the image.
+      : `scale=${width}:${height}:force_original_aspect_ratio=decrease,format=rgba,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:color=black@0`;
   const look = normalizeClipColorLut(clip.colorLut);
   let lut = "";
   if (look && look.amount > 0) {

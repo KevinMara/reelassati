@@ -113,6 +113,50 @@ describe("picture evidence for a repeated recording", () => {
     fake.load.mockRejectedValueOnce(new Error("unsupported"));
     expect(await review()).toBe(false);
   });
+  it("can hold a stationary practice prompt without vetoing an unrelated word", async () => {
+    // A deterministic bitmap alphabet keeps this geometry test independent
+    // of host fonts. Source and reference use different pixel sizes.
+    const glyphs: Record<string, string[]> = {
+      R: ["11110", "10001", "10001", "11110", "10100", "10010", "10001"],
+      E: ["11111", "10000", "10000", "11110", "10000", "10000", "11111"],
+      P: ["11110", "10001", "10001", "11110", "10000", "10000", "10000"],
+      A: ["01110", "10001", "10001", "11111", "10001", "10001", "10001"],
+      N: ["10001", "11001", "11001", "10101", "10011", "10011", "10001"],
+      T: ["11111", "00100", "00100", "00100", "00100", "00100", "00100"],
+    };
+    function paint(letter: string, scale: number, ink: (x: number, y: number) => void) {
+      glyphs[letter]?.forEach((row, j) => [...row].forEach((pixel, i) => {
+        if (pixel !== "1") return;
+        for (let x = 0; x < scale; x++) for (let y = 0; y < scale; y++)
+          ink(i * scale + x, j * scale + y);
+      }));
+    }
+    vi.stubGlobal("OffscreenCanvas", class {
+      width: number;
+      height: number;
+      constructor(width: number, height: number) { this.width = width; this.height = height; }
+      getContext() {
+        const data = new Uint8ClampedArray(this.width * this.height * 4);
+        return {
+          fillText: (c: string, left: number, bottom: number) =>
+            paint(c, 4, (x, y) => { data[4 * ((bottom - 28 + y) * this.width + left + x) + 3] = 255; }),
+          getImageData: () => ({ data }),
+        };
+      }
+    });
+    const { reports } = fixture();
+    for (const word of ["REPEAT", "REPENT"]) {
+      const plane = new Uint8Array(320 * 180);
+      [...word].forEach((letter, i) =>
+        paint(letter, 3, (x, y) => { plane[(y + 40) * 320 + 12 + i * 18 + x] = 220; }));
+      Object.assign(reports, { "label.y": plane });
+      expect(await review()).toBe(word === "REPENT");
+    }
+    const graph = fake.exec.mock.calls[0][0].join(" ");
+    expect(graph).toContain("trim=end_frame=1,extractplanes=y");
+    Object.assign(reports, { "label.y": new Uint8Array(0) });
+    expect(await review()).toBe(false);
+  });
   it("propagates cancellation and releases the worker", async () => {
     fixture();
     const stop = new AbortController();

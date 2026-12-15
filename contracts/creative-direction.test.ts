@@ -161,6 +161,39 @@ it("keeps an audible bilingual exchange without captions and drops silent labels
   p.clips[0].volume = 0;
   expect(creativeDirection(p).continuity.openingSpeech).toBeUndefined();
 });
+it("keeps the reveal that won the comparison between setup and ending on the edited clock", () => {
+  const p = makeProject("");
+  // Only source seconds 4–14 are retained at 2x, starting at timeline second 3.
+  const observed = (start: number, visualEvidence: string, confidence: number) =>
+    ({ start, end: start + 1, visualEvidence, audioEvidence: "", confidence });
+  const dial = observed(6, "The cover lifts and reveals the final dial reading", 0.99);
+  const middle = observed(8, "An assistant lifts the lid again", 0.52);
+  const last = observed(10, "A hand lifts the gauge off the bench", 0.53);
+  const observations = [
+    observed(2, "A close-up reveals another reading", 1),
+    observed(4, "A hand lifts the cover slightly", 0.5),
+    observed(5, "Glare reveals part of the dial", 0.44),
+    dial, middle, last,
+    observed(12, "A cursor clicks the save button", 0.95),
+  ];
+  p.sourceReviews![0].observations = observations;
+  const options = () => creativeDirection(p).options;
+  expect(options().map(o => o.form)).toEqual(["reveal", "demonstration", "preserve"]);
+  expect(options()[0].anchors).toEqual([
+    { at: 3, until: 3.5, basis: "picture", clipId: "take" },
+    { at: 4, until: 4.5, basis: "picture", clipId: "take" },
+    { at: 6, until: 6.5, basis: "picture", clipId: "take" },
+  ]);
+  // A strong middle or endpoint already represents the best evidence.
+  middle.confidence = 0.99;
+  expect(options()[0].anchors.map(a => a.at)).toEqual([3, 5, 6]);
+  middle.confidence = 0.52;
+  last.confidence = 1;
+  expect(options()[0].anchors.map(a => a.at)).toEqual([3, 5, 6]);
+  last.confidence = 0.53;
+  dial.confidence = 0.52;
+  expect(options().map(o => o.form)).toEqual(["demonstration", "reveal", "preserve"]);
+});
 it("includes a late demonstration, an opening and the ending in a crowded packet while respecting explicit scope", () => {
   const p = makeProject("");
   p.duration = 40;

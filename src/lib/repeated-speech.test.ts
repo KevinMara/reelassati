@@ -208,6 +208,57 @@ it("preserves directed work, authored tracks and intentional repetition before r
   expect(io.source).not.toHaveBeenCalled();
 });
 
+it("preserves a repeated lesson or refrain identified in the matching source interval", async () => {
+  for (const [channel, message] of [
+    ["label", "LISTEN\nTWICE"],
+    ["label", "Ascolta due volte"],
+    ["label", "Escucha dos veces"],
+    ["label", "Écoutez deux fois"],
+    ["label", "Repite después de mí"],
+    ["picture", "The card reads “Repeat after me”."],
+    ["audio", "The line is repeated for emphasis."],
+  ]) {
+    const { input, run, io, asset } = staged();
+    input.sourceReviews = [{
+      assetId: asset.id, reviewedAt: "2026-01-02", summary: "", moments: [],
+      audio: "present", audioNote: "Speech.", captions: "absent", captionNote: "",
+      observations: [{
+        start: 1, end: 6.5, confidence: 0.9,
+        visualEvidence: channel === "picture" ? message : "",
+        audioEvidence: channel === "audio" ? message : "",
+      }],
+      visualProtection: {
+        version: 1, sourceDuration: duration, coverage: "partial", regions: [], reviewedRanges: [],
+        observedText: channel === "label"
+          ? [{ id: "instruction", start: 1, end: 6.5, confidence: 1, text: message }]
+          : [],
+      },
+    }];
+    expect(await run(), message).toBe(input);
+    expect(io.still).not.toHaveBeenCalled();
+  }
+});
+
+it("does not mistake a neutral observation, an unrelated later title or another asset for intent", async () => {
+  const { input, run, asset } = staged();
+  input.sourceReviews = ["other", asset.id].map(assetId => ({
+    assetId, reviewedAt: "2026-01-02", summary: "", moments: [],
+    audio: "present", audioNote: "Speech.", captions: "absent", captionNote: "",
+    observations: [{
+      start: 1, end: 6.5, confidence: 1, visualEvidence: "Static card.",
+      audioEvidence: "The same sentence is repeated twice.",
+    }],
+    visualProtection: {
+      version: 1, sourceDuration: duration, coverage: "partial", regions: [], reviewedRanges: [],
+      observedText: [{
+        id: "lesson", start: assetId === asset.id ? 7 : 1, end: 8,
+        confidence: 1, text: "Repeat after me",
+      }],
+    },
+  }));
+  expect((await run()).duration).toBeCloseTo(6.2, 3);
+});
+
 it("keeps a changed picture, a failed decode and new layers, and propagates aborts", async () => {
   const { input, io, run, cancel } = staged();
   io.still.mockResolvedValueOnce(false);

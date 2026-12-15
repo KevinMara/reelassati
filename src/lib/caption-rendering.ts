@@ -99,6 +99,18 @@ export function captionAssEvents(
       "This font does not support all caption characters. Choose another font."
     );
   const fps = options.frameRate ?? 30;
+  // Timeline preview samples at frame / fps. Exact boundaries can round up
+  // on multiplication, so compare on the same clock before advancing.
+  const frameAt = (t: number) => {
+    const n = Math.floor(t * fps);
+    return n / fps < t ? n + 1 : n;
+  };
+  // ASS accepts centiseconds. At the supported rates, a mark strictly
+  // between adjacent frames avoids both nearest-tick drift and millisecond
+  // truncation in libass. Keep free-time ASS output for callers with no fps.
+  const onGrid = options.frameRate !== undefined && fps > 0 && fps < 100;
+  const stamp = (mark: number) =>
+    onGrid ? Math.max(0, Math.ceil((mark * 100) / fps) - 1) / 100 : mark;
   return visibleSegments
     .flatMap(s => {
       const style = hasCaptionRtl(s.text) ? "CaptionBidi" : "Caption";
@@ -108,41 +120,26 @@ export function captionAssEvents(
         preset.animation !== "none"
           ? normalizeTranscriptWords(s.text, s.words)
           : undefined;
-      const points = [
-        ...new Set(
-          [
-            start,
-            end,
-            ...(words
-              ?.flatMap(w => [w.start, w.end])
-              .filter(t => t > start && t < end) ?? []),
-            ...([
-              "word-pulse",
-              "word-pop",
-              "word-slide",
-              "word-fade",
-              "word-type",
-              "motion",
-            ].includes(preset.animation) && words
-              ? Array.from(
-                  {
-                    length: Math.max(
-                      0,
-                      Math.ceil(end * fps) - Math.ceil(start * fps)
-                    ),
-                  },
-                  (_, i) =>
-                    Math.floor(
-                      ((Math.ceil(start * fps) + i) / fps) * 100 + 1e-7
-                    ) / 100
-                )
-              : []),
-          ].map(t => Math.round(t * 100) / 100)
-        ),
-      ].sort((a, b) => a - b);
-      const events = points.slice(0, -1).map((a, i) => {
-        const b = points[i + 1];
-        const frame = captionMotionFrame(s, preset, (a + b) / 2, fps);
+      const first = frameAt(start);
+      const last = frameAt(end);
+      const forcesFrames = words && [
+        "word-pulse", "word-pop", "word-slide", "word-fade", "word-type", "motion",
+      ].includes(preset.animation);
+      const boundaries = [start, end, ...(words
+        ?.flatMap(w => [w.start, w.end])
+        .filter(t => t > start && t < end) ?? [])];
+      const marks = new Set(boundaries.map(t =>
+        onGrid ? frameAt(t) : Math.round(t * 100) / 100
+      ));
+      if (forcesFrames) {
+        for (let n = first; n < last; n++)
+          marks.add(onGrid ? n : Math.floor((n / fps) * 100 + 1e-7) / 100);
+      }
+      const points = [...marks].sort((a, b) => a - b);
+      const events = points.slice(0, -1).map((mark, i) => {
+        const a = stamp(mark), b = stamp(points[i + 1]);
+        const time = onGrid ? mark / fps : (a + b) / 2;
+        const frame = captionMotionFrame(s, preset, time, fps);
         if (frame && options.width && options.height) {
           const width = options.width,
             height = options.height;
@@ -178,7 +175,7 @@ export function captionAssEvents(
             })
             .join("\n");
         }
-        const text = captionRuns(s, preset, (a + b) / 2)
+        const text = captionRuns(s, preset, time)
           .map(run =>
             run.hidden
               ? `{\\alpha&HFF&}${escapeAss(run.text)}{\\alpha&H00&}`
@@ -187,7 +184,7 @@ export function captionAssEvents(
                 : escapeAss(run.text)
           )
           .join("");
-        const motion = captionMotion(s, preset, (a + b) / 2, fps);
+        const motion = captionMotion(s, preset, time, fps);
         const scale = (motion.scale * 100).toFixed(3);
         const alpha = Math.round((1 - motion.opacity) * 255)
           .toString(16)

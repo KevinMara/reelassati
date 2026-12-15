@@ -1,5 +1,6 @@
 import { editorChatRetryAt, editorRateLimitRetryAt, manualEditorRetryRequest } from "../contracts/editor-errors";
 import { catalogSoundPeakSeconds } from "../contracts/edit-planning-context";
+import { CAMERA_CONTINUITY_NOTE } from "../contracts/automatic-push";
 import { editorAudioCatalog } from "../contracts/editor-audio-catalog";
 import { LOCAL_SILENCE_CHECK } from "../contracts/local-speech-model";
 import { CAPTION_PRESETS } from "../contracts/editor-presets";
@@ -2421,7 +2422,10 @@ describe("foreground K3 auto-edit planning", () => {
       expect(op.provenance).toBeDefined();
       if (expected.length === 3) {
         expect(result.qualityReview.repairedOperationIds).toContain(op.id);
-        expect(result.summary).toContain("original framing");
+        expect(result.summary).toContain(CAMERA_CONTINUITY_NOTE);
+        expect(op.reason).toContain("original framing");
+      } else {
+        expect(result.summary).not.toContain(CAMERA_CONTINUITY_NOTE);
       }
     } finally {
       nextOutput = original;
@@ -3447,12 +3451,12 @@ describe("foreground K3 auto-edit planning", () => {
       );
       expect(
         context.presetCatalog.graphics.find(
-          (preset: any) => preset.design.motion
+          (preset: { design: { motion?: unknown } }) => preset.design.motion
         ).design.motion.poses
       ).toHaveLength(5);
       expect(
         context.presetCatalog.motionKits.find(
-          (kit: any) => kit.id === "statistic"
+          (kit: { id: string }) => kit.id === "statistic"
         ).layers[1]
       ).toMatchObject({
         presetId: "motion:statistic:1",

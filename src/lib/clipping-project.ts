@@ -1,4 +1,5 @@
 import { projectFromEditBlueprint } from "@contracts/edit-template-blueprint";
+import { freshShortCaptionLayout } from "./short-caption-layout";
 import { preferredRecordingSpeech, type SourceSpeech } from "@contracts/source-speech";
 import { mapTranscriptTime } from "@contracts/transcript-timing";
 import type {
@@ -156,6 +157,7 @@ export function createClippingProject({
   const now = new Date().toISOString();
   return {
     ...project,
+    ...freshShortCaptionLayout(project, asset),
     platform: "tiktok",
     createdAt: now,
     updatedAt: now,
