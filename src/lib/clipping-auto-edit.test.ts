@@ -123,6 +123,42 @@ function harness(initial = make()) {
 beforeEach(() => vi.resetAllMocks());
 
 describe("optional bounded Auto-edit", () => {
+  it.each(["local", "remote", "report"])("refuses a clipped copy after a %s rejection before encoding", async where => {
+    const original = make();
+    const short = createClippingProject({
+      asset: source, projectId: shortId, title: original.title, start: 3600, end: 3610,
+      sourceSpeech: original.sourceSpeech![0], keepFullSourceSpeech: false,
+    });
+    const app = harness(short);
+    original.id = "parent";
+    original.sourceSpeech![0].provenance = {
+      recordId: "original-only", humanReview: { status: "rejected" },
+    } as never;
+    expect(short.sourceSpeech![0].parentSpeechRecordId).toBe("original-only");
+    expect(short.sourceSpeech![0].provenance).toBeUndefined();
+    if (where === "report")
+      app.local().analyzerReports = [{ assetId: source.id, sourceSpeech: original.sourceSpeech![0] }] as never;
+    else (where === "local" ? app.local() : app.server()).projects.push(original);
+    await expect(app.run()).rejects.toThrow("short changed");
+    expect(encodeShortMedia).not.toHaveBeenCalled();
+    expect(platformApi.uploadAsset).not.toHaveBeenCalled();
+    expect(app.updateWorkspace).not.toHaveBeenCalled();
+  });
+
+  it("keeps a different recording even when its receipt identifier is the same", async () => {
+    const other = make();
+    other.id = "unrelated-recording";
+    other.sourceSpeech![0].assetId = "other-asset";
+    other.sourceSpeech![0].provenance = {
+      recordId: "original-only", humanReview: { status: "rejected" },
+    } as never;
+    const app = harness();
+    app.local().projects.push(other);
+    const copy = await app.run();
+    expect(copy.sourceSpeech![0].segments[0].text).toBe("Keep this.");
+    expect(copy.sourceSpeech![0].provenance).toBeUndefined();
+  });
+
   it("uses the short's own scoped transcript without transferring its original range or provenance", async () => {
     const short = make();
     const own = short.sourceSpeech![0];

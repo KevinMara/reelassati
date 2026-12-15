@@ -6,7 +6,7 @@ import type {
 } from "@contracts/workspace";
 import { shortCaptions } from "./clipping-project";
 import { encodeShortMedia } from "./clipping-media";
-import { savedSourceSpeech, type SourceSpeech } from "@contracts/source-speech";
+import { savedSourceSpeech, sourceSpeechEligibility } from "@contracts/source-speech";
 import {
   captureUploadRequestScope,
   platformApi,
@@ -147,7 +147,8 @@ function boundedVersion(
   const sourceSpeech = copy.sourceSpeech?.map(record => {
     if (record.assetId !== originalId) return record;
     const segments = shortCaptions(record, span).map(segment => {
-      const { sourceClipId: _owner, ...words } = segment;
+      const words = { ...segment };
+      delete words.sourceClipId;
       return words;
     });
     return { assetId: asset.id, segments };
@@ -179,6 +180,19 @@ function boundedVersion(
   };
 }
 
+function checkSpeech(short: EditProject, assetId: string, workspace: WorkspaceDocument) {
+  const eligible = sourceSpeechEligibility(short, assetId, workspace.projects,
+    (workspace.analyzerReports ?? []).flatMap(report =>
+      report.assetId === assetId && report.sourceSpeech ? [report.sourceSpeech] : []
+    )
+  );
+  // A bounded short loses the original's provenance at encoding. Enforce
+  // rejection here, including when another tab reviewed a copied receipt.
+  if (short.sourceSpeech?.some(row => row.assetId === assetId && !eligible(row)))
+    throw new Error("The short changed during preparation. Open its latest version and try again.");
+  return eligible;
+}
+
 function currentShort(
   workspace: WorkspaceDocument,
   id: string,
@@ -197,8 +211,8 @@ function currentShort(
     throw new Error("The original short source is no longer available.");
   const assetId = originalAssetId(short);
   if (!assetId) return short;
-  const own = short.sourceSpeech?.find(record => record.assetId === assetId) as
-    (SourceSpeech & { range?: { start: number; end: number } }) | undefined;
+  const eligible = checkSpeech(short, assetId, workspace);
+  const own = short.sourceSpeech?.find(record => record.assetId === assetId);
   const bounds = own?.range;
   if (
     own &&
@@ -215,22 +229,18 @@ function currentShort(
   const withoutPartial = { ...short, sourceSpeech: others };
   // An expanded short may borrow the same full transcript. Different custom
   // transcripts can refer to the same asset, so match the known original lines.
-  const compatible = own
-    ? workspace.projects.filter(project =>
-        project.sourceSpeech?.some(
-          record =>
-            record.assetId === assetId &&
-            own.segments.every(segment =>
-              record.segments.some(
-                full =>
-                  full.start === segment.start &&
-                  full.end === segment.end &&
-                  full.text === segment.text
-              )
-            )
-        )
-      )
-    : workspace.projects;
+  const compatible = workspace.projects.filter(project =>
+    project.sourceSpeech?.some(record => record.assetId === assetId)
+  ).map(project => ({
+    ...project,
+    sourceSpeech: project.sourceSpeech?.filter(record =>
+      record.assetId === assetId && eligible(record) &&
+      (!own || own.segments.every(segment =>
+        record.segments.some(full => full.start === segment.start &&
+          full.end === segment.end && full.text === segment.text)
+      ))
+    ),
+  }));
   const shared = savedSourceSpeech(withoutPartial, assetId, compatible);
   return shared
     ? { ...short, sourceSpeech: [...others, shared] }
@@ -261,6 +271,7 @@ export async function prepareShortAutoEdit({
     signal.throwIfAborted();
     await verifyUploadRequestScope(scope);
     const server = (await platformApi.workspace(scope)).workspace;
+    checkSpeech(original, asset.id, server);
     const local = getWorkspaceSnapshot();
     if (editSignature(currentShort(local, short.id, scope)) !== signature) {
       throw new Error(

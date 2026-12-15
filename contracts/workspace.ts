@@ -284,6 +284,8 @@ export interface EditProject {
     segments: TranscriptSegment[];
     /** Source-clock excerpt. Omitted on a transcript for the entire recording. */
     range?: { start: number; end: number };
+    /** A clipped copy can be invalidated with its parent. Never proof of approval. */
+    parentSpeechRecordId?: string;
     /** Client cache key for local decoding. Separate from signed model provenance. */
     localRecognition?: { revision: string; language: string };
     provenance?: import("./compliance").ContentProvenance;

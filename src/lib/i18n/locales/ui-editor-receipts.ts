@@ -4,6 +4,37 @@ import { colorRangeUi } from "./ui-color-range";
 import { editorialStockUi } from "./ui-editorial-stock";
 import { PAUSE_HELD, SPEECH_TRIM_HELD, VISUAL_PAUSE_HELD } from "@contracts/editor-errors";
 
+const cameraContinuity: Record<string, string> = {
+  en: "Adjusted the camera movement to keep the framing continuous.",
+  it: "Movimento di camera regolato per mantenere l’inquadratura fluida.",
+  es: "Se ajustó el movimiento de cámara para mantener la continuidad del encuadre.",
+  fr: "Mouvement de caméra ajusté pour assurer la continuité du cadrage.",
+  de: "Die Kamerabewegung wurde für einen gleichmäßigen Bildausschnitt angepasst.",
+  pt: "O movimento da câmera foi ajustado para manter a continuidade do enquadramento.",
+  nl: "De camerabeweging is aangepast om het kader vloeiend te laten doorlopen.",
+  pl: "Dostosowano ruch kamery, aby zachować ciągłość kadru.",
+  ro: "Mișcarea camerei a fost ajustată pentru a păstra continuitatea încadrării.",
+  tr: "Kadrajın devamlılığını korumak için kamera hareketi ayarlandı.",
+  uk: "Рух камери скориговано, щоб зберегти плавність кадрування.",
+  ru: "Движение камеры скорректировано для плавного изменения кадра.",
+  ar: "عُدّلت حركة الكاميرا للحفاظ على استمرارية التأطير.",
+  hi: "फ़्रेमिंग में निरंतरता बनाए रखने के लिए कैमरे की गति बदली गई।",
+  ja: "構図が滑らかにつながるようカメラの動きを調整しました。",
+  ko: "화면 구도가 자연스럽게 이어지도록 카메라 움직임을 조정했습니다.",
+  zh: "已调整镜头运动，使构图衔接更流畅。",
+  vi: "Đã điều chỉnh chuyển động máy quay để giữ khung hình liền mạch.",
+  da: "Kamerabevægelsen er justeret for at bevare et jævnt billedudsnit.",
+  sv: "Kamerarörelsen har justerats för att hålla bildutsnittet följsamt.",
+  no: "Kamerabevegelsen er justert for å holde bildeutsnittet jevnt.",
+  fi: "Kameran liikettä säädettiin, jotta rajaus muuttuu tasaisesti.",
+  cs: "Pohyb kamery byl upraven pro plynulé rámování záběru.",
+  hu: "A kameramozgást a folyamatos képkivágás érdekében módosítottuk.",
+  el: "Η κίνηση της κάμερας προσαρμόστηκε για να διατηρηθεί η συνέχεια του κάδρου.",
+  he: "תנועת המצלמה הותאמה כדי לשמור על רצף המסגור.",
+  id: "Gerakan kamera disesuaikan untuk menjaga kesinambungan komposisi gambar.",
+  th: "ปรับการเคลื่อนไหวของกล้องให้การจัดเฟรมต่อเนื่อง",
+};
+
 const fewerImprovements: Record<string, string> = {
   en: "Choose fewer improvements to continue.",
   it: "Seleziona meno miglioramenti per continuare.",
@@ -1290,6 +1321,7 @@ export const editorReceiptUi = Object.fromEntries(
     language,
     {
       ...editorCoverageUi[language],
+      [cameraContinuity.en]: cameraContinuity[language],
       ...frameRetryUi[language],
       ...colorRangeUi[language],
       "Choose fewer improvements to continue.": fewerImprovements[language],

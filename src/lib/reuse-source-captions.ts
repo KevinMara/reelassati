@@ -5,7 +5,7 @@ import type {
   TranscriptWord,
 } from "@contracts/workspace";
 import { isPrimaryFootage } from "@contracts/timeline-layers";
-import { savedSourceSpeech } from "@contracts/source-speech";
+import { savedSourceSpeech, sourceSpeechEligibility } from "@contracts/source-speech";
 import { automaticCaptionProtection } from "@contracts/automatic-caption-protection";
 import { normalizeTranscriptWords } from "@contracts/transcript-timing";
 import {
@@ -72,17 +72,35 @@ function sourceClock(clip: TimelineClip) {
 
 export function sameRecordingCaptions(
   current: EditProject,
-  projects: EditProject[]
+  projects: EditProject[],
+  workspace = projects
 ) {
   if (current.transcript.length || extraSound(current).length)
     return [];
   const clip = source(current);
   if (!clip || clip.locked) return [];
   const protection = automaticCaptionProtection(current);
+  const allowed = sourceSpeechEligibility(current, clip.assetId!, workspace);
+  const rejected = new Set(workspace.flatMap(p =>
+    p.transcriptProvenance?.humanReview?.status === "rejected" &&
+    p.transcriptProvenance.recordId ? [p.transcriptProvenance.recordId] : []
+  ));
   return projects.flatMap(project => {
     if (project.id === current.id || !project.transcript.length) return [];
     const other = source(project);
-    if (!other || sourceClock(other) !== sourceClock(clip)) return [];
+    if (!other || other.assetId !== clip.assetId) return [];
+    const receipt = project.transcriptProvenance;
+    if (!allowed({provenance: receipt}) || (receipt && rejected.has(receipt.recordId))) return [];
+    // A strict subclip of the same recording can offer *selected display
+    // text* only. No duration/name matching, inferred owner or clock warp.
+    const excerpt = sourceClock(other) !== sourceClock(clip);
+    if (excerpt && (
+      (other.speed ?? 1) !== 1 || (clip.speed ?? 1) !== 1 ||
+      other.inPoint > clip.inPoint || other.outPoint < clip.outPoint ||
+      !(other.inPoint < clip.inPoint || other.outPoint > clip.outPoint) ||
+      (receipt && (!receipt.recordId?.trim() || receipt.humanReview?.status !== "approved" ||
+        receipt.operation !== "transcription" || receipt.marking?.status !== "verified"))
+    )) return [];
     // A catalog sound effect does not change the voice. Do not copy dialogue
     // from a separate voice recording.
     const extra = extraSound(project);
@@ -97,32 +115,41 @@ export function sameRecordingCaptions(
     )
       return [];
     const lines: TranscriptSegment[] = [];
+    const ids = new Set<string>();
+    const left = other.start + (clip.inPoint - other.inPoint);
+    const right = left + clip.duration;
+    let previousEnd = other.start;
     for (const row of project.transcript) {
       if (
-        (row.sourceClipId && row.sourceClipId !== other.id) ||
-        protection.overlaps(row) ||
+        !row.id?.trim() || ids.has(row.id) ||
+        ((excerpt || row.sourceClipId) && row.sourceClipId !== other.id) ||
         !row.text.trim() ||
-        !(
-          row.end > row.start &&
-          row.start >= clip.start &&
-          row.end <= clip.start + clip.duration + 0.000001
-        ) ||
-        (lines.length && lines.at(-1)!.end > row.start)
-      )
-        return [];
+        !(row.end > row.start && row.start >= previousEnd &&
+          row.end <= other.start + other.duration + 0.000001)
+      ) return [];
+      ids.add(row.id);
+      previousEnd = row.end;
+      if (excerpt && (row.end <= left || row.start >= right)) continue;
+      // Never truncate an authored line or quietly drop a straddling phrase.
+      if (excerpt && (row.start < left || row.end > right)) return [];
+      const start = excerpt ? clip.start + (row.start - left) : row.start;
+      const end = excerpt ? clip.start + (row.end - left) : row.end;
+      if (protection.overlaps({ start, end })) return [];
       // Reusing a line does not certify any recognition or word timestamps.
       lines.push({
         id: row.id,
-        start: row.start,
-        end: row.end,
+        start,
+        end,
         text: row.text,
         sourceClipId: clip.id,
         speaker: row.speaker,
         emphasis: row.emphasis,
       });
     }
+    if (!lines.length) return [];
     return [
-      { id: project.id, title: project.title, clock: sourceClock(clip), lines },
+      { id: project.id, title: project.title, clock: sourceClock(clip),
+        receiptId: receipt?.recordId, lines },
     ];
   });
 }
@@ -185,6 +212,19 @@ function measuredLines(
 }
 
 export type ReusableLines = ReturnType<typeof sameRecordingCaptions>[number];
+
+/** Revalidate the chosen text, owner and clock, not just its project ID. */
+export function captionChoiceCurrent(
+  current: EditProject,
+  projects: EditProject[],
+  choice: ReusableLines
+) {
+  const latest = projects.filter(p => p.id === choice.id);
+  return latest.length === 1 &&
+    JSON.stringify(sameRecordingCaptions(current, latest, projects)[0]) ===
+    JSON.stringify(choice);
+}
+
 export function withSelectedCaptions(
   prepared: EditProject,
   choice: ReusableLines,

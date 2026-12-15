@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { Check, Play, Scissors } from "lucide-react";
 import { Link } from "react-router-dom";
 import type { Asset, EditProject } from "@contracts/workspace";
@@ -14,7 +14,7 @@ import { AI_CREDIT_COSTS, timedCreditCost } from "@contracts/billing";
 import { useWorkspace } from "@/providers/workspace";
 import { useUiText } from "@/lib/i18n/ui";
 import { shortSpeechWarning } from "@/lib/speech-cut-safety";
-import { createClippingProject } from "@/lib/clipping-project";
+import { clippingSpeech, createClippingProject } from "@/lib/clipping-project";
 import { resolveVideoMetadata } from "@/lib/media-metadata";
 import { parseSubtitleFile } from "@/lib/subtitle-files";
 import {
@@ -128,6 +128,9 @@ function SourcePicker({ onOpenShort }: { onOpenShort: OpenShort }) {
         (a.kind === "export" && a.contentType.startsWith("video/")))
   );
   const source = videos.find(a => a.id === sourceId);
+  // Read the latest row when a media field changes. Unrelated workspace
+  // saves can replace the object without changing the preview or its timing.
+  const selectedVideo = useEffectEvent(() => source);
   const fallbackUrl = useRef<string | null>(null);
 
   // A metadata-only save must not discard a verified private preview. Release
@@ -149,12 +152,13 @@ function SourcePicker({ onOpenShort }: { onOpenShort: OpenShort }) {
 
   useEffect(() => {
     if (fallbackUrl.current) return;
+    const selected = selectedVideo();
     const job = new AbortController();
     let localUrl: string | undefined;
     setError("");
     // Saving a newly measured asset refreshes its metadata and signed URL.
     // Keep the review and the pending save mounted while the same source refreshes.
-    setMeasured(current => (current?.id === source?.id ? current : undefined));
+    setMeasured(current => (current?.id === selected?.id ? current : undefined));
     async function prepare(item: Asset) {
       try {
         const video = { ...item, kind: "video" as const };
@@ -200,7 +204,7 @@ function SourcePicker({ onOpenShort }: { onOpenShort: OpenShort }) {
         if (localUrl) URL.revokeObjectURL(localUrl);
       }
     }
-    if (source) void prepare(source);
+    if (selected) void prepare(selected);
     return () => job.abort();
   }, [
     previewIdentity,
@@ -440,12 +444,10 @@ function ClipReview({
   const jobRef = useRef<AbortController | null>(null);
   useEffect(() => () => jobRef.current?.abort(), []);
   const report = workspace.analyzerReports?.find(r => r.assetId === asset.id);
-  const speech =
-    customSpeech ??
-    workspace.projects
-      .flatMap(p => p.sourceSpeech ?? [])
-      .find(r => r.assetId === asset.id && !r.range && r.segments.length) ??
-    report?.sourceSpeech;
+  const speech = useMemo(
+    () => clippingSpeech(workspace, asset.id, customSpeech),
+    [workspace, asset.id, customSpeech]
+  );
   const nearSpeech = useMemo(
     () => shortSpeechWarning(speech, asset.id),
     [speech, asset.id]
@@ -618,6 +620,17 @@ function ClipReview({
           throw new Error(
             "Your account or brand changed. Reopen the intended workspace."
           );
+        // A concurrent review or correction must not commit stale words
+        // or silently change the transcript behind the selected suggestions.
+        const latestSpeech = clippingSpeech(current, asset.id, customSpeech);
+        if (
+          (customSpeech && !latestSpeech) ||
+          (latestSpeech !== speech &&
+            JSON.stringify(latestSpeech) !== JSON.stringify(speech))
+        )
+          throw new Error(
+            ui("Your edit changed. Please try again with the current timeline.")
+          );
         const measuredSource = {
           ...original,
           duration,
@@ -643,7 +656,10 @@ function ClipReview({
             : undefined;
         let fullSpeechStored = completeSpeech.some(
           record =>
-            record === speech || JSON.stringify(record.segments) === speechJson
+            record === speech ||
+            (record.provenance?.humanReview?.status !== "rejected" &&
+              record.provenance?.recordId === speech?.provenance?.recordId &&
+              JSON.stringify(record.segments) === speechJson)
         );
         const additions: EditProject[] = [];
         for (const d of items) {

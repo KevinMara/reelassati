@@ -2,7 +2,7 @@ import {
   LOCAL_SPEECH_MODEL,
   LOCAL_WORD_RECOGNITION,
 } from "@contracts/local-speech-model";
-import { savedSourceSpeech, type SourceSpeech } from "@contracts/source-speech";
+import { savedSourceSpeech, sourceSpeechEligibility, type SourceSpeech } from "@contracts/source-speech";
 import type { Asset, EditProject } from "@contracts/workspace";
 import { isItalianSpeech, ITALIAN_RANGE } from "./local-speech-range";
 
@@ -62,6 +62,9 @@ export function sourceSpeechCache(
   )
     return { saved, refresh: false };
 
+  // Keep the rejection set from the full workspace before selecting only
+  // current-version rows. A stale copy can share a rejected receipt.
+  const eligible = sourceSpeechEligibility(project, asset.id, projects);
   const current = savedSourceSpeech(
     project,
     asset.id,
@@ -70,7 +73,7 @@ export function sourceSpeechCache(
       sourceSpeech: item.sourceSpeech?.filter(row =>
         row.assetId === asset.id &&
         !row.range &&
-        row.provenance?.humanReview?.status !== "rejected" &&
+        eligible(row) &&
         row.localRecognition?.revision === policy.revision &&
         (italian ? isItalianSpeech(row.localRecognition.language) : /^(en|english)$/i.test(row.localRecognition.language))
       ),

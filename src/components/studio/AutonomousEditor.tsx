@@ -32,7 +32,7 @@ import { measureLabelChanges } from "@/lib/measure-label-changes";
 import { ReviewedDialogueFile, useReviewedDialogue } from "./ReviewedDialogueFile";
 import { measureShotLight } from "@/lib/shot-light";
 import { canSampleTimeline, planningStills } from "@/lib/planning-stills";
-import { sameRecordingCaptions, withSelectedCaptions } from "@/lib/reuse-source-captions";
+import { captionChoiceCurrent, sameRecordingCaptions, withSelectedCaptions, type ReusableLines } from "@/lib/reuse-source-captions";
 import { preflightEditColorLuts } from "@/lib/catalog-color-lut-preflight";
 import {
   assertGradeOnlyPlan, gradeOnlyTargets, parseGradeOnlyRequest,
@@ -336,10 +336,12 @@ export function AutonomousEditor({
   const missingDialogue = dialogueReminder && !dialogue.choice;
   const dialogueBlocked = !gradeOnly && (missingDialogue || Boolean(dialogue.choice && !reviewedDialogue));
   const captions = !gradeOnly && captionPreference && !dialogue.choice;
-  const [captionChoice, setCaptionChoice] = useState("");
-  if (!open && captionChoice) setCaptionChoice("");
+  // Keep the words the user selected. A workspace refresh can replace an
+  // option with different captions under the same project ID.
+  const [captionChoice, setCaptionChoice] = useState<ReusableLines>();
+  if (!open && captionChoice) setCaptionChoice(undefined);
   const captionSources = open && captions ? sameRecordingCaptions(project, workspace.projects) : [];
-  const chosenCaptions = captionSources.find(c => c.id === captionChoice);
+  const chosenCaptions = open && captions ? captionChoice : undefined;
   const [stockOverride, setStockOverride] = useState<boolean>();
   // Restore once when opening a specific failed request. Workspace refreshes
   // while the form is open must not overwrite edits made before resubmission.
@@ -361,7 +363,7 @@ export function AutonomousEditor({
       if (retry.reviewedDialogue) setDialogueReminder(true);
       const oldName = retryInputs?.find(d => d.label === "Captions from the same recording")?.value;
       const matches = oldName ? sameRecordingCaptions(project, workspace.projects).filter(c => c.title === oldName) : [];
-      setCaptionChoice(matches.length === 1 ? matches[0].id : "");
+      setCaptionChoice(matches.length === 1 ? matches[0] : undefined);
       setStyle(retryBrief);
       if (retry.ending !== undefined) setAutomaticDuration(retry.ending);
       if (retry.captions !== undefined) setCaptions(retry.captions);
@@ -509,6 +511,11 @@ export function AutonomousEditor({
     if (oversizedField || dialogueBlocked || grade === null) return;
     if (matching || runController.current) return;
     // Validate before scope capture, paid preparation, or any provider request.
+    if (chosenCaptions && !captionChoiceCurrent(project, getWorkspaceSnapshot().projects, chosenCaptions)) {
+      setCaptionChoice(undefined);
+      setFailure(ui("Your edit changed. Please try again with the current timeline."));
+      return;
+    }
     if (!durationTarget) {
       setFailure(
         ui(
@@ -552,11 +559,8 @@ export function AutonomousEditor({
         },
         signal
       );
-      if (chosenCaptions) {
-        const latest = current.projects.find(p => p.id === chosenCaptions.id);
-        if (!latest || JSON.stringify(sameRecordingCaptions(project, [latest])[0]) !== cacheOptions.captionSource)
-          throw new Error(ui("Your edit changed. Please try again with the current timeline."));
-      }
+      if (chosenCaptions && !captionChoiceCurrent(project, current.projects, chosenCaptions))
+        throw new Error(ui("Your edit changed. Please try again with the current timeline."));
     };
     const progress = (stage: string) => {
       if (!signal.aborted && mounted.current) setStatus(stage);
@@ -1924,7 +1928,7 @@ export function AutonomousEditor({
                               className="mt-1 w-full min-w-0 rounded-lg border border-border bg-background px-2 text-sm text-foreground"
                               disabled={busy}
                               value={chosenCaptions?.id ?? ""}
-                              onChange={event => setCaptionChoice(event.target.value)}
+                              onChange={event => setCaptionChoice(captionSources.find(c => c.id === event.target.value))}
                             >
                               <option value="">{ui("Automatic")}</option>
                               {captionSources.map(c => <option key={c.id} value={c.id}>{c.title}</option>)}

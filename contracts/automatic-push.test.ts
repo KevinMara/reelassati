@@ -143,6 +143,123 @@ const run = (ops: EditOperation[], source = project) => {
   );
 };
 
+describe("automatic motion across a proposed pause cut", () => {
+  // Unsigned recreation of a sampled two-card plan after a repeated take was removed.
+  const length = 13.000333, join = 7.606;
+  const video: EditProject = {
+    ...project, duration: length, aspectRatio: "16:9",
+    clips: [
+      { ...project.clips[0], duration: join, outPoint: join },
+      { ...project.clips[0], id: "follow", start: join, duration: length - join,
+        inPoint: 10.439, outPoint: 15.833333 },
+    ],
+  };
+  const pause: EditOperation = {
+    ...grade, type: "silence", id: "gap", start: 3.05, end: 4.75,
+    label: "Tighten dead hold after the hook", parameters: undefined,
+  };
+  const opening: EditOperation = {
+    ...push, label: "Slow push and grade on first card", end: join,
+    parameters: { ...push.parameters, brightness: 0.01, contrast: 1.05, saturation: 1.04 },
+  };
+  const next: EditOperation = {
+    ...opening, id: "close", targetClipIds: ["follow"], start: join, end: length,
+    label: "Continuing push, grade and closing fade",
+    parameters: {
+      ...opening.parameters, scaleMove: { from: 1.05, to: 1.1 },
+      visual: {
+        keyframes: [1.05, 1.1].map((scale, at) =>
+          ({ scale, at, x: 0, y: 0, rotation: 0, opacity: 1, easing: "linear" as const })),
+        exit: { kind: "dissolve", duration: 0.6 },
+      },
+    },
+  };
+  it("uses the retained clock through preflight and execution without changing sound, grade or tail", () => {
+    const ops: EditOperation[] = [
+      pause, opening, next,
+      { ...grade, type: "sound", id: "bed", label: "Quiet lo-fi bed", end: length,
+        targetClipIds: ["camera", "follow"],
+        parameters: { volume: 0.1, fadeIn: 0.5, fadeOut: 0.75, assetId: "catalog:chill-lofi" } },
+      { ...grade, type: "sound", id: "cue", label: "Soft step cue at second instruction",
+        start: 5.022187, end: 5.284477,
+        parameters: { sourceIn: 0, volume: 0.1, assetId: "catalog:zen-check" } },
+    ];
+    const media = editPlanQualityAssets([{ ...assets[0], width: 640, height: 360, duration: 15.833333 }], []);
+    const replay = (plan: EditOperation[]) => {
+      assertExecutableEditPlan(plan);
+      assertPlannedAutonomousComposition(video, plan);
+      const review = preflightAutonomousPlan(video, plan, media, undefined, { request: "" }, [], true);
+      expect(review.omitted).toEqual([]);
+      expect(review.omittedSounds ?? []).toEqual([]);
+      expect(review.changes.map(op => op.id)).toEqual(ops.map(op => op.id));
+      return executeAutonomousPlan(video, review.changes, media);
+    };
+    const original = JSON.stringify(ops);
+    const before = replay(ops);
+    const result = settleAutomaticPush(video, ops, "")!;
+    expect(result).toBeDefined();
+    expect(JSON.stringify(ops)).toBe(original);
+    expect(result.filter((op, i) => op !== ops[i]).map(op => op.id)).toEqual([opening.id]);
+    expect(settleAutomaticPush(video, result, "")).toBeUndefined();
+    const after = replay(JSON.parse(JSON.stringify(result)));
+    const videos = (p: EditProject) => p.clips.filter(c => c.track === "video")
+      .sort((a, b) => a.start - b.start);
+    const step = ([a, b]: EditProject["clips"]) => visualFrame(b, 92 / 30).scale - visualFrame(a, 91 / 30).scale;
+    const retained = join - pause.end + pause.start;
+    const [a, b, tail] = videos(after);
+    expect(step(videos(before))).toBeGreaterThan(0.01);
+    expect(step(videos(after))).toBeCloseTo(0.05 / (30 * retained), 7);
+    expect(visualFrame(a, pause.start).scale).toBeCloseTo(visualFrame(b, pause.start).scale, 9);
+    expect(visualFrame(b, retained).scale).toBeCloseTo(visualFrame(tail, retained).scale, 9);
+    expect(visualFrame(tail, retained).scale).toBe(1.05);
+    expect(after.duration).toBeCloseTo(11.300333);
+    expect(after.clips.filter(c => ![a.id, b.id].includes(c.id)))
+      .toEqual(before.clips.filter(c => ![a.id, b.id].includes(c.id)));
+    expect(a).toMatchObject({ brightness: 0.01, contrast: 1.05, saturation: 1.04 });
+    expect(b).toMatchObject({ brightness: 0.01, contrast: 1.05, saturation: 1.04 });
+    expect(visualRenderFilter(b, { width: 1280, height: 720 })).toContain("eval=frame");
+  });
+
+  it("handles unordered gaps and holds during a withheld pause on the original clock", () => {
+    const motion = { ...push, end: duration };
+    const late = { ...pause, id: "late", start: 17, end: 19 };
+    const result = settleAutomaticPush(project, [late, motion, pause], "fai tu")!;
+    expect(result[0]).toBe(late);
+    expect(result[2]).toBe(pause);
+    const [first, middle, last] = run(result);
+    for (const [a, b] of [[first, middle], [middle, last]])
+      expect(visualFrame(a, b.start).scale).toBeCloseTo(visualFrame(b, b.start).scale, 9);
+    const [uncut] = run([result[1]]);
+    for (const cut of [late, pause])
+      expect(visualFrame(uncut, cut.start).scale).toBeCloseTo(visualFrame(uncut, cut.end).scale, 9);
+    expect(visualFrame(uncut, duration).scale).toBe(1.05);
+  });
+
+  it("never retimes a directed, authored, locked, overlapping or ambiguous move", () => {
+    const ops = [pause, opening, next];
+    for (const request of ["Keep the jump zoom", "Solo colore", "Zoom from 1 to 1.05"])
+      expect(settleAutomaticPush(video, ops, request)).toBeUndefined();
+    const [a, b] = video.clips;
+    for (const change of [
+      { locked: true }, { linkId: "linked" }, { groupId: "group" }, { speed: 0.5 },
+      { visual: normalizeVisual(push.parameters?.visual) }, { visualStart: 0 },
+    ])
+      expect(settleAutomaticPush({ ...video, clips: [{ ...a, ...change }, b] }, ops, "")).toBeUndefined();
+    expect(settleAutomaticPush({ ...video, clips: [...video.clips, { ...a, id: "extra" }] }, ops, "")).toBeUndefined();
+    for (const blocked of [
+      { ...pause, status: "accepted" as const }, { ...opening, provenance: {} as never },
+      { ...pause, targetClipIds: ["follow"] }, { ...pause, end: join },
+      { ...pause, start: 0.01 }, { ...pause, start: 1, end: 6 },
+      { ...opening, label: "Punch in" }, { ...opening, label: "Hold this camera position" },
+      { ...holds[0], id: opening.id, end: join },
+    ]) {
+      const plan = ops.map(op => op.id === blocked.id ? blocked : op);
+      expect(settleAutomaticPush(video, plan, "")).toBeUndefined();
+    }
+    expect(settleAutomaticPush(video, [...ops, { ...pause, id: "overlap" }], "")).toBeUndefined();
+  });
+});
+
 describe("automatic emphasis within a continuous shot", () => {
   it("settles the opening before a separate closing hold and a trailing ripple", () => {
     const length = 15.833333;

@@ -1,12 +1,35 @@
 import { projectFromEditBlueprint } from "@contracts/edit-template-blueprint";
-import type { SourceSpeech } from "@contracts/source-speech";
+import { preferredRecordingSpeech, type SourceSpeech } from "@contracts/source-speech";
 import { mapTranscriptTime } from "@contracts/transcript-timing";
 import type {
   Asset,
   EditProject,
   TimelineClip,
   TranscriptSegment,
+  WorkspaceDocument,
 } from "@contracts/workspace";
+
+/** Selection belongs to this editor session. Never silently switch out
+ * imported subtitles. A rejected machine receipt also excludes older copies. */
+export function clippingSpeech(
+  workspace: Pick<WorkspaceDocument, "projects" | "analyzerReports">,
+  assetId: string,
+  custom?: SourceSpeech
+) {
+  const sources = [
+    ...workspace.projects.flatMap(p => p.sourceSpeech ?? []),
+    ...(workspace.analyzerReports ?? []).flatMap(report =>
+      report.sourceSpeech && report.assetId === assetId ? [report.sourceSpeech] : []
+    ),
+  ];
+  if (!custom) return preferredRecordingSpeech(assetId, sources);
+  const id = custom.provenance?.recordId?.trim();
+  const copies = id ? sources.filter(s => s.provenance?.recordId?.trim() === id) : [];
+  // An explicit choice can be refused, never auto-replaced by another take.
+  return preferredRecordingSpeech(assetId, [custom, ...copies]) === custom
+    ? custom
+    : undefined;
+}
 
 interface ClippingProjectInput {
   asset: Asset;
@@ -112,6 +135,9 @@ export function createClippingProject({
       : {
           assetId: asset.id,
           range: { start, end },
+          ...(speech.provenance?.recordId?.trim() && {
+            parentSpeechRecordId: speech.provenance.recordId.trim(),
+          }),
           segments: speech.segments.filter(
             segment => segment.end > start && segment.start < end
           ),

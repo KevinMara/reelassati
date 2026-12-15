@@ -10,7 +10,7 @@ import {
 } from "./grade-only-plan";
 import { planningEvidence, type SourceEvidence } from "../contracts/edit-decision-evidence";
 import { demonstrationInset } from "../contracts/demonstration-inset";
-import { settleAutomaticPush } from "../contracts/automatic-push";
+import { CAMERA_CONTINUITY_NOTE, settleAutomaticPush } from "../contracts/automatic-push";
 import { alignDemonstrationAccents } from "../contracts/demonstration-accents";
 import { compileDeclaredScaleMotion, isGraphicLinkedSound } from "../contracts/edit-effect-evidence";
 import {
@@ -7300,7 +7300,12 @@ async function handleAi(
           ? plannerSourceContacts(project, presetWorkspace.assets, input.graphicRequest, sourceEvidence, input.contactPeaks)
           : [];
         const automaticTreatment = inferDirection
-          ? creativeDirection(project, presetWorkspace.brandKit, planningContext.speechEvidence, contacts)
+          ? creativeDirection(
+              project, presetWorkspace.brandKit, planningContext.speechEvidence, contacts,
+              !reviewedDialogue && measuredReveals.length >= 2
+                ? { direction: input.graphicRequest, packet: sourceEvidence, beats: measuredReveals }
+                : undefined
+            )
           : undefined;
         const sourceSilence = automaticTreatment && !reviewedDialogue &&
           !planningContext.speechEvidence.length && input.range?.end === project.duration
@@ -8371,7 +8376,7 @@ async function handleAi(
                   !reviewed.omittedSounds?.length && !reviewed.omitted.length) {
                 const repaired = settled.filter((op, i) => op !== changes[i]).map(op => op.id);
                 changes = settled;
-                const note = "Eased the camera back to its original framing within the continuous shot.";
+                const note = CAMERA_CONTINUITY_NOTE;
                 summary += " " + note;
                 qualityReview = {
                   withdrawn: [],

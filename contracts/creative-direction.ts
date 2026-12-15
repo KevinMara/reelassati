@@ -5,6 +5,7 @@ import { isPrimaryFootage } from "./timeline-layers";
 import { sourceReviewFacts } from "./source-review";
 import { endingOfferCheck } from "./ending-offer";
 import type { SourceContact } from "./source-contact";
+import { pairedLabelChanges, type PairedLabelInput } from "./paired-label-changes";
 
 /** These are competing ways to cut a particular moment, never a classification
  * of the entire project. We keep the original clocks and put competing cues
@@ -198,7 +199,8 @@ export function creativeDirection(
   project: EditProject,
   brand?: Partial<BrandKit>,
   measured = buildEditorialSpeechEvidence(project),
-  contacts: readonly SourceContact[] = []
+  contacts: readonly SourceContact[] = [],
+  labels?: PairedLabelInput
 ) {
   const visible = effectiveTimelineClips(project);
   const clips = visible
@@ -412,8 +414,25 @@ export function creativeDirection(
       return { form, score, anchors };
     })
     .sort((a, b) => b.score - a.score);
-  const options = ranked
-    .slice(0, 3)
+  // Keep the original alternatives even when the measured state change
+  // introduces another treatment. Repeated readings cannot inflate the score.
+  const shortlist = ranked.slice(0, 3);
+  const changes = pairedLabelChanges(project, labels);
+  for (const form of new Set(changes.map(c => c.form))) {
+    const anchors = changes.filter(c => c.form === form).map(c => ({
+      clipId: c.clipId, at: round(c.at), until: round(c.until),
+      basis: "two measured label changes beside a fixed reference label",
+    }));
+    const existing = shortlist.find(item => item.form === form);
+    const score = form === "demonstration" ? 1.17 : 1.1;
+    if (existing) {
+      existing.anchors.push(...anchors);
+      existing.anchors.sort((a, b) => a.at - b.at);
+      existing.score = Math.max(existing.score, score);
+    } else shortlist.push({ form, score, anchors });
+  }
+  const options = shortlist
+    .sort((a, b) => b.score - a.score)
     .map(({ form, anchors }) => ({ form, anchors, ...treatments[form] }));
   options.push({ form: "preserve", anchors: [], ...treatments.preserve });
   const field = (v: unknown, n: number) =>

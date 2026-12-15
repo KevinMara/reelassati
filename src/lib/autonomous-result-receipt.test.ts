@@ -8,6 +8,7 @@ import {
   savedAutoEditPlan,
 } from "./autonomous-result-receipt";
 import { INTERFACE_LANGUAGE_CODES } from "@contracts/interface-language";
+import { CAMERA_CONTINUITY_NOTE } from "@contracts/automatic-push";
 import { loadUiLocale } from "./i18n/load-ui-locale";
 import type { EditOperation, EditProject } from "@contracts/workspace";
 import type { EditorChatMessage } from "@contracts/editor-chat";
@@ -43,6 +44,18 @@ describe("stopped Auto-edit receipts", () => {
     activity: { kind: "auto-edit", steps: [] },
   });
   const legacy = "Stopped. Provider work already submitted may still finish in your Library; no further steps will start. ";
+
+  it.each(INTERFACE_LANGUAGE_CODES)("translates only the appended camera notice in %s", async language => {
+    const catalog = await loadUiLocale(language);
+    const notice = language === "en" ? CAMERA_CONTINUITY_NOTE : catalog[CAMERA_CONTINUITY_NOTE];
+    expect(notice).toBeTruthy();
+    if (language !== "en") expect(notice).not.toBe(CAMERA_CONTINUITY_NOTE);
+    const planSummary = "Keep the original words. " + CAMERA_CONTINUITY_NOTE;
+    const msg = { activity: { kind: "auto-edit", planSummary } } as EditorChatMessage;
+    const ui = (key: string) => catalog[key] || key;
+    expect(savedAutoEditPlan(msg, ui)).toBe(`${ui("Plan")}: Keep the original words. ${notice}`);
+    expect(msg.activity?.planSummary).toBe(planSummary);
+  });
 
   it.each(INTERFACE_LANGUAGE_CODES)(
     "shows the current language before and during a save, including reopened messages in %s",

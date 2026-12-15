@@ -1,8 +1,34 @@
 import { delegatesEditChoices } from "./automatic-direction";
-import { normalizeVisual } from "./clip-visual";
+import { normalizeVisual, type VisualKeyframe } from "./clip-visual";
 import { isPrimaryFootage } from "./timeline-layers";
 import { effectiveTimelineClips } from "./timeline-mixer";
 import type { EditOperation, EditProject } from "./workspace";
+
+export const CAMERA_CONTINUITY_NOTE = "Adjusted the camera movement to keep the framing continuous.";
+
+// A ripple retains both pieces' original motion clock. Give the two sides
+// of each proposed gap the same pose, then advance at one constant rate
+// through the surviving frames. A withheld cut simply holds that pose.
+function continuousPush(
+  keys: VisualKeyframe[], cuts: EditOperation[], start: number, end: number, frame: number
+) {
+  const [first, last] = keys;
+  const duration = end - start;
+  const retained = duration - cuts.reduce((sum, cut) => sum + cut.end - cut.start, 0);
+  if (keys.length !== 2 || first.easing !== "linear" || last.easing !== "linear" ||
+      cuts.length * 2 + 2 > 24 || retained < 1 || retained < duration / 2) return;
+  const result = [first];
+  let elapsed = 0, prior = start;
+  for (const cut of cuts.sort((a, b) => a.start - b.start)) {
+    if (cut.start < prior + frame || cut.end > end - frame) return;
+    elapsed += cut.start - prior;
+    const scale = first.scale + (last.scale - first.scale) * (elapsed / retained);
+    for (const time of [cut.start, cut.end])
+      result.push({ ...first, at: (time - start) / duration, scale });
+    prior = cut.end;
+  }
+  return [...result, last];
+}
 
 /** An automatic emphasis inside a continuous shot should settle before the
  * untreated tail. Do this before signing, without retiming any other layer
@@ -16,9 +42,10 @@ export function settleAutomaticPush(
   if (
     !delegatesEditChoices(request) ||
     project.editStyleTemplate ||
+    project.analyzerOptimization ||
     project.referenceStyleBrief?.trim() ||
     ripples.some(cut =>
-      cut.status !== "proposed" || cut.provenance ||
+      cut.status !== "proposed" || cut.provenance || cut.reviewedAt ||
       !(cut.start >= 0 && cut.start < cut.end && cut.end <= project.duration)
     ) ||
     operations.some(op =>
@@ -44,6 +71,7 @@ export function settleAutomaticPush(
       op.type !== "style" ||
       op.status !== "proposed" ||
       op.provenance ||
+      op.reviewedAt ||
       !params ||
       params.styleSource ||
       params.graphic ||
@@ -66,6 +94,9 @@ export function settleAutomaticPush(
     const tail = ripples.find(cut =>
       cut.start === op.end && cut.end === project.duration
     );
+    const interior = ripples.filter(cut => cut.start > op.start && cut.end < op.end);
+    const throughPause = interior.length > 0 && clip?.start === op.start &&
+      Math.abs(op.end - clip.start - clip.duration) < 1e-6 && !tail;
     if (
       !clip?.assetId ||
       !isPrimaryFootage(clip) ||
@@ -77,10 +108,11 @@ export function settleAutomaticPush(
       op.start < clip.start ||
       (!tail && /\bhold\b/i.test(op.label)) ||
       ripples.some(cut =>
-        cut !== tail && cut.start < op.end + frame && cut.end > op.start - frame
+        cut !== tail && !(throughPause && interior.includes(cut)) &&
+        cut.start < op.end + frame && cut.end > op.start - frame
       ) ||
       // At a physical cut there is no untreated continuation to match.
-      op.end + frame > Math.min(project.duration, clip.start + clip.duration) ||
+      (!throughPause && op.end + frame > Math.min(project.duration, clip.start + clip.duration)) ||
       clips.some(
         other =>
           other.shotTransition?.incomingId === id ||
@@ -128,7 +160,7 @@ export function settleAutomaticPush(
       first.at !== 0 ||
       last.at !== 1 ||
       first.easing === "hold" ||
-      first.scale !== base.scale ||
+      (throughPause ? first.scale < 1 : first.scale !== base.scale) ||
       last.scale <= first.scale ||
       last.scale > 1.12 ||
       (params.scaleMove &&
@@ -145,6 +177,18 @@ export function settleAutomaticPush(
       )
     )
       return op;
+
+    if (throughPause) {
+      if (!params.scaleMove || clip.visual || clip.visualStart != null ||
+          clip.visualDuration != null || clip.shotTransition || clip.transitionHandle ||
+          (clip.speed ?? 1) !== 1 || op.end > project.duration + 1e-6 ||
+          interior.some(c => c.targetClipIds.length !== 1 || c.targetClipIds[0] !== id) ||
+          clips.some(c => c.id !== id && c.track !== "audio" && !c.hidden &&
+            c.start < op.end && c.start + c.duration > op.start)) return op;
+      const keyframes = continuousPush(keys, interior, op.start, op.end, frame);
+      if (!keyframes) return op;
+      return { ...op, parameters: { ...params, visual: { ...patch, keyframes } } };
+    }
 
     // This compatible move has no surviving untreated continuation. Leave it
     // untouched without vetoing an independent earlier return on this source.

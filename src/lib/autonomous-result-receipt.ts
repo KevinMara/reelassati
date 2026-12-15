@@ -1,4 +1,5 @@
 import { editorReceiptUi } from "./i18n/locales/ui-editor-receipts";
+import { CAMERA_CONTINUITY_NOTE } from "@contracts/automatic-push";
 import { PAUSE_HELD, SPEECH_TRIM_HELD, VISUAL_PAUSE_HELD } from "@contracts/editor-errors";
 import type { AutonomousGraphicReview } from "./autonomous-execution";
 import type { EditOperation, EditProject } from "@contracts/workspace";
@@ -275,7 +276,13 @@ export function savedAutoEditPlan(
     message.status === "partial" && activity.notices?.length && text &&
     /^Prepared \d+ changes\. Sound cues without their planned graphics were left out\.$/.test(text.trim())
   ) return;
-  return text ? `${ui("Plan")}: ${text}` : undefined;
+  if (!text) return;
+  // Only the fixed server suffix is interface copy. Leave the model's
+  // explanation and any user-authored text in their original language.
+  const plan = activity.planSummary?.endsWith(" " + CAMERA_CONTINUITY_NOTE)
+    ? text.slice(0, -CAMERA_CONTINUITY_NOTE.length) + ui(CAMERA_CONTINUITY_NOTE)
+    : text;
+  return `${ui("Plan")}: ${plan}`;
 }
 
 /** Older auto-edit messages persisted the proposal as their headline. Derive a
