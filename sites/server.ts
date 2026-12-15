@@ -13,6 +13,7 @@ import {
 import { planningEvidence, type SourceEvidence } from "../contracts/edit-decision-evidence";
 import { demonstrationInset } from "../contracts/demonstration-inset";
 import { CAMERA_CONTINUITY_NOTE, settleAutomaticPush } from "../contracts/automatic-push";
+import { EDGE_NOTE, edgeRelease, easeEdgePush } from "../contracts/edge-passage";
 import { alignDemonstrationAccents } from "../contracts/demonstration-accents";
 import { compileDeclaredScaleMotion, isGraphicLinkedSound } from "../contracts/edit-effect-evidence";
 import {
@@ -130,6 +131,7 @@ import {
   normalizeAutonomousTransition,
 } from "../contracts/autonomous-transition";
 import { balanceSoloScore } from "../contracts/solo-score";
+import { continuousAutomaticScore } from "../contracts/automatic-score";
 import { protectTitleContrast } from "../contracts/title-surface";
 import { preflightAutonomousPlan } from "../contracts/autonomous-execution";
 import { fetchSocialVideo, SocialVideoError } from "./social-video";
@@ -6985,6 +6987,7 @@ async function handleAi(
       graphicRequest?: string;
       measuredLabelChanges?: unknown;
       sampledPlate?: unknown;
+      edgePassage?: unknown;
       contactPeaks?: unknown;
       speechRestarts?: unknown;
       answerHold?: unknown;
@@ -8378,7 +8381,12 @@ async function handleAi(
               // An optional close-up must never invalidate a usable original.
             }
           }
-          const settled = settleAutomaticPush(qualityProject, changes, input.graphicRequest);
+          const release = frameRetry && automaticTreatment && !grade && !reviewedDialogue
+            ? edgeRelease(qualityProject, qualityAssets, sourceEvidence, input.edgePassage)
+            : undefined;
+          const room = release == null ? undefined
+            : easeEdgePush(qualityProject, changes, input.graphicRequest, release);
+          const settled = room ?? settleAutomaticPush(qualityProject, changes, input.graphicRequest);
           if (settled) {
             try {
               assertExecutableEditPlan(settled);
@@ -8391,7 +8399,7 @@ async function handleAi(
                   !reviewed.omittedSounds?.length && !reviewed.omitted.length) {
                 const repaired = settled.filter((op, i) => op !== changes[i]).map(op => op.id);
                 changes = settled;
-                const note = CAMERA_CONTINUITY_NOTE;
+                const note = room ? EDGE_NOTE : CAMERA_CONTINUITY_NOTE;
                 summary += " " + note;
                 qualityReview = {
                   withdrawn: [],
@@ -8410,6 +8418,35 @@ async function handleAi(
               checkpoint();
               if (!(error instanceof EditPlanValidationError)) throw error;
               // Leave the original approved plan intact if other layers conflict.
+            }
+          }
+          const continuous = inferDirection
+            ? continuousAutomaticScore(qualityProject, changes, input.graphicRequest)
+            : undefined;
+          if (continuous) {
+            try {
+              assertExecutableEditPlan(continuous);
+              assertPlannedAutonomousComposition(qualityProject, continuous);
+              const reviewed = preflightAutonomousPlan(
+                qualityProject, continuous, qualityAssets, checkpoint, { request: graphicRequest },
+                preservedScenes, Boolean(automaticTreatment)
+              );
+              if (reviewed.changes.length === continuous.length && !reviewed.omittedSounds?.length &&
+                  !reviewed.omitted.length && reviewed.changes.every((op, i) => op.id === continuous[i].id)) {
+                const music = continuous.find((op, i) => op !== changes[i])!;
+                // This changes only the new bed's internal playback clock. Keep
+                // the creative explanation and any framing correction intact.
+                changes = continuous;
+                qualityReview = {
+                  withdrawn: [],
+                  ...qualityReview,
+                  repairedOperationIds: [...new Set([...(qualityReview?.repairedOperationIds ?? []), music.id])],
+                };
+              }
+            } catch (error) {
+              checkpoint();
+              if (!(error instanceof EditPlanValidationError)) throw error;
+              // Keep the approved source-clock plan on an incompatible draft.
             }
           }
           const scored = balanceSoloScore(qualityProject, qualityAssets, changes, graphicRequest);

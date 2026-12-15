@@ -7,7 +7,7 @@ import { EditorialCoverage, StyleExampleSources } from "./EditorialCoverage";
 import { editorFailureMessage } from "@contracts/editor-errors";
 import { editorChatReceipt } from "@/lib/editor-chat-receipt";
 import { displayAutoEditInput } from "@/lib/auto-edit-direction";
-import { persistedAutonomousReceipt, savedAutoEditPlan } from "@/lib/autonomous-result-receipt";
+import { persistedAutonomousReceipt, savedAutoEditPlan, savedContentDecisions } from "@/lib/autonomous-result-receipt";
 import {
   Tooltip,
   TooltipTrigger,
@@ -1050,7 +1050,8 @@ export function EditorChat({
                         uses={message.activity?.styleExampleUse ?? message.plan?.styleExampleUse}
                       />
                       <EditorialCoverage
-                        review={message.activity?.editorialCoverage}
+                        review={savedContentDecisions(message)}
+                        sources={message.activity?.decisionEvidence?.sources}
                         appliedChanges={project.proposedChanges}
                         ui={ui}
                       />

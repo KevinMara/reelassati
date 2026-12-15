@@ -7,10 +7,11 @@ import { CreditBalanceChip } from "./CreditBalanceChip";
 // browser or a billing service. Control the order of the summary responses.
 const hooks = vi.hoisted(() => ({
   set: vi.fn<(balance: number | null) => void>(),
+  other: undefined as ((balance: number | null) => void) | undefined,
   cleanup: () => {},
 }));
 vi.mock("react", () => ({
-  useState: () => [null, hooks.set],
+  useState: () => [null, hooks.other ?? hooks.set],
   useEffect: (start: () => () => void) => { hooks.cleanup = start(); },
 }));
 vi.mock("react-router-dom", () => ({ Link: "a" }));
@@ -55,7 +56,88 @@ beforeEach(() => {
 });
 afterEach(() => {
   hooks.cleanup();
+  hooks.other = undefined;
   vi.unstubAllGlobals();
+});
+
+// Dashboard stays mounted under the full editor. The project is selected
+// through the query string, so closing it does not change the path key.
+function editorHeader() {
+  const shellCleanup = hooks.cleanup;
+  const set = vi.fn<(value: number | null) => void>();
+  hooks.other = set;
+  CreditBalanceChip({ refreshKey: "project" });
+  const close = hooks.cleanup;
+  hooks.other = undefined;
+  hooks.cleanup = () => { close(); shellCleanup(); };
+  return { set, close };
+}
+
+describe("Two mounted Studio headers", () => {
+  it("does not restore the older shell value on returning to the same project list", async () => {
+    fetchMock.mockResolvedValueOnce(summary(781)).mockResolvedValueOnce(summary(776))
+      .mockResolvedValueOnce(Response.json({ workspace: { revision: 3 } }));
+    CreditBalanceChip({ refreshKey: "/dashboard/edit" });
+    await wait(() => expect(hooks.set).toHaveBeenLastCalledWith(781));
+    const editor = editorHeader();
+    await wait(() => expect(editor.set).toHaveBeenLastCalledWith(776));
+    await platformApi.saveWorkspace({ revision: 2 } as never);
+    editor.close();
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(fetchMock.mock.calls[2][1]?.method).toBe("PUT");
+    expect(hooks.set).toHaveBeenLastCalledWith(776);
+  });
+
+  it("reads one authoritative summary per settlement and none from autosave", async () => {
+    let balance = 781, plans = 0, summaries = 0;
+    fetchMock.mockImplementation(async (path, init) => {
+      if (String(path).endsWith("/api/billing/summary")) {
+        summaries++;
+        return summary(balance);
+      }
+      if (String(path).endsWith("/api/capabilities")) return capabilities();
+      if (String(path).endsWith("/api/ai/edit-plan")) {
+        plans++;
+        balance = 776;
+        return charge();
+      }
+      if (String(path).endsWith("/api/workspace") && init?.method === "PUT")
+        return Response.json({ workspace: { revision: 3 } });
+      throw new Error("Unexpected route");
+    });
+    CreditBalanceChip({ refreshKey: "/dashboard/edit" });
+    const editor = editorHeader();
+    await wait(() => expect(editor.set).toHaveBeenLastCalledWith(781));
+    const atStart = summaries;
+    await plan();
+    await wait(() => expect(editor.set).toHaveBeenLastCalledWith(776));
+    await platformApi.saveWorkspace({ revision: 2 } as never);
+    await flush();
+    expect(plans).toBe(1);
+    expect(editor.set).toHaveBeenLastCalledWith(776);
+    expect(hooks.set).toHaveBeenLastCalledWith(776);
+    expect(summaries - atStart).toBe(1);
+    expect(atStart).toBe(1);
+    // A real increase must still be displayed on both surfaces.
+    balance = 812;
+    window.dispatchEvent(new Event("reelassati:credits-changed"));
+    await wait(() => expect(editor.set).toHaveBeenLastCalledWith(812));
+    expect(hooks.set).toHaveBeenLastCalledWith(812);
+    expect(summaries).toBe(3);
+  });
+
+  it("keeps a slow shell read from undoing a later project read after the editor unmounts", async () => {
+    const old = paused();
+    fetchMock.mockReturnValueOnce(old.response).mockResolvedValueOnce(summary(776));
+    CreditBalanceChip({ refreshKey: "/dashboard/edit" });
+    await wait(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    const editor = editorHeader();
+    await wait(() => expect(editor.set).toHaveBeenLastCalledWith(776));
+    editor.close();
+    old.resume(summary(781));
+    await flush();
+    expect(hooks.set).toHaveBeenLastCalledWith(776);
+  });
 });
 
 describe("Studio credit balance after a foreground edit", () => {

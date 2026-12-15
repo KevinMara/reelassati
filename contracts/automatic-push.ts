@@ -2,6 +2,7 @@ import { delegatesEditChoices } from "./automatic-direction";
 import { normalizeVisual, type VisualKeyframe } from "./clip-visual";
 import { isPrimaryFootage } from "./timeline-layers";
 import { effectiveTimelineClips } from "./timeline-mixer";
+import { LOCAL_SPEECH_MODEL } from "./local-speech-model";
 import type { EditOperation, EditProject } from "./workspace";
 
 export const CAMERA_CONTINUITY_NOTE = "Adjusted the camera movement to keep the framing continuous.";
@@ -28,6 +29,55 @@ function continuousPush(
     prior = cut.end;
   }
   return [...result, last];
+}
+
+// Two matching, unsigned pushes on the two surviving pieces of a copied
+// sentence can describe one move. Never infer a splice from asset ID alone.
+// This only shapes motion on an existing edit; it cannot authorize a cut.
+function repeatedJoin(
+  project: EditProject, operations: EditOperation[], cuts: EditOperation[]
+) {
+  const [a, b] = project.clips;
+  if (project.clips.length !== 2 || !a.assetId || b.assetId !== a.assetId ||
+      a.track !== "video" || b.track !== "video" || a.fit !== b.fit ||
+      a.start !== 0 || a.inPoint !== 0 || a.outPoint !== a.duration ||
+      b.start !== a.duration || b.inPoint <= a.outPoint ||
+      b.id !== `${a.id}-after-${b.inPoint}` ||
+      Math.abs(b.outPoint - b.inPoint - b.duration) > 1e-6 ||
+      Math.abs(b.start + b.duration - project.duration) > 1e-6 ||
+      project.storyBeats?.length || project.proposedChanges?.length ||
+      project.lastCommand?.trim() || project.clips.some(c => c.muted || c.fadeIn || c.fadeOut) ||
+      operations.some(op => !["style", "silence", "sound"].includes(op.type) ||
+        op.status !== "proposed" || op.provenance || op.reviewedAt)) return;
+  const matches = project.sourceSpeech?.filter(s => s.assetId === a.assetId);
+  const speech = matches?.[0], receipt = speech?.provenance;
+  if (matches?.length !== 1 || !speech || speech.range || !receipt?.recordId ||
+      receipt.operation !== "transcription" || receipt.provider !== "Local browser" ||
+      receipt.origin !== "ai-assisted" || receipt.marking?.status !== "verified" ||
+      receipt.model !== LOCAL_SPEECH_MODEL.id ||
+      (receipt.humanReview && receipt.humanReview.status !== "not-reviewed")) return;
+  const segments = speech.segments;
+  const i = segments.findIndex(s => s.end > a.outPoint);
+  const first = segments[i - 1], copy = segments[i], following = segments[i + 1];
+  if (!first || !copy || !following || !first.text.trim() || first.text !== copy.text ||
+      first.emphasis || copy.emphasis || first.id === copy.id || (first.words?.length ?? 0) < 5 ||
+      first.words?.length !== copy.words?.length ||
+      first.speaker !== copy.speaker || first.end >= a.outPoint ||
+      copy.start <= a.outPoint || copy.end >= b.inPoint || following.start <= b.inPoint ||
+      cuts.some(c => c.start <= a.start || c.end >= first.start)) return;
+  const styles = operations.filter(op => op.type === "style").sort((x, y) => x.start - y.start);
+  if (styles.length !== 2 || styles.some((op, index) => {
+    const clip = project.clips[index];
+    return op.start !== clip.start || Math.abs(op.end - clip.start - clip.duration) > 1e-6 ||
+      op.targetClipIds[0] !== clip.id || op.parameters?.scaleMove?.from !== 1 ||
+      op.parameters.fadeIn || op.parameters.fadeOut ||
+      /\b(?:reset|restart|snap|jump|punch|whip|hard cut|smash cut|freeze)\b/i.test(op.label + " " + op.reason);
+  })) return;
+  const peak = styles[0].parameters?.scaleMove?.to;
+  if (!peak || peak !== styles[1].parameters?.scaleMove?.to) return;
+  const kept = a.duration - cuts.reduce((sum, c) => sum + c.end - c.start, 0);
+  if (kept < 1) return;
+  return { styles, scale: 1 + (peak - 1) * kept / (kept + b.duration) };
 }
 
 /** An automatic emphasis inside a continuous shot should settle before the
@@ -63,6 +113,7 @@ export function settleAutomaticPush(
 
   const frame = 1 / (project.frameRate || 30);
   const clips = effectiveTimelineClips(project);
+  const join = repeatedJoin(project, operations, ripples);
   const terminal = new Set<EditOperation>();
   const candidates = operations.map((op): EditOperation => {
     const params = op.parameters;
@@ -97,6 +148,7 @@ export function settleAutomaticPush(
     const interior = ripples.filter(cut => cut.start > op.start && cut.end < op.end);
     const throughPause = interior.length > 0 && clip?.start === op.start &&
       Math.abs(op.end - clip.start - clip.duration) < 1e-6 && !tail;
+    const paired = join?.styles.includes(op);
     if (
       !clip?.assetId ||
       !isPrimaryFootage(clip) ||
@@ -112,7 +164,7 @@ export function settleAutomaticPush(
         cut.start < op.end + frame && cut.end > op.start - frame
       ) ||
       // At a physical cut there is no untreated continuation to match.
-      (!throughPause && op.end + frame > Math.min(project.duration, clip.start + clip.duration)) ||
+      (!throughPause && !paired && op.end + frame > Math.min(project.duration, clip.start + clip.duration)) ||
       clips.some(
         other =>
           other.shotTransition?.incomingId === id ||
@@ -133,6 +185,18 @@ export function settleAutomaticPush(
 
     const base = normalizeVisual(clip.visual);
     const proposed = normalizeVisual({ ...base, ...patch });
+    // Outer opacity fades do not move the camera. Never retime an anchored
+    // effect, an internal transition or a gap that touches the fade itself.
+    const outerFade = (edge: "entrance" | "exit") => {
+      const effect = proposed[edge];
+      if (effect.kind === "none") return true;
+      if (!(throughPause || paired) || effect.kind !== "dissolve" ||
+          effect.at != null || effect.sourceDuration != null) return false;
+      return edge === "entrance"
+        ? op.start === 0 && interior.every(c => c.start >= effect.duration + frame)
+        : Math.abs(op.end - project.duration) < 1e-6 &&
+          interior.every(c => c.end <= op.end - effect.duration - frame);
+    };
     const keys = proposed.keyframes;
     const first = keys[0],
       last = keys.at(-1);
@@ -146,8 +210,7 @@ export function settleAutomaticPush(
       base.rotation ||
       base.entrance.kind !== "none" ||
       base.exit.kind !== "none" ||
-      proposed.entrance.kind !== "none" ||
-      proposed.exit.kind !== "none" ||
+      !outerFade("entrance") || !outerFade("exit") ||
       (params.fit && params.fit !== clip.fit) ||
       proposed.flipX !== base.flipX ||
       proposed.flipY !== base.flipY ||
@@ -178,13 +241,24 @@ export function settleAutomaticPush(
     )
       return op;
 
-    if (throughPause) {
+    if (throughPause || paired) {
       if (!params.scaleMove || clip.visual || clip.visualStart != null ||
           clip.visualDuration != null || clip.shotTransition || clip.transitionHandle ||
           (clip.speed ?? 1) !== 1 || op.end > project.duration + 1e-6 ||
           interior.some(c => c.targetClipIds.length !== 1 || c.targetClipIds[0] !== id) ||
           clips.some(c => c.id !== id && c.track !== "audio" && !c.hidden &&
             c.start < op.end && c.start + c.duration > op.start)) return op;
+      if (paired && join) {
+        const from = op === join.styles[0] ? first.scale : join.scale;
+        const to = op === join.styles[0] ? join.scale : last.scale;
+        const path = keys.map(k => ({ ...k, scale: k.at === 0 ? from : to }));
+        const keyframes = continuousPush(path, interior, op.start, op.end, frame);
+        if (!keyframes) return op;
+        return {
+          ...op, reason: "Carry one gradual push-in through the retained footage without restarting at the join.",
+          parameters: { ...params, scaleMove: { from, to }, visual: { ...patch, keyframes } },
+        };
+      }
       const keyframes = continuousPush(keys, interior, op.start, op.end, frame);
       if (!keyframes) return op;
       return { ...op, parameters: { ...params, visual: { ...patch, keyframes } } };
@@ -250,5 +324,7 @@ export function settleAutomaticPush(
     changed = true;
     return candidates[index];
   });
+  // Both pieces must have passed every ordinary guard, regardless of order.
+  if (join && join.styles.some(op => result[operations.indexOf(op)] === op)) return;
   return changed ? result : undefined;
 }

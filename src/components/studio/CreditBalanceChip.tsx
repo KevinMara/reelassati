@@ -5,33 +5,41 @@ import { Coins } from "lucide-react";
 import { useUiText } from "@/lib/i18n/ui";
 import { platformApi } from "@/lib/platform-api";
 
+// The Dashboard and editor headers can both be mounted. Only CSS chooses
+// which is visible. Share each read, without retaining any account balance.
+const headers = new Set<(value: number | null) => void>();
+let latest = 0;
+function refreshBalance() {
+  const request = ++latest;
+  const publish = (value: number | null) => {
+    if (request === latest) headers.forEach(update => update(value));
+  };
+  publish(null);
+  // Coalesce headers mounted in the same commit, including Strict Mode.
+  queueMicrotask(() => {
+    if (request !== latest) return;
+    void platformApi.billingSummary()
+      .then(result => publish(result.billing.availableCredits))
+      .catch(() => publish(null));
+  });
+}
+
 export function CreditBalanceChip({ refreshKey }: { refreshKey: string }) {
   const ui = useUiText();
   const { i18n } = useTranslation();
   const [credits, setCredits] = useState<number | null>(null);
 
   useEffect(() => {
-    let active = true;
-    let latest = 0;
-    const refresh = () => {
-      // The balance comes from the ledger. An older request may still be
-      // waiting on billing configuration after a newer receipt arrives.
-      const request = ++latest;
-      setCredits(null);
-      void platformApi
-        .billingSummary()
-        .then(result => {
-          if (active && request === latest) setCredits(result.billing.availableCredits);
-        })
-        .catch(() => {
-          if (active && request === latest) setCredits(null);
-        });
-    };
-    refresh();
-    window.addEventListener("reelassati:credits-changed", refresh);
+    if (!headers.size)
+      window.addEventListener("reelassati:credits-changed", refreshBalance);
+    headers.add(setCredits);
+    refreshBalance();
     return () => {
-      window.removeEventListener("reelassati:credits-changed", refresh);
-      active = false;
+      headers.delete(setCredits);
+      if (!headers.size) {
+        latest++;
+        window.removeEventListener("reelassati:credits-changed", refreshBalance);
+      }
     };
   }, [refreshKey]);
 

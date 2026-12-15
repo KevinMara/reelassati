@@ -8,9 +8,12 @@ import { frameRetryUi } from "@/lib/i18n/locales/ui-frame-retry";
 
 const coverageError =
   "The sampled frames did not cover this timeline. Retry with full video.";
+const localCoverageError =
+  "Could not read all the frames on this device. You can try sampled frames again.";
 
 it("includes the frame choice, limitations, receipt and coverage error in every editor locale", () => {
   expect(Object.keys(frameRetryUi.en)).toContain(coverageError);
+  expect(Object.keys(frameRetryUi.en)).toContain(localCoverageError);
   for (const code of INTERFACE_LANGUAGE_CODES) {
     const translations: Record<string, string> = editorReceiptUi[code];
     for (const key of Object.keys(frameRetryUi.en)) {
@@ -158,7 +161,7 @@ it.skipIf(!chrome)(
               throw Object.assign(new PlatformApiError("Busy"),{status:429,reason:"provider_rate_limited"});
             };
             export const measureLabelChanges=async()=>[],measureShotLight=async()=>"";
-            export const TIMELINE_MEDIA_LIMITS={imageBytes:50000,videoBytes:50000,sourcePixels:1000000,videoSeconds:30};
+            export const TIMELINE_MEDIA_LIMITS={imageBytes:50000,videoBytes:50000,sourcePixels:1000000,videoSeconds:30,decoders:2};
             export const timelineThumbnails=async(_,times)=>["missing","swallowed"].includes(window.scenario)?[]:
               times.map(sourceTime=>({sourceTime,url:"data:image/jpeg;base64,/9j/TEST"}));
             export class PlatformApiError extends Error {}
@@ -414,7 +417,7 @@ it.skipIf(!chrome)(
         );
         if (scenario !== "limit")
           expect(await page.evaluate("window.messages().at(-1).text")).toBe(
-            coverageError
+            preflight ? localCoverageError : coverageError
           );
         await render("window.reopen()");
         expect(await page.evaluate("window.choice().checked")).toBe(false);
@@ -422,7 +425,17 @@ it.skipIf(!chrome)(
           preflight ? 0 : 1
         );
         await render("window.retryLatest()");
+        expect(await page.evaluate("Boolean(window.choice())")).toBe(preflight);
+        if (!preflight) continue;
+        expect(await page.evaluate("window.choice().checked")).toBe(false);
+        expect(await page.evaluate("window.messages().at(-1).sampledRetryOf")).toBe("failed");
+        expect(await page.evaluate("window.sent.length")).toBe(0);
+        await render("window.choice().click()");
+        await page.evaluate("window.clickAction('Build my edit')");
+        await waitDone(2);
+        await render("window.retryLatest()");
         expect(await page.evaluate("Boolean(window.choice())")).toBe(false);
+        expect(await page.evaluate("window.sent.length")).toBe(0);
       }
       expect(pageErrors).toEqual([]);
     } finally {

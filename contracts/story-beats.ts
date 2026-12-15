@@ -1,5 +1,7 @@
 import type { EditProject } from "./workspace";
 import { sourceReviewFacts } from "./source-review";
+import { retainedObservation } from "./retained-observation";
+import { effectiveTimelineClips, timelineTrackGain } from "./timeline-mixer";
 
 export const STORY_BEAT_KINDS = [
   "hook",
@@ -20,6 +22,8 @@ export interface StoryBeatEvidence {
   text: string;
   clipId?: string;
   assetId?: string;
+  /** Context only. The event described for the full source may have been cut. */
+  partial?: true;
 }
 
 export interface StoryBeat {
@@ -60,7 +64,7 @@ const labelFor = (kind: StoryBeatKind) =>
 export function buildStoryBeatEvidence(
   project: Pick<
     EditProject,
-    "transcript" | "sourceReviews" | "clips" | "duration"
+    "transcript" | "sourceReviews" | "clips" | "duration" | "trackSettings"
   >
 ): StoryBeatEvidence[] {
   if (!finite(project.duration) || project.duration <= 0) return [];
@@ -80,8 +84,8 @@ export function buildStoryBeatEvidence(
       text: text.slice(0, 1500),
     });
   }
-  for (const clip of project.clips) {
-    if (clip.transitionHandle) continue;
+  for (const clip of effectiveTimelineClips(project)) {
+    if (clip.transitionHandle || clip.graphic) continue;
     if (
       !clip.assetId ||
       (clip.track !== "video" &&
@@ -101,31 +105,36 @@ export function buildStoryBeatEvidence(
       ?.filter(item => item.assetId === clip.assetId)
       .sort((a, b) => b.reviewedAt.localeCompare(a.reviewedAt))[0];
     if (!review) continue;
-    const sourceOut = clip.inPoint + clip.duration * speed;
-    review.moments.forEach((moment, index) => {
-      if (!finite(moment.start) || !finite(moment.end) || !moment.note.trim())
-        return;
-      const sourceStart = Math.max(clip.inPoint, moment.start);
-      const sourceEnd = Math.min(sourceOut, moment.end);
-      if (sourceStart >= sourceEnd) return;
-      const start = Math.max(
-        0,
-        clip.start + (sourceStart - clip.inPoint) / speed
-      );
-      const end = Math.min(
-        project.duration,
-        clip.start + (sourceEnd - clip.inPoint) / speed
-      );
-      if (start >= end) return;
-      evidence.push({
-        id: `source:${clip.id}:${review.reviewedAt}:${index}`,
-        kind: "source",
-        start,
-        end,
-        text: moment.note.trim().slice(0, 1500),
-        clipId: clip.id,
-        assetId: clip.assetId,
-      });
+    const retain = retainedObservation(
+      clip, project.duration, timelineTrackGain(project, clip)
+    );
+    review.observations?.forEach((observation, index) => {
+      const window = retain(observation);
+      if (!window || window.end <= window.start) return;
+      // Preserve complete facts independently. A muted or clipped sound must
+      // not downgrade or duplicate the observation of a fully visible action.
+      for (const type of ["full", "partial"] as const) {
+        const text = [
+          window.picture === type && observation.visualEvidence &&
+            `Observed picture: ${observation.visualEvidence}`,
+          window.audio === type && observation.audioEvidence &&
+            `Observed audio: ${observation.audioEvidence}`,
+        ].filter(Boolean).join("\n");
+        if (!text) continue;
+        const partial = type === "partial";
+        evidence.push({
+          id: `source:${clip.id}:${review.reviewedAt}:${index}${partial ? ":partial" : ""}`,
+          kind: "source",
+          start: window.start,
+          end: window.end,
+          text: ((partial
+            ? "Partial source interval. Check what remains before using the following context. "
+            : "") + text).slice(0, 1500),
+          clipId: clip.id,
+          assetId: clip.assetId,
+          ...(partial ? { partial: true } : {}),
+        });
+      }
     });
   }
   const seen = new Set<string>();
@@ -191,12 +200,19 @@ export function normalizeStoryBeats(
       !Array.isArray(row.evidenceIds)
     )
       continue;
-    const ids = [
+    const supplied = [
       ...new Set(
         row.evidenceIds.filter((id): id is string => typeof id === "string")
       ),
     ];
-    if (!ids.length || ids.some(id => !byId.has(id))) continue;
+    if (!supplied.length || supplied.some(id => !byId.has(id))) continue;
+    // A clipped observation can help locate context, but cannot extend or
+    // independently justify a promise. Keep precise complete IDs in the set.
+    const ids =
+      row.kind === "hook" || row.kind === "proof" || row.kind === "payoff"
+        ? supplied.filter(id => !byId.get(id)!.partial)
+        : supplied;
+    if (!ids.length) continue;
     const entries = ids.map(id => byId.get(id)!);
     const start = Math.min(...entries.map(entry => entry.start));
     const end = Math.max(...entries.map(entry => entry.end));

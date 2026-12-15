@@ -891,6 +891,44 @@ describe("foreground K3 auto-edit planning", () => {
       expect(balance()).toBe(before-15);
     } finally { nextOutput = original; }
   });
+  it("signs a restrained return only for a matching automatic sampled approach", async () => {
+    const original = nextOutput, before = balance(), calls = providerCalls.length;
+    const {project} = await input();
+    const sourceStills = Array.from({length:18}, (_, i) => ({clipId:"clip",sourceTime:i+0.5,url}));
+    const edgePassage = [
+      [.44,.82,.055], [.31,.79,.07], [.13,.72,.10], [.05,.63,.11], [.01,.40,.09],
+    ].map(([left,right,mass],i)=>({sourceTime:sourceStills[i+9].sourceTime,
+      box:{left,right,mass,top:.34,bottom:.71,band:2}}));
+    try {
+      nextOutput = {
+        summary: "Gentle opening emphasis.", editorialCoverage: [],
+        changes: [{type:"style",start:0,end:18,label:"Slow push-in",targetClipIds:["clip"],
+          parameters:{scaleMove:{from:1,to:1.10}}}],
+      };
+      for (const [direction,valid] of [["",true],["Hold the tighter finish",true],["",false]] as const) {
+        const response = await request("/api/ai/edit-plan", {
+          command:"AUTONOMOUS COMPLETE EDIT. "+direction, graphicRequest:direction,
+          project:{...project,duration:18,clips:[{...project.clips[0],duration:18,outPoint:18}]},
+          sourceStills,sourceMode:"timed-frames",contentReview:true,range:{start:0,end:18},
+          edgePassage:valid?edgePassage:edgePassage.map(p=>({...p,sourceTime:p.sourceTime+.04})),
+        });
+        const result = await response.json();
+        expect(response.status,JSON.stringify(result.validation || result.reason)).toBe(200);
+        const [op] = result.changes;
+        const keys = op.parameters.visual.keyframes;
+        expect(op.provenance).toBeDefined();
+        expect(JSON.stringify(providerCalls.at(-1))).not.toContain("edgePassage");
+        if(valid && !direction){
+          expect(result.qualityReview.repairedOperationIds).toContain(op.id);
+          expect(keys).toHaveLength(4);
+          expect(keys[2].at).toBeCloseTo(10.5/18,6);
+          expect(keys[3].scale).toBe(1);
+        }else expect(keys.map((k:{scale:number})=>k.scale)).toEqual([1,1.1]);
+      }
+      expect(providerCalls).toHaveLength(calls+3);
+      expect(balance()).toBe(before-15);
+    } finally { nextOutput=original; }
+  });
   it("binds sampled silence to the owner's registered source and respects directed edits", async () => {
     const original = nextOutput;
     const { project } = await input();

@@ -684,6 +684,10 @@ export function executeAutonomousPlan(
       // signed recommendation retained in proposedChanges. The resulting range
       // is a subset of the already-approved placement, including local ranges.
       execution = soundExecution(project, operation, assets);
+      // The signed recommendation keeps its original full-project range.
+      // Only shorten this execution copy after the actual ripple decisions.
+      if (operation.parameters?.scoreClock === "retained")
+        execution = { ...execution, end: Math.min(execution.end, working.duration) };
     }
     if (operation.type === "broll") {
       const asset = assets.find(a => a.id === operation.parameters?.assetId);

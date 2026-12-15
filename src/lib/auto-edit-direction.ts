@@ -186,7 +186,7 @@ export function autoEditRetryDirection(detail?: Detail) {
   return detail.value === (locale.Automatic ?? "Automatic") ? "" : detail.value;
 }
 
-/** Reopen a choice, never the consent. Only follow a zero-cost speech failure
+/** Reopen a choice, never the consent. Only follow a zero-cost local failure
  * directly to its original failed Build, in this project's saved history. */
 export function sampledRetryOrigin(
   messages: EditorChatMessage[] | undefined,

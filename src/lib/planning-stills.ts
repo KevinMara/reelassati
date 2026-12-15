@@ -236,10 +236,13 @@ async function timedFrames(
   });
   if (groups.some(g => !g.times.length)) return [];
   const stop = new AbortController();
+  // Every unique source must pass through the bounded decoder pool. Preserve
+  // the single-wave deadline and cap the complete job at three waves.
+  const waves = Math.ceil(requests.size / TIMELINE_MEDIA_LIMITS.decoders);
   const local = AbortSignal.any([
     signal,
     stop.signal,
-    AbortSignal.timeout(30_000),
+    AbortSignal.timeout(30_000 * Math.min(3, waves)),
   ]);
   try {
     local.throwIfAborted();
@@ -306,6 +309,7 @@ async function timedFrames(
         result.push({
           clipId: clip.id, sourceTime, url,
           ...(frame.plate && !grade ? { plate: frame.plate } : {}),
+          ...(frame.box && !grade && groups.length === 1 ? { box: frame.box } : {}),
         });
       }
       if (

@@ -1,9 +1,19 @@
 import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { EditorialCoverage } from "./EditorialCoverage";
+import { CAMERA_CONTINUITY_NOTE } from "@contracts/automatic-push";
+import { EDGE_NOTE } from "@contracts/edge-passage";
 import type { EditorialCoverageReview } from "@contracts/editorial-coverage";
+import { normalizeEditorialCoverage, preservedSourceScenes, reviewAppliedEditorialCoverage, reviewEditorialCoverage } from "@contracts/editorial-coverage";
+import { buildEditPlanningContext } from "@contracts/edit-planning-context";
+import { AI_COMPLIANCE_POLICY_VERSION, AI_PROVENANCE_SCHEME } from "@contracts/compliance";
+import type { Asset, EditProject } from "@contracts/workspace";
 import type { EditOperation } from "@contracts/workspace";
 import { editorCoverageUi } from "@/lib/i18n/locales/ui-editor-coverage";
+import { editorReceiptUi } from "@/lib/i18n/locales/ui-editor-receipts";
+import { captionReceiptCoverage, savedAutoEditPlan, savedContentDecisions } from "@/lib/autonomous-result-receipt";
+import { normalizeEditorChatState } from "@contracts/editor-chat-state";
+import type { EditorChatMessage } from "@contracts/editor-chat";
 
 const review: EditorialCoverageReview = {
   version: 1,
@@ -36,6 +46,17 @@ const review: EditorialCoverageReview = {
   ],
 };
 describe("chat content decisions", () => {
+  it.each([CAMERA_CONTINUITY_NOTE, EDGE_NOTE])("translates the framing correction alone: %s", reason => {
+    const italian: Record<string, string> = editorReceiptUi.it;
+    const saved = { ...review, scenes: [{ ...review.scenes[0], reason }, review.scenes[1]] };
+    const html = renderToStaticMarkup(
+      <EditorialCoverage review={saved} ui={key => italian[key] ?? key} />
+    );
+    expect(html).toContain(italian[reason]);
+    expect(html).not.toContain(reason);
+    expect(html).toContain(review.scenes[1].reason);
+  });
+
   it("shows unresolved content alongside a supported preserve reason, separate from video", () => {
     const html = renderToStaticMarkup(
       <EditorialCoverage review={review} ui={text => text} />
@@ -100,5 +121,169 @@ describe("chat content decisions", () => {
     );
     expect(html).toContain("Scelte sui contenuti");
     expect(html).toContain("Le operazioni previste non risolvono");
+  });
+});
+
+describe("source information and references in a decision", () => {
+  const asset = { id:"video", kind:"video", duration:10, status:"ready" } as Asset;
+  const speech: NonNullable<EditProject["sourceSpeech"]>[number] = {
+    assetId:asset.id, segments:[],
+    provenance:{ model:"web-audio/digital-silence-v1", recordId:"registered", origin:"standard-edit",
+      operation:"transcription", provider:"Local browser", generatedAt:"2026-12-15T00:00:00Z",
+      policyVersion:AI_COMPLIANCE_POLICY_VERSION,
+      marking:{scheme:AI_PROVENANCE_SCHEME, method:"signed-record+sha256-fingerprint", status:"verified"} },
+  };
+  const project: EditProject = {
+    id:"edit", title:"Source", template:"", status:"draft", platform:"instagram", playhead:0,
+    createdAt:"", updatedAt:"", proposedChanges:[], qualitySignals:[], revisions:[], duration:10,
+    aspectRatio:"16:9", transcript:[], clips:[0,5].map((start,i)=>({
+      id:"c"+i, assetId:asset.id, track:"video", label:"Shot", start,duration:5,inPoint:start,
+      outPoint:start+5, color:"#fff", locked:false,
+    })), sourceSpeech:[speech],
+  };
+  const context = buildEditPlanningContext(project,[asset]);
+  const rows = context.scenes.map(s=>({sceneId:s.id,decision:"preserve",purpose:"Story",
+    reason:"Leave this section intact.",evidence:{speechIds:[],observationIndexes:[]}}));
+  const prior = reviewEditorialCoverage(rows, project,context,[]);
+  const ui = (s:string)=>editorCoverageUi.it[s]??s;
+  const samples = [{assetId:asset.id,input:"stills" as const,times:[1,5,9]}];
+  it("reports frames and measured silence once and keeps incomplete citations partial through reload",()=>{
+    const result = reviewAppliedEditorialCoverage(prior,project,context,[],[asset],samples);
+    const saved=normalizeEditorChatState({messages:[{id:"a",role:"assistant",text:"Edit",status:"partial",
+      createdAt:"2026-12-15T00:00:00Z",activity:{kind:"auto-edit",steps:[],editorialCoverage:result}}]});
+    const current=saved?.messages[0].activity?.editorialCoverage;
+    expect(current?.status).toBe("partial");
+    expect(current?.scenes.map(s=>s.sourceFacts)).toEqual([["stills","silence"],["stills","silence"]]);
+    expect(current?.scenes.map(s=>s.issues)).toEqual([["missing-evidence"],["missing-evidence"]]);
+    expect(preservedSourceScenes(current,context,[{type:"trim"} as EditOperation])).toEqual([]);
+    const html=renderToStaticMarkup(<EditorialCoverage review={current} sources={samples} ui={ui}/>);
+    for (const word of ["Fotogrammi campionati","Silenzio rilevato","Manca un riferimento"])
+      expect(html.split(word)).toHaveLength(2);
+    expect(html).not.toContain("non corrisponde");
+    expect(html).not.toContain("File originale fornito");
+  });
+  it("binds times to the half-open source interval and never calls an empty transcript silence",()=>{
+    const p={...project,sourceSpeech:[{...speech,provenance:undefined}]};
+    const result=reviewAppliedEditorialCoverage(prior,p,context,[],[asset],[{...samples[0],times:[5]}]);
+    expect(result.scenes.map(s=>s.sourceFacts)).toEqual([[],["stills"]]);
+    const html=renderToStaticMarkup(<EditorialCoverage review={result} ui={ui}/>);
+    expect(html).toContain("Non ci sono dati della fonte per questo intervallo");
+    expect(html).not.toContain("Silenzio");
+    expect(html.split("Fotogrammi campionati")).toHaveLength(2);
+    const duplicate=reviewAppliedEditorialCoverage(prior,{...project,sourceSpeech:[speech,speech]},context,[],[asset],samples);
+    expect(duplicate.scenes[0].sourceFacts).toEqual(["stills"]);
+    const pending = structuredClone(speech);
+    pending.provenance!.marking.status="pending";
+    expect(reviewAppliedEditorialCoverage(prior,{...project,sourceSpeech:[pending]},context,[],[asset],samples)
+      .scenes[0].sourceFacts).toEqual(["stills"]);
+  });
+  it("does not turn a supplied original into an observation or show an invalid reference as missing",()=>{
+    const p={...project,sourceSpeech:[]};
+    const invalid=reviewEditorialCoverage(rows.map(row=>({...row,evidence:{speechIds:["wrong"]}})),p,context,[]);
+    const result=reviewAppliedEditorialCoverage(invalid,p,context,[],[asset],[{assetId:asset.id,input:"original"}]);
+    const html=renderToStaticMarkup(<EditorialCoverage review={result} ui={ui}/>);
+    expect(result.scenes[0].issues).toEqual(["missing-evidence","invalid-evidence"]);
+    expect(html).toContain("File originale fornito");
+    expect(html).toContain("Un riferimento non corrisponde");
+    expect(html).not.toContain("Manca un riferimento");
+    expect(html).not.toContain("Note di analisi");
+    const observed={...context,scenes:context.scenes.map(scene=>({...scene,observations:[{
+      clipId:scene.sources[0].clipId,start:scene.start,end:scene.end,
+      sourceStart:scene.start,sourceEnd:scene.end,visualEvidence:"Door opens.",audioEvidence:"",confidence:.9,
+    }]}))};
+    const cited=reviewEditorialCoverage(rows.map(row=>({...row,evidence:{observationIndexes:[0]}})),p,observed,[]);
+    const supported=reviewAppliedEditorialCoverage(cited,p,observed,[],[asset],samples);
+    expect(supported.status).toBe("accounted");
+    expect(supported.scenes[0].sourceFacts).toEqual(["stills","review"]);
+    expect(renderToStaticMarkup(<EditorialCoverage review={supported} ui={ui}/>)).toContain("Note di analisi");
+  });
+  it("keeps historical packet information at plan level and rejects unknown display labels",()=>{
+    const html=renderToStaticMarkup(<EditorialCoverage review={prior} sources={samples} ui={ui}/>);
+    expect(html.split("Fotogrammi campionati")).toHaveLength(2);
+    expect(html).not.toContain("Silenzio");
+    expect(html).not.toContain("Non ci sono dati");
+    const forged=normalizeEditorialCoverage({...prior,scenes:prior.scenes.map(s=>({...s,sourceFacts:["untrusted"]}))});
+    expect(forged?.scenes[0].sourceFacts).toBeUndefined();
+    expect(forged?.status).toBe("partial");
+    for(const entries of Object.values(editorCoverageUi))
+      expect(entries["No dialogue or timed review note is cited."]).not.toBe(entries["A reference does not match the source for this section."]);
+  });
+});
+
+describe("caption decisions on the saved Auto-edit receipt", () => {
+  const skip = "Automatic captions are skipped where existing text cannot be checked.";
+  const claims = {
+    purpose: "Aggiunti sottotitoli bilingui.",
+    reason: "字幕を追加しました。",
+  };
+  const draft: EditorialCoverageReview = {
+    ...review,
+    scenes: [
+      { ...review.scenes[1], sceneId: "first", start: 0, end: 5, ...claims },
+      review.scenes[1],
+    ],
+  };
+  const receipt = (coverage: EditorialCoverageReview, steps: string[] = []): EditorChatMessage => ({
+    role: "assistant", id: "saved", createdAt: "2026-12-15T00:00:00Z",
+    status: "partial", text: "Partial edit saved.",
+    activity: {
+      kind: "auto-edit", steps, appliedTypes: ["sound"],
+      editorialCoverage: coverage, planSummary: "Added subtitles.",
+    },
+  });
+  const reopen = (message: EditorChatMessage) =>
+    normalizeEditorChatState(JSON.parse(JSON.stringify({ messages: [message] })))!.messages[0];
+
+  it("uses the source interval, including preserve decisions with no linked operation", () => {
+    const checked = captionReceiptCoverage(draft, [{ start: 0, end: 5 }], [])!;
+    const saved = reopen(receipt(checked, [skip]));
+    const decisions = savedContentDecisions(saved)!;
+    expect(decisions.scenes[0].captionHold).toBe("layout");
+    expect(decisions.scenes[1].captionHold).toBeUndefined();
+    expect(decisions.scenes[0].speechIds).toEqual(draft.scenes[0].speechIds);
+    expect(decisions.scenes[0].reason).toBe(claims.reason);
+    expect(decisions.status).toBe("partial");
+    const html = renderToStaticMarkup(<EditorialCoverage review={decisions} ui={key => key} />);
+    expect(html).toContain(skip);
+    expect(html).toContain("Dialogue · 1");
+    expect(html).not.toContain(claims.purpose);
+    expect(html).not.toContain(claims.reason);
+    expect(html).toContain(draft.scenes[1].reason);
+    expect(savedAutoEditPlan(saved, key => key)).toBeUndefined();
+    expect(draft.scenes[0].captionHold).toBeUndefined();
+  });
+
+  it("keeps a rejected operation's hold local and distinct from uncertain layout", () => {
+    const checked = captionReceiptCoverage(draft, [], [{ start: 4, end: 5 }])!;
+    const saved = reopen(receipt(checked));
+    saved.activity!.appliedTypes = ["caption", "sound"];
+    const html = renderToStaticMarkup(<EditorialCoverage review={savedContentDecisions(saved)} ui={key => key} />);
+    expect(html).not.toContain(skip);
+    expect(html).not.toContain(claims.reason);
+    expect(html).toContain(draft.scenes[1].reason);
+    expect(savedContentDecisions(saved)?.scenes.map(s => s.captionHold)).toEqual(["omitted", undefined]);
+  });
+
+  it("recognizes legacy skip receipts in all 28 saved languages after the app language changes", () => {
+    expect(Object.keys(editorReceiptUi)).toHaveLength(28);
+    for (const locale of Object.values(editorReceiptUi) as Record<string, string>[]) {
+      const saved = reopen(receipt(draft, [locale[skip]]));
+      const html = renderToStaticMarkup(<EditorialCoverage review={savedContentDecisions(saved)} ui={key => key} />);
+      expect(html).not.toContain(claims.reason);
+      expect(html).not.toContain(claims.purpose);
+      expect(html.split(skip)).toHaveLength(2);
+      expect(savedAutoEditPlan(saved, key => key)).toBeUndefined();
+    }
+  });
+
+  it("keeps unaffected plans, estimates and unrelated user wording intact", () => {
+    const ordinary = receipt(draft, ["An unrelated step"]);
+    const estimated = { ...receipt(draft, [skip]), status: "ready" as const };
+    const user = { ...receipt(draft, [skip]), role: "user" as const };
+    for (const message of [ordinary, estimated, user]) {
+      expect(savedContentDecisions(message)).toBe(draft);
+      expect(savedAutoEditPlan(message, key => key)).toContain("Plan");
+    }
+    expect(captionReceiptCoverage(draft, [], [])).toBe(draft);
   });
 });

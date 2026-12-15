@@ -6,6 +6,7 @@ import {
 } from "@contracts/planning-footage";
 import { readDecodedFrame } from "./region-tracking";
 import { refineStateChange, statePixels } from "./planning-state-change";
+import { foregroundBox } from "./foreground-box";
 import { capturePlate, observedPlate, type PlateFrame } from "./planning-plate";
 
 // Decorative timeline previews never launch a paid job or an unbounded decode.
@@ -19,6 +20,7 @@ export const TIMELINE_MEDIA_LIMITS = {
   thumbnailSide: 240,
   thumbnails: 12,
   waveformBins: 18000,
+  decoders: 2,
 } as const;
 
 export interface TimelineWaveform {
@@ -28,6 +30,7 @@ export interface TimelineWaveform {
 }
 export interface TimelineThumbnail {
   url: string;
+  box?: import("@contracts/edge-passage").ForegroundBox;
   plate?: import("@contracts/planning-footage").PlannerStill["plate"];
   /** Decoder presentation time, rather than the requested seek time. */
   sourceTime: number;
@@ -220,7 +223,8 @@ export class TimelineMediaCache<T> {
   get(
     key: string,
     produce: (signal: AbortSignal) => Promise<T>,
-    signal: AbortSignal
+    signal: AbortSignal,
+    retryFailed = false
   ): Promise<T> {
     if (signal.aborted) return Promise.reject(abortError());
     this.prune();
@@ -228,6 +232,7 @@ export class TimelineMediaCache<T> {
     if (
       entry &&
       (entry.controller.signal.aborted ||
+        (retryFailed && entry.settled && entry.failed) ||
         (entry.settled &&
           Date.now() - entry.touched >= (entry.failed ? 60_000 : 300_000)))
     ) {
@@ -307,12 +312,16 @@ const thumbnailCache = new TimelineMediaCache<TimelineThumbnail[]>(frames =>
 );
 let running = 0;
 const waiting: Array<() => void> = [];
+const required: Array<() => void> = [];
 
 async function limited<T>(
   signal: AbortSignal,
-  task: () => Promise<T>
+  task: () => Promise<T>,
+  planning = false
 ): Promise<T> {
   signal.throwIfAborted();
+  // Required pictures can pass queued decorations, never active work.
+  const queue = planning ? required : waiting;
   await new Promise<void>((resolve, reject) => {
     const start = () => {
       signal.removeEventListener("abort", cancel);
@@ -320,14 +329,15 @@ async function limited<T>(
       resolve();
     };
     const cancel = () => {
-      const index = waiting.indexOf(start);
-      if (index >= 0) waiting.splice(index, 1);
+      const index = queue.indexOf(start);
+      if (index >= 0) queue.splice(index, 1);
       reject(abortError());
     };
-    if (running < 2) start();
-    else if (waiting.length >= 48) reject(new Error("Preview queue is busy."));
+    if (running < TIMELINE_MEDIA_LIMITS.decoders) start();
+    else if (waiting.length + required.length >= 48)
+      reject(new Error("Preview queue is busy."));
     else {
-      waiting.push(start);
+      queue.push(start);
       signal.addEventListener("abort", cancel, { once: true });
     }
   });
@@ -336,7 +346,7 @@ async function limited<T>(
     return await task();
   } finally {
     running--;
-    waiting.shift()?.();
+    (required.shift() ?? waiting.shift())?.();
   }
 }
 
@@ -471,7 +481,8 @@ export function waitMedia(
   media: HTMLMediaElement | HTMLImageElement,
   event: "loadedmetadata" | "load" | "seeked",
   signal: AbortSignal,
-  action: () => void
+  action: () => void,
+  milliseconds = 12_000
 ) {
   return new Promise<void>((resolve, reject) => {
     const finish = (error?: Error) => {
@@ -486,7 +497,7 @@ export function waitMedia(
     const failed = () =>
       finish(new Error("The source preview could not load."));
     const cancel = () => finish(abortError());
-    const timeout = setTimeout(failed, 12_000);
+    const timeout = setTimeout(failed, milliseconds);
     media.addEventListener(event, ready, { once: true });
     media.addEventListener("error", failed, { once: true });
     signal.addEventListener("abort", cancel, { once: true });
@@ -503,6 +514,8 @@ export function timelineThumbnails(
   refine?: "state-change"
 ) {
   const planning = mode === "timed-frames";
+  // Slow tabs can deliver a seek late. Keep the 35 s per-source deadline.
+  const eventLimit = planning ? 20_000 : 12_000;
   const times = sourceTimes
     .slice(0, planning ? STILL_COUNT : TIMELINE_MEDIA_LIMITS.thumbnails)
     .map(time => Math.round(time * 1000) / 1000);
@@ -560,7 +573,8 @@ export function timelineThumbnails(
                 shared,
                 () => {
                   media.src = url;
-                }
+                },
+                eventLimit
               );
             const loadBounded = async () => {
               const blob = await boundedSource(
@@ -634,7 +648,7 @@ export function timelineThumbnails(
                 // currentTime is a seek request, never evidence of a source PTS.
                 await waitMedia(video, "seeked", signal, () => {
                   video.currentTime = time;
-                });
+                }, eventLimit);
                 signal.throwIfAborted();
                 const frame = new VideoFrame(video);
                 try {
@@ -698,6 +712,14 @@ export function timelineThumbnails(
             for (const time of image ? [0] : times) {
               const sourceTime = await readPicture(time, shared);
               frames.push({ url: encode(), sourceTime });
+              if (planning && refine && video && typeof VideoFrame === "function" && times.length >= 8) {
+                try {
+                  const box = foregroundBox(context);
+                  if (box) frames[frames.length - 1].box = box;
+                } catch {
+                  // A failed optional pixel read cannot displace a required still.
+                }
+              }
               if (pixels) {
                 try {
                   pixels.push(statePixels(context));
@@ -753,8 +775,12 @@ export function timelineThumbnails(
             video?.remove();
             if (objectUrl) URL.revokeObjectURL(objectUrl);
           }
-        })
+        }),
+        planning
       ),
-    signal
+    signal,
+    // Share successes and in-flight work. Explicit retries must not replay
+    // a rejected one-minute cache entry from the previous Build.
+    planning
   );
 }

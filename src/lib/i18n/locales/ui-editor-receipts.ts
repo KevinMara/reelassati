@@ -5,6 +5,37 @@ import { colorRangeUi } from "./ui-color-range";
 import { editorialStockUi } from "./ui-editorial-stock";
 import { PAUSE_HELD, SPEECH_TRIM_HELD, VISUAL_PAUSE_HELD } from "@contracts/editor-errors";
 
+const shotPeek: Record<string, string> = {
+  en: "Hold to see this shot without color or motion edits",
+  it: "Tieni premuto per vedere questa inquadratura senza modifiche al colore o al movimento",
+  es: "Mantén pulsado para ver este plano sin ajustes de color ni de movimiento",
+  fr: "Maintenir pour voir ce plan sans retouches de couleur ni de mouvement",
+  de: "Gedrückt halten, um diese Aufnahme ohne Farb- oder Bewegungsanpassungen zu sehen",
+  pt: "Mantenha pressionado para ver esta cena sem ajustes de cor ou movimento",
+  nl: "Houd ingedrukt om deze opname zonder kleur- of bewegingsaanpassingen te zien",
+  pl: "Przytrzymaj, aby zobaczyć to ujęcie bez zmian koloru i ruchu",
+  ro: "Ține apăsat pentru a vedea acest cadru fără modificări de culoare sau mișcare",
+  tr: "Bu planı renk ve hareket düzenlemeleri olmadan görmek için basılı tutun",
+  uk: "Утримуйте, щоб переглянути цей план без змін кольору та руху",
+  ru: "Удерживайте, чтобы увидеть этот план без изменений цвета и движения",
+  ar: "اضغط مطولًا لعرض هذه اللقطة من دون تعديلات اللون أو الحركة",
+  hi: "रंग और गति में किए गए बदलावों के बिना यह शॉट देखने के लिए दबाकर रखें",
+  ja: "長押ししてこのショットを色や動きの調整なしで表示",
+  ko: "길게 눌러 색상과 움직임을 보정하기 전의 장면 보기",
+  zh: "按住以查看未调整色彩和运动的当前镜头",
+  vi: "Nhấn giữ để xem cảnh này khi chưa chỉnh màu và chuyển động",
+  da: "Hold nede for at se denne optagelse uden ændringer i farve eller bevægelse",
+  sv: "Håll ned för att se den här tagningen utan justeringar av färg eller rörelse",
+  no: "Hold inne for å se dette opptaket uten endringer i farge eller bevegelse",
+  fi: "Näytä tämä otos ilman väri- ja liikemuokkauksia pitämällä painettuna",
+  cs: "Podržením zobrazíte tento záběr bez úprav barev a pohybu",
+  hu: "Tartsd nyomva a felvétel megtekintéséhez szín- és mozgásmódosítások nélkül",
+  el: "Πατήστε παρατεταμένα για να δείτε αυτό το πλάνο χωρίς αλλαγές στο χρώμα ή την κίνηση",
+  he: "לחיצה ממושכת להצגת השוט ללא שינויי צבע או תנועה",
+  id: "Tekan dan tahan untuk melihat adegan ini tanpa perubahan warna atau gerakan",
+  th: "กดค้างเพื่อดูช็อตนี้โดยไม่ปรับสีหรือการเคลื่อนไหว",
+};
+
 const briefFailure: Record<string, string> = {
   en: "Could not download the edit brief. Try again.",
   it: "Impossibile scaricare le indicazioni di montaggio. Riprova.",
@@ -34,6 +65,37 @@ const briefFailure: Record<string, string> = {
   he: "לא ניתן להוריד את הוראות העריכה. יש לנסות שוב.",
   id: "Panduan penyuntingan tidak dapat diunduh. Coba lagi.",
   th: "ดาวน์โหลดคำแนะนำการตัดต่อไม่ได้ โปรดลองอีกครั้ง",
+};
+
+const edgeNote: Record<string, string> = {
+  en: "Eased back to the original framing before the moving foreground reached the side.",
+  it: "L’inquadratura è tornata gradualmente a quella originale prima che il soggetto in movimento raggiungesse il bordo.",
+  es: "Se recuperó suavemente el encuadre original antes de que el sujeto en movimiento llegara al borde.",
+  fr: "Le cadrage initial a été rétabli progressivement avant que le sujet en mouvement n’atteigne le bord.",
+  de: "Der ursprüngliche Bildausschnitt wurde schrittweise wiederhergestellt, bevor das bewegte Motiv den Bildrand erreichte.",
+  pt: "O enquadramento original foi retomado suavemente antes que o elemento em movimento chegasse à borda.",
+  nl: "Het oorspronkelijke kader is geleidelijk hersteld voordat het bewegende onderwerp de rand bereikte.",
+  pl: "Płynnie przywrócono pierwotny kadr, zanim poruszający się obiekt dotarł do krawędzi.",
+  ro: "Încadrarea inițială a fost restabilită treptat înainte ca subiectul în mișcare să ajungă la margine.",
+  tr: "Hareketli nesne kenara ulaşmadan önce yavaşça ilk kadraja dönüldü.",
+  uk: "Плавно відновлено початкове кадрування, перш ніж рухомий об’єкт досяг краю кадру.",
+  ru: "Исходное кадрирование плавно восстановлено до того, как движущийся объект достиг края кадра.",
+  ar: "عادت الصورة تدريجيًا إلى التأطير الأصلي قبل أن يصل العنصر المتحرك إلى حافة الإطار.",
+  hi: "गतिशील विषय के किनारे तक पहुँचने से पहले फ़्रेम को धीरे-धीरे उसके मूल रूप में वापस लाया गया।",
+  ja: "動く被写体が画面の端に達する前に、元の構図に滑らかに戻しました。",
+  ko: "움직이는 피사체가 화면 가장자리에 닿기 전에 원래 구도로 부드럽게 돌아갔습니다.",
+  zh: "在移动主体到达画面边缘前，平滑地恢复了原始构图。",
+  vi: "Đã chuyển dần về bố cục ban đầu trước khi chủ thể đang di chuyển chạm mép khung hình.",
+  da: "Det oprindelige billedudsnit blev gradvist gendannet, før motivet i bevægelse nåede kanten.",
+  sv: "Det ursprungliga bildutsnittet återställdes gradvis innan det rörliga motivet nådde kanten.",
+  no: "Det opprinnelige bildeutsnittet ble gradvis gjenopprettet før motivet i bevegelse nådde kanten.",
+  fi: "Alkuperäinen rajaus palautettiin pehmeästi ennen kuin liikkuva kohde saavutti kuvan reunan.",
+  cs: "Původní záběr se plynule obnovil, než pohybující se objekt dosáhl okraje.",
+  hu: "A kép fokozatosan visszatért az eredeti képkivágáshoz, mielőtt a mozgó téma elérte a kép szélét.",
+  el: "Το αρχικό κάδρο επανήλθε ομαλά πριν το κινούμενο θέμα φτάσει στην άκρη.",
+  he: "המסגור המקורי הוחזר בהדרגה לפני שהעצם הנע הגיע לקצה התמונה.",
+  id: "Bingkai asli dipulihkan secara bertahap sebelum subjek yang bergerak mencapai tepi.",
+  th: "ค่อย ๆ กลับสู่กรอบภาพเดิมก่อนที่วัตถุที่กำลังเคลื่อนไหวจะถึงขอบภาพ",
 };
 
 const cameraContinuity: Record<string, string> = {
@@ -1354,9 +1416,11 @@ export const editorReceiptUi = Object.fromEntries(
     {
       ...editorCoverageUi[language],
       ...canvasColorUi[language],
+      "Hold to see this shot without color or motion edits": shotPeek[language],
       [briefFailure.en]: briefFailure[language],
       [cameraContinuity.en]: cameraContinuity[language],
       ...frameRetryUi[language],
+      [edgeNote.en]: edgeNote[language],
       ...colorRangeUi[language],
       "Choose fewer improvements to continue.": fewerImprovements[language],
       ...editorialStockUi[language],

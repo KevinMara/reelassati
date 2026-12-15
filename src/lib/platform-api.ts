@@ -54,6 +54,7 @@ interface ApiErrorBody {
 export class PlatformApiError extends Error {
   deliveryIssue?: EditDeliveryIssue;
   releasedEditorPlan = false;
+  workspaceAcknowledgementPending = false;
   releasedPlanTimeoutReceiptId?: string;
   retryAfterSeconds?: number;
   status: number;
@@ -176,7 +177,7 @@ async function requestJson<T>(
 ): Promise<T> {
   let receiptReported = false;
   try {
-    let session = await requestSession();
+    const session = await requestSession();
     const send = (activeSession: Session | null) => {
       init?.signal?.throwIfAborted();
       assertRequestScope(activeSession, scope);
@@ -205,20 +206,35 @@ async function requestJson<T>(
       init?.signal ?? undefined
     );
     if (response.status === 401 && session?.access_token) {
-      session = await recoverRejectedSession(session.access_token);
-      response = await unwrapAnalyzerResponse(
-        await send(session),
-        init?.signal ?? undefined
-      );
+      const recovered = await recoverRejectedSession(session.access_token);
+      if (recovered?.access_token) {
+        response = await unwrapAnalyzerResponse(
+          await send(recovered),
+          init?.signal ?? undefined
+        );
+      }
     }
     init?.signal?.throwIfAborted();
-    if (scope) await verifyUploadRequestScope(scope);
+    const verifyResponseOwner = async (owner: UploadRequestScope) => {
+      try {
+        await verifyUploadRequestScope(owner);
+      } catch (cause) {
+        // A successful workspace PUT may already have advanced the revision.
+        // Keep only the existing exact-write recovery path. Never expose a
+        // response whose owner is unverified, or replay a provider call.
+        if (path === "/api/workspace" && init?.method === "PUT" &&
+            response.ok && cause instanceof PlatformApiError && cause.status === 401)
+          cause.workspaceAcknowledgementPending = true;
+        throw cause;
+      }
+    };
+    if (scope) await verifyResponseOwner(scope);
 
     const contentType =
       response.headers.get("content-type")?.toLowerCase() ?? "";
     const responseText = await response.text();
     init?.signal?.throwIfAborted();
-    if (scope) await verifyUploadRequestScope(scope);
+    if (scope) await verifyResponseOwner(scope);
     const isJson = contentType.includes("json");
     let parsed: unknown;
     if (isJson && responseText) {

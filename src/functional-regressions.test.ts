@@ -324,7 +324,9 @@ describe("platform-wide functional invariants", () => {
     expect(runtime).toContain('hostname.endsWith(".vercel.app")');
     expect(runtime).toContain('"https://reelassati.kevinbiz.chatgpt.site"');
     expect(runtime).toContain("VITE_PLATFORM_API_ORIGIN");
-    expect(app).toContain('<Navigate to="/auth/login" replace />');
+    expect(app).toMatch(/if \(!user\) return \(\s*<Navigate to=\{studioSignIn\(location\.pathname, location\.search, intentionalLogout\)\} replace \/>/);
+    expect(app).toContain('<Route path="/auth/login" element={<Login />} />');
+    expect(source("./pages/Dashboard.tsx")).toContain("resolveSavedProject(");
     expect(auth).toContain("signInWithPassword");
     expect(auth).toContain("signInWithOAuth");
     expect(auth).toContain('"google", "apple", "azure", "github"');

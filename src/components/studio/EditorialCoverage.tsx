@@ -1,24 +1,70 @@
-import type { EditorialCoverageReview } from "@contracts/editorial-coverage";
+import { CAMERA_CONTINUITY_NOTE } from "@contracts/automatic-push";
+import { EDGE_NOTE } from "@contracts/edge-passage";
+import type { EditorialCoverageReview, EditorialSceneDecision, EditorialSourceFact } from "@contracts/editorial-coverage";
+import type { SourceEvidence } from "@contracts/edit-decision-evidence";
 import type { EditOperation } from "@contracts/workspace";
 
 /** Planning decisions remain in chat, separate from video copy and receipts. */
 export function EditorialCoverage({
   review,
+  sources,
   ui,
   appliedChanges = [],
 }: {
   review?: EditorialCoverageReview;
+  sources?: readonly SourceEvidence[];
   appliedChanges?: ReadonlyArray<Pick<EditOperation, "id" | "label" | "status">>;
   ui: (text: string) => string;
 }) {
   if (!review?.scenes.length) return null;
+  const describe = (facts: readonly EditorialSourceFact[]) => facts.map(fact => {
+    if (fact === "stills") return ui("Sampled frames supplied");
+    if (fact === "original") return ui("Original media supplied");
+    if (fact === "review") return ui("Timed review notes");
+    if (fact === "silence") return ui("Source silence measured locally");
+    return ui("Dialogue");
+  }).join(" · ");
+  const referenceIssue = (s: EditorialSceneDecision) => {
+    if (s.issues.includes("invalid-evidence"))
+      return ui("A reference does not match the source for this section.");
+    if (!s.issues.includes("missing-evidence") || s.issues.includes("missing-decision")) return "";
+    return s.sourceFacts?.length === 0
+      ? ui("No timed source information is available for this section.")
+      : ui("No dialogue or timed review note is cited.");
+  };
+  // Old receipts identify what was sent for planning, but do not bind
+  // those inputs to the original section clocks. Keep them at plan level.
+  const first = review.scenes[0].sourceFacts;
+  const shared = first && review.scenes.every(s => s.sourceFacts?.join() === first.join());
+  const legacy: EditorialSourceFact[] = [];
+  if (sources && review.scenes.every(s => !s.sourceFacts)) {
+    if (sources.some(s => s.input === "original")) legacy.push("original");
+    if (sources.some(s => s.input === "stills" && s.times?.length)) legacy.push("stills");
+  }
+  const header = describe(shared ? first : legacy);
+  const issue = referenceIssue(review.scenes[0]);
+  const common = review.scenes.length > 1 && issue && review.scenes.every(s => referenceIssue(s) === issue);
   return (
     <details className="mt-3 text-[13px] leading-relaxed">
       <summary className="cursor-pointer text-foreground/65">
         {ui("Content decisions")}
       </summary>
+      {header && <p className="mt-2 text-foreground/65">{header}</p>}
+      {common && <p className="mt-2 text-amber-600 dark:text-amber-300">{issue}</p>}
+      {review.scenes.some(scene => scene.captionHold === "layout") && (
+        <p className="mt-2 text-foreground/65">
+          {ui("Automatic captions are skipped where existing text cannot be checked.")}
+        </p>
+      )}
       <ol className="mt-2 space-y-3">
         {review.scenes.map(scene => {
+          // Both fields are generated prose. A withheld caption can be claimed
+          // in either one, including when a different operation survived.
+          const held = scene.captionHold;
+          const evidence = held ? [
+            scene.speechIds.length && `${ui("Dialogue")} · ${scene.speechIds.length}`,
+            scene.observationIndexes.length && `${ui("Visual")} · ${scene.observationIndexes.length}`,
+          ].filter(Boolean).join(" · ") : "";
           const retained = scene.retainedOperations ??
             appliedChanges.filter(op => op.status === "accepted" && scene.operationIds.includes(op.id));
           const limitations = [
@@ -26,24 +72,19 @@ export function EditorialCoverage({
               scene.issues.map(issue => {
                 if (issue === "missing-decision")
                   return ui("No content decision was supplied.");
-                if (
-                  issue === "missing-evidence" ||
-                  issue === "invalid-evidence"
-                )
-                  return ui(
-                    "Source evidence is missing or does not match this section."
-                  );
+                if (issue === "missing-evidence" || issue === "invalid-evidence")
+                  return common ? "" : referenceIssue(scene);
                 if (issue === "missing-reason")
                   return ui("The decision needs a source-based explanation.");
                 if (issue === "unresolved-source")
                   return ui("The source limitation remains unresolved.");
                 if (issue === "missing-operation" && retained.length)
                   return ui("Some planned changes were left out. Retained: {changes}.")
-                    .replace("{changes}", retained.map(op => op.label).join(" · "));
+                    .replace("{changes}", held ? String(retained.length) : retained.map(op => op.label).join(" · "));
                 return ui(
                   "The planned operations do not resolve this content need."
                 );
-              })
+              }).filter(Boolean)
             ),
           ];
           return (
@@ -54,11 +95,15 @@ export function EditorialCoverage({
             >
               <p className="font-medium text-foreground/80">
                 {scene.start.toFixed(1)}–{scene.end.toFixed(1)}s
-                {scene.purpose ? ` · ${scene.purpose}` : ""}
+                {held ? (evidence && ` · ${evidence}`) : scene.purpose ? ` · ${scene.purpose}` : ""}
               </p>
-              {scene.reason && !(scene.decision === "improve" && scene.issues.includes("missing-operation")) && (
+              {!shared && !!scene.sourceFacts?.length && (
+                <p className="text-foreground/65">{describe(scene.sourceFacts)}</p>
+              )}
+              {!held && scene.reason && !(scene.decision === "improve" && scene.issues.includes("missing-operation")) && (
                 <p className="whitespace-pre-wrap break-words text-foreground/65">
-                  {scene.reason}
+                  {scene.reason === CAMERA_CONTINUITY_NOTE || scene.reason === EDGE_NOTE
+                    ? ui(scene.reason) : scene.reason}
                 </p>
               )}
               {limitations.map(limitation => (

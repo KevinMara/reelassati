@@ -1,3 +1,4 @@
+import { studioSignIn } from "@/lib/auth-next";
 import { lazy, Suspense, useEffect } from "react";
 import { Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { AuthProvider } from "@/hooks/useAuth";
@@ -64,9 +65,12 @@ function RouteFallback() {
 }
 
 function StudioRoute() {
-  const { user, loading } = useAuth();
+  const { user, loading, intentionalLogout } = useAuth();
+  const location = useLocation();
   if (loading) return <RouteFallback />;
-  if (!user) return <Navigate to="/auth/login" replace />;
+  if (!user) return (
+    <Navigate to={studioSignIn(location.pathname, location.search, intentionalLogout)} replace />
+  );
 
   return (
     <>

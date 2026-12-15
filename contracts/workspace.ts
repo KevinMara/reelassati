@@ -241,6 +241,8 @@ export interface EditOperation {
     syncGraphicLabel?: string;
     /** Measured SFX source time when a graphic-linked cue explicitly aligns its peak. */
     syncGraphicSourceTime?: number;
+    /** Issued by whole-project Auto-edit for a new continuous catalog score. */
+    scoreClock?: "retained";
     prompt?: string;
     mediaKind?: "image" | "video";
     /** An alternative enhancement, rather than coverage required by the story. Used for cost forecasts. */

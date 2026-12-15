@@ -18,3 +18,37 @@ export function consumeAuthNext(fallback?: string | null): string {
   sessionStorage.removeItem(AUTH_NEXT_KEY);
   return safeDashboardNext(fallback || stored);
 }
+
+const reopen = "/dashboard/reopen-project";
+
+function projectId(search: string) {
+  const values = new URLSearchParams(search).getAll("project");
+  const id = values[0];
+  return values.length === 1 && /^project-[a-zA-Z0-9_-]{1,120}$/.test(id)
+    ? id : undefined;
+}
+
+/** Carry only an inert project locator through the existing password/OAuth flow.
+ * A fresh authenticated workspace must resolve it before the editor mounts. */
+export function editorSignInNext(path: string, search: string) {
+  if (path !== "/dashboard/edit" && path !== reopen) return;
+  const id = projectId(search);
+  return id ? reopen + "?project=" + id : "/dashboard/edit";
+}
+
+export function studioSignIn(path: string, search: string, signedOut: boolean) {
+  const next = signedOut ? "/dashboard" : editorSignInNext(path, search);
+  return next ? "/auth/login?next=" + encodeURIComponent(next) : "/auth/login";
+}
+
+export function resolveSavedProject(
+  path: string, search: string, email: string,
+  workspace: { profile: { email: string }; projects: readonly { id: string }[] }
+) {
+  if (path !== reopen) return;
+  const id = projectId(search);
+  return id && email && workspace.profile.email.toLowerCase() === email.toLowerCase() &&
+    workspace.projects.some(project => project.id === id)
+    ? "/dashboard/edit?project=" + id
+    : "/dashboard";
+}

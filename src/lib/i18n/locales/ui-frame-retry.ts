@@ -230,12 +230,44 @@ const duplicate: Record<InterfaceLanguage, string> = {
   th: "นำสำเนาเสียงประโยคที่บันทึกไว้ซ้ำกันออกหนึ่งรายการแล้ว",
 };
 
+const localCoverage: Record<InterfaceLanguage, string> = {
+  en: "Could not read all the frames on this device. You can try sampled frames again.",
+  it: "Non è stato possibile leggere tutti i fotogrammi su questo dispositivo. Puoi riprovare con i fotogrammi campione.",
+  es: "No se pudieron leer todos los fotogramas en este dispositivo. Puedes volver a probar con fotogramas de muestra.",
+  fr: "Impossible de lire toutes les images sur cet appareil. Vous pouvez réessayer avec des images échantillonnées.",
+  de: "Auf diesem Gerät konnten nicht alle Bilder gelesen werden. Du kannst es erneut mit ausgewählten Einzelbildern versuchen.",
+  pt: "Não foi possível ler todos os quadros neste dispositivo. Você pode tentar novamente com quadros de amostra.",
+  nl: "Niet alle frames konden op dit apparaat worden gelezen. Je kunt het opnieuw proberen met een selectie van frames.",
+  pl: "Nie udało się odczytać wszystkich klatek na tym urządzeniu. Możesz spróbować ponownie z wybranymi klatkami.",
+  ro: "Nu s-au putut citi toate cadrele pe acest dispozitiv. Poți încerca din nou cu cadre eșantionate.",
+  tr: "Bu cihazda tüm kareler okunamadı. Örnek karelerle yeniden deneyebilirsin.",
+  uk: "На цьому пристрої не вдалося прочитати всі кадри. Можна ще раз спробувати з вибраними кадрами.",
+  ru: "На этом устройстве не удалось прочитать все кадры. Можно ещё раз попробовать с выборкой кадров.",
+  ar: "تعذّرت قراءة جميع الإطارات على هذا الجهاز. يمكنك إعادة المحاولة باستخدام عيّنة من الإطارات.",
+  hi: "इस डिवाइस पर सभी फ़्रेम नहीं पढ़े जा सके। आप चुने गए फ़्रेम के साथ फिर से कोशिश कर सकते हैं।",
+  ja: "この端末ですべてのフレームを読み込めませんでした。抽出したフレームでもう一度試せます。",
+  ko: "이 기기에서 모든 프레임을 읽을 수 없었습니다. 샘플 프레임으로 다시 시도할 수 있습니다.",
+  zh: "无法在此设备上读取所有帧。你可以再次尝试使用采样帧。",
+  vi: "Không thể đọc tất cả khung hình trên thiết bị này. Bạn có thể thử lại bằng các khung hình mẫu.",
+  da: "Ikke alle billeder kunne læses på denne enhed. Du kan prøve igen med udvalgte billeder.",
+  sv: "Det gick inte att läsa alla bildrutor på enheten. Du kan försöka igen med utvalda bildrutor.",
+  no: "Kunne ikke lese alle bildene på denne enheten. Du kan prøve igjen med utvalgte bilder.",
+  fi: "Kaikkia ruutuja ei voitu lukea tällä laitteella. Voit yrittää uudelleen valituilla ruuduilla.",
+  cs: "Na tomto zařízení se nepodařilo načíst všechny snímky. Můžete to zkusit znovu s vybranými snímky.",
+  hu: "Nem sikerült minden képkockát beolvasni ezen az eszközön. A kiválasztott képkockákkal újra próbálkozhatsz.",
+  el: "Δεν ήταν δυνατή η ανάγνωση όλων των καρέ σε αυτή τη συσκευή. Μπορείς να δοκιμάσεις ξανά με δείγμα καρέ.",
+  he: "לא ניתן היה לקרוא את כל הפריימים במכשיר הזה. אפשר לנסות שוב עם מדגם פריימים.",
+  id: "Tidak semua bingkai dapat dibaca di perangkat ini. Anda dapat mencoba lagi dengan bingkai sampel.",
+  th: "อุปกรณ์นี้อ่านเฟรมได้ไม่ครบ คุณลองใช้เฟรมตัวอย่างอีกครั้งได้",
+};
+
 export const frameRetryUi = Object.fromEntries(
   Object.entries(rows).map(([code, labels]) => [
     code,
     {
       ...Object.fromEntries(rows.en.map((key, index) => [key, labels[index]])),
       [duplicate.en]: duplicate[code as InterfaceLanguage],
+      [localCoverage.en]: localCoverage[code as InterfaceLanguage],
     },
   ])
 );

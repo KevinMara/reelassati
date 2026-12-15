@@ -22,14 +22,16 @@ const sameLane = (clip: TimelineClip, lane: TimelineTrack) =>
 const sameSettings = (a: TimelineTrack, b: TimelineTrack) =>
   a.kind === b.kind && a.number === b.number;
 
+type MixerInput = Pick<EditProject, "clips" | "trackSettings">;
+
 export function timelineTrackSettings(
-  project: EditProject,
+  project: MixerInput,
   lane: TimelineTrack
 ) {
   return project.trackSettings?.find(row => sameSettings(row, lane));
 }
 
-export function timelineTrackGain(project: EditProject, clip: TimelineClip) {
+export function timelineTrackGain(project: MixerInput, clip: TimelineClip) {
   const gain = timelineTrackSettings(project, {
     kind: clipLaneKind(clip),
     number: clipLaneNumber(clip),
@@ -40,7 +42,7 @@ export function timelineTrackGain(project: EditProject, clip: TimelineClip) {
 }
 
 /** Solo is evaluated at playback/export time; it never overwrites clip flags. */
-export function effectiveTimelineClips(project: EditProject): TimelineClip[] {
+export function effectiveTimelineClips(project: MixerInput): TimelineClip[] {
   const occupied = (project.trackSettings ?? []).filter(row =>
     project.clips.some(clip => sameLane(clip, row))
   );

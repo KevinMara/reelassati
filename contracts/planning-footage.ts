@@ -1,6 +1,7 @@
 import type { EditProject, TimelineClip } from "./workspace";
 import { effectiveTimelineClips } from "./timeline-mixer";
 import { isPrimaryFootage } from "./timeline-layers";
+import { edgeWindow, type ForegroundBox } from "./edge-passage";
 
 export type FootageSelection = Pick<
   EditProject,
@@ -12,6 +13,7 @@ export interface PlannerStill {
   url: string;
   /** Local only. Encoded separately after all actual pictures fit. */
   plate?: { before: number; held: number; tokenHash: string };
+  box?: ForegroundBox;
 }
 export const STILL_COUNT = 18;
 export const STILL_MAX = 160000;
@@ -42,6 +44,9 @@ export function encodeEditRequest<T extends { sourceStills?: PlannerStill[]; con
   const kept: PlannerStill[] = [];
   const plates = [];
   for (const { plate, ...f } of sourceStills) {
+    // Keep all individual color measurements local. Only one corroborated
+    // passage can be appended, after the complete packet has priority.
+    delete f.box;
     if (plate) plates.push({
       clipId: f.clipId, sourceTime: f.sourceTime,
       before: plate.before, held: plate.held, tokenHash: plate.tokenHash,
@@ -58,6 +63,14 @@ export function encodeEditRequest<T extends { sourceStills?: PlannerStill[]; con
   if (plates.length === 1 && kept.length === sourceStills.length) {
     const extra = encoded.slice(0, -1) + ',"sampledPlate":' + JSON.stringify(plates[0]) + '}';
     if (encoder.encode(extra).length <= 2_000_000) return extra;
+  }
+  if (!plates.length && kept.length === sourceStills.length &&
+      kept.every(f => f.clipId === kept[0].clipId)) {
+    const edge = edgeWindow(sourceStills);
+    if (edge) {
+      const extra = encoded.slice(0, -1) + ',"edgePassage":' + JSON.stringify(edge) + '}';
+      if (encoder.encode(extra).length <= 2_000_000) return extra;
+    }
   }
   return encoded;
 }

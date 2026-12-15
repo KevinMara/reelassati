@@ -50,6 +50,7 @@ import {
   autonomousReceiptReview,
   autonomousResultReceipt,
   autonomousStopReceipt,
+  captionReceiptCoverage,
 } from "@/lib/autonomous-result-receipt";
 import {
   autonomousCreditEstimate,
@@ -611,6 +612,7 @@ export function AutonomousEditor({
     let rateLimitRetryAt: number | undefined;
     let activeSourceRequest: "source-review" | "planning" | undefined;
     let localSpeechFailure: Error | undefined;
+    const localFrameFailure = new Error(frameCoverageError);
     let sampledRetryOf: string | undefined;
     let releasedPlanTimeoutReceiptId: string | undefined;
     const savedSteps: string[] = [];
@@ -1033,7 +1035,7 @@ export function AutonomousEditor({
             : [],
         ]);
         checkpoint();
-        if (useFrames && !sourceStills.length) throw new Error(frameCoverageError);
+        if (useFrames && !sourceStills.length) throw localFrameFailure;
         const contactPeaks = automaticChoices && !referenceBrief && !reviewedDialogue
           ? measureSourceContacts(working, runWorkspace.assets, style, a =>
               readyWaves.get(a.id) ?? cachedTimelineWaveform(a))
@@ -1073,8 +1075,6 @@ export function AutonomousEditor({
         checkpoint();
         if (useFrames) savedSteps.push(ui("K3 planned from sampled frames."));
         else if (inputsStillCurrent()) planCache.write(cacheKey, working, result, verifiedRepeat);
-        if (useFrames && captions && !chosenCaptions && unverifiedPictures.length)
-          savedSteps.push(ui("Automatic captions are skipped where existing text cannot be checked."));
       }
       checkpoint();
       if (gradeOnly) {
@@ -1084,10 +1084,12 @@ export function AutonomousEditor({
       const protectedCaptions = automaticCaptionProtection(working, unverifiedPictures);
       // One admission decision for execution, styling and the saved suggestions
       // list. A deferred caption must not come back after save and reopen.
-      const admittedChanges = result.changes.filter(
-        op => op.type !== "caption" ||
-          (captions && !protectedCaptions.overlaps(op))
-      );
+      const rejectedCaptions: EditOperation[] = [];
+      const admittedChanges = result.changes.filter(op => {
+        if (op.type !== "caption" || (captions && !protectedCaptions.overlaps(op))) return true;
+        rejectedCaptions.push(op);
+        return false;
+      });
       if (captions && (!useFrames || !unverifiedPictures.length ||
         (working.transcript.length > 0 && !working.transcript.some(protectedCaptions.overlaps))))
         working = applyAutonomousCaptionTreatment(
@@ -1126,6 +1128,16 @@ export function AutonomousEditor({
       checkpoint();
       changesToApply = pauses.changes;
       const currentPlanningContext = buildEditPlanningContext(working, runWorkspace.assets);
+      // Silence alone is not a skipped caption. Scope holds to speech or
+      // actual proposals intersecting an unchecked picture, before cuts.
+      const unchecked = useFrames && captions && !chosenCaptions && unverifiedPictures.length
+        ? automaticCaptionProtection({ ...working, sourceReviews: [] }, unverifiedPictures)
+        : undefined;
+      const blockedText = unchecked
+        ? [...currentPlanningContext.speechEvidence, ...rejectedCaptions].filter(unchecked.overlaps)
+        : [];
+      if (blockedText.length)
+        savedSteps.push(ui("Automatic captions are skipped where existing text cannot be checked."));
       const graphicReview = preflightAutonomousPlan(
         working,
         changesToApply,
@@ -1164,7 +1176,8 @@ export function AutonomousEditor({
         [
           ...runWorkspace.assets,
           ...sharedCatalogPlanningAssets(result.sharedCatalog ?? []),
-        ]
+        ],
+        decisionEvidence?.sources
       );
       let receiptReview = autonomousReceiptReview(
         graphicReview,
@@ -1223,6 +1236,7 @@ export function AutonomousEditor({
         ...(receiptReview.omittedSpeechTrims ?? []),
       ]);
       if (withheld.size && !changesToApply.length && !preparationCategories.length) {
+        editorialCoverage = captionReceiptCoverage(editorialCoverage, blockedText, rejectedCaptions);
         const receipt = autonomousResultReceipt("", [], receiptReview, ui, editorialCoverage, result.stockReview);
         decisionEvidence = appliedEvidence(decisionEvidence, working.clips, [], []);
         await saveActivity(receipt.summary, receipt.status, [], undefined, receipt.details, endingNotes, editorialCoverage);
@@ -1431,7 +1445,8 @@ export function AutonomousEditor({
           working,
           buildEditPlanningContext(working, allAssets),
           executable,
-          allAssets
+          allAssets,
+          decisionEvidence?.sources
         );
       }
       const steps: Array<{ label: string; project: EditProject }> = [];
@@ -1461,7 +1476,8 @@ export function AutonomousEditor({
       checkpoint();
       timelineSaveStarted = true;
       working.lastCommand = style.trim() || AUTOMATIC_EDIT_DIRECTION;
-      const omittedCaption = admittedChanges.length < result.changes.length;
+      editorialCoverage = captionReceiptCoverage(editorialCoverage, blockedText, rejectedCaptions);
+      const omittedCaption = rejectedCaptions.length > 0 || editorialCoverage?.scenes.some(s => s.captionHold);
       // When the saved scene evidence is incomplete a generated description
       // may attribute a sampled decision to an unavailable video review.
       // Keep the factual steps, applied categories and coverage warning.
@@ -1525,12 +1541,19 @@ export function AutonomousEditor({
         : undefined;
       const coverageFailure = useFrames && e && typeof e === "object" &&
         "reason" in e && e.reason === "edit_frame_coverage";
+      // One local coverage retry may point back to the verified release.
+      // A server rejection, an earlier carried retry, a charge or an unknown
+      // receipt cannot reopen this choice. The next Build still needs opt-in.
+      const retryFrames = !signal.aborted && e === localFrameFailure &&
+        receiptsComplete && !receipts.length && frameOrigin &&
+        retryActivity?.id === frameOrigin.id;
       const failureText = stopReceipt?.text ??
-        (coverageFailure ? frameCoverageError :
+        (retryFrames ? "Could not read all the frames on this device. You can try sampled frames again." :
+          coverageFailure ? frameCoverageError :
           e instanceof Error && e.message === gradeScopeError ? gradeScopeError : editorFailureMessage(e));
       rateLimitRetryAt = signal.aborted ? undefined : editorRateLimitRetryAt(e);
-        if (!signal.aborted && localSpeechFailure && e === localSpeechFailure)
-          sampledRetryOf = frameOrigin?.id;
+      if (retryFrames || (!signal.aborted && localSpeechFailure && e === localSpeechFailure))
+        sampledRetryOf = frameOrigin?.id;
       if (!signal.aborted && diagnosticStage === "planning" &&
           e instanceof PlatformApiError && e.status === 504)
         releasedPlanTimeoutReceiptId = e.releasedPlanTimeoutReceiptId;

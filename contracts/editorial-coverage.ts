@@ -1,6 +1,11 @@
 import type { Asset, EditOperation, EditProject } from "./workspace";
 import type { EditPlanningContext } from "./edit-planning-context";
 import { normalizeGraphic } from "./motion-graphics";
+import { isMeasuredSourceSilence } from "./analyzer-speech";
+import type { SourceEvidence } from "./edit-decision-evidence";
+
+const sourceFacts = ["original", "stills", "review", "dialogue", "silence"] as const;
+export type EditorialSourceFact = typeof sourceFacts[number];
 
 export type EditorialCoverageIssue =
   | "missing-decision"
@@ -23,6 +28,10 @@ export interface EditorialSceneDecision {
   speechIds: string[];
   observationIndexes: number[];
   operationIds: string[];
+  /** Receipt only. The client withheld automatic text on this source interval. */
+  captionHold?: "layout" | "omitted";
+  /** Receipt only, recorded before editing. Never usable as a decision citation. */
+  sourceFacts?: EditorialSourceFact[];
   retainedOperations?: Array<{ id: string; label: string }>;
   issues: EditorialCoverageIssue[];
 }
@@ -350,6 +359,43 @@ export function reconcileEditorialCoverage(
   );
 }
 
+// Capture the original occurrence clocks while they are available. The final
+// timeline may be trimmed or reordered, so a saved chat must not recompute this.
+function sourceFactsForReceipt(
+  project: EditProject, assets: Asset[], packet: readonly SourceEvidence[]
+) {
+  const inputs = new Map<string, SourceEvidence | null>();
+  for (const source of packet)
+    inputs.set(source.assetId, inputs.has(source.assetId) ? null : source);
+  const silent = new Set<string>();
+  const seen = new Set<string>();
+  for (const row of project.sourceSpeech ?? []) {
+    const id = row.assetId;
+    if (seen.has(id)) { silent.delete(id); continue; }
+    seen.add(id);
+    if (!Array.isArray(row.segments) || row.segments.length || row.localRecognition ||
+        row.provenance?.marking?.status !== "verified") continue;
+    const asset = assets.find(a => a.id === id);
+    if (asset?.status === "ready" && isMeasuredSourceSilence(row, id, asset.duration))
+      silent.add(id);
+  }
+  return (scene: EditPlanningContext["scenes"][number]) => {
+    const facts = new Set<EditorialSourceFact>();
+    for (const source of scene.sources) {
+      const input = inputs.get(source.assetId);
+      if (input?.input === "original") facts.add("original");
+      if (input?.input === "stills" && input.times?.some(t =>
+        Number.isFinite(t) && t >= source.sourceStart && t < source.sourceEnd))
+        facts.add("stills");
+      if (scene.sources.length === 1 && silent.has(source.assetId) && !scene.speechIds.length)
+        facts.add("silence");
+    }
+    if (scene.observations.length) facts.add("review");
+    if (scene.speechIds.length) facts.add("dialogue");
+    return sourceFacts.filter(f => facts.has(f));
+  };
+}
+
 /** Recheck the current prepared source and actual retained operations locally;
  * missing/legacy coverage never becomes complete because a request succeeded. */
 export function reviewAppliedEditorialCoverage(
@@ -357,7 +403,8 @@ export function reviewAppliedEditorialCoverage(
   project: EditProject,
   context: Pick<EditPlanningContext, "scenes">,
   changes: EditOperation[],
-  assets: Asset[] = []
+  assets: Asset[] = [],
+  packet?: readonly SourceEvidence[]
 ): EditorialCoverageReview {
   const prior = normalizeEditorialCoverage(value);
   const current = reviewEditorialCoverage(
@@ -376,11 +423,14 @@ export function reviewAppliedEditorialCoverage(
     changes,
     assets
   );
+  const describe = packet && sourceFactsForReceipt(project, assets, packet);
   const checked = review(
-    current.scenes.map(scene => {
+    current.scenes.map((scene, index) => {
       const previous = prior?.scenes.find(item => item.sceneId === scene.sceneId);
       const issues = [...new Set([...scene.issues, ...(previous?.issues ?? [])])];
-      return { ...scene, issues, ...(issues.includes("missing-operation") ? {
+      return { ...scene, issues,
+        ...(describe ? { sourceFacts: describe(context.scenes[index]) } : {}),
+        ...(issues.includes("missing-operation") ? {
         retainedOperations: changes.filter(op => scene.operationIds.includes(op.id)).map(({ id, label }) => ({ id, label })),
       } : {}) };
     })
@@ -442,6 +492,12 @@ export function normalizeEditorialCoverage(
           )
           .slice(0, 500)
       : [];
+    const facts = row.sourceFacts;
+    const knownFacts = Array.isArray(facts) && facts.length <= sourceFacts.length &&
+      facts.every(f => sourceFacts.includes(f)) &&
+      (!speechIds.length || facts.includes("dialogue")) &&
+      (!observationIndexes.length || facts.includes("review"))
+      ? sourceFacts.filter(f => facts.includes(f)) : undefined;
     const operationIds = Array.isArray(row.operationIds)
       ? row.operationIds
           .map(id => text(id, 100))
@@ -471,6 +527,9 @@ export function normalizeEditorialCoverage(
         speechIds,
         observationIndexes,
         operationIds,
+        ...(knownFacts ? { sourceFacts: knownFacts } : {}),
+        ...(row.captionHold === "layout" || row.captionHold === "omitted"
+          ? { captionHold: row.captionHold as "layout" | "omitted" } : {}),
         ...(retainedOperations?.length ? { retainedOperations } : {}),
         issues: [...new Set(issues)],
       },

@@ -23,7 +23,7 @@ import { selectedBrand } from "@/lib/workspace-scope";
 import { loadInitialWorkspace } from "@/lib/workspace-load";
 import { WorkspaceSaveLifecycle } from "@/lib/workspace-save-lifecycle";
 import { nextMediaLinkRefresh, renewWorkspaceMediaLinks } from "@/lib/workspace-media-links";
-import { reconcileAcknowledgedWorkspace } from "@/lib/workspace-save-reconcile";
+import { reconcileAcknowledgedWorkspace, samePendingSnapshot } from "@/lib/workspace-save-reconcile";
 import { workspaceSaveError } from "@/lib/workspace-save-error";
 import { translateUi, useUiText } from "@/lib/i18n/ui";
 import {
@@ -32,7 +32,7 @@ import {
   type WorkspaceLoadIssue,
 } from "@/lib/i18n/workspace-load-issue";
 import { useAuth } from "@/hooks/useAuth";
-import { rememberAuthNext, safeDashboardNext } from "@/lib/auth-next";
+import { editorSignInNext, rememberAuthNext, safeDashboardNext } from "@/lib/auth-next";
 
 const EMPTY_CAPABILITIES: CapabilityState = {
   persistence: false,
@@ -330,6 +330,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
               "Your account or brand changed before saving. Reload the intended workspace before editing."
             );
           const uncertain = uncertainSave.current;
+          let result: Awaited<ReturnType<typeof platformApi.saveWorkspace>> | undefined;
           if (uncertain && uncertain.epoch === epoch) {
             const recovered = await platformApi.saveWorkspace(
               uncertain.workspace,
@@ -339,18 +340,22 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
             if (!ownsContext()) return recovered.workspace;
             serverRevisionRef.current = recovered.workspace.revision;
             uncertainSave.current = null;
+            if (samePendingSnapshot(snapshot.workspace, uncertain.workspace))
+              result = recovered;
           }
-          pending = {
-            workspace: { ...snapshot.workspace, revision: serverRevisionRef.current },
-            scope: captured.scope,
-            writeId: crypto.randomUUID(),
-            epoch,
-          };
-          const result = await platformApi.saveWorkspace(
-            pending.workspace,
-            pending.scope,
-            pending.writeId
-          );
+          if (!result) {
+            pending = {
+              workspace: { ...snapshot.workspace, revision: serverRevisionRef.current },
+              scope: captured.scope,
+              writeId: crypto.randomUUID(),
+              epoch,
+            };
+            result = await platformApi.saveWorkspace(
+              pending.workspace,
+              pending.scope,
+              pending.writeId
+            );
+          }
           if (!ownsContext()) return result.workspace;
           serverRevisionRef.current = result.workspace.revision;
           const reconciled = reconcileAcknowledgedWorkspace(
@@ -382,7 +387,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
           if (
             pending &&
             (cause instanceof TypeError ||
-              (cause instanceof PlatformApiError && cause.status >= 500))
+              (cause instanceof PlatformApiError &&
+                (cause.status >= 500 || cause.workspaceAcknowledgementPending)))
           )
             uncertainSave.current = pending;
           setWorkspaceUnsaved(true);
@@ -476,7 +482,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const openSignIn = useCallback(async () => {
-    const next = safeDashboardNext(`${location.pathname}${location.search}`);
+    const next = editorSignInNext(location.pathname, location.search) ??
+      safeDashboardNext(`${location.pathname}${location.search}`);
     rememberAuthNext(next);
     setOpeningSignIn(true);
     try {

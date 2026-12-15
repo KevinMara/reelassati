@@ -1,3 +1,4 @@
+import { resolveSavedProject } from "@/lib/auth-next";
 import { pairedRoutes } from "@/lib/paired-routes";
 import { getUiLocale, translateUi, useUiText } from "@/lib/i18n/ui";
 import { RouteLoadBoundary } from "@/components/RouteLoadBoundary";
@@ -16,7 +17,6 @@ import { LanguagePicker } from "@/components/LanguagePicker";
 import {
   Link,
   Navigate,
-  useNavigate,
   useLocation,
   Routes,
   Route,
@@ -59,7 +59,7 @@ import {
   Sparkles,
   type LucideIcon,
 } from "lucide-react";
-import { lazy, Suspense, useEffect, useState } from "react";
+import { lazy, Suspense, useState } from "react";
 import { cn } from "@/lib/utils";
 import { useWorkspace } from "@/providers/workspace";
 import { CreditBalanceChip } from "@/components/studio/CreditBalanceChip";
@@ -505,8 +505,7 @@ export default function Dashboard() {
   const { t } = useTranslation();
   const { user, logout, loading: authLoading } = useAuth();
   const { theme, toggleTheme } = useTheme();
-  const { loading: workspaceLoading } = useWorkspace();
-  const navigate = useNavigate();
+  const { loading: workspaceLoading, workspace } = useWorkspace();
   const location = useLocation();
   const [pinned, setPinned] = useState(
     () => localStorage.getItem("reelassati:sidebar-pinned") === "true"
@@ -531,10 +530,12 @@ export default function Dashboard() {
     )
   );
 
-  useEffect(() => {
-    if (!authLoading && !user) navigate("/auth/login");
-  }, [authLoading, user, navigate]);
-  if (authLoading || !user) {
+  // StudioRoute owns sign-in. Never mount an editor or replay an action while
+  // waiting to validate a returned project against the signed-in workspace.
+  const resume = user && resolveSavedProject(
+    location.pathname, location.search, user.email, workspace
+  );
+  if (authLoading || !user || (resume && workspaceLoading)) {
     return (
       <div className="min-h-screen bg-background flex items-center justify-center">
         <div className="h-7 w-7 border-2 border-primary border-t-transparent rounded-full animate-spin" />
@@ -542,6 +543,7 @@ export default function Dashboard() {
     );
   }
 
+  if (resume) return <Navigate replace to={resume} />;
   const path = location.pathname;
 
   const navItems: Array<

@@ -1,3 +1,5 @@
+import { editorEvidenceUi } from "./ui-editor-evidence";
+
 const keys = [
   "Content decisions",
   "Content decisions need review: {count}.",
@@ -287,6 +289,6 @@ export const editorCoverageUi = Object.fromEntries(
   Object.entries(copy).map(([language, values]) => [
     language,
     { ...Object.fromEntries(keys.map((key, index) => [key, values[index]])),
-      [partialChanges.en]: partialChanges[language] },
+      [partialChanges.en]: partialChanges[language], ...editorEvidenceUi[language] },
   ])
 );

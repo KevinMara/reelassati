@@ -1923,6 +1923,12 @@ export default function EditorPage() {
         )
       )
         return;
+      // Space here belongs to the held picture button, not the global player.
+      if (
+        target?.closest("[data-shot-peek]") &&
+        (event.key === " " || event.key === "Enter" ||
+          (event.key === "Escape" && target.closest('[aria-pressed="true"]')))
+      ) return;
       if (previewExpanded && event.key === "Escape") {
         event.preventDefault();
         event.stopPropagation();

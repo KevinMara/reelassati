@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { settleAutomaticPush } from "./automatic-push";
+import { AI_COMPLIANCE_POLICY_VERSION, AI_PROVENANCE_SCHEME } from "./compliance";
+import { LOCAL_SPEECH_MODEL } from "./local-speech-model";
+import { rippleRemove } from "./edit-timeline";
 import { normalizeVisual, visualFrame } from "./clip-visual";
 import {
   executeAutonomousPlan,
@@ -257,6 +260,103 @@ describe("automatic motion across a proposed pause cut", () => {
       expect(settleAutomaticPush(video, plan, "")).toBeUndefined();
     }
     expect(settleAutomaticPush(video, [...ops, { ...pause, id: "overlap" }], "")).toBeUndefined();
+  });
+});
+
+describe("matching pushes on either side of a removed take", () => {
+  const phrase = (start: number) => ({
+    id: String(start), text: "Turn the handle all the way.", start, end: start + 1.8,
+    words: "Turn the handle all the way.".split(" ").map((text, i) => ({
+      text, start: start + i * .3, end: start + (i + 1) * .3,
+    })),
+  });
+  const source: EditProject = {
+    ...project, duration: 16,
+    clips: [{ ...project.clips[0], duration: 16, outPoint: 16 }],
+    sourceSpeech: [{
+      assetId: "take",
+      segments: [
+        { id: "intro", text: "How do you open it?", start: .1, end: 2 },
+        phrase(4), phrase(6.6),
+        { id: "tip", text: "Then pull it towards you.", start: 9.6, end: 12 },
+      ],
+      provenance: {
+        recordId: "words", model: LOCAL_SPEECH_MODEL.id, provider: "Local browser",
+        operation: "transcription", origin: "ai-assisted", generatedAt: "2026-01-02T00:00:00Z",
+        policyVersion: AI_COMPLIANCE_POLICY_VERSION,
+        marking: { scheme: AI_PROVENANCE_SCHEME, method: "signed-record+sha256-fingerprint", status: "verified" },
+      },
+    }],
+  };
+  const cut = rippleRemove(source, 6.2, 8.8);
+  const pause: EditOperation = {
+    ...grade, type: "silence", id: "gap", start: 2.5, end: 3.5,
+    label: "Tighten pause", parameters: undefined,
+  };
+  const moves = cut.clips.map((clip, i): EditOperation => ({
+    ...push, id: "move" + i, targetClipIds: [clip.id], start: clip.start,
+    end: clip.start + clip.duration, parameters: {
+      ...push.parameters, contrast: 1.03, visual: { ...push.parameters?.visual,
+        ...(i ? { exit: { kind: "dissolve", duration: .6 } }
+              : { entrance: { kind: "dissolve", duration: .3 } }),
+      },
+    },
+  }));
+  const [a, b] = moves;
+  it("uses a single retained clock and preserves both outer dissolves through execution", () => {
+    const ops = [pause, b, a];
+    const original = JSON.stringify(ops);
+    const [oldLeft, oldMiddle, oldRight] = run(ops, cut);
+    expect(visualFrame(oldMiddle, 5.2).scale).toBeCloseTo(1.05);
+    expect(visualFrame(oldRight, 5.2).scale).toBeCloseTo(1);
+    const fixed = settleAutomaticPush(cut, ops, "")!;
+    expect(fixed[0]).toBe(pause);
+    expect(JSON.stringify(ops)).toEqual(original);
+    expect(settleAutomaticPush(cut, fixed, "")).toBeUndefined();
+    const [left, middle, right] = run(JSON.parse(JSON.stringify(fixed)), cut);
+    for (const [clip, old] of [[left, oldLeft], [middle, oldMiddle], [right, oldRight]]) {
+      expect({ ...clip, visual: undefined }).toEqual({ ...old, visual: undefined });
+      expect(clip.visual?.entrance).toEqual(old.visual?.entrance);
+      expect(clip.visual?.exit).toEqual(old.visual?.exit);
+      for (let t = clip.start; t < clip.start + clip.duration; t += 1 / 30) {
+        const pose = visualFrame(clip, t);
+        expect(pose.scale).toBeCloseTo(1 + .05 * t / (cut.duration - 1), 8);
+        expect(pose.opacity).toBe(visualFrame(old, t).opacity);
+      }
+    }
+    expect(visualFrame(right, cut.duration - 1).scale).toBeCloseTo(1.05);
+    const noPause = settleAutomaticPush(cut, [a, b], "fai tu")!;
+    expect(noPause[0].parameters?.scaleMove?.to).toBeCloseTo(1 + .05 * 6.2 / cut.duration);
+    expect(noPause[1].parameters?.scaleMove?.from).toBe(noPause[0].parameters?.scaleMove?.to);
+  });
+
+  it("keeps the original join for an unrelated cut, directed reset, protected motion or uncertain speech", () => {
+    const [first, second] = cut.clips;
+    const speech = cut.sourceSpeech![0];
+    for (const variant of [
+      { ...cut, sourceSpeech: [] }, { ...cut, sourceSpeech: [speech, speech] },
+      { ...cut, sourceSpeech: [{ ...speech, segments: speech.segments.map((s, i) =>
+        i === 2 ? { ...s, text: "Do not turn the handle." } : s) }] },
+      { ...cut, clips: [first, { ...second, assetId: "another" }] },
+      { ...cut, clips: [first, { ...second, locked: true }] },
+      { ...cut, clips: [first, { ...second, visualStart: 1 }] },
+      { ...cut, clips: [first, { ...second, visual: normalizeVisual() }] },
+    ]) expect(settleAutomaticPush(variant, [a, b], "")).toBeUndefined();
+    expect(settleAutomaticPush(cut, [a, b], "Restart the zoom")).toBeUndefined();
+    for (const patch of [
+      { label: "Jump zoom" }, { reason: "Reset at the change" }, { provenance: speech.provenance },
+      { reviewedAt: "2026-01-02T00:00:00Z" }, { status: "accepted" as const },
+      { parameters: { ...b.parameters, scaleMove: { from: 1, to: 1.1 } } },
+      { parameters: { ...b.parameters, visual: { ...b.parameters?.visual,
+        entrance: { kind: "dissolve" as const, duration: .3 } } } },
+    ]) expect(settleAutomaticPush(cut, [a, { ...b, ...patch }], "")).toBeUndefined();
+    for (const entrance of [
+      { kind: "zoom" as const, duration: .3 },
+      { kind: "dissolve" as const, duration: 2.6 },
+      { kind: "dissolve" as const, duration: .3, at: 1 },
+    ]) expect(settleAutomaticPush(cut, [pause, b, { ...a, parameters: {
+      ...a.parameters, visual: { ...a.parameters?.visual, entrance },
+    } }], "")).toBeUndefined();
   });
 });
 

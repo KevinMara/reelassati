@@ -1,5 +1,6 @@
 import { editorReceiptUi } from "./i18n/locales/ui-editor-receipts";
 import { CAMERA_CONTINUITY_NOTE } from "@contracts/automatic-push";
+import { EDGE_NOTE } from "@contracts/edge-passage";
 import { PAUSE_HELD, SPEECH_TRIM_HELD, VISUAL_PAUSE_HELD } from "@contracts/editor-errors";
 import type { AutonomousGraphicReview } from "./autonomous-execution";
 import type { EditOperation, EditProject } from "@contracts/workspace";
@@ -263,6 +264,43 @@ export function autonomousResultReceipt(
   };
 }
 
+/** The model can describe planned subtitles even for a preserve decision
+ * with no linked caption operation. Attach the actual admission decision
+ * on the planning clock, before the final timeline can ripple or be edited. */
+export function captionReceiptCoverage(
+  review: EditorialCoverageReview | undefined,
+  blockedText: readonly Pick<EditOperation, "start" | "end">[],
+  rejected: readonly Pick<EditOperation, "start" | "end">[]
+): EditorialCoverageReview | undefined {
+  if (!review || (!blockedText.length && !rejected.length)) return review;
+  return {
+    ...review,
+    scenes: review.scenes.map(scene => {
+      const overlaps = (op: { start: number; end: number }) =>
+        op.start < scene.end && op.end > scene.start;
+      if (blockedText.some(overlaps)) return { ...scene, captionHold: "layout" };
+      return rejected.some(overlaps)
+        ? { ...scene, captionHold: "omitted" } : scene;
+    }),
+  };
+}
+
+// Before per-scene holds, sampled builds stored our own localized skip step.
+// Never parse model prose or infer a previous result from today's timeline.
+const captionSkipSteps = new Set((Object.values(editorReceiptUi) as Record<string, string>[]).map(
+  labels => labels["Automatic captions are skipped where existing text cannot be checked."]
+));
+
+export function savedContentDecisions(message: EditorChatMessage) {
+  const activity = message.activity;
+  const review = activity?.editorialCoverage;
+  if (!review || message.role !== "assistant" || activity?.kind !== "auto-edit" ||
+      (message.status !== "partial" && message.status !== "completed") ||
+      review.scenes.some(s => s.captionHold) || activity.appliedTypes?.includes("caption") ||
+      !activity.steps?.some(step => captionSkipSteps.has(step))) return review;
+  return captionReceiptCoverage(review, review.scenes.filter(s => s.speechIds.length), []);
+}
+
 /** Older receipts can contain a generic, English-only server fallback.
  * The localized notices already name the missing sound and its target. */
 export function savedAutoEditPlan(
@@ -271,6 +309,7 @@ export function savedAutoEditPlan(
 ): string | undefined {
   const activity = message.activity;
   if (activity?.kind !== "auto-edit") return;
+  if (savedContentDecisions(message)?.scenes.some(scene => scene.captionHold)) return;
   const text = activity.planSummary || (activity.appliedTypes === undefined ? message.text : undefined);
   if (
     message.status === "partial" && activity.notices?.length && text &&
@@ -279,9 +318,10 @@ export function savedAutoEditPlan(
   if (!text) return;
   // Only the fixed server suffix is interface copy. Leave the model's
   // explanation and any user-authored text in their original language.
-  const plan = activity.planSummary?.endsWith(" " + CAMERA_CONTINUITY_NOTE)
-    ? text.slice(0, -CAMERA_CONTINUITY_NOTE.length) + ui(CAMERA_CONTINUITY_NOTE)
-    : text;
+  const suffix = [CAMERA_CONTINUITY_NOTE, EDGE_NOTE].find(note =>
+    activity.planSummary?.endsWith(" " + note)
+  );
+  const plan = suffix ? text.slice(0, -suffix.length) + ui(suffix) : text;
   return `${ui("Plan")}: ${plan}`;
 }
 

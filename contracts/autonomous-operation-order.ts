@@ -297,7 +297,9 @@ export function orderAutonomousOperations(
         ? -1
         : 5
       : operation.type === "sound"
-        ? 0
+        // A newly planned backing track can play across the retained clock.
+        // Ordinary cues must still be staged before cuts to follow the picture.
+        ? operation.parameters?.scoreClock === "retained" ? 6 : 0
         : additive(operation)
           ? 1
           : trimPreservesTimelineClock(project, operation)

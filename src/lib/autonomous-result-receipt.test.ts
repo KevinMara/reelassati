@@ -9,6 +9,7 @@ import {
 } from "./autonomous-result-receipt";
 import { INTERFACE_LANGUAGE_CODES } from "@contracts/interface-language";
 import { CAMERA_CONTINUITY_NOTE } from "@contracts/automatic-push";
+import { EDGE_NOTE } from "@contracts/edge-passage";
 import { loadUiLocale } from "./i18n/load-ui-locale";
 import type { EditOperation, EditProject } from "@contracts/workspace";
 import type { EditorChatMessage } from "@contracts/editor-chat";
@@ -47,14 +48,16 @@ describe("stopped Auto-edit receipts", () => {
 
   it.each(INTERFACE_LANGUAGE_CODES)("translates only the appended camera notice in %s", async language => {
     const catalog = await loadUiLocale(language);
-    const notice = language === "en" ? CAMERA_CONTINUITY_NOTE : catalog[CAMERA_CONTINUITY_NOTE];
-    expect(notice).toBeTruthy();
-    if (language !== "en") expect(notice).not.toBe(CAMERA_CONTINUITY_NOTE);
-    const planSummary = "Keep the original words. " + CAMERA_CONTINUITY_NOTE;
-    const msg = { activity: { kind: "auto-edit", planSummary } } as EditorChatMessage;
     const ui = (key: string) => catalog[key] || key;
-    expect(savedAutoEditPlan(msg, ui)).toBe(`${ui("Plan")}: Keep the original words. ${notice}`);
-    expect(msg.activity?.planSummary).toBe(planSummary);
+    for (const suffix of [CAMERA_CONTINUITY_NOTE, EDGE_NOTE]) {
+      const notice = language === "en" ? suffix : catalog[suffix];
+      expect(notice).toBeTruthy();
+      if (language !== "en") expect(notice).not.toBe(suffix);
+      const planSummary = `${suffix} Keep the original words. ${suffix}`;
+      const msg = { activity: { kind: "auto-edit", planSummary } } as EditorChatMessage;
+      expect(savedAutoEditPlan(msg, ui)).toBe(`${ui("Plan")}: ${suffix} Keep the original words. ${notice}`);
+      expect(msg.activity?.planSummary).toBe(planSummary);
+    }
   });
 
   it.each(INTERFACE_LANGUAGE_CODES)(

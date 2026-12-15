@@ -35,6 +35,7 @@ interface AuthContextValue {
   error: string | null;
   availableProviders: SocialProvider[];
   recoverySession: boolean;
+  intentionalLogout: boolean;
   clearError: () => void;
   login: (email: string, password: string) => Promise<boolean>;
   signup: (input: {
@@ -139,6 +140,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     SocialProvider[]
   >([]);
   const [recoverySession, setRecoverySession] = useState(false);
+  const [intentionalLogout, setIntentionalLogout] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -164,6 +166,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (!active) return;
       if (event === "PASSWORD_RECOVERY") setRecoverySession(true);
       if (event === "SIGNED_OUT") setRecoverySession(false);
+      if (event === "SIGNED_IN" && session?.user) setIntentionalLogout(false);
       const mappedUser = mapUser(session?.user ?? null);
       identifyAnalyticsUser(mappedUser);
       setUser(mappedUser);
@@ -282,6 +285,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const logout = useCallback(async () => {
+    setIntentionalLogout(true);
     setError(null);
     try {
       await supabase.auth.signOut({ scope: "local" });
@@ -300,6 +304,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       error,
       availableProviders,
       recoverySession,
+      intentionalLogout,
       clearError,
       login,
       signup,
@@ -314,6 +319,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       error,
       availableProviders,
       recoverySession,
+      intentionalLogout,
       clearError,
       login,
       signup,

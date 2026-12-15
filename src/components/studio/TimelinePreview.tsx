@@ -1,5 +1,6 @@
 import { shortCanvasColor } from "@/lib/short-canvas";
-import { Magnet } from "lucide-react";
+import { canPeekShot, useShotPeek } from "./useShotPeek";
+import { Eye, Magnet } from "lucide-react";
 import { useNativeTransitionPreviews } from "./useNativeTransitionPreviews";
 import {
   observePreviewReadiness,
@@ -66,6 +67,7 @@ function MediaLayer({
   seekVersion,
   trackGain = 1,
   waitingForMedia = false,
+  originalPicture = false,
 }: {
   clip: TimelineClip;
   asset: Asset;
@@ -75,6 +77,7 @@ function MediaLayer({
   seekVersion: number;
   trackGain?: number;
   waitingForMedia?: boolean;
+  originalPicture?: boolean;
 }) {
   const ref = useRef<HTMLMediaElement | null>(null);
   const pictureRef = useRef<HTMLVideoElement | HTMLImageElement | null>(null);
@@ -178,10 +181,10 @@ function MediaLayer({
   const crop = frame.visual.crop;
   const style = {
     objectFit: clip.fit ?? "contain",
-    filter: `url(#${gradeId})`,
+    filter: originalPicture ? "none" : `url(#${gradeId})`,
   } as const;
   const transformStyle = {
-    transform: `translate(${frame.x}%, ${frame.y}%) rotate(${frame.rotation}deg) scale(${frame.scale * (frame.visual.flipX ? -1 : 1)},${frame.scale * (frame.visual.flipY ? -1 : 1)})`,
+    transform: originalPicture ? "none" : `translate(${frame.x}%, ${frame.y}%) rotate(${frame.rotation}deg) scale(${frame.scale * (frame.visual.flipX ? -1 : 1)},${frame.scale * (frame.visual.flipY ? -1 : 1)})`,
     opacity: Math.max(0, opacity) * frame.opacity,
   };
   const maskStyle = {
@@ -550,8 +553,22 @@ export function TimelinePreview({
     !nativePreview.active &&
     selectedItems.length > 0 &&
     selectedItems.every(c => !c.locked);
+  // Only the interactive editor has an unambiguous single-shot selection.
+  // Never replace a media element, transport, overlay or timeline clip.
+  const peekTarget =
+    !playing && !moving && canTransform && onTransform && onSelectClip &&
+    shownReadiness === "ready" && visible.length === 1 &&
+    selected && selected.id === selectedClipId &&
+    (ids.length === 1 || (ids.length === 2 && !!selected.linkId &&
+      effectiveClips.some(c => c.track === "audio" && c.linkId === selected.linkId && ids.includes(c.id)))) &&
+    canPeekShot(selected, assets.find(a => a.id === selected.assetId), time)
+      ? JSON.stringify([project.id, selected.id, selected.assetId, selected.start,
+          selected.inPoint, selected.speed, requestedTime, seekVersion])
+      : null;
+  const peek = useShotPeek(peekTarget);
   function begin(event: PointerEvent, resize = false) {
     if (
+      peek.active ||
       event.button !== 0 ||
       event.altKey ||
       !onSelectClip ||
@@ -720,7 +737,21 @@ export function TimelinePreview({
         </button>
       )}
 
-      <ContextMenuTrigger asChild disabled={!onSelectClip}>
+      {peekTarget && (
+        <button
+          type="button"
+          data-shot-peek=""
+          aria-label={ui("Hold to see this shot without color or motion edits")}
+          title={ui("Hold to see this shot without color or motion edits")}
+          aria-pressed={peek.active}
+          {...peek.handlers}
+          className="absolute left-12 top-2 z-40 flex h-8 w-8 touch-none select-none items-center justify-center rounded-lg border border-border bg-background/90 text-muted-foreground shadow-sm hover:text-foreground focus-visible:ring-2 focus-visible:ring-primary aria-pressed:border-primary aria-pressed:bg-background aria-pressed:text-primary"
+        >
+          <Eye size={16} aria-hidden="true" />
+        </button>
+      )}
+
+      <ContextMenuTrigger asChild disabled={!onSelectClip || peek.active}>
         <div
           ref={canvasRef}
           data-preview-canvas
@@ -730,7 +761,7 @@ export function TimelinePreview({
           className="relative mx-auto shrink-0 overflow-hidden bg-black"
           onPointerDown={event => begin(event)}
           onDragStart={event => event.preventDefault()}
-          onDoubleClick={() => selected && onInspectClip?.(selected.id)}
+          onDoubleClick={() => !peek.active && selected && onInspectClip?.(selected.id)}
           style={{
             transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
             backgroundColor: shortCanvasColor(sourceProject, sourceAssets),
@@ -761,6 +792,7 @@ export function TimelinePreview({
                 waitingForMedia={shownReadiness !== "ready"}
                 active={mediaActive}
                 seekVersion={seekVersion}
+                originalPicture={peek.active && mediaActive && clip.id === selectedClipId}
                 trackGain={timelineTrackGain(project, clip)}
               />
             ) : null;
@@ -832,7 +864,7 @@ export function TimelinePreview({
               />
             </div>
           )}
-          {selection && !playing && onTransform && canTransform && (
+          {selection && !playing && !peek.active && onTransform && canTransform && (
             <>
               {(selected?.graphic || selectedItems.length > 1) && (
                 <svg
