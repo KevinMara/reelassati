@@ -12,6 +12,16 @@ const previous = (id: string, value: SourceSpeech = speech) =>
   ({ id, sourceSpeech: [value] }) as EditProject;
 
 describe("same short with explicit dialogue changes", () => {
+  it("keeps a short with existing source captions separate from a previous double-caption edit", async () => {
+    const old = await key([], speech);
+    const protectedKey = (projects: EditProject[]) =>
+      shortProjectId("source", 4, 10, { projects }, speech, true);
+    const fresh = await protectedKey([previous(old)]);
+    expect(fresh).not.toBe(old);
+    expect(await protectedKey([previous(old), previous(fresh)])).toBe(fresh);
+    expect(await key([previous(old), previous(fresh)], speech)).toBe(old);
+  });
+
   it("preserves the historical project key and normal reopen path", async () => {
     const base = await key([]);
     expect(base).toBe("project-short-eabd91d2343d4c4ec9779916153bc92a");

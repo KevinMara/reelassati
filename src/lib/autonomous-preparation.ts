@@ -1,5 +1,5 @@
 import type { Asset, EditProject } from "@contracts/workspace";
-import { savedSourceSpeech, sourceSpeechEligibility, type SourceSpeech } from "@contracts/source-speech";
+import { reportSpeechRows, sourceSpeechEligibility, type SourceSpeech } from "@contracts/source-speech";
 import { isMeasuredSourceSilence } from "@contracts/analyzer-speech";
 import { mayNeedItalianSpeech, refreshBorrowedSpeech, sourceSpeechCache } from "./local-speech-cache";
 import {
@@ -95,6 +95,7 @@ type Transcript = {
   segments: EditProject["transcript"];
   localRecognition?: SourceSpeech["localRecognition"];
   range?: SourceSpeech["range"];
+  parentSpeechRecordId?: string;
   waveform?: TimelineWaveform;
   provenance?: import("@contracts/compliance").ContentProvenance;
 };
@@ -415,13 +416,15 @@ export async function prepareAutonomousSources(input: {
   }
   // Review every picture source before deciding which speech clocks are needed.
   // Library order must not make linked sound buy duplicate burned-in captions.
+  const reports = reportSpeechRows(input.savedReports);
   for (const asset of input.sources) {
     input.checkpoint();
     const key = keys.get(asset.id)!;
     const { saved: savedSpeech, refresh } = sourceSpeechCache(
       working,
       asset,
-      input.workspaceProjects
+      input.workspaceProjects,
+      reports
     );
     // Keep silent recordings separate from speech. They carry no caption
     // targets, but a reload should not decode and register the same file again.
@@ -453,7 +456,7 @@ export async function prepareAutonomousSources(input: {
     ) {
       // The transcript cache outlives a review decision made in this tab.
       // A stale local copy must not restore rejected words on a manual retry.
-      const eligible = sourceSpeechEligibility(working, asset.id, input.workspaceProjects);
+      const eligible = sourceSpeechEligibility(working, asset.id, input.workspaceProjects, reports);
       const cached = input.cache.transcripts.get(key);
       if (cached && !eligible(cached)) input.cache.transcripts.delete(key);
       const readSpeech = () =>
@@ -477,11 +480,12 @@ export async function prepareAutonomousSources(input: {
         segments: result.segments,
         provenance: result.provenance,
         ...(result.localRecognition && { localRecognition: result.localRecognition }),
+        ...(result.parentSpeechRecordId && { parentSpeechRecordId: result.parentSpeechRecordId }),
         ...(result.range ? { range: result.range } : {}),
       };
       const silent = silenceForAsset(measured);
       if (
-        !savedSourceSpeech(working, asset.id) &&
+        !(savedSpeech && working.sourceSpeech?.includes(savedSpeech)) &&
         (measured.segments.length || (silent && !ownSilence))
       ) {
         await input.onSourceSpeech?.(measured);

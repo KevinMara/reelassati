@@ -1,4 +1,5 @@
 import { readMp4VideoTimingByRange } from "@contracts/analysis-proxy";
+import { numberChanges } from "@contracts/number-state";
 import { demonstrationChanges } from "@contracts/demonstration-accents";
 import type { Asset, EditProject } from "@contracts/workspace";
 import {
@@ -7,12 +8,13 @@ import {
 } from "@contracts/picture-beats";
 import {
   boundedSource,
+  timelineWaveform,
   timelineThumbnails,
   TIMELINE_MEDIA_LIMITS,
 } from "./timeline-media";
 
-type Target = ReturnType<typeof labelChanges>[number] & { demonstration?: true };
-type Patch = { time: number; pixels: Uint8ClampedArray; detail?: Patch };
+type Target = ReturnType<typeof labelChanges>[number] & { demonstration?: true; state?: "strike" | "replace" };
+type Patch = { width?: number; time: number; pixels: Uint8ClampedArray; detail?: Patch };
 
 function contrast(a: Patch, b: Patch) {
   if (!a.pixels.length || a.pixels.length !== b.pixels.length) return NaN;
@@ -27,7 +29,7 @@ function contrast(a: Patch, b: Patch) {
 
 /** Find an isolated, lasting change in a small text box. Reject pans,
  * flashing cursors, gradual dissolves and uncertain sample clocks. */
-export function isolatedChange(frames: Patch[]) {
+export function isolatedChange(frames: Patch[], threshold = 5) {
   if (
     frames.length < 6 ||
     frames.some(
@@ -42,7 +44,7 @@ export function isolatedChange(frames: Patch[]) {
   const strongest = Math.max(...deltas);
   const at = deltas.indexOf(strongest) + 1;
   if (
-    !(strongest >= 5) ||
+    !(strongest >= threshold) ||
     at < 2 ||
     at + 1 >= frames.length ||
     frames[at].time === frames[at - 1].time ||
@@ -116,6 +118,39 @@ export function confirmedChange(
   return first;
 }
 
+// A stroke can cover very little of its review box. Require a persistent,
+// narrow horizontal change. An isolated caption swap alone is insufficient.
+export function strokeEdge(frames: Patch[]) {
+  const edge = isolatedChange(frames.slice(1,-1), 1.5);
+  const w = edge?.before.width;
+  if (!edge || !w || edge.after.width !== w) return;
+  const { before, after } = edge;
+  const h = before.pixels.length / (4*w);
+  if (!Number.isInteger(h) || h < 12 || w < 24) return;
+  let total = 0, inside = 0, first = h, last = -1;
+  for (let y = 0; y < h; y++) {
+    let count = 0;
+    for (let x = 0; x < w; x++) {
+      const i = 4*(y*w+x);
+      if (Math.max(...[0,1,2].map(c => Math.abs(before.pixels[i+c]-after.pixels[i+c]))) > 55) count++;
+    }
+    total += count;
+    if (count >= .35*w) { inside += count; first = Math.min(first,y); last = y; }
+  }
+  if (last < first || !first || last + 1 >= h || last - first + 1 > .15*h ||
+      inside < .75*total) return;
+  return edge;
+}
+
+export function quietWindow(wave: { duration: number; peaks: Float32Array }, at: number, end: number) {
+  const d = wave.duration / wave.peaks.length;
+  if (!(d > 0 && d <= .018 && at >= .05 && end <= wave.duration+.02)) return;
+  let i = Math.floor((at-.05)/d);
+  while (i < wave.peaks.length && i*d < at+1 &&
+      wave.peaks[i] >= 0 && wave.peaks[i] <= .001) i++;
+  if (i*d > at+.1) return Math.min(end, i*d, at+1);
+}
+
 async function sample(
   asset: Asset,
   times: number[],
@@ -145,7 +180,7 @@ async function sample(
         w,
         h
       ).data;
-      const patch = { time: frame.sourceTime, pixels };
+      const patch = { time: frame.sourceTime, pixels, width: w };
       groups[i].push(demonstration ? {
         time: patch.time,
         pixels: ctx.getImageData(0, 0, canvas.width, canvas.height).data,
@@ -161,12 +196,14 @@ async function sample(
 export async function measureLabelChanges(
   project: EditProject,
   assets: Asset[],
-  signal: AbortSignal
+  signal: AbortSignal,
+  checkNumbers = false
 ) {
   const out: MeasuredLabelChange[] = [];
   const grouped = new Map<string, Target[]>();
   const labels = labelChanges(project);
-  for (const t of [...labels, ...demonstrationChanges(project)]) {
+  const numbers = checkNumbers ? numberChanges(project) : [];
+  for (const t of [...labels, ...demonstrationChanges(project), ...numbers]) {
     const k = JSON.stringify([t.clip.id, t.text.start]);
     const g = grouped.get(k) ?? [];
     g.push(t);
@@ -193,7 +230,7 @@ export async function measureLabelChanges(
     source.size > 0 &&
     source.size <= TIMELINE_MEDIA_LIMITS.audioBytes &&
     ((grouped.size > 1 && /^https?:/i.test(source.url)) ||
-      (labels.length && source.contentType === "video/mp4" &&
+      ((labels.length || numbers.length) && source.contentType === "video/mp4" &&
         /^(?:https?:|blob:|\/api\/)/i.test(source.url))) &&
     [...grouped.values()].every(g => g[0].clip.assetId === source.id)
   ) {
@@ -205,7 +242,7 @@ export async function measureLabelChanges(
       local.throwIfAborted();
       if (blob.size > 0 && blob.size === source.size) {
         localAsset = { ...source, url: URL.createObjectURL(blob) };
-        if (labels.length) {
+        if (labels.length || numbers.length) {
           const timing = await readMp4VideoTimingByRange(blob.size, (offset, length) =>
             blob.slice(offset, offset + length).arrayBuffer()
           );
@@ -233,7 +270,8 @@ export async function measureLabelChanges(
         );
         const coarse = await sample(asset, times, targets, local);
         const edges = coarse.map((frames, i) =>
-          targets[i].demonstration ? replacementEdge(frames) : isolatedChange(frames)
+          targets[i].demonstration ? replacementEdge(frames) :
+            targets[i].state === "strike" ? strokeEdge(frames) : isolatedChange(frames)
         );
         const measured = new Set<number>();
         for (const [i, edge] of edges.entries()) {
@@ -263,12 +301,21 @@ export async function measureLabelChanges(
             const sourceTime = targets[j].demonstration
               ? confirmedChange(edges[j]!, patches[index])
               : firstChangedFrame(edges[j]!, patches[index], frameTimes);
-            if (sourceTime != null && Math.abs(sourceTime - text.start) <= 0.5)
-              out.push({
-                clipId: clip.id,
-                textId: targets[j].text.id,
-                sourceTime,
-              });
+            if (sourceTime == null || Math.abs(sourceTime - text.start) > 0.5) continue;
+            const row = { clipId: clip.id, textId: targets[j].text.id, sourceTime };
+            const state = targets[j].state;
+            if (!state) { out.push(row); continue; }
+            if (!localAsset || !frameTimes) continue;
+            const frame = frameTimes.findIndex(t => Math.abs(t-sourceTime) < .000002);
+            if (frame < 1 || ![edges[j]!.before, ...patches[index]].some(
+              f => Math.abs(f.time - frameTimes![frame-1]) < .000002)) continue;
+            const wave = await timelineWaveform(localAsset, local);
+            if (!localAsset.duration || Math.abs(wave.duration-localAsset.duration) > .02) continue;
+            const quietUntil = quietWindow(wave, sourceTime, clip.outPoint);
+            if (quietUntil != null) {
+              const evidence = { ...row, state, quietUntil };
+              out.push(evidence);
+            }
           }
         }
       } catch {

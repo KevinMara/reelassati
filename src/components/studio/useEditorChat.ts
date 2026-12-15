@@ -1439,7 +1439,9 @@ export function useEditorChat(
       const signal = mediaController.current.signal;
       const currentWorkspace = getWorkspaceSnapshot();
       const speechCutBoundaries = await editorSpeechCutBoundaries(
-        projectWithSavedSourceSpeech(getProject(), currentWorkspace.projects, currentWorkspace.assets),
+        projectWithSavedSourceSpeech(
+          getProject(), currentWorkspace.projects, currentWorkspace.assets, currentWorkspace.analyzerReports
+        ),
         currentWorkspace.assets,
         selectedClipIds,
         signal

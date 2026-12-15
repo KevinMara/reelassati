@@ -5,7 +5,10 @@ import {
   type WorkspaceDocument,
 } from "@contracts/workspace";
 import { INTERFACE_LANGUAGE_CODES } from "@contracts/interface-language";
-import { createClippingProject } from "./clipping-project";
+import { clippingSpeech, createClippingProject } from "./clipping-project";
+import { createAutonomousPreparationCache, prepareAutonomousSources } from "./autonomous-preparation";
+import { speechCaptionDraft } from "./speech-caption-draft";
+import type { SourceSpeech } from "@contracts/source-speech";
 import { duplicateSavedProject } from "./duplicate-project";
 import { restoreEditorRevision } from "./editor-history";
 import { loadUiLocale } from "./i18n/load-ui-locale";
@@ -148,6 +151,74 @@ function matchedShort(prepared = true) {
 }
 
 afterEach(() => vi.unstubAllGlobals());
+
+describe("speech eligibility on saved copies", () => {
+  const receipt: SourceSpeech = {
+    assetId: "original",
+    segments: [{ id: "s", start: 6, end: 7, text: "Old", words: [{ text: "Old", start: 6, end: 7 }] }],
+    provenance: { recordId: "speech", operation: "transcription", origin: "ai-assisted" } as never,
+  };
+  const blocked = {
+    ...receipt, provenance: { ...receipt.provenance, humanReview: { status: "rejected" } } as never,
+  };
+  const excerpt = { ...receipt, provenance: undefined, range: { start: 5, end: 9 }, parentSpeechRecordId: "speech" };
+  async function captions(project: EditProject, workspace: WorkspaceDocument) {
+    const result = await prepareAutonomousSources({
+      project, sources: workspace.assets, workspaceProjects: workspace.projects,
+      savedReports: workspace.analyzerReports, captions: true, context: "test",
+      cache: createAutonomousPreparationCache(), checkpoint: () => {},
+      review: async () => ({ summary: "", review: { captions: "absent", audio: "present" }, retention: [] }) as never,
+      transcribe: async () => ({ transcript: "Fresh", segments: [{ id: "s2", start: 6, end: 7, text: "Fresh" }] }),
+    });
+    return result.working.transcript.map(row => row.text);
+  }
+  it.each(["direct", "other project", "report", "excerpt", "excerpt report"])(
+    "keeps rejected speech out of automated captions and fallback from %s", async kind => {
+      const { project, workspace, options } = fixture();
+      project.sourceSpeech = [kind === "direct" ? blocked : kind.startsWith("excerpt") ? excerpt : receipt];
+      project.transcript = [];
+      if (kind.endsWith("report"))
+        workspace.analyzerReports = [{ assetId: receipt.assetId, sourceSpeech: blocked } as never];
+      else if (kind !== "direct")
+        workspace.projects.push({ ...project, id: "other", sourceSpeech: [blocked] });
+      const copy = await duplicateSavedProject(options);
+      const current = options.getWorkspaceSnapshot();
+      expect(await captions(copy, current)).toEqual(["Fresh"]);
+      expect(copy.sourceSpeech).toEqual([]);
+      expect(speechCaptionDraft(copy, current)).toBeUndefined();
+      expect(clippingSpeech(current, receipt.assetId)).toBeUndefined();
+    }
+  );
+  it.each([receipt, excerpt])("keeps usable words through archival and follows a later rejection (#%#)", async row => {
+    const { project, options } = fixture();
+    project.transcript = [];
+    project.sourceSpeech = [row];
+    const first = await duplicateSavedProject(options);
+    const copy = await duplicateSavedProject({ ...options, sourceId: first.id });
+    const current = { ...options.getWorkspaceSnapshot(), projects: [copy] };
+    expect(copy.sourceSpeech?.[0]).toMatchObject({
+      range: row.range ?? { start: 0, end: 12 }, parentSpeechRecordId: "speech", segments: row.segments,
+    });
+    expect(copy.sourceSpeech?.[0].provenance).toBeUndefined();
+    expect(clippingSpeech(current, receipt.assetId)).toBeUndefined();
+    expect(await captions(copy, current)).toEqual(["Old"]);
+    current.analyzerReports = [{ assetId: "other", sourceSpeech: blocked } as never];
+    expect(await captions(copy, current)).toEqual(["Old"]);
+    current.analyzerReports = [{ assetId: receipt.assetId, sourceSpeech: blocked } as never];
+    expect(await captions(copy, current)).toEqual(["Fresh"]);
+    expect(speechCaptionDraft(copy, current)).toBeUndefined();
+  });
+  it("keeps a manual correction editable and selected over machine copies", async () => {
+    const { project, workspace, options } = fixture();
+    const manual = { ...receipt, provenance: undefined };
+    project.sourceSpeech = [manual];
+    workspace.projects.push({ ...project, id: "other", sourceSpeech: [blocked] });
+    const copy = await duplicateSavedProject(options);
+    expect(copy.transcript).toEqual(project.transcript);
+    expect(copy.sourceSpeech).toEqual([manual]);
+    expect(clippingSpeech(options.getWorkspaceSnapshot(), receipt.assetId)).toBe(copy.sourceSpeech![0]);
+  });
+});
 
 describe("saved project copies", () => {
   it.each([true, false])(

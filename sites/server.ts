@@ -16,6 +16,7 @@ import { demonstrationInset } from "../contracts/demonstration-inset";
 import { demonstrationFocus, FOCUS_NOTE } from "../contracts/demonstration-focus";
 import { CAMERA_CONTINUITY_NOTE, settleAutomaticPush } from "../contracts/automatic-push";
 import { EDGE_NOTE, edgeRelease, easeEdgePush } from "../contracts/edge-passage";
+import { alignNumberSounds, correctionSoundDirection } from "../contracts/number-state";
 import { alignDemonstrationAccents } from "../contracts/demonstration-accents";
 import { compileDeclaredScaleMotion, isGraphicLinkedSound } from "../contracts/edit-effect-evidence";
 import {
@@ -7261,6 +7262,8 @@ async function handleAi(
     ].join(" ") : "";
     const baseCaptionDirection = [
       inferDirection ? DIRECTION_GUIDANCE : "",
+      inferDirection && !grade && !reviewedDialogue && !frameRetry
+        ? correctionSoundDirection(project, input.measuredLabelChanges, input.graphicRequest) : "",
       sampledDirection,
       autonomousCaptionDirection(project, captionStyling),
       reviewedDialogue ? REVIEWED_DIALOGUE_GUIDANCE : "",
@@ -7705,6 +7708,9 @@ async function handleAi(
             changes = alignDemonstrationAccents(
               changes, project, input.measuredLabelChanges, raw, input.graphicRequest
             );
+          if (automaticTreatment && automaticPictureChoices && !reviewedDialogue && !grade)
+            changes = alignNumberSounds(changes, project, input.measuredLabelChanges,
+              raw, input.graphicRequest, sharedCatalog);
           if (retainOriginalIndexes) originalCompiledChanges = changes;
           const checkedStock = reviewEditorialStockOperations(
             changes,

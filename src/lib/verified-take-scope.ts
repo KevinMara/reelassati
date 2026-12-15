@@ -1,4 +1,4 @@
-import { sourceSpeechEligibility, type SourceSpeech } from "@contracts/source-speech";
+import { reportSpeechRows, sourceSpeechEligibility, type SourceSpeech } from "@contracts/source-speech";
 import type { Asset, EditProject, WorkspaceDocument } from "@contracts/workspace";
 import { timelineFingerprint } from "./autonomous-live-publish";
 
@@ -65,7 +65,8 @@ export function createVerifiedTakeScope(
           expected !== projectKey(live, !publishing)) return false;
       // Rejection follows a registration even when it happened on a sibling
       // project absent from this editor's cache key.
-      return sourceSpeechEligibility(live, assetId, workspace.projects, [speech])(speech);
+      return sourceSpeechEligibility(live, assetId, workspace.projects,
+        [speech, ...reportSpeechRows(workspace.analyzerReports)])(speech);
     },
     advance(step: EditProject) {
       // The publisher owns the Undo pair and checks its revision IDs itself.

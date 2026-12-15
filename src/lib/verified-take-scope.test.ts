@@ -83,6 +83,21 @@ it("refuses to advance to a changed registration or unverified source review", (
   }
 });
 
+it("honors existing and later Analyzer speech rejections across platforms for the same asset", () => {
+  const { original, workspace, prepared, scope } = staged();
+  const rejected = structuredClone(original.sourceSpeech![0]);
+  rejected.provenance!.humanReview = { status: "rejected" };
+  const report = { ...workspace.analyzerReports![0], sourceSpeech: rejected };
+  const other = { ...report, platform: "tiktok" };
+  workspace.analyzerReports!.push({ ...other, assetId: "unrelated" });
+  expect(scope.current(workspace)).toBe(true);
+  workspace.analyzerReports!.push(other);
+  expect(scope.current(workspace)).toBe(false);
+  workspace.analyzerReports = [report];
+  const prior = createVerifiedTakeScope(original, prepared, workspace.assets, workspace.analyzerReports);
+  expect(prior.current(workspace)).toBe(false);
+});
+
 it("ignores imports, chat, navigation, renewed URLs and field ordering", () => {
   const { workspace, scope, original } = staged();
   workspace.assets.unshift({ ...workspace.assets[0], id: "import" });

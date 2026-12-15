@@ -54,9 +54,10 @@ export function mayNeedItalianSpeech(row?: SourceSpeech) {
 export function sourceSpeechCache(
   project: EditProject,
   asset: Asset,
-  projects: readonly EditProject[] = []
+  projects: readonly EditProject[] = [],
+  additional: readonly SourceSpeech[] = []
 ) {
-  const saved = savedSourceSpeech(project, asset.id, projects);
+  const saved = savedSourceSpeech(project, asset.id, projects, additional);
   const language = saved?.localRecognition?.language;
   const italian = mayNeedItalianSpeech(saved);
   const policy = italian ? ITALIAN_RANGE : LOCAL_WORD_RECOGNITION;
@@ -75,7 +76,7 @@ export function sourceSpeechCache(
 
   // Keep the rejection set from the full workspace before selecting only
   // current-version rows. A stale copy can share a rejected receipt.
-  const eligible = sourceSpeechEligibility(project, asset.id, projects);
+  const eligible = sourceSpeechEligibility(project, asset.id, projects, additional);
   const current = savedSourceSpeech(
     project,
     asset.id,

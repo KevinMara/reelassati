@@ -2,6 +2,13 @@ import { projectFromEditBlueprint } from "@contracts/edit-template-blueprint";
 import { freshShortCaptionLayout } from "./short-caption-layout";
 import { preferredRecordingSpeech, type SourceSpeech } from "@contracts/source-speech";
 import { mapTranscriptTime } from "@contracts/transcript-timing";
+import {
+  normalizeReview,
+  normalizeSourceObservations,
+  reconcileSourceCaptions,
+  sourceReviewFacts,
+  type SourceReview,
+} from "@contracts/source-review";
 import type {
   Asset,
   EditProject,
@@ -32,12 +39,59 @@ export function clippingSpeech(
     : undefined;
 }
 
+/** Reuse only source facts for the same recording. A speech transcript can
+ * guide cutting even when the picture already contains the subtitles. */
+export function clippingCaptionReview(
+  workspace: Pick<WorkspaceDocument, "projects" | "analyzerReports">,
+  asset: Asset,
+  speech?: SourceSpeech,
+  custom?: SourceSpeech
+): SourceReview | undefined {
+  if (!asset.duration || !speech || speech.assetId !== asset.id ||
+      (custom && !custom.provenance)) return; // Explicit SRT/VTT wins.
+  const duration = asset.duration;
+  const matches = (n: number) => Math.abs(n - duration) <= .001;
+  const linked = workspace.projects.flatMap(p => p.sourceReviews ?? [])
+    .filter(r => r.assetId === asset.id && (!r.visualProtection?.sourceDuration ||
+      matches(r.visualProtection.sourceDuration)));
+  const reports = (workspace.analyzerReports ?? []).flatMap(report => {
+    const r = report.result?.review;
+    if (!r || report.assetId !== asset.id || !matches(report.duration) ||
+        (r.visualProtection?.sourceDuration && !matches(r.visualProtection.sourceDuration))) return [];
+    return [{
+      assetId: asset.id, reviewedAt: report.createdAt, summary: "", moments: [],
+      ...normalizeReview(r, duration),
+      observations: normalizeSourceObservations(report.result.insights, duration),
+    }];
+  });
+  const recent = [...linked, ...reports]
+    .filter(r => r.captions === "present" || r.captions === "absent")
+    .sort((a,b) => b.reviewedAt.localeCompare(a.reviewedAt))[0];
+  if (recent?.captions !== "present") return;
+  const review = reconcileSourceCaptions(sourceReviewFacts(recent), speech);
+  if (review.captions === "present") return review;
+}
+
+/** When the review has timed text evidence, don't extend it to an
+ * unrelated passage of speech elsewhere in the recording. */
+export function protectedShortReview(
+  review: SourceReview | undefined, speech: SourceSpeech | undefined,
+  start: number, end: number
+) {
+  if (!review || !speech || speech.assetId !== review.assetId || review.captions !== "present") return;
+  const text = review.visualProtection?.regions.filter(r => r.kind === "text" && r.confidence > 0);
+  if (speech.segments.some(s => s.start < end && s.end > start &&
+      (!text?.length || text.some(t => t.start < Math.min(end,s.end) && t.end > Math.max(start,s.start)))))
+    return review;
+}
+
 interface ClippingProjectInput {
   asset: Asset;
   start: number;
   end: number;
   title: string;
   sourceSpeech?: SourceSpeech;
+  captionReview?: SourceReview;
   keepFullSourceSpeech?: boolean;
   projectId?: string;
 }
@@ -91,6 +145,7 @@ export function createClippingProject({
   end,
   title,
   sourceSpeech,
+  captionReview,
   keepFullSourceSpeech = true,
   projectId = `project-${crypto.randomUUID()}`,
 }: ClippingProjectInput): EditProject {
@@ -129,6 +184,7 @@ export function createClippingProject({
     color: "#6F5AD8",
   };
   const speech = sourceSpeech?.assetId === asset.id ? sourceSpeech : undefined;
+  const burned = protectedShortReview(captionReview, speech, start, end);
   const recording =
     speech &&
     (keepFullSourceSpeech
@@ -149,7 +205,7 @@ export function createClippingProject({
       aspectRatio: "9:16",
       duration,
       clips: [clip],
-      transcript: speech ? shortCaptions(speech, clip) : [],
+      transcript: speech && !burned ? shortCaptions(speech, clip) : [],
     },
     projectId,
     title.trim() || asset.name
@@ -162,6 +218,7 @@ export function createClippingProject({
     createdAt: now,
     updatedAt: now,
     activeAssetId: asset.id,
+    ...(burned && { sourceReviews: [structuredClone(burned)] }),
     ...(recording && { sourceSpeech: [structuredClone(recording)] }),
   };
 }

@@ -1,6 +1,13 @@
-import type { Asset, EditProject } from "./workspace";
+import type { Asset, EditProject, WorkspaceDocument } from "./workspace";
 
 export type SourceSpeech = NonNullable<EditProject["sourceSpeech"]>[number];
+
+/** Rejection evidence only. A report for another asset cannot veto this recording. */
+export function reportSpeechRows(reports: WorkspaceDocument["analyzerReports"]) {
+  return (reports ?? []).flatMap(report =>
+    report.sourceSpeech && report.sourceSpeech.assetId === report.assetId ? [report.sourceSpeech] : []
+  );
+}
 
 /** Rejection follows a receipt across copies. An approved receipt cannot
  * identify two different complete recordings. Range copies legitimately
@@ -88,9 +95,10 @@ export function preferredRecordingSpeech(
 export function savedSourceSpeech(
   project: EditProject,
   assetId: string,
-  workspaceProjects: readonly EditProject[] = []
+  workspaceProjects: readonly EditProject[] = [],
+  additional: readonly SourceSpeech[] = []
 ): SourceSpeech | undefined {
-  const eligible = sourceSpeechEligibility(project, assetId, workspaceProjects);
+  const eligible = sourceSpeechEligibility(project, assetId, workspaceProjects, additional);
   const own = project.sourceSpeech?.find(
     item =>
       item.assetId === assetId &&
@@ -120,27 +128,54 @@ export function savedSourceSpeech(
   );
 }
 
+/** An owned, eligible recording wins. A borrowed recording still needs its
+ * own checkpoint. Recheck both the incoming words and any older owned copy. */
+export function retainPreparedSpeech(
+  project: EditProject,
+  speech: SourceSpeech,
+  workspace: Pick<WorkspaceDocument, "projects" | "analyzerReports">
+): EditProject | undefined {
+  const { assetId } = speech;
+  const evidence = [...reportSpeechRows(workspace.analyzerReports), speech];
+  if (!sourceSpeechEligibility(project, assetId, workspace.projects, evidence)(speech)) return;
+  const prior = savedSourceSpeech(project, assetId, workspace.projects, evidence);
+  if (prior && project.sourceSpeech?.includes(prior)) return project;
+  return {
+    ...project,
+    sourceSpeech: [...(project.sourceSpeech ?? []).filter(row => row.assetId !== assetId), speech],
+  };
+}
+
 /** Reuse only source recordings on this timeline and in this owner's Library.
  * The returned planning view does not copy captions or edit another project. */
 export function projectWithSavedSourceSpeech(
   project: EditProject,
   workspaceProjects: readonly EditProject[],
-  assets: ReadonlyArray<Pick<Asset, "id">>
+  assets: ReadonlyArray<Pick<Asset, "id">>,
+  analyzerReports?: WorkspaceDocument["analyzerReports"]
 ): EditProject {
   const owned = new Set(assets.map(asset => asset.id));
   const borrowed = new Map<string, SourceSpeech>();
+  const excluded = new Set<SourceSpeech>();
+  const reports = reportSpeechRows(analyzerReports);
   for (const assetId of new Set(project.clips.map(clip => clip.assetId))) {
     if (!assetId || !owned.has(assetId)) continue;
-    const speech = savedSourceSpeech(project, assetId, workspaceProjects);
+    const speech = savedSourceSpeech(project, assetId, workspaceProjects, reports);
     if (speech && !project.sourceSpeech?.includes(speech))
       borrowed.set(assetId, speech);
+    else {
+      // The boundary reader consumes every row, even when no donor exists.
+      const eligible = sourceSpeechEligibility(project, assetId, workspaceProjects, reports);
+      for (const row of project.sourceSpeech ?? [])
+        if (row.assetId === assetId && !eligible(row)) excluded.add(row);
+    }
   }
-  if (!borrowed.size) return project;
+  if (!borrowed.size && !excluded.size) return project;
   return {
     ...project,
     sourceSpeech: [
       ...(project.sourceSpeech ?? []).filter(
-        source => !borrowed.has(source.assetId)
+        source => !borrowed.has(source.assetId) && !excluded.has(source)
       ),
       ...borrowed.values(),
     ],

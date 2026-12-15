@@ -42,7 +42,7 @@ import {
 import { reviewPauseCuts } from "@/lib/editor-pause-cuts";
 import { prepareVerifiedRepeat, verifiedTakeAuditBase } from "@/lib/verified-repeat";
 import { createVerifiedTakeScope } from "@/lib/verified-take-scope";
-import { sourceSpeechEligibility } from "@contracts/source-speech";
+import { retainPreparedSpeech } from "@contracts/source-speech";
 import { measureAnswerHold } from "@/lib/answer-hold";
 import { measureStationaryHold } from "@/lib/stationary-hold";
 import { preflightAutonomousCatalogMedia } from "@/lib/autonomous-catalog-preflight";
@@ -91,7 +91,6 @@ import {
 import {
   createAutonomousPreparationCache,
   prepareAutonomousSources,
-  savedSourceSpeech,
 } from "@/lib/autonomous-preparation";
 import {
   EDIT_RECIPES,
@@ -851,31 +850,24 @@ export function AutonomousEditor({
           onSourceSpeech: async speech => {
             // Save source-clock evidence independently of the generated edit.
             // A rejected plan or a second source failing must not discard it.
-            const retain = (item: EditProject): EditProject =>
-              savedSourceSpeech(item, speech.assetId)
-                ? item
-                : {
-                    ...item,
-                    sourceSpeech: [
-                      ...(item.sourceSpeech ?? []).filter(
-                        row => row.assetId !== speech.assetId
-                      ),
-                      speech,
-                    ],
-                  };
+            const retain = (item: EditProject | undefined, current: WorkspaceDocument) => {
+              const next = item && retainPreparedSpeech(item, speech, current);
+              if (!next)
+                throw new Error(ui("Your edit changed. Please try again with the current timeline."));
+              return next;
+            };
             await updateWorkspace(current => {
               checkpoint(current);
               const live = current.projects.find(p => p.id === project.id);
-              if (!live || !sourceSpeechEligibility(live, speech.assetId, current.projects, [speech])(speech))
-                throw new Error(ui("Your edit changed. Please try again with the current timeline."));
+              const next = retain(live, current);
               return {
                 ...current,
                 projects: current.projects.map(item =>
-                  item.id === project.id ? retain(item) : item
+                  item.id === project.id ? next : item
                 ),
               };
             });
-            expectedProject = retain(expectedProject);
+            expectedProject = retain(expectedProject, { ...runWorkspace, analyzerReports: expectedReports });
             cacheKey = keyFor(
               { ...runWorkspace, analyzerReports: expectedReports },
               expectedProject
@@ -1069,7 +1061,9 @@ export function AutonomousEditor({
         const automaticChoices = !gradeOnly && delegatesEditChoices(style);
         let titleSurfaces: import("@contracts/title-surface").TitleSurfaces | undefined;
         const [measuredLabelChanges, shotLight, sourceStills, answerHold] = await Promise.all([
-          automaticChoices ? measureLabelChanges(working, runWorkspace.assets, signal) : [],
+          automaticChoices ? measureLabelChanges(working, runWorkspace.assets, signal,
+            automaticDuration && durationMode === "none" &&
+            !reviewedDialogue && !referenceBrief && !chosenCaptions) : [],
           automaticChoices && !referenceBrief
             ? measureShotLight(working, runWorkspace.assets, signal, undefined, value => { titleSurfaces = value; })
             : "",

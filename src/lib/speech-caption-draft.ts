@@ -4,11 +4,11 @@ import type {
   WorkspaceDocument,
 } from "@contracts/workspace";
 import { automaticCaptionProtection } from "@contracts/automatic-caption-protection";
-import { savedSourceSpeech } from "@contracts/source-speech";
+import { reportSpeechRows, savedSourceSpeech } from "@contracts/source-speech";
 import { normalizeTranscriptWords } from "@contracts/transcript-timing";
 import { getTranscriptCutWords } from "./transcript-cuts";
 
-type Sources = Pick<WorkspaceDocument, "assets" | "projects">;
+type Sources = Pick<WorkspaceDocument, "assets" | "projects" | "analyzerReports">;
 
 export interface SpeechCaptionDraft {
   scope: string;
@@ -28,10 +28,11 @@ export function speechCaptionDraft(
     !project.sourceSpeech?.length
   )
     return;
+  const reports = reportSpeechRows(workspace.analyzerReports);
   const sourceSpeech = project.sourceSpeech.filter(
     row =>
       project.sourceSpeech!.filter(r => r.assetId === row.assetId).length ===
-        1 && savedSourceSpeech(project, row.assetId, workspace.projects) === row
+        1 && savedSourceSpeech(project, row.assetId, workspace.projects, reports) === row
   );
   if (!sourceSpeech.length) return;
   const words = getTranscriptCutWords(

@@ -19,7 +19,7 @@ import { autonomousSourceReviewCost } from "./autonomous-credit-estimate";
 import { AI_CREDIT_COSTS, timedCreditCost } from "@contracts/billing";
 import { LOCAL_SILENCE_CHECK } from "@contracts/local-speech-model";
 import type { SourceSpeech } from "@contracts/source-speech";
-import { savedSourceSpeech } from "@contracts/source-speech";
+import { retainPreparedSpeech, savedSourceSpeech } from "@contracts/source-speech";
 import { buildEditorialSpeechEvidence } from "@contracts/editorial-evidence";
 
 const source = {
@@ -349,6 +349,47 @@ describe("saved paid review reuse", () => {
     expect(retain).toHaveBeenCalledTimes(1);
     expect(retry.working.sourceSpeech?.[0].segments[0].text).toBe("Actual speech");
     expect(reopened.sourceSpeech?.[0].segments[0].text).toBe("Saved words");
+  });
+
+  it.each(["sibling", "report", "excerpt"])(
+    "checkpoints fresh speech when a %s rejection disqualifies the owned recording", async kind => {
+      const old: SourceSpeech = {
+        assetId: source.id, segments: [{ id: "old", start: 0, end: 1, text: "Old" }],
+        provenance: { recordId: "r" } as never,
+      };
+      const rejected = { ...old, provenance: { recordId: "r", humanReview: { status: "rejected" } } as never };
+      const own = kind === "excerpt"
+        ? { ...old, provenance: undefined, parentSpeechRecordId: "r", range: { start: 0, end: 4 } } : old;
+      const target = { ...project, id: "target", sourceSpeech: [own] };
+      const projects: EditProject[] = [target];
+      if (kind === "sibling") projects.push({ ...project, id: "other", sourceSpeech: [rejected] });
+      const report = savedReport();
+      if (kind !== "sibling") report.sourceSpeech = rejected;
+      const workspace = { projects, analyzerReports: [report] };
+      const retain = vi.fn(async (speech: SourceSpeech) => {
+        projects[0] = retainPreparedSpeech(target, speech, workspace)!;
+      });
+      expect(retainPreparedSpeech(target, own, workspace)).toBeUndefined();
+      await prepareAutonomousSources({
+        ...fixture(), project: target, workspaceProjects: projects, speechTiming: true,
+        savedReports: workspace.analyzerReports, onSourceSpeech: retain,
+      });
+      expect(retain).toHaveBeenCalledTimes(1);
+      expect(projects[0].sourceSpeech![0].segments[0].text).toBe("Actual speech");
+      expect(target.sourceSpeech[0]).toBe(own);
+    }
+  );
+
+  it("keeps a concurrent manual transcript and only checkpoints a borrowed recording on its target", () => {
+    const manual = { assetId: source.id, segments: [{ id: "m", start: 0, end: 1, text: "Manual" }] };
+    const own = { ...project, id: "own", sourceSpeech: [manual] };
+    const target = { ...project, id: "target" };
+    const workspace = { projects: [own, target] };
+    const incoming = { assetId: source.id, segments: [{ id: "new", start: 0, end: 1, text: "Other" }] };
+    expect(retainPreparedSpeech(own, incoming, workspace)).toBe(own);
+    expect(retainPreparedSpeech(target, structuredClone(manual), workspace)?.sourceSpeech).toEqual([manual]);
+    expect(own.sourceSpeech[0]).toBe(manual);
+    expect(target.sourceSpeech).toBeUndefined();
   });
 
   it("never inserts rejected source words as captions on a cold retry", async () => {

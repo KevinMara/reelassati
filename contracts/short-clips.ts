@@ -257,6 +257,57 @@ function completeObservation(units: Utterance[],start:number,end:number,preset:S
   return {start:Math.min(start,units[lo].start),end:Math.max(end,units[last].end)};
 }
 
+const tutorialAction = /\b(?:cursor|cursore|clicks?|taps?|press(?:es)?|selects?|drags?|opens?|saves?|clicca|preme|seleziona|trascina|apri|apre|salva|pulsa|hace clic)\b/iu;
+const listSetup = /\b(?:examples|ranges|outcomes|esempi|fasce|intervalli|ejemplos|rangos|exemples)\b/u;
+
+// An existing, complete spoken passage can explain several separate pictures.
+// Require a setup and related examples in one uninterrupted speaking turn.
+// Identical timing, a short video or a series of numbered edits alone is not enough.
+function connectedPassages(units: Utterance[], speech: Scored[]) {
+  const candidates = new Map(speech.map(c => [c.start, c.end]));
+  const passages: Utterance[] = [];
+  let from = 0;
+  for (let i = 0; i < units.length; i++) {
+    const current = units[i], next = units[i + 1];
+    if (next && next.start - current.end < .9 &&
+        next.speaker === current.speaker && !question.test(next.text)) continue;
+    const start = units[from].start, end = current.end;
+    if (i - from >= 2 && candidates.get(start) === end) {
+      const lines = units.slice(from, i + 1).map(u => u.text.normalize("NFC")
+        .toLowerCase().replace(/^(?:and|or|e|o|y|et|ou|und|oder)\s+/u, ""));
+      const stem = lines.map(s => s.match(/^[\p{L}]+(?:\s+[\p{L}]+){2}(?!\p{L})/u)?.[0]);
+      const related = !lines.some(line => tutorialAction.test(line)) && lines.some((line, k) => {
+        if (k < 2 || line === lines[k - 1]) return false;
+        // An announced list with ordered items, two explicit examples or
+        // three different outcomes introduced by the same conditional.
+        if (listSetup.test(lines[k - 2]) &&
+            /^(?:first|primo|prima|primero|premier|1)\b/u.test(lines[k - 1]) &&
+            /^(?:second|secondo|seconda|segundo|deuxième|2)\b/u.test(line)) return true;
+        if (/^(?:for example|one example|ad esempio|per esempio|por ejemplo|par exemple)\b/u.test(lines[k - 1]) &&
+            /^(?:another example|for instance|un altro esempio|altro esempio|otro ejemplo|un autre exemple)\b/u.test(line))
+          return true;
+        return k >= 3 && /^(?:if|when|se|si|wenn)\b/u.test(line) &&
+          stem[k] && stem[k] === stem[k - 1] && stem[k] === stem[k - 2] &&
+          new Set(lines.slice(k - 2, k + 1)).size === 3;
+      });
+      if (related) passages.push({ start, end, text: "" });
+    }
+    from = i + 1;
+  }
+  return passages;
+}
+
+// A brief closing graphic after the last spoken word is poor standalone
+// evidence. Leave demonstrated actions, distant scenes and silent sources alone.
+function closingCard(text: string) {
+  if (tutorialAction.test(text)) return false;
+  return /\b(?:end[ -]?(?:card|screen|slate)|closing (?:card|slate)|(?:cartello|schermata|pantalla) finale?)\b/iu.test(text) ||
+    ((/\b(?:hold|static|statico|statica|fisso|fissa)\b/iu.test(text) ||
+      (/\b(?:background|sfondo|schermo|fondo|pantalla)\b/iu.test(text) &&
+       /\b(?:text|title|testo|titolo|texto|headline|cta)\b/iu.test(text))) &&
+     /\b(?:button|cta|call to action|pulsante|bottone|botón)\b/iu.test(text));
+}
+
 export function discoverShortClips(
   input: ShortClipDiscoveryInput
 ): ShortClipCandidate[] {
@@ -269,14 +320,24 @@ export function discoverShortClips(
   const { target, maximum } = settings[preset];
   const units = speechUnits(input.segments ?? [], duration);
   const scored = speechCandidates(units, preset);
+  const passages = connectedPassages(units, scored);
+  const last = units.at(-1);
+  const hasSpeech = scored.length > 0;
   for (const scene of input.observations ?? []) {
     const text = scene.text?.trim();
     if (!text || !validShortClipRange(scene.start, scene.end, duration))
       continue;
+    if (hasSpeech && last && scene.start >= last.end && scene.start - last.end <= settings[preset].gap &&
+        duration - scene.end <= .1 && scene.end - scene.start <= 6 && closingCard(text)) continue;
     const extent=completeObservation(units,containing(units, scene.start)?.start ?? scene.start,
       containing(units, scene.end)?.end ?? scene.end,preset);
     if(!extent)continue;
     const {start,end}=extent;
+    // Let the existing spoken candidates compete on their own word clocks.
+    // Allow scene clocks to run slightly past speech, like caption joins.
+    const passage = containing(passages, (start + end) / 2);
+    if (passage && start >= passage.start - .9 && end <= passage.end + .9 &&
+        !tutorialAction.test(text)) continue;
     if (end - start <= maximum)
       scored.push(
         candidate(
@@ -315,7 +376,7 @@ export function discoverShortClips(
   const regions = new Set<number>();
   // Give distant moments a chance before filling from the same portion of a long recording.
   for (const spread of [true, false]) {
-    for (const { score: _, ...item } of ranked) {
+    for (const item of ranked) {
       const region = Math.min(
         limit - 1,
         Math.floor((((item.start + item.end) * 0.5) / duration) * limit)
@@ -325,7 +386,8 @@ export function discoverShortClips(
         chosen.some(c => c.start < item.end && item.start < c.end)
       )
         continue;
-      chosen.push(item);
+      const { id, start, end, evidence, excerpt } = item;
+      chosen.push({ id, start, end, evidence, excerpt });
       regions.add(region);
       if (chosen.length === limit) break;
     }

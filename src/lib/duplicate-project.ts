@@ -5,6 +5,7 @@ import type {
 } from "@contracts/workspace";
 import { shortCanvas } from "./short-canvas";
 import { selectedBrand } from "./workspace-scope";
+import { reportSpeechRows, sourceSpeechEligibility } from "@contracts/source-speech";
 
 export class ProjectCopyError extends Error {}
 
@@ -90,6 +91,23 @@ export async function duplicateSavedProject({
       };
       // Start from editable material only. Old proposals, chat, approval state,
       // undo history and signed transcript records belong to the original.
+      const reports = reportSpeechRows(current.analyzerReports);
+      const speech = source.sourceSpeech?.flatMap(row => {
+        const { assetId, segments, range, localRecognition, provenance } = row;
+        if (!ready.has(assetId) ||
+            !sourceSpeechEligibility(source, assetId, current.projects, reports)(row)) return [];
+        // Keep only a rejection link. A copy must not become a new full
+        // recording donor or claim an independent verification.
+        const parent = row.parentSpeechRecordId?.trim() ||
+          (provenance?.operation === "transcription" ? provenance.recordId?.trim() : undefined);
+        const record = { assetId, segments, range, localRecognition };
+        if (!parent) return provenance && (!range || provenance.operation === "transcription") ? [] : [record];
+        const duration = current.assets.find(a => a.id === assetId)?.duration;
+        const end = duration ?? source.clips.reduce((last, clip) =>
+          clip.assetId === assetId ? Math.max(last, clip.outPoint) : last, 0);
+        if (!range && !(Number.isFinite(end) && end > 0)) return [];
+        return [{ ...record, parentSpeechRecordId: parent, range: range ?? { start: 0, end } }];
+      });
       const copy: EditProject = {
         ...timeline,
         id,
@@ -107,16 +125,7 @@ export async function duplicateSavedProject({
             : undefined,
         referenceStyleBrief: source.referenceStyleBrief,
         editStyleTemplate: structuredClone(source.editStyleTemplate),
-        sourceSpeech: structuredClone(
-          source.sourceSpeech
-            ?.filter(s => ready.has(s.assetId))
-            .map(({ assetId, segments, range, localRecognition }) => ({
-              assetId,
-              segments,
-              range,
-              localRecognition,
-            }))
-        ),
+        sourceSpeech: structuredClone(speech),
         sourceReviews: structuredClone(
           source.sourceReviews?.filter(r => ready.has(r.assetId))
         ),

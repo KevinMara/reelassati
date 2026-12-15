@@ -15,7 +15,9 @@ import { useWorkspace } from "@/providers/workspace";
 import { useUiText } from "@/lib/i18n/ui";
 import { readShortEnd, shortReleaseTarget } from "@/lib/short-speech-release";
 import { shortSpeechWarning } from "@/lib/speech-cut-safety";
-import { clippingSpeech, createClippingProject } from "@/lib/clipping-project";
+import {
+  clippingCaptionReview, clippingSpeech, createClippingProject, protectedShortReview,
+} from "@/lib/clipping-project";
 import { observeShortPreview, sampleShortCanvas, type CanvasSample, type ShortUpload } from "@/lib/short-canvas-sampling";
 import { shortSource } from "@/lib/short-canvas";
 import { reusableShort, sameRecording, shortProjectId } from "@/lib/short-project-id";
@@ -627,13 +629,16 @@ function ClipReview({
       const stale = () =>
         new Error(ui("Your edit changed. Please try again with the current timeline."));
       if (customSpeech && !speech) throw stale();
+      const captions = clippingCaptionReview(workspace, asset, speech, customSpeech);
       const items = await Promise.all(
-        selected.map(async d => ({
-          ...d,
-          projectId: await shortProjectId(
-            asset.id, Number(d.start), Number(d.end), workspace, speech
-          ),
-        }))
+        selected.map(async d => {
+          const start = Number(d.start), end = Number(d.end);
+          const captionReview = protectedShortReview(captions, speech, start, end);
+          return {
+            ...d, captionReview,
+            projectId: await shortProjectId(asset.id, start, end, workspace, speech, !!captionReview),
+          };
+        })
       );
       // Check both the existing-project shortcut and the actual write snapshot.
       // Two tabs may have independently chosen the first unused range key.
@@ -643,7 +648,10 @@ function ClipReview({
           (customSpeech && !latest) ||
           (latest !== speech && JSON.stringify(latest) !== JSON.stringify(speech))
         ) throw stale();
+        const latestReview = clippingCaptionReview(current, asset, latest, customSpeech);
         for (const d of items) {
+          const next = protectedShortReview(latestReview, latest, Number(d.start), Number(d.end));
+          if (JSON.stringify(next) !== JSON.stringify(d.captionReview)) throw stale();
           const found = current.projects.find(p => p.id === d.projectId);
           if (found && !reusableShort(
             found, current, asset.id, Number(d.start), Number(d.end), speech
@@ -671,7 +679,8 @@ function ClipReview({
         }
       }
       const [draft] = items;
-      const match = items.length === 1 && speech && !workspace.projects.some(p => p.id === draft.projectId)
+      const match = items.length === 1 && speech && !draft.captionReview &&
+        !workspace.projects.some(p => p.id === draft.projectId)
         ? await sampleShortCanvas(asset, player.current, samples.current, draft.projectId,
             Number(draft.start), Number(draft.end), job.signal, localUpload)
         : undefined;
@@ -724,6 +733,7 @@ function ClipReview({
               end: Number(d.end),
               title: d.title.trim(),
               sourceSpeech: speech,
+              captionReview: d.captionReview,
               keepFullSourceSpeech: !fullSpeechStored,
               projectId: d.projectId,
             })

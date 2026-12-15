@@ -70,9 +70,12 @@ export async function shortProjectId(
   start: number,
   end: number,
   workspace: Sources,
-  supplied?: SourceSpeech
+  supplied?: SourceSpeech,
+  preserveSourceCaptions = false
 ) {
   const parts = [assetId, start, end];
+  // Never reuse or overwrite an earlier edit with a generated subtitle layer.
+  if (preserveSourceCaptions) parts.push("source-captions-v1");
   const base = await id(parts);
   const projects = new Map(workspace.projects.map(p => [p.id, p]));
   const matches = (p: EditProject) =>

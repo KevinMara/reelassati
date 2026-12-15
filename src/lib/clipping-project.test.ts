@@ -2,8 +2,10 @@ import { describe, expect, it } from "vitest";
 import { buildEditorialSpeechEvidence } from "@contracts/editorial-evidence";
 import type { SourceSpeech } from "@contracts/source-speech";
 import { savedSourceSpeech } from "@contracts/source-speech";
-import type { Asset } from "@contracts/workspace";
-import { createClippingProject } from "./clipping-project";
+import type { Asset, EditProject } from "@contracts/workspace";
+import type { SavedAnalyzerReport } from "@contracts/analyzer-report";
+import type { SourceReview } from "@contracts/source-review";
+import { clippingCaptionReview, createClippingProject, protectedShortReview } from "./clipping-project";
 
 const asset: Asset = {
   id: "original",
@@ -47,6 +49,54 @@ const speech: SourceSpeech = {
     },
   ],
 };
+
+describe("subtitles already in the picture", () => {
+  const review: SourceReview = {
+    assetId: asset.id, reviewedAt: "2026-03-01", captions: "present", captionNote: "Open subtitles",
+    audio: "present", audioNote: "", summary: "Old recommendations", moments: [],
+    visualProtection: {
+      version: 1, sourceDuration: asset.duration!, coverage: "complete", observedText: [],
+      reviewedRanges: [{start: 0, end: asset.duration!}],
+      regions: [{id:"text",kind:"text",start:8,end:16,confidence:.95,
+        rect: {x:.15,y:.8,width:.7,height:.1}}],
+    },
+  };
+  const linked = (...sourceReviews: SourceReview[]) => ({
+    projects: [{sourceReviews} as EditProject],
+  });
+  it("keeps measured speech and source facts without generating a second set of captions", () => {
+    const captionReview = clippingCaptionReview(linked(review), asset, speech);
+    const short = createClippingProject({
+      ...input, sourceSpeech: speech, captionReview, keepFullSourceSpeech: false,
+    });
+    expect(short.transcript).toEqual([]);
+    expect(short.sourceSpeech?.[0].segments).toEqual(speech.segments.slice(1));
+    expect(short.sourceReviews?.[0]).toMatchObject({assetId: asset.id, captions:"present", summary:""});
+    expect(review.summary).toBe("Old recommendations");
+    expect(protectedShortReview(captionReview, speech, 0, 7)).toBeUndefined();
+  });
+  it("leaves explicit subtitle files editable and never borrows a different source's review", () => {
+    expect(clippingCaptionReview(linked(review), asset, speech, speech)).toBeUndefined();
+    expect(clippingCaptionReview(linked({...review, assetId:"other"}), asset, speech)).toBeUndefined();
+    expect(clippingCaptionReview(linked({...review, visualProtection:{
+      ...review.visualProtection!,sourceDuration:40,
+    }}), asset, speech)).toBeUndefined();
+    expect(clippingCaptionReview(linked(review, {
+      ...review, reviewedAt:"2026-03-11", captions:"absent",
+    }), asset, speech)).toBeUndefined();
+    expect(createClippingProject({...input, sourceSpeech:speech}).transcript.length).toBeGreaterThan(0);
+  });
+  it("can use a matching Analyzer report without copying the proposals or unrelated reports", () => {
+    const forReport = (id = asset.id, duration = asset.duration) => clippingCaptionReview({
+      projects: [], analyzerReports: [{
+        assetId:id, duration, createdAt:review.reviewedAt, result:{review,insights:[]},
+      } as unknown as SavedAnalyzerReport],
+    }, asset, speech);
+    expect(forReport()).toMatchObject({assetId:asset.id, captions:"present",summary:""});
+    expect(forReport("other")).toBeUndefined();
+    expect(forReport(asset.id, 23)).toBeUndefined();
+  });
+});
 
 describe("editable clipping projects", () => {
   it("keeps a sibling short's source words without treating an excerpt as a complete recording", () => {
