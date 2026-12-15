@@ -6,6 +6,9 @@ import {
   captureEditStyle,
   normalizeEditStyleTemplate,
 } from "../contracts/edit-style-template";
+import { publishAutonomousSteps } from "../src/lib/autonomous-live-publish";
+import { restoreEditorRevision } from "../src/lib/editor-history";
+import { currentEditBrief } from "../src/lib/current-edit-brief";
 import { captureEditBlueprint } from "../contracts/edit-template-blueprint";
 
 const sqlite = new DatabaseSync(":memory:");
@@ -94,6 +97,58 @@ afterAll(() => {
 });
 
 describe("real SQLite workspace separation", () => {
+  it("serves only the current Auto-edit decisions after save, Undo, reopen and Redo", async () => {
+    const owner = "timeline-undo@example.com";
+    const load = async () => (await (await request("/api/workspace", "default", "GET", undefined, owner)).json())
+      .workspace as ReturnType<typeof createEmptyWorkspace>;
+    let workspace = await load();
+    const before: EditProject = {
+      id: "undo-grade", title: "Test", template: "blank", status: "editing", platform: "instagram",
+      aspectRatio: "1:1", duration: 10, playhead: 0, createdAt: "", updatedAt: "",
+      transcript: [], proposedChanges: [], qualitySignals: [], revisions: [],
+      clips: [{ id: "source", track: "video", label: "Shot", start: 0, duration: 10,
+        inPoint: 0, outPoint: 10, color: "#123456", locked: false }],
+    };
+    workspace.projects = [before];
+    const save = async (value: typeof workspace) => {
+      const result = await request("/api/workspace", "default", "PUT", { workspace: value }, owner);
+      expect(result.status).toBe(200);
+      workspace = await load();
+      return workspace;
+    };
+    const download = async () => {
+      const project = workspace.projects[0];
+      const receipt = await currentEditBrief(project, () => workspace.projects[0], async () =>
+        (await request("/api/projects/undo-grade/edit-brief", "default", "GET", undefined, owner)).json(),
+        new AbortController().signal);
+      expect(receipt).toBeDefined();
+      return receipt!.brief.project as Record<string, unknown>;
+    };
+    await save(workspace);
+    const initial = await download();
+    const grade: EditProject["proposedChanges"][number] = {
+      id: "op", type: "style", label: "Grade", reason: "Requested", confidence: 1,
+      intensity: "light", start: 0, end: 10, targetClipIds: ["source"], parameters: { contrast: 1.04 },
+      status: "accepted", reviewedAt: "2026-09-10T00:00:00Z",
+    };
+    await publishAutonomousSteps({
+      original: workspace.projects[0],
+      steps: [{ label: "Grade", project: { ...workspace.projects[0],
+        clips: [{ ...before.clips[0], contrast: 1.04 }], proposedChanges: [grade] } }],
+      update: fn => save(fn(workspace)),
+      checkpoint: vi.fn(), onStep: vi.fn(),
+    });
+    const applied = await download();
+    expect(applied.acceptedChanges).toEqual([grade]);
+    const history = workspace.projects[0].revisions;
+    await save({ ...workspace, projects: [restoreEditorRevision(workspace.projects[0], 0)] });
+    expect(await download()).toEqual(initial);
+    expect(workspace.projects[0].proposedChanges).toEqual([grade]);
+    expect(workspace.projects[0].revisions).toEqual(history);
+    await save({ ...workspace, projects: [restoreEditorRevision(workspace.projects[0], 1)] });
+    expect(await download()).toEqual(applied);
+  });
+
   it("accepts a negotiated gzip save and recognizes the same write in ordinary JSON", async () => {
     const owner = "large-save@example.com";
     const { workspace, workspaceSaveGzip } = await (await request("/api/workspace", "default", "GET", undefined, owner)).json();

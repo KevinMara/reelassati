@@ -1,3 +1,4 @@
+import { EDGE_NOTE } from "./editorial-repair-notes";
 import type { Asset, EditOperation, EditProject } from "./workspace";
 import { delegatesEditChoices } from "./automatic-direction";
 import { isPrimaryFootage } from "./timeline-layers";
@@ -12,7 +13,7 @@ export type ForegroundBox = {
   band: number;
 };
 type Probe = { sourceTime: number; box?: ForegroundBox };
-export const EDGE_NOTE = "Eased back to the original framing before the moving foreground reached the side.";
+export { EDGE_NOTE };
 
 // The *same* compact region has to grow, travel laterally, reach the edge
 // and continue through it. A single bright point, a constant-size pan or

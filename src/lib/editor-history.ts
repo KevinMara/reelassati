@@ -1,4 +1,4 @@
-import type { EditProject, EditRevision } from "@contracts/workspace";
+import { editApprovalKey, type EditProject, type EditRevision } from "@contracts/workspace";
 import { contentDuration } from "./edit-timeline";
 
 export function currentRevisionIndex(
@@ -38,6 +38,22 @@ export function restoreEditorRevision(
   const revision = project.revisions[index];
   if (!revision) return project;
   const duration = revision.duration ?? contentDuration(revision.clips);
+  // Only crossing a recorded Auto-edit toggles its decisions. Manual steps,
+  // older snapshots and separate chat approvals carry no such marker.
+  const from = currentRevisionIndex(project);
+  const hidden = new Set(Array.isArray(project.undoneAutoEditKeys) ? project.undoneAutoEditKeys : []);
+  for (let i = Math.min(from, index) + 1; i <= Math.max(from, index); i++) {
+    const keys = project.revisions[i].autoEditKeys;
+    if (!Array.isArray(keys)) continue;
+    for (const key of keys) {
+      if (index < from) hidden.add(key);
+      else hidden.delete(key);
+    }
+  }
+  const undone = (project.proposedChanges ?? []).slice(-120)
+    .filter(change => change.status === "accepted")
+    .map(editApprovalKey)
+    .filter(key => hidden.has(key));
   return {
     ...project,
     revisionIndex: index,
@@ -47,7 +63,8 @@ export function restoreEditorRevision(
     captionStyle: revision.captionStyle,
     captionAppearance: revision.captionAppearance,
     aspectRatio: revision.aspectRatio ?? project.aspectRatio,
-    frameRate: revision.frameRate ?? 30,
+    frameRate: revision.frameRate,
+    undoneAutoEditKeys: undone.length ? undone : undefined,
     trackSettings: structuredClone(revision.trackSettings),
     storyBeats: revision.storyBeats,
     duration,

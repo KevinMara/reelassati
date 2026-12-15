@@ -3,6 +3,7 @@ import type {
   EditRevision,
   WorkspaceDocument,
 } from "@contracts/workspace";
+import { editApprovalKey } from "@contracts/workspace";
 import { appendEditorRevisions, currentRevisionIndex } from "./editor-history";
 import { v4 as createUuid } from "uuid";
 
@@ -18,6 +19,7 @@ export const timelineFingerprint = (project: EditProject) =>
     project.duration,
     project.aspectRatio,
     project.frameRate,
+    project.undoneAutoEditKeys,
     // The server retains the latest 120 operations and rehydrates provenance.
     // Neither acknowledgement changes the requested edit itself.
     project.proposedChanges.slice(-120).map(operation => ({
@@ -56,6 +58,7 @@ const revision = (
  * Every saved step verifies the last timeline, so concurrent manual work wins. */
 export async function publishAutonomousSteps(input: {
   original: EditProject;
+  gradeOnly?: boolean;
   steps: Array<{ label: string; project: EditProject }>;
   update: (
     fn: (workspace: WorkspaceDocument) => WorkspaceDocument
@@ -67,6 +70,9 @@ export async function publishAutonomousSteps(input: {
   let expectedHistory = historyFingerprint(input.original);
   const before = revision(input.original, "Before auto-edit"),
     afterId = createUuid();
+  // Compare each saved step to the original, including partial publication.
+  // Never claim prior approvals or a separate review of an existing proposal.
+  const existing = new Set(input.original.proposedChanges.map(change => change.id));
   let started = false;
   for (const [index, step] of input.steps.entries()) {
     input.checkpoint();
@@ -85,6 +91,13 @@ export async function publishAutonomousSteps(input: {
           "Your timeline changed during the edit. No further steps were applied. Use Undo to review the saved auto-edit steps."
         );
       const after = revision(step.project, "Auto-edit", afterId);
+      // The timeline guard checks transcript content. A grade never prepared
+      // new speech, so a newer registration belongs on both sides of Undo.
+      if (input.gradeOnly)
+        before.transcriptProvenance = after.transcriptProvenance = current.transcriptProvenance;
+      after.autoEditKeys = step.project.proposedChanges.slice(-120)
+        .filter(change => change.status === "accepted" && !existing.has(change.id))
+        .map(editApprovalKey);
       const history = started
         ? {
             revisions: current.revisions.map(r =>
@@ -96,6 +109,11 @@ export async function publishAutonomousSteps(input: {
       const next = {
         ...current,
         ...step.project,
+        ...(input.gradeOnly ? {
+          sourceSpeech: current.sourceSpeech,
+          sourceReviews: current.sourceReviews,
+          transcriptProvenance: current.transcriptProvenance,
+        } : {}),
         title: current.title,
         folderId: current.folderId,
         editorChat: current.editorChat,

@@ -644,6 +644,90 @@ describe("foreground K3 auto-edit planning", () => {
   };
   const stillsAt = (...times: number[]) =>
     times.map(sourceTime => ({ clipId: "clip", sourceTime, url }));
+  it.each(["Build", "Estimate"])("certifies a narrower running grade once from %s without another hold", async origin => {
+    const previous = nextOutput, before = balance(), calls = providerCalls.length;
+    const current = async () => (await (await request("/api/workspace")).json()).workspace as WorkspaceDocument;
+    const workspace = await current(), initial = workspace.projects[0], owner = "owner@example.com";
+    const ledger = () => sqlite.prepare("SELECT COUNT(*) AS n FROM credit_ledger").get()!.n;
+    const buildId = crypto.randomUUID(), createdAt = new Date().toISOString();
+    const planId = origin === "Build" ? buildId : crypto.randomUUID();
+    const direction = "Applica il colore solo da 7 a 10 secondi. Lascia invariato tutto il resto.";
+    const text = "Correzione, applica il colore solo da 7 a 9 secondi. Lascia invariato tutto il resto.";
+    const path = "/api/projects/narrow-grade";
+    const save = async (value: WorkspaceDocument) => {
+      const response = await request("/api/workspace", { workspace: value }, owner, "PUT");
+      expect(response.status).toBe(200);
+      return (await response.json()).workspace as WorkspaceDocument;
+    };
+    try {
+      const turn = (id: string) => [
+        { id: id+"-input", role: "user" as const, createdAt, text: "Build",
+          inputDetails: [{ label: "Auto-edit direction", value: direction }] },
+        { id, role: "assistant" as const, createdAt, status: "running" as const,
+          text: "Building", activity: { kind: "auto-edit" as const, steps: [] } },
+      ];
+      const submitted = await save({ ...workspace, projects: [{ ...initial, editorChat: {
+        mode: "ask", maxCredits: 200, messages: turn(planId),
+      } }] });
+      nextOutput = { summary: "Grade 7 to 10", changes: [grade] };
+      const generated = await request("/api/ai/edit-plan", { ...await gradeInput(), graphicRequest: direction });
+      expect(generated.status).toBe(200);
+      const { changes } = await generated.json() as { changes: EditOperation[] };
+      const source = changes[0], count = ledger();
+      const body = { projectId: initial.id, buildId, changes };
+      expect((await request(path, body)).status).toBe(409);
+      const messages = submitted.projects[0].editorChat!.messages;
+      if (origin === "Estimate") {
+        messages[1].status = "ready";
+        messages.push(...turn(buildId));
+      }
+      messages.push({ id: buildId+"-grade", role: "user", createdAt, text });
+      const running = await save(submitted);
+      for (const patch of [{ buildId: "other" }, { projectId: "other" },
+        { changes: [{ ...source, start: 8 }] }, { changes: [{ ...source, parameters: { exposure: 1 } }] }])
+        expect((await request(path, { ...body, ...patch })).status).toBe(409);
+      expect((await request(path, body, "stranger@example.com")).status).toBe(409);
+      const response = await request(path, body);
+      expect(response.status).toBe(200);
+      const result = await response.json() as { changes: EditOperation[] };
+      expect(await (await request(path, body)).json()).toEqual(result);
+      const op = result.changes[0];
+      expect(op).toMatchObject({ type: "style", start: 7, end: 9, parameters: source.parameters, status: "proposed" });
+      expect(op.id).not.toBe(source.id);
+      expect(op.provenance?.recordId).not.toBe(source.provenance?.recordId);
+      expect(op.provenance?.marking.status).toBe("verified");
+      const project = running.projects[0];
+      const next = executeAutonomousPlan({ ...project, proposedChanges: [op] }, [op], running.assets);
+      const { publishAutonomousSteps } = await import("../src/lib/autonomous-live-publish");
+      await publishAutonomousSteps({
+        original: project, steps: [{ label: op.label, project: next }], checkpoint: () => undefined,
+        onStep: () => undefined, update: async fn => save(fn(await current())),
+      });
+      const reopened = (await current()).projects[0];
+      expect(reopened.clips.map(c => [c.inPoint, c.outPoint, c.exposure])).toEqual([
+        [0,7,undefined], [7,9,.25], [9,30,undefined],
+      ]);
+      expect(reopened.proposedChanges).toHaveLength(1);
+      expect(reopened.proposedChanges[0]).toMatchObject({ status: "accepted", provenance: op.provenance });
+      expect(reopened.revisions.at(-2)?.clips).toEqual(initial.clips);
+      expect(reopened.editorChat?.messages.at(-1)?.text).toBe(text);
+      expect((await request(path, body)).status).toBe(409);
+      const { restoreEditorRevision } = await import("../src/lib/editor-history");
+      const undone = restoreEditorRevision(reopened, reopened.revisions.length-2);
+      const fresh = crypto.randomUUID();
+      undone.editorChat!.messages.find(m => m.id === buildId)!.status = "completed";
+      undone.editorChat!.messages.push(...turn(fresh), { id: fresh+"-grade", role: "user", createdAt, text });
+      await save({ ...await current(), projects: [undone] });
+      expect((await request(path, { ...body, buildId: fresh })).status).toBe(409);
+      expect(ledger()).toBe(count);
+      expect(providerCalls).toHaveLength(calls+1);
+      expect(balance()).toBe(before-5);
+    } finally {
+      nextOutput = previous;
+      await save({ ...workspace, revision: (await current()).revision });
+    }
+  });
+
   it("isolates an exact grade on original video and explicit full-coverage sampled retries", async () => {
     const body = await gradeInput();
     const previous = nextOutput;

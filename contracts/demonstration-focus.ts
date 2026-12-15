@@ -1,9 +1,9 @@
+import { FOCUS_NOTE } from "./editorial-repair-notes";
 import { projectedSourceRegions } from "./graphic-planning-space";
 import { normalizeSourceVisualEvidence } from "./source-visual-evidence";
 import type { Asset, EditOperation, EditProject } from "./workspace";
 
-export const FOCUS_NOTE =
-  "Aligned the outline to the demonstrated area in the fitted video.";
+export { FOCUS_NOTE };
 
 /** Before signing a delegated Build, recover a source-space outline whose
  * center and dimensions identify a single detail, but which misses it on

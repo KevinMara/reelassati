@@ -1,3 +1,7 @@
+import { DETECT_ENDING, OPEN_DURATION } from "./automatic-direction";
+import type { SourceEvidence } from "./edit-decision-evidence";
+import type { EditProject } from "./workspace";
+
 /** A reference's observations retain its source clock. They are never edit instructions. */
 export const EDIT_REFERENCE_ASPECTS = [
   "Cut pacing",
@@ -94,4 +98,24 @@ export function editReference(brief: unknown) {
       aspects.length > EDIT_REFERENCE_ASPECTS.length || new Set(aspects).size !== aspects.length ||
       !aspects.every(a => EDIT_REFERENCE_ASPECTS.includes(a))) return;
   return { assetId: source.assetId, duration: source.duration, aspects: aspects as readonly string[], audio: data.audio };
+}
+
+/** Match the panel selection to this automatic request and to the actual
+ * target packet. Each consumer still checks its own selected aspect. */
+export function currentVideoReference(
+  project: EditProject, command: string, evidence: readonly SourceEvidence[]
+): boolean {
+  const brief = project.referenceStyleBrief;
+  const ref = editReference(brief);
+  const [clip] = project.clips;
+  if (!ref || project.editStyleTemplate || project.analyzerOptimization ||
+      project.clips.length !== 1 || clip.track !== "video" || !clip.assetId ||
+      clip.assetId === ref.assetId || clip.hidden || clip.locked ||
+      clip.start !== 0 || clip.inPoint !== 0 || (clip.speed ?? 1) !== 1 ||
+      !(Math.abs(clip.outPoint - clip.duration) < 1e-6 &&
+        Math.abs(clip.duration - project.duration) < 1e-6) ||
+      !command.includes("Reference style evidence: " + brief + ". " + OPEN_DURATION + " " + DETECT_ENDING))
+    return false;
+  const inputs = evidence.filter(row => row.assetId === clip.assetId);
+  return inputs.length === 1 && inputs[0].input === "original";
 }

@@ -1,13 +1,33 @@
 import type { EditOperation, EditProject } from "./workspace";
 import { directSoundReference } from "./reference-brief";
 import { numberChanges } from "./number-state";
+import { graphicFrameBoundary } from "./motion-graphics";
 import type { SourceEvidence } from "./edit-decision-evidence";
 import { delegatesEditChoices } from "./automatic-direction";
-import { catalogAttackFrame, editorAudioCatalog } from "./editor-audio-catalog";
+import { catalogAttackFrame, catalogSoundPeakSeconds, editorAudioCatalog } from "./editor-audio-catalog";
 
 const together = (a: number, b: number) => Math.abs(a - b) < .001;
 const mentions = (s: string, value: string) => s.split(/[^\p{L}\d]+/u).includes(value);
-const stroke = /\b(?:strikethrough|strike[- ]?(?:through)?|cross(?:ed|es|ing)? out|barrat[oaie]|tachad[oa]s?|durchgestrichen|red (?:line|bar|stroke)|(?:barra|linea) rossa|(?:línea|barra) roja)\b/iu;
+// Search hints only. Use Unicode boundaries for accented and non-Latin
+// words. Every language still needs the two matching OCR and ink states.
+const strokeWords = [
+  /strikethrough|strike[- ]?(?:through)?|cross(?:ed|es|ing)? out|red (?:line|bar|stroke)/,
+  /barrat[oaie]|(?:barra|linea|riga) rossa|tachad[oa]s?|(?:línea|barra) roja/,
+  /barrée?s?|rayée?s?|(?:trait|barre|ligne) rouge|riscad[oa]s?|linha vermelha/,
+  /durchgestrichen|rote[rn]? (?:linie|strich)|doorgestreept|rode streep/,
+  /przekreślon[aye]|czerwona linia|tăiat[ăe]?|linie roșie/,
+  /зач[её]ркнут[аоы]?|красная линия|закреслен[аеио]|червона лінія/,
+];
+const stroke = new RegExp(
+  "(?:^|[^\\p{L}\\p{M}\\p{N}_])(?:" + strokeWords.map(re => re.source).join("|") +
+  ")(?![\\p{L}\\p{M}\\p{N}_])", "iu"
+);
+function observedStroke(note: string) {
+  const text = note.normalize("NFC");
+  const hit = stroke.exec(text);
+  return hit && !/(?:^|[^\p{L}])(?:no|not|non|sin|sans|pas(?: de)?|aucun[e]?|não|sem|nicht|kein[e]?|geen|niet|nie|nu|не)$/iu
+    .test(text.slice(0,hit.index).trimEnd());
+}
 
 /** A reference can inform the role, never supply the target clock. Preserve
  * the existing clean-board treatment when its stricter criteria apply. */
@@ -53,7 +73,7 @@ export function strikeTargets(p: EditProject) {
   const at = next.start;
   const notes = review.observations.filter(o => o.start > old.start &&
     o.start + 1.3 <= at && together(o.end,at) && (o.confidence ?? 0) >= .8 &&
-    mentions(o.visualEvidence,old.text) && stroke.test(o.visualEvidence));
+    mentions(o.visualEvidence,old.text) && observedStroke(o.visualEvidence));
   if (notes.length !== 1 || !review.observations.some(o => together(o.start,at) &&
       (o.confidence ?? 0) >= .8 && mentions(o.visualEvidence,next.text))) return [];
   const strike = notes[0].start, from = strike - .65, to = at + .65;
@@ -79,7 +99,7 @@ export function strikeTargets(p: EditProject) {
 
 const round = (t: number) => Math.round(t * 1e6) / 1e6;
 const guard = .06;
-export function strikeOption(p: EditProject, measurements: unknown, request: unknown,
+export function measuredPair(p: EditProject, measurements: unknown, request: unknown,
   evidence: readonly SourceEvidence[]) {
   if (!delegatesEditChoices(request) || !Array.isArray(measurements) || measurements.length > 120) return;
   const [before,after] = strikeTargets(p);
@@ -95,13 +115,26 @@ export function strikeOption(p: EditProject, measurements: unknown, request: unk
     if (rows.length !== 1 || m.state !== t.state || m.assetId !== clip.assetId ||
         m.crossedInk !== true || m.reviewedAt !== t.reviewedAt || !Number.isFinite(m.sourceTime) ||
         Math.abs(t.text.start - m.sourceTime) > .5) return;
-    return m as { sourceTime: number; quietUntil?: number };
+    // Audio is optional. Validate each quiet window independently and do
+    // not let a missing or unusable window erase the measured visual pair.
+    const sourceTime: number = m.sourceTime;
+    const quietUntil: number | undefined = Number.isFinite(m.quietUntil) &&
+      m.quietUntil > sourceTime && m.quietUntil <= Math.min(clip.outPoint,sourceTime + 1.001)
+      ? m.quietUntil : undefined;
+    return { sourceTime, quietUntil };
   });
-  if (!first || !second || second.sourceTime - first.sourceTime < 1.3 ||
-      first.quietUntil == null || !Number.isFinite(first.quietUntil) ||
-      first.quietUntil > Math.min(clip.outPoint,first.sourceTime + 1.001)) return;
+  if (!first || !second || second.sourceTime - first.sourceTime < 1.3) return;
   const offset = clip.start - clip.inPoint;
-  const frame = Math.ceil((first.sourceTime + offset) * fps - 1e-6);
+  return { before, after, clip, fps, offset, first, second };
+}
+
+export function strikeOption(p: EditProject, measurements: unknown, request: unknown,
+  evidence: readonly SourceEvidence[]) {
+  const pair = measuredPair(p, measurements, request, evidence);
+  if (!pair) return;
+  const { before, after, clip, fps, offset, first } = pair;
+  if (first.quietUntil == null) return;
+  const frame = graphicFrameBoundary(first.sourceTime + offset, fps);
   const start = round(frame / fps);
   const quietUntil = p.transcript.reduce((limit,t) =>
     t.end > start-.05 ? Math.min(limit,t.start) : limit, first.quietUntil + offset);
@@ -148,4 +181,75 @@ export function selectedStrike(offer: ReturnType<typeof strikeOption>, raw: unkn
     reason: "A short descending cue marks the first visible strike through " + offer.rejected +
       " without announcing the replacement " + offer.replacement + ".",
   } as const;
+}
+
+// A confirmation must name a single answer affirmatively. A nearby numeric
+// token alone can describe the rejected value or an instruction to avoid it.
+function confirmsAnswer(op: EditOperation, value: string) {
+  const label = op.label.trim().normalize("NFKC");
+  const reason = (op.reason ?? "").normalize("NFKC");
+  if (/\b(?:no|not|never|avoid|skip|reject(?:ed)?|wrong|incorrect|don't|don’t|without|non|mai|senza|evita|sbagliat[oa]|errat[oa]|nunca|sin|evitar|pas|sans|nicht|kein)\b/iu.test(reason)) return false;
+  const named = /^(?:(?:soft|gentle|quiet|subtle|short) )?confirmation(?: (?:chime|cue|tone|sound|ding))? (?:on|at|for) (?:the )?(\d+)(?: (?:swap|reveal|change|replacement))?[.!]?$/iu.exec(label)
+    ?? /^(?:conferma (?:su|del|per)|confirmación (?:en|del|para)) (\d+)[.!]?$/iu.exec(label);
+  return named?.[1] === value && (reason.match(/\p{N}+/gu) ?? []).every(n => n === value);
+}
+
+/** A catalog peak can be the last note. In a delegated correction, avoid
+ * announcing success on the rejected value or losing the first note in a
+ * ripple. Resolve only the planner's implicit scene cue before signing. */
+export function alignReplacementConfirmation(
+  ops: EditOperation[], p: EditProject, measurements: unknown, request: unknown,
+  evidence: readonly SourceEvidence[], raw: unknown
+) {
+  if ((!p.editStyleTemplate && !p.referenceStyleBrief) ||
+      !Array.isArray(raw) || ops.length !== raw.length ||
+      ops.some((op,i) => op.status !== "proposed" || op.provenance || op.reviewedAt ||
+        raw[i]?.provenance || raw[i]?.reviewedAt ||
+        (raw[i]?.status != null && raw[i].status !== "proposed") ||
+        !["silence","style","graphic","sound"].includes(op.type) ||
+        !(op.start >= 0 && op.end > op.start && op.end <= p.duration))) return ops;
+  const pair = measuredPair(p, measurements, request, evidence);
+  if (!pair) return ops;
+  const { after, clip, fps, offset, second } = pair;
+  if (second.quietUntil == null || !Number.isFinite(second.quietUntil) ||
+      second.quietUntil > Math.min(clip.outPoint, second.sourceTime + 1.001)) return ops;
+  const at = second.sourceTime + offset;
+  const strike = pair.first.sourceTime + offset;
+  const cuts = ops.filter(op => op.type === "silence").sort((a,b) => a.start-b.start);
+  if (cuts.some((op,i) => op.targetClipIds?.length !== 1 || op.targetClipIds[0] !== clip.id ||
+      (op.start < strike + guard && op.end > strike - guard) ||
+      op.start < (cuts[i-1]?.end ?? 0) || op.end > at - guard)) return ops;
+  const removed = cuts.reduce((sum,c) => sum + c.end - c.start, 0);
+  // Operations use the uncut clock. Round on the eventual delivery clock.
+  const frame = graphicFrameBoundary(at - removed, fps);
+  const start = round(frame / fps + removed);
+  const sounds = ops.filter(op => op.type === "sound");
+  const catalog = (op: EditOperation) => editorAudioCatalog.find(s => "catalog:" + s.id === op.parameters?.assetId);
+  const fx = sounds.filter(op => catalog(op)?.type === "sfx");
+  if (fx.length !== 1 || sounds.length > 2) return ops;
+  const [op] = fx, params = op.parameters, sound = catalog(op)!;
+  const attack = catalogAttackFrame(sound), peak = catalogSoundPeakSeconds(sound);
+  const row = raw[ops.indexOf(op)], cue = row?.cue;
+  if (!params || !sound.tags.includes("ui") ||
+      !sound.tags.some(tag => ["complete","checkpoint","check"].includes(tag)) ||
+      sound.duration > .7 || attack == null || attack > 480 || peak < .08 ||
+      !together(op.end-op.start,sound.duration) || !together(op.start+peak,at) ||
+      params.sourceIn || !(params.volume != null && params.volume > 0 && params.volume <= .2) ||
+      Object.keys(params).some(k => !["assetId","volume","sourceIn"].includes(k)) ||
+      op.targetClipIds?.length !== 1 || op.targetClipIds[0] !== clip.id ||
+      typeof cue?.sceneId !== "string" || !cue.sceneId || cue.edge !== "start" || cue.align !== "peak" ||
+      cue.speechId != null || cue.wordIndex != null || row.start != null || row.end != null ||
+      row.parameters?.syncGraphicLabel || row.parameters?.syncGraphicSourceTime != null ||
+      !confirmsAnswer(op, after.text.text)) return ops;
+  const end = round(start + sound.duration);
+  if (end + guard > Math.min(p.duration,second.quietUntil + offset,after.text.end + offset) ||
+      p.transcript.some(t => t.end > start - guard && t.start < end + guard)) return ops;
+  const bed = sounds.find(s => s !== op);
+  if (bed && (catalog(bed)?.type !== "music" || bed.start !== 0 || !together(bed.end,p.duration) ||
+      bed.targetClipIds?.length !== 1 || bed.targetClipIds[0] !== clip.id ||
+      bed.parameters?.syncGraphicLabel || bed.parameters?.syncGraphicSourceTime != null ||
+      (bed.parameters?.volume ?? 1) > .15)) return ops;
+  const aligned = { ...op, start, end,
+    reason: "Start the full confirmation at the visible replacement " + after.text.text + "." };
+  return ops.map(o => o === op ? aligned : o);
 }

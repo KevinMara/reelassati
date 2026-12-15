@@ -1,6 +1,5 @@
 import { editorReceiptUi } from "./i18n/locales/ui-editor-receipts";
-import { CAMERA_CONTINUITY_NOTE } from "@contracts/automatic-push";
-import { EDGE_NOTE } from "@contracts/edge-passage";
+import { EDITORIAL_REPAIR_NOTES } from "@contracts/editorial-repair-notes";
 import { PAUSE_HELD, SPEECH_TRIM_HELD, VISUAL_PAUSE_HELD } from "@contracts/editor-errors";
 import type { AutonomousGraphicReview } from "./autonomous-execution";
 import type { EditOperation, EditProject } from "@contracts/workspace";
@@ -318,10 +317,19 @@ export function savedAutoEditPlan(
   if (!text) return;
   // Only the fixed server suffix is interface copy. Leave the model's
   // explanation and any user-authored text in their original language.
-  const suffix = [CAMERA_CONTINUITY_NOTE, EDGE_NOTE].find(note =>
+  const suffix = EDITORIAL_REPAIR_NOTES.find(note =>
     activity.planSummary?.endsWith(" " + note)
   );
-  const plan = suffix ? text.slice(0, -suffix.length) + ui(suffix) : text;
+  let plan = text;
+  if (suffix) {
+    const prefix = text.slice(0, -suffix.length);
+    // Only the exact count followed by a single fixed note is server copy.
+    const count = /^Prepared ([1-9]\d*) changes\. $/.exec(prefix)?.[1];
+    const label = count && ui("Prepared changes");
+    plan = label && label !== "Prepared changes"
+      ? `${label} (${count}) · ${ui(suffix)}`
+      : prefix + ui(suffix);
+  }
   return `${ui("Plan")}: ${plan}`;
 }
 

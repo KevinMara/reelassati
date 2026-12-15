@@ -277,6 +277,8 @@ export interface QualitySignal {
 }
 
 export interface EditRevision {
+  /** Newly accepted decisions in this Auto-edit only. Never copy a signed record into history. */
+  autoEditKeys?: string[];
   frameRate?: import("./export-settings").ExportFrameRate;
   trackSettings?: import("./timeline-mixer").TimelineTrackSettings[];
   storyBeats?: import("./story-beats").StoryBeat[];
@@ -314,6 +316,8 @@ export interface EditProject {
   editorChat?: import("./editor-chat").EditorChatState;
   /** Selected revision; preserves undo/redo after navigation and batched imports. */
   revisionIndex?: number;
+  /** Undone decisions stay in the approval log, even after a new branch drops Redo. */
+  undoneAutoEditKeys?: string[];
   /** Caption preset shared by the scrubbed preview and exported subtitles. */
   captionStyle?: string;
   captionAppearance?: import("./editor-presets").CaptionAppearance;
@@ -342,6 +346,20 @@ export interface EditProject {
   revisions: EditRevision[];
   activeAssetId?: string;
   lastCommand?: string;
+}
+
+// A later review of the same proposal is an independent decision. Server
+// reconciliation can refresh provenance without changing this identity.
+export function editApprovalKey(change: EditOperation) {
+  return JSON.stringify([change.id, change.reviewedAt]);
+}
+
+/** Active edit brief only. Chat, approvals and provenance retain the full log. */
+export function acceptedChangesForBrief(project: EditProject) {
+  const hidden = new Set(Array.isArray(project.undoneAutoEditKeys) ? project.undoneAutoEditKeys : []);
+  return project.proposedChanges.filter(change =>
+    change.status === "accepted" && !hidden.has(editApprovalKey(change))
+  );
 }
 
 export interface ScriptDraft {

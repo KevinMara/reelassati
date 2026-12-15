@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { continuousAutomaticScore } from "./automatic-score";
+import { DETECT_ENDING, OPEN_DURATION } from "./automatic-direction";
+import { currentVideoReference, encodeReferenceBrief } from "./reference-brief";
 import { executeAutonomousPlan, preflightAutonomousPlan } from "./autonomous-execution";
 import { assertExecutableEditPlan } from "./edit-planning-context";
 import { assertPlannedAutonomousComposition } from "./autonomous-operation-order";
@@ -33,14 +35,14 @@ const effect: EditOperation = {
     fadeOut: 0.02, sourceIn: 0.02 },
 };
 const plan = [late, effect, music, cut];
-const replay = (ops: EditOperation[]) => {
+const replay = (ops: EditOperation[], source = picture) => {
   assertExecutableEditPlan(ops);
-  assertPlannedAutonomousComposition(picture, ops);
-  const review = preflightAutonomousPlan(picture, ops, assets, undefined, { request: "" }, [], true);
+  assertPlannedAutonomousComposition(source, ops);
+  const review = preflightAutonomousPlan(source, ops, assets, undefined, { request: "" }, [], true);
   expect(review.omitted).toEqual([]);
   expect(review.omittedSounds ?? []).toEqual([]);
   return executeAutonomousPlan(
-    { ...picture, proposedChanges: structuredClone(ops) }, review.changes, assets
+    { ...source, proposedChanges: structuredClone(ops) }, review.changes, assets
   );
 };
 
@@ -73,6 +75,72 @@ describe("new automatic continuous music", () => {
     expect(cue.outPoint).toBeCloseTo(0.22);
     expect(cue.duration).toBeCloseTo(0.2);
   });
+
+describe("an automatic score selected with a direct video", () => {
+  const evidence = {
+    version: 1, source: { assetId: "example", duration: 14.866667, clock: "source" },
+    selectedAspects: ["Cut pacing", "Framing and color", "Music mood and sound placement"],
+    audio: { presence: "present", technicalParameters: "unknown", reviewPresence: "unknown",
+      measured: { basis: "local-decoded-channels-v1", duration: 14.85, channels: 2,
+        peakDbfs: -5.4, rmsDbfs: -24.3, quiet: [[1.1, 2]], accents: [2] } },
+  };
+  const brief = encodeReferenceBrief(evidence);
+  const cmd = "Reference style evidence: " + brief + ". " + OPEN_DURATION + " " + DETECT_ENDING;
+  const original = { assetId: "take", input: "original" as const };
+  const video = { ...picture.clips[0], duration: 11.52, outPoint: 11.52 };
+  const source = { ...picture, clips: [video], duration: 11.52, referenceStyleBrief: brief };
+  const quietBed = { ...music, end: 11.52, parameters: {
+    ...music.parameters, volume: .1, fadeIn: .25, fadeOut: .75,
+  } };
+  const operations = [
+    { ...cut, start: 3.3, end: 4.6 }, { ...late, start: 8.7, end: 9.4 },
+    quietBed, { ...effect, start: 9.249833, end: 9.886817,
+      parameters: { assetId: "catalog:zen-complete", sourceIn: 0, volume: .12 } },
+  ];
+
+  it("plays the bed uninterrupted across two pauses without modifying any other layer", () => {
+    const active = currentVideoReference(source, cmd, [original]);
+    expect(active).toBe(true);
+    const adapted = continuousAutomaticScore(source, operations, "", active)!;
+    expect(adapted.filter((op, i) => op !== operations[i]).map(op => op.id)).toEqual(["bed"]);
+    const before = replay(operations, source);
+    const after = replay(JSON.parse(JSON.stringify(adapted)), source);
+    const bed = (project: EditProject) => project.clips.filter(c => c.assetId === "catalog:chill-lofi");
+    const other = (project: EditProject) => project.clips.filter(c => c.assetId !== "catalog:chill-lofi");
+    expect(bed(before)).toHaveLength(3);
+    expect(bed(after)).toHaveLength(1);
+    expect(bed(after)[0]).toMatchObject({ start: 0, inPoint: 0, volume: .1, fadeIn: .25, fadeOut: .75 });
+    expect(bed(after)[0].duration).toBeCloseTo(9.52, 6);
+    expect(bed(after)[0].outPoint).toBeCloseTo(9.52, 6);
+    expect(other(after)).toEqual(other(before));
+  });
+
+  it("requires the selected, current reference and original target footage", () => {
+    for (const command of [cmd.replace("example", "other"), cmd.replace(OPEN_DURATION, "10 seconds"),
+      cmd.replace(DETECT_ENDING, ""), brief])
+      expect(currentVideoReference(source, command, [original])).toBe(false);
+    for (const input of ["indirect", "stills"] as const)
+      expect(currentVideoReference(source, cmd, [{ ...original, input }])).toBe(false);
+    for (const packets of [[], [original, original], [{ ...original, assetId: "other" }]])
+      expect(currentVideoReference(source, cmd, packets)).toBe(false);
+    for (const diff of [{ assetId: "example" }, { start: 1 }, { inPoint: 1 }, { speed: .5 },
+      { hidden: true }, { locked: true }, { outPoint: 9 }])
+      expect(currentVideoReference({ ...source, clips: [{ ...video, ...diff }] }, cmd, [original])).toBe(false);
+  });
+
+  it("protects user timing, other clips, sound exclusions and ambiguous reference evidence", () => {
+    expect(continuousAutomaticScore(source, operations, "")).toBeUndefined();
+    expect(continuousAutomaticScore(source, operations, "hit the downbeat at ten", true)).toBeUndefined();
+    for (const patch of [{ selectedAspects: ["Cut pacing"] }, { audio: { presence: "unknown" } },
+      { audio: { ...evidence.audio, measured: { ...evidence.audio.measured, accents: [] } } }]) {
+      const referenceStyleBrief = encodeReferenceBrief({ ...evidence, ...patch });
+      expect(continuousAutomaticScore({ ...source, referenceStyleBrief }, operations, "", true)).toBeUndefined();
+    }
+    for (const diff of [{ targetClipIds: ["other"] }, { parameters: { ...quietBed.parameters, sourceIn: .5 } },
+      { parameters: { ...quietBed.parameters, syncGraphicSourceTime: 0 } }])
+      expect(continuousAutomaticScore(source, [cut, { ...quietBed, ...diff }], "", true)).toBeUndefined();
+  });
+});
 
   it("uses the retained footage if a proposed pause is withheld", () => {
     const adjusted = continuousAutomaticScore(picture, plan, "")!;

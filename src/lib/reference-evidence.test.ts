@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { AUTO_EDIT_DETAIL_LIMIT, oversizedAutoEditField } from "@contracts/editor-chat";
-import { decodeReferenceBrief } from "@contracts/reference-brief";
+import { decodeReferenceBrief, directSoundReference } from "@contracts/reference-brief";
 import {
   buildReferenceEvidence,
   referenceEvidenceBrief,
@@ -9,6 +9,92 @@ import {
 const source = { assetId: "reference-video", duration: 12.125 };
 const aspects = ["Cut pacing", "Caption treatment"];
 describe("reference source evidence", () => {
+  it("uses only the selected source channels and preserves quoted words and exact intervals", () => {
+    const visualEvidence = "Compare la scritta “CORRECTED”.";
+    const audioEvidence = "Si sente “Tuesday at ten”.";
+    const data = {
+      summary: "Il titolo cambia.", schemaVersion: "video-analysis-v2",
+      insights: [
+        { start: 1.125, end: 3.375, visualEvidence, audioEvidence,
+          attention: 51, rationale: "attention 40-60 band", improvement: "Add music" },
+        { start: 4, end: 6, sourceAssetId: "wrong", visualEvidence: "foreign source" },
+        { start: 7, end: 10, assetId: "wrong", audioEvidence: "foreign source" },
+        { start: 9, end: 15, visualEvidence: "past the end" },
+      ],
+      retention: [{ start: 1.125, end: 3.375, score: 51, note: "attention 40-60 band" }],
+    };
+    const sound = "Music mood and sound placement";
+    for (const [purpose, selection, text] of [
+      ["edit", ["Cut pacing"], visualEvidence],
+      ["edit", [sound], audioEvidence],
+      ["edit", ["Cut pacing", sound], visualEvidence + "\n" + audioEvidence],
+      ["script", ["Hook structure"], visualEvidence + "\n" + audioEvidence],
+    ] as const) {
+      const evidence = buildReferenceEvidence(source, data, selection, purpose);
+      expect(evidence.observationSource).toBe("insights");
+      expect(evidence.observations).toEqual([
+        { start: 1.125, end: 3.375, sourceAssetId: source.assetId, note: text },
+      ]);
+      expect(referenceEvidenceBrief(evidence)).not.toMatch(/40-60 band|Add music|rationale|foreign source/);
+    }
+    for (const insights of [undefined, [], {}, [{ start: 1, end: 2, visualEvidence: {}, rationale: "score" }]]) {
+      expect(buildReferenceEvidence(source, { ...data, insights }, aspects).observations).toEqual([]);
+    }
+    expect(buildReferenceEvidence(source, {
+      schemaVersion: data.schemaVersion, retention: data.retention,
+    }, aspects).observations).toEqual([]);
+    expect(data.insights[0].rationale).toBe("attention 40-60 band");
+  });
+
+  it.each(["x", "🎧", '\u0001\\"'])("preserves both selected channels in long structured notes (%s)", filler => {
+    const sound = "Music mood and sound placement";
+    for (const [visualEvidence,audioEvidence] of [
+      ["Compare “VÍA 4”. "+filler.repeat(1600), "Si sente “go now”."],
+      ["Compare “VÍA 4”.", "Si sente “go now”. "+filler.repeat(1600)],
+      ["Compare “VÍA 4”. "+filler.repeat(1600), "Si sente “go now”. "+filler.repeat(1600)],
+      ["V".repeat(780), "A".repeat(719)],
+    ]) {
+      const insights = [{ start:0,end:2,visualEvidence,audioEvidence }];
+      for (const purpose of ["edit","script"] as const) {
+        const selected = purpose === "edit" ? ["Cut pacing",sound] : ["Hook structure"];
+        const evidence = buildReferenceEvidence(source,{ insights },selected,purpose);
+        const { note } = evidence.observations[0];
+        const [visual,audio] = note.split("\n");
+        for (const [part,original] of [[visual,visualEvidence],[audio,audioEvidence]]) {
+          expect(part).toBeTruthy();
+          expect(original.startsWith(part.replace(/…$/u, ""))).toBe(true);
+          if (original.length < 800) expect(part).toBe(original);
+          else expect(part).toMatch(/…$/u);
+        }
+        expect(note.length).toBeLessThanOrEqual(1500);
+        expect(JSON.stringify(note).length).toBeLessThanOrEqual(1802);
+        expect(note).not.toMatch(/[\ud800-\udfff]/u);
+        expect(decodeReferenceBrief(referenceEvidenceBrief(evidence))).toEqual(evidence);
+      }
+      const soundOnly = buildReferenceEvidence(source,{ insights },[sound]);
+      expect(soundOnly.observations[0].note).not.toContain("Compare");
+    }
+  });
+
+  it("keeps all intervals without reviving a contradicted audio claim near the brief limit", () => {
+    const selection = ["Framing and color","Music mood and sound placement"];
+    const analysis = { summary:"", review:{audio:"present",audioNote:"Loud music"},
+      insights:Array.from({length:7},(_,i) => ({
+        start:i,end:i+1,visualEvidence:"A".repeat(1410),audioEvidence:"No new notes.",
+      })) };
+    const bare = buildReferenceEvidence(source,analysis,selection);
+    analysis.summary = "X".repeat(AUTO_EDIT_DETAIL_LIMIT - 10 - referenceEvidenceBrief(bare).length);
+    const localAudio = { assetId:source.assetId,sourceDuration:source.duration,
+      measured:{ basis:"local-decoded-channels-v1" as const,duration:source.duration,channels:2,
+        peakDbfs:null,rmsDbfs:null,quiet:[],accents:[] } };
+    const evidence = buildReferenceEvidence({ ...source,localAudio },analysis,selection);
+    expect(evidence.observations).toEqual(bare.observations);
+    expect(evidence.audio.presence).toBe("unknown");
+    expect(evidence.audio.note).not.toContain("Loud music");
+    expect(directSoundReference(referenceEvidenceBrief(evidence))).toBeUndefined();
+    expect(referenceEvidenceBrief(evidence).length).toBeLessThanOrEqual(AUTO_EDIT_DETAIL_LIMIT);
+  });
+
   it.each(["useful observation ", "🎧", '\u0001\\"'])("fits long generated notes and preserves the late reveal (%s)", filler => {
     const text = filler.repeat(1501);
     const retention = Array.from({ length: 44 }, (_, i) => ({

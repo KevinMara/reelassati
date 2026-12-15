@@ -1,0 +1,204 @@
+import { expect, it } from "vitest";
+import type { Asset, EditOperation, EditProject } from "./workspace";
+import { captureEditBlueprint } from "./edit-template-blueprint";
+import { captureEditStyle, normalizeEditStyleTemplate } from "./edit-style-template";
+import { editPlanQualityAssets } from "./edit-plan-quality";
+import { draftAutonomousPlan } from "./autonomous-execution";
+import { graphicFrame, normalizeGraphic } from "./motion-graphics";
+import { exportFrameRates } from "./export-settings";
+import { graphicAssEvents } from "../src/lib/graphic-ass";
+import { savedStyleCallouts } from "./saved-style-callouts";
+
+function fixture(lines = ["what gate do we need?", "no de puerta 14", "sale de puerta 28"]) {
+  const title = lines[0].split(" ")[1];
+  const old = lines[1].split(" ").at(-1)!;
+  const next = lines[2].split(" ").at(-1)!;
+  const durations = [[.3,1.6],[3.6,4.25],[5.25,6.4]];
+  const transcript = lines.map((text,i) => {
+    const [start,end] = durations[i];
+    const parts = text.split(" "), step = (end-start)/parts.length;
+    return {text,start,end,sourceClipId:"take",id:"chat-caption-"+i,
+      words: parts.map((text,j) => ({text,start:start+j*step,end:start+(j+1)*step}))};
+  });
+  const labels = [
+    { id:"from", start:0, end:7.2, regionId:"before", confidence:.95, text:old },
+    { id:"to", start:7.2, end:9.3, regionId:"after", confidence:.95, text:next },
+    { id:"title", start:0, end:9.3, regionId:"name", confidence:.95, text:title.toUpperCase() },
+  ];
+  const regions = labels.map(({regionId,start,end}) => ({
+    id:regionId,start,end,kind:"text",confidence:.95,rect:regionId === "name"
+      ? {x:.1,y:.27,width:.27,height:.07} : {x:.1,y:.34,width:.3,height:.18},
+  }));
+  const review = {
+    assetId:"card", reviewedAt:"saved", captions:"absent", observations:[
+      {start:4.5,end:7.2,confidence:.95,visualEvidence:"Red line across "+old},
+      {start:7.2,end:9.3,confidence:.95,visualEvidence:"Digits now read "+next},
+    ],
+    visualProtection:{version:1,regions,observedText:labels,coverage:"complete",
+      sourceDuration:9.3,reviewedRanges:[{start:0,end:9.3}]},
+  };
+  const p = {
+    id:"sample",frameRate:30,duration:9.3,aspectRatio:"1:1",proposedChanges:[],revisions:[],
+    sourceReviews:[review],sourceSpeech:[{assetId:"card",segments:structuredClone(transcript)}],
+    transcript, clips:[{id:"take",track:"video",assetId:"card",start:0,duration:9.3,inPoint:0,outPoint:9.3,
+      label:"Schedule",locked:false,color:"red"}],
+  } as unknown as EditProject;
+  const archive = structuredClone(p);
+  for (const [i,id] of ["motion-13753b973019","motion-8fe360f467f8"].entries()) {
+    archive.clips.push({...archive.clips[0],id:"title-"+i,track:"overlay",assetId:undefined,
+      start:2+i*4,duration:2,outPoint:2,graphic:normalizeGraphic({
+        native:{id,values:{},enter:.5,exit:.5},kind:"text",text:i ? "Very good" : "Welcome",
+        color:"#FFFFFF",accent:i ? "#166143" : "#583379",animation:"none",
+      })});
+  }
+  p.editStyleTemplate = normalizeEditStyleTemplate({id:"story",name:"Saved",source:"edit",
+    profile:captureEditStyle(archive),blueprint:captureEditBlueprint(archive)});
+  const assets = editPlanQualityAssets([{id:"card",kind:"video",status:"ready",name:"Schedule",
+    contentType:"video/mp4",size:5000,width:300,height:500,url:"",createdAt:"",duration:9.3} as Asset],[]);
+  const changes = [
+    ...[[0,1.8],[4.4,9.3]].map(([start,end]) => ({type:"graphic",start,end,
+      parameters:{graphicMode:"create",graphic:normalizeGraphic({kind:"arrow",x:57,y:43,rotation:180,color:"#ABCDEF"})}})),
+    {type:"style",start:0,end:9.3,parameters:{contrast:1.04}},
+    {type:"sound",start:7.2,end:7.502,parameters:{assetId:"catalog:zen-check",volume:.12}},
+  ].map((op,i) => ({...op,id:"op"+i,targetClipIds:["take"],status:"proposed",label:"Entry",reason:"Review"})) as EditOperation[];
+  const stamp = {clipId:"take",assetId:"card",reviewedAt:"saved",crossedInk:true};
+  const measures = [
+    {...stamp,state:"strike",textId:"from",sourceTime:4.5,quietUntil:5.2},
+    {...stamp,state:"replace",textId:"to",sourceTime:7.2},
+  ];
+  const run = (request="", checkpoint?: () => void) => savedStyleCallouts(p,changes,assets,request,measures,
+    [{assetId:"card",input:"original"}],checkpoint);
+  return {run,p,transcript,changes,labels,regions,measures,review,assets};
+}
+
+it.each([
+  ["what gate do we need?", "no de puerta 14", "sale de puerta 28"],
+  ["quale piano ci serve?", "not on floor 9", "is on floor 6"],
+  ["quel quai est indiqué?", "non dal binario 2", "parte dal binario 4"],
+  ["quale uscita serve?", "no en salida 12", "es en salida 8"],
+])("adapts saved colors to a measured correction after %s", (...lines) => {
+  const {p,run,changes,assets} = fixture(lines);
+  const original = structuredClone(changes);
+  const result = run()!;
+  expect(result).toHaveLength(4);
+  expect(result[2]).toBe(changes[2]);
+  expect(result[3]).toBe(changes[3]);
+  expect(changes).toEqual(original);
+  const [first,second] = result;
+  const [question,answer] = result.slice(0,2).map(op => op.parameters!.graphic!);
+  expect(question.text+" "+question.secondaryText).toBe(lines[0].split(" ").slice(0,2).join(" ")+"?");
+  expect(answer.text).toBe(lines[2].split(" ").slice(-2).join(" "));
+  expect(first.parameters?.styleSource).toEqual({exampleId:"story",layerId:"layer-1",palette:["#FFFFFF","#583379"]});
+  expect(second.parameters?.styleSource).toEqual({exampleId:"story",layerId:"layer-2",palette:["#FFFFFF","#166143"]});
+  expect(question.fontId).toBe("bebasneue-regular");
+  expect(JSON.stringify(result)).not.toMatch(/Welcome|Very good/);
+  const {draft} = draftAutonomousPlan(p,result,assets);
+  expect(draft.transcript).toEqual(p.transcript);
+  expect(draft.clips.filter(c => c.graphic?.kind === "callout")).toHaveLength(2);
+  for (const op of [first,second]) {
+    const start = op === first ? 1.65 : 7.2;
+    const g = op.parameters!.graphic!;
+    expect(g.text).toBeTruthy();
+    for (let frame=0; frame/30 < start-.00001; frame++)
+      expect(graphicFrame(g,frame/30-op.start,op.end-op.start).opacity).toBe(0);
+    expect(graphicFrame(g,start+.3-op.start,op.end-op.start).opacity).toBe(1);
+  }
+  expect(run("Keep the arrows")).toBeUndefined();
+  expect(() => run("",()=>{ throw Error("cancel"); })).toThrow("cancel");
+});
+
+it.each([
+  ["what gate do we need?", "not on floor 14", "is on floor 28"],
+  ["which gate should we avoid?", "no de puerta 14", "sale de puerta 28"],
+  ["which gate isn't open?", "no de puerta 14", "sale de puerta 28"],
+  ["quale piano è chiuso?", "not on floor 9", "is on floor 6"],
+  ["quel quai est fermé?", "non dal binario 2", "parte dal binario 4"],
+  ["quale uscita evitare?", "no en salida 12", "es en salida 8"],
+  ["what gate do we need?", "not at minute 14", "is at minute 28"],
+  ["which room is booked?", "no de puerta 14", "sale de puerta 28"],
+  ["quel quai est indiqué?", "non dal piano 2", "parte dal piano 4"],
+  ["quale uscita serve?", "no en entrada 12", "es en entrada 8"],
+  ["which table is free?", "not at table 1", "is at table 2"],
+  ["which unit do we need?", "no en unidad 14", "es en unidad 28"],
+])("preserves the approved plan for mismatched, duplicate or unrecognized fields after %s", (...lines) => {
+  const {run,changes} = fixture(lines);
+  const original = structuredClone(changes);
+  expect(run()).toBeUndefined();
+  expect(changes).toEqual(original);
+});
+
+it.each(exportFrameRates)("keeps both text and plate invisible before the first corrected frame at %i fps", rate => {
+  const ms = (stamp: string) => {
+    const [h,m,s] = stamp.split(":").map(Number);
+    return Math.round((h*3600 + m*60 + s)*1000);
+  };
+  for (const [start,green] of [[4.4,7.2],[4.41875,7.203],[4.433001,7.201],[4.4,7.200000001]]) {
+    const {p,changes,measures,run,assets} = fixture();
+    p.frameRate = rate;
+    changes[1].start = start;
+    measures[1].sourceTime = green;
+    const result = run()!;
+    const {draft} = draftAutonomousPlan(p,result,assets);
+    const clip = draft.clips.find(c => c.graphic?.text === result[1].label)!;
+    const events = graphicAssEvents([clip],720,720,p.duration,rate).split("\n").map(line => {
+      const [,from,to] = line.split(",");
+      return {from:ms(from),to:ms(to),painted:!line.includes("\\alpha&Hff&")};
+    });
+    const first = Math.ceil(green * rate);
+    for (let frame=Math.ceil(start*rate); frame<first; frame++) {
+      const now = Math.floor(frame*1000/rate);
+      const active = events.filter(row => row.from <= now && now < row.to);
+      expect(active.some(row => row.painted), "frame "+frame).toBe(false);
+      const elapsed = (frame - clip.start * rate) / rate;
+      const t = elapsed + Number.EPSILON * 4 * Math.max(1,elapsed,clip.start);
+      expect(graphicFrame(clip.graphic!,t,clip.duration).opacity).toBe(0);
+      expect(graphicFrame(clip.graphic!,t,clip.duration,false).opacity).toBe(0);
+    }
+    const visible = Math.floor((first+2)*1000/rate);
+    expect(events.filter(row => row.from <= visible && visible < row.to && row.painted)).toHaveLength(2);
+  }
+});
+
+it("declines the entire pair when one clock, word, layout or binding is unsafe", () => {
+  const edits: ((f: ReturnType<typeof fixture>) => void)[] = [
+    f => f.p.editStyleTemplate = undefined,
+    f => f.p.referenceStyleBrief = "Direct reference",
+    f => f.p.editStyleTemplate!.source = "reference",
+    f => f.p.editStyleTemplate!.blueprint!.clips[1].hidden = true,
+    f => f.p.editStyleTemplate!.blueprint!.clips[1].graphic!.accent = "#EEEEEE",
+    f => f.p.editStyleTemplate!.blueprint!.clips[1].graphic!.secondaryText = "extra content",
+    f => f.p.editStyleTemplate!.blueprint!.clips[1].start = 5,
+    f => f.p.editStyleTemplate!.examples = [f.p.editStyleTemplate!],
+    f => f.changes[0].status = "accepted",
+    f => f.changes[0].parameters!.styleSource = {exampleId:"s",layerId:"layer-1"},
+    f => f.changes[0].parameters!.graphic!.x -= 2,
+    f => f.changes[1].parameters!.graphic!.rotation = 0,
+    f => f.changes[1].end = 7.5,
+    f => f.changes[3].parameters!.assetId = "missing",
+    f => f.changes.shift(),
+    f => f.changes[2].type = "trim",
+    f => f.p.clips[0].locked = true,
+    f => f.p.sourceSpeech = [],
+    f => f.p.sourceSpeech![0].segments[0].start = 8,
+    f => f.transcript[1].text = "no de puerta 15",
+    f => f.transcript[2].id = "manual",
+    f => f.labels[0].text = "15",
+    f => f.labels[2].text = "SPARE",
+    f => f.measures[1].crossedInk = false,
+    f => f.measures[0].reviewedAt = "stale",
+    f => f.measures.pop(),
+    f => f.regions.push({id:"other",start:7.2,end:9.3,kind:"face",confidence:.98,
+      rect:{x:.5,y:.25,width:.43,height:.4}}),
+    f => f.review.captions = "present",
+  ];
+  for (const edit of edits) {
+    const f = fixture();
+    edit(f);
+    const snapshot = structuredClone(f.changes);
+    expect(f.run(),String(edit)).toBeUndefined();
+    expect(f.changes).toEqual(snapshot);
+  }
+  for (const reply of ["no de puerta 28","evita de puerta 28","sale de ruta 28","sale de puerta 14"]) {
+    expect(fixture(["what gate do we need?","no de puerta 14",reply]).run()).toBeUndefined();
+  }
+});

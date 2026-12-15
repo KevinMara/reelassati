@@ -1,4 +1,6 @@
 import { ModelJsonError, parseModelObject } from "./model-json";
+import { narrowGradePlan, savedGradeCorrection } from "../contracts/grade-correction";
+import { gradeOnlyTargets, type GradeOnlyRange } from "../contracts/grade-only";
 import { plannerAnswerHold } from "../contracts/answer-hold";
 import { plannerStationaryHold } from "../contracts/stationary-hold";
 import { alignPictureBeats, pictureBeats } from "../contracts/picture-beats";
@@ -17,7 +19,7 @@ import { demonstrationFocus, FOCUS_NOTE } from "../contracts/demonstration-focus
 import { CAMERA_CONTINUITY_NOTE, settleAutomaticPush } from "../contracts/automatic-push";
 import { highlightTravel, preserveHighlightTravel, TRAVEL_DIRECTION, TRAVEL_NOTE } from "../contracts/preserve-highlight-travel";
 import { EDGE_NOTE, edgeRelease, easeEdgePush } from "../contracts/edge-passage";
-import { strikeOption, selectedStrike, STRIKE_DIRECTION } from "../contracts/strike-option";
+import { strikeOption, selectedStrike, alignReplacementConfirmation, STRIKE_DIRECTION } from "../contracts/strike-option";
 import { alignNumberSounds, correctionSoundDirection } from "../contracts/number-state";
 import { alignDemonstrationAccents } from "../contracts/demonstration-accents";
 import { compileDeclaredScaleMotion, isGraphicLinkedSound } from "../contracts/edit-effect-evidence";
@@ -137,10 +139,12 @@ import {
 } from "../contracts/autonomous-transition";
 import { balanceSoloScore } from "../contracts/solo-score";
 import { continuousAutomaticScore } from "../contracts/automatic-score";
+import { currentVideoReference } from "../contracts/reference-brief";
 import { protectTitleContrast } from "../contracts/title-surface";
 import { preflightAutonomousPlan } from "../contracts/autonomous-execution";
 import { fetchSocialVideo, SocialVideoError } from "./social-video";
 import { groundedScoreGapReply } from "./editor-score-review";
+import { savedStyleCallouts, STYLE_CALLOUT_NOTE } from "../contracts/saved-style-callouts";
 import {
   SOCIAL_VIDEO_UNAVAILABLE,
   socialVideoSource,
@@ -306,6 +310,7 @@ import {
 } from "../contracts/social-analytics";
 import {
   createEmptyWorkspace,
+  acceptedChangesForBrief,
   type Asset,
   type CalendarEvent,
   type CalendarEventKind,
@@ -2572,6 +2577,8 @@ interface EditPlanProvenanceMetadata {
   schema: "edit-plan-bindings-v1";
   projectId: string;
   invocationId: string;
+  gradeContextSha256?: string;
+  gradeActivityId?: string;
   projectionContentSha256: string;
   operationBindings: Array<{
     operationId: string;
@@ -2794,6 +2801,85 @@ function parseTranscriptProvenanceMetadata(
   } catch {
     return null;
   }
+}
+
+function originalGradeDigest(user: AuthenticatedUser, project: WorkspaceDocument["projects"][number], range: GradeOnlyRange) {
+  const targets = gradeOnlyTargets(project, range);
+  return sha256Hex(JSON.stringify([workspaceOwnerKey(user), project.id,
+    gradeOnlyContext(project, { instruction: "", range, targets }, false)]));
+}
+
+/** Rebind a strict subset to an already signed grade. No planner, credits,
+ * provider or workspace mutation. Repeating the request uses the same identity. */
+async function narrowSavedGrade(
+  env: SitesEnvironment, user: AuthenticatedUser, request: Request
+) {
+  const rejected = () => errorResponse("Cannot isolate this color grade. Choose one exact range of unlocked footage.", 409);
+  const input = await parseJsonBody<{
+    projectId?: string; buildId?: string; changes?: EditOperation[];
+  }>(request);
+  const { projectId, buildId, changes } = input;
+  const parent = changes?.[0]?.provenance?.recordId;
+  if (!projectId || typeof buildId !== "string" || !buildId || !Array.isArray(changes) ||
+      typeof parent !== "string" || !parent) return rejected();
+  const row = await env.DB.prepare(
+    "SELECT * FROM ai_provenance_records WHERE id = ? AND owner_email = ? AND deleted_at IS NULL"
+  ).bind(parent, user.email).first<ProvenanceRow>();
+  if (!row || row.marking_status !== "verified" || !(await tokenIsAuthentic(env, row))) return rejected();
+  const metadata = parseEditPlanProvenanceMetadata(row);
+  if (!metadata || metadata.projectId !== projectId || metadata.operationBindings.length !== changes.length)
+    return rejected();
+  const signed = JSON.parse(row.metadata_json) as EditPlanProvenanceMetadata;
+  if (!signed.gradeContextSha256 || !signed.gradeActivityId) return rejected();
+  const workspace = await getWorkspace(env, user);
+  const project = workspace.projects.find(p => p.id === projectId);
+  if (!project) return rejected();
+  let narrowed: EditOperation[], entityId: string;
+  try {
+    const messages = project.editorChat?.messages ?? [];
+    const correction = savedGradeCorrection(messages, buildId);
+    if (!correction || signed.gradeContextSha256 !== await originalGradeDigest(user, project, correction.source)) return rejected();
+    // A cached Estimate can feed the immediately following Build. A previous
+    // completed or stopped Build cannot be revived by undoing to the same clips.
+    if (signed.gradeActivityId !== buildId) {
+      const at = messages.findIndex(m => m.id === buildId);
+      const quote = messages[at-2], direction = messages[at-3];
+      if (quote?.id !== signed.gradeActivityId || quote.activity?.kind !== "auto-edit" ||
+          quote.status !== "ready" || direction?.id !== quote.id+"-input" ||
+          direction.inputDetails?.[0]?.value !== messages[at-1].inputDetails?.[0]?.value) return rejected();
+    }
+    for (const [i, op] of changes.entries()) {
+      const binding = metadata.operationBindings[i];
+      if (op.provenance?.recordId !== parent || op.reviewedAt || binding.operationId !== op.id ||
+          binding.contentSha256 !== await editOperationContentSha256(op)) return rejected();
+    }
+    entityId = "grade-" + await sha256Hex(JSON.stringify([parent, buildId, correction.text]));
+    narrowed = narrowGradePlan(project, changes, correction, entityId);
+    assertExecutableEditPlan(narrowed);
+    assertPlannedAutonomousComposition(project, narrowed);
+    const review = preflightAutonomousPlan(
+      project, narrowed, editPlanQualityAssets(workspace.assets, []), () => request.signal.throwIfAborted()
+    );
+    if (review.omitted.length || review.changes.length !== narrowed.length) return rejected();
+  } catch {
+    return rejected();
+  }
+  const content = JSON.stringify({ changes: narrowed.map(editOperationProvenanceProjection) });
+  const operationBindings = await Promise.all(narrowed.map(async op => ({
+    operationId: op.id, contentSha256: await editOperationContentSha256(op)
+  })));
+  request.signal.throwIfAborted();
+  const provenance = await createProvenanceRecord(env, user, {
+    entityType: "edit-plan", entityId, origin: row.origin, operation: "edit-planning",
+    provider: row.provider, model: row.model, content, textToken: true,
+    metadata: {
+      schema: "edit-plan-bindings-v1", projectId, invocationId: entityId,
+      projectionContentSha256: await sha256Hex(content), operationBindings,
+      parentRecordId: parent, parentInvocationId: metadata.invocationId, derivation: "grade-subrange-v1",
+    },
+  });
+  const projection = { ...provenance, provider: "REELassati", model: "managed-ai" };
+  return json({ changes: narrowed.map(op => ({ ...op, provenance: projection })) });
 }
 
 /**
@@ -3477,9 +3563,7 @@ async function createAuthoritativeEditBrief(
         transcript: project.transcript,
         transcriptText: markedTranscriptText,
         transcriptProvenance: project.transcriptProvenance,
-        acceptedChanges: project.proposedChanges.filter(
-          change => change.status === "accepted"
-        ),
+        acceptedChanges: acceptedChangesForBrief(project),
         // Keep the editable decision record inspectable even when a treatment
         // was held back. These belong only to the selected, owned project.
         pendingChanges: project.proposedChanges.filter(
@@ -7111,6 +7195,10 @@ async function handleAi(
       input.project.sourceReviews?.map(sourceReviewFacts);
     analysisControl.diagnosticStage = "workspace";
     const presetWorkspace = await getWorkspace(env, user);
+    const gradeHistory = grade && presetWorkspace.projects.find(p => p.id === projectId)?.editorChat?.messages;
+    const gradeActivity = gradeHistory?.filter(m => m.role === "assistant" && m.activity?.kind === "auto-edit").at(-1);
+    const gradeInput = gradeActivity?.status === "running" &&
+      gradeHistory?.find(m => m.id === gradeActivity.id+"-input" && m.role === "user")?.inputDetails?.[0];
     const personalStyles = presetWorkspace.editorStyles ?? [];
     analysisControl.diagnosticStage = "catalog";
     // Rank candidates against the creator's direction. The compiled command
@@ -7363,6 +7451,11 @@ async function handleAi(
         const plate = frameRetry && sourceSilence && !grade && !measuredReveals.length
           ? sampledPlate(project, input.sampledPlate, sourceEvidence, sourceSilence.placements)
           : undefined;
+        const activeDirectReference = Boolean(
+          automaticTreatment && automaticPictureChoices && !sourceSilence && !frameRetry && !grade && !reviewedDialogue &&
+          input.range?.end === project.duration && project.referenceStyleBrief &&
+          currentVideoReference(project, stringValue(input.command), sourceEvidence)
+        );
         const measuredStrike = automaticTreatment && !sourceSilence && !frameRetry && !grade && !reviewedDialogue &&
             stringValue(input.command).includes(
               "Reference style evidence: " + (project.referenceStyleBrief || "No reference supplied") +
@@ -7518,6 +7611,11 @@ async function handleAi(
               invocationId: invocation.id,
               projectionContentSha256: await sha256Hex(normalizedProjectionJson),
               operationBindings,
+              ...(grade && gradeActivity && gradeInput && gradeInput.label === "Auto-edit direction" &&
+                gradeInput.value === grade.instruction ? {
+                  gradeActivityId: gradeActivity.id,
+                  gradeContextSha256: await originalGradeDigest(user, project, grade.range),
+                } : {}),
             } satisfies EditPlanProvenanceMetadata,
           });
           return json({
@@ -7742,6 +7840,14 @@ async function handleAi(
           if (automaticTreatment && automaticPictureChoices && !reviewedDialogue && !grade)
             changes = alignNumberSounds(changes, project, input.measuredLabelChanges,
               raw, input.graphicRequest, sharedCatalog);
+          if (automaticTreatment && automaticPictureChoices && !reviewedDialogue && !grade &&
+              !sourceSilence && !frameRetry && (activeDirectReference || project.editStyleTemplate) &&
+              stringValue(input.command).includes(
+                "Reference style evidence: " + (project.referenceStyleBrief || "No reference supplied") +
+                ". " + OPEN_DURATION + " " + DETECT_ENDING
+              ))
+            changes = alignReplacementConfirmation(changes, project, input.measuredLabelChanges,
+              input.graphicRequest, sourceEvidence, raw);
           if (retainOriginalIndexes) originalCompiledChanges = changes;
           const checkedStock = reviewEditorialStockOperations(
             changes,
@@ -8475,7 +8581,7 @@ async function handleAi(
             ? demonstrationFocus(qualityProject, changes, qualityAssets, checkpoint)
             : undefined;
           const protectedTravel = !anchored && !room ? preserveHighlightTravel(travel, changes) : undefined;
-          const settled = anchored ?? room ?? protectedTravel ?? settleAutomaticPush(qualityProject, changes, input.graphicRequest);
+          const settled = anchored ?? room ?? protectedTravel ?? settleAutomaticPush(qualityProject, changes, input.graphicRequest, activeDirectReference);
           if (settled) {
             try {
               assertExecutableEditPlan(settled);
@@ -8513,7 +8619,7 @@ async function handleAi(
             }
           }
           const continuous = inferDirection
-            ? continuousAutomaticScore(qualityProject, changes, input.graphicRequest)
+            ? continuousAutomaticScore(qualityProject, changes, input.graphicRequest, activeDirectReference)
             : undefined;
           if (continuous) {
             try {
@@ -8556,6 +8662,30 @@ async function handleAi(
                 scenes: editorialCoverage.scenes.map(s => s.operationIds.includes(track.id)
                   ? { ...s, reason: track.reason } : s),
               }, changes);
+            }
+          }
+          if (optionalStyleSources.length && automaticTreatment && captionStyling &&
+              !frameRetry && !grade && !reviewedDialogue && !qualityReview?.withdrawn.length &&
+              !qualityReview?.omittedSounds?.length && !stockReview.omitted.length) {
+            const labels = savedStyleCallouts(qualityProject, changes, qualityAssets,
+              input.graphicRequest, input.measuredLabelChanges, sourceEvidence, checkpoint);
+            if (labels) {
+              const repaired = labels.filter((op, i) => op !== changes[i]).map(op => op.id);
+              changes = labels;
+              editorialNotes = [];
+              summary = "Prepared " + changes.length + " changes. " + STYLE_CALLOUT_NOTE;
+              qualityReview = {
+                withdrawn: [],
+                ...qualityReview,
+                repairedOperationIds: [...new Set([...(qualityReview?.repairedOperationIds ?? []), ...repaired])],
+              };
+              if (editorialCoverage) {
+                editorialCoverage = reconcileEditorialCoverage({
+                  ...editorialCoverage,
+                  scenes: editorialCoverage.scenes.map(s => s.operationIds.some(id => repaired.includes(id))
+                    ? { ...s, reason: STYLE_CALLOUT_NOTE } : s),
+                }, changes);
+              }
             }
           }
           const titled = protectTitleContrast(qualityProject, changes, input.titleSurfaces);
@@ -8620,6 +8750,7 @@ async function handleAi(
           const notes = [...new Set(synced.map(c => c.reason))];
           if (changes.some(c => c.reason === FOCUS_NOTE)) notes.push(FOCUS_NOTE);
           if (changes.some(c => c.reason === TRAVEL_NOTE)) notes.push(TRAVEL_NOTE);
+          if (changes.some(c => c.reason === STYLE_CALLOUT_NOTE)) notes.push(STYLE_CALLOUT_NOTE);
           if (!qualityReview?.withdrawn.length && !qualityReview?.omittedSounds?.length)
             summary = `Prepared ${changes.length} changes. ${notes.join(" ")}`;
           editorialNotes = [];
@@ -16041,6 +16172,11 @@ async function handleApi(
       });
     }
     return errorResponse("Method not allowed", 405);
+  }
+
+  if (url.pathname === "/api/projects/narrow-grade") {
+    if (request.method !== "POST") return errorResponse("Method not allowed", 405);
+    return narrowSavedGrade(env, user, request);
   }
 
   const editBriefMatch = url.pathname.match(

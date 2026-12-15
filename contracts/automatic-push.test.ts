@@ -1,3 +1,4 @@
+import { encodeReferenceBrief } from "./reference-brief";
 import { describe, expect, it } from "vitest";
 import { settleAutomaticPush } from "./automatic-push";
 import { AI_COMPLIANCE_POLICY_VERSION, AI_PROVENANCE_SCHEME } from "./compliance";
@@ -689,5 +690,70 @@ describe("automatic emphasis within a continuous shot", () => {
         ""
       )
     ).toBeUndefined();
+  });
+});
+
+describe("active direct reference on a continuous original", () => {
+  const brief = (aspects: string[] = ["Framing and color"]) =>
+    encodeReferenceBrief({
+      version: 1, source: { assetId: "donor", duration: 12, clock: "source" },
+      selectedAspects: aspects,
+    });
+  const scene = { ...project, referenceStyleBrief: brief() };
+  const proposal: EditOperation = {
+    ...push, parameters: { ...push.parameters, visual: { ...push.parameters!.visual,
+      keyframes: push.parameters!.visual!.keyframes!.map(k => ({ ...k, easing: "linear" as const })),
+    } },
+  };
+  const gap = (start: number): EditOperation =>
+    ({ ...push, type: "silence", id: "gap-" + start, parameters: undefined, start, end: start + 0.6 });
+
+  it("distinguishes gentle opening emphasis from authored holds through a cut", () => {
+    for (const reason of ["Mantieni lo zoom finale fino al taglio", "Halte den Zoom bis zum Schnitt",
+      "Maintenir le cadre resserré jusqu’à la coupe", "Opening, stay close until the answer",
+      "Apertura, mantén el zoom hasta el corte", "Keep close after the opening",
+      "Unknown intent"]) {
+      expect(settleAutomaticPush(scene, [{ ...proposal, reason }, grade], "", true), reason).toBeUndefined();
+    }
+    const opening = { ...proposal, label: "Gentle push-in on the opening question",
+      reason: "The opening is a fully static card; a slow 1.0→1.05 push gives the question beat orientation motion without touching speech." };
+    expect(settleAutomaticPush(scene, [opening, grade], "", true)?.[0].parameters?.visual?.keyframes)
+      .toHaveLength(3);
+  });
+
+  it("keeps the peak, grade, two later removals and original framing at the join", () => {
+    const ops = [proposal, grade, gap(5), gap(9)];
+    const original = structuredClone(ops);
+    expect(settleAutomaticPush(scene, ops, "")).toBeUndefined();
+    const settled = settleAutomaticPush(scene, ops, "auto", true)!;
+    expect(settled.slice(1)).toEqual(ops.slice(1));
+    expect(settled[0].parameters?.visual?.keyframes?.map(k => k.scale)).toEqual([1, 1.05, 1]);
+    expect(settled[0].parameters?.scaleMove).toBeUndefined();
+    const result = run(settled, scene);
+    expect(visualFrame(result[0], proposal.end - 1 / 30).scale).toBeCloseTo(1, 3);
+    expect(visualFrame(result[1], proposal.end).scale).toBe(1);
+    expect(ops).toEqual(original);
+  });
+
+  it("does not override a qualified request, template, unselected aspect or altered shot", () => {
+    for (const other of [
+      { ...scene, referenceStyleBrief: "Unknown reference" },
+      { ...scene, referenceStyleBrief: brief(["Caption treatment"]) },
+      { ...scene, editStyleTemplate: {} as never },
+      { ...scene, clips: [{ ...scene.clips[0], speed: 2 }] },
+      { ...scene, clips: [{ ...scene.clips[0], assetId: "donor" }] },
+      { ...scene, clips: [{ ...scene.clips[0], locked: true }] },
+      { ...scene, clips: [{ ...scene.clips[0], visual: normalizeVisual() }] },
+      { ...scene, clips: [...scene.clips, { ...scene.clips[0], id: "other" }] },
+    ]) expect(settleAutomaticPush(other, [proposal], "", true)).toBeUndefined();
+    expect(settleAutomaticPush(scene, [proposal], "Keep the punch", true)).toBeUndefined();
+    for (const change of [
+      { ...proposal, status: "accepted" as const },
+      { ...proposal, reason: "reset the move" },
+      { ...proposal, start: 0.3 },
+      { ...proposal, parameters: { ...proposal.parameters, styleSource: {} as never } },
+    ]) expect(settleAutomaticPush(scene, [change], "", true)).toBeUndefined();
+    expect(settleAutomaticPush(scene, [proposal, gap(2)], "", true)).toBeUndefined();
+    expect(settleAutomaticPush(scene, [proposal, { ...proposal, id: "b" }], "", true)).toBeUndefined();
   });
 });

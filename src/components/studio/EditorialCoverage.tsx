@@ -1,5 +1,4 @@
-import { CAMERA_CONTINUITY_NOTE } from "@contracts/automatic-push";
-import { EDGE_NOTE } from "@contracts/edge-passage";
+import { EDITORIAL_REPAIR_NOTES } from "@contracts/editorial-repair-notes";
 import type { EditorialCoverageReview, EditorialSceneDecision, EditorialSourceFact } from "@contracts/editorial-coverage";
 import type { SourceEvidence } from "@contracts/edit-decision-evidence";
 import type { EditOperation } from "@contracts/workspace";
@@ -102,7 +101,7 @@ export function EditorialCoverage({
               )}
               {!held && scene.reason && !(scene.decision === "improve" && scene.issues.includes("missing-operation")) && (
                 <p className="whitespace-pre-wrap break-words text-foreground/65">
-                  {scene.reason === CAMERA_CONTINUITY_NOTE || scene.reason === EDGE_NOTE
+                  {EDITORIAL_REPAIR_NOTES.includes(scene.reason)
                     ? ui(scene.reason) : scene.reason}
                 </p>
               )}

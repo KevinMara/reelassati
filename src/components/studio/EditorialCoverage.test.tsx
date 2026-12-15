@@ -1,8 +1,14 @@
 import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { EditorialCoverage } from "./EditorialCoverage";
-import { CAMERA_CONTINUITY_NOTE } from "@contracts/automatic-push";
-import { EDGE_NOTE } from "@contracts/edge-passage";
+import {
+  CAMERA_CONTINUITY_NOTE,
+  EDGE_NOTE,
+  TRAVEL_NOTE,
+  FOCUS_NOTE,
+  STYLE_CALLOUT_NOTE,
+} from "@contracts/editorial-repair-notes";
+import { INTERFACE_LANGUAGE_CODES } from "@contracts/interface-language";
 import type { EditorialCoverageReview } from "@contracts/editorial-coverage";
 import { normalizeEditorialCoverage, preservedSourceScenes, reviewAppliedEditorialCoverage, reviewEditorialCoverage } from "@contracts/editorial-coverage";
 import { buildEditPlanningContext } from "@contracts/edit-planning-context";
@@ -46,15 +52,31 @@ const review: EditorialCoverageReview = {
   ],
 };
 describe("chat content decisions", () => {
-  it.each([CAMERA_CONTINUITY_NOTE, EDGE_NOTE])("translates the framing correction alone: %s", reason => {
-    const italian: Record<string, string> = editorReceiptUi.it;
-    const saved = { ...review, scenes: [{ ...review.scenes[0], reason }, review.scenes[1]] };
-    const html = renderToStaticMarkup(
-      <EditorialCoverage review={saved} ui={key => italian[key] ?? key} />
-    );
-    expect(html).toContain(italian[reason]);
-    expect(html).not.toContain(reason);
-    expect(html).toContain(review.scenes[1].reason);
+  it.each(INTERFACE_LANGUAGE_CODES)("translates only exact scene repair notes in %s", language => {
+    const catalog: Record<string, string> = editorReceiptUi[language];
+    for (const reason of [
+      CAMERA_CONTINUITY_NOTE,
+      EDGE_NOTE,
+      TRAVEL_NOTE,
+      FOCUS_NOTE,
+      STYLE_CALLOUT_NOTE,
+    ]) {
+      const shown = catalog[reason];
+      expect(shown?.trim()).toBeTruthy();
+      if (language !== "en") expect(shown).not.toBe(reason);
+      const authored = `Keep this explanation. ${reason}`;
+      const saved = { ...review, scenes: [
+        { ...review.scenes[0], reason },
+        { ...review.scenes[1], reason: authored },
+      ] };
+      const html = renderToStaticMarkup(
+        <EditorialCoverage review={saved} ui={key => catalog[key] ?? key} />
+      );
+      expect(html).toContain(`>${renderToStaticMarkup(<>{shown}</>)}<`);
+      if (language !== "en") expect(html).not.toContain(`>${reason}<`);
+      expect(html).toContain(authored);
+      expect(saved.scenes[0].reason).toBe(reason);
+    }
   });
 
   it("shows unresolved content alongside a supported preserve reason, separate from video", () => {

@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
 import type { EditOperation, EditProject } from "./workspace";
-import { selectedStrike, strikeOption, strikeTargets } from "./strike-option";
+import { alignReplacementConfirmation, selectedStrike, strikeOption, strikeTargets } from "./strike-option";
+import { catalogSoundPeakSeconds, editorAudioCatalog } from "./editor-audio-catalog";
 import { preflightAutonomousPlan, draftAutonomousPlan } from "./autonomous-execution";
 import { editPlanQualityAssets } from "./edit-plan-quality";
 import { buildEditPlanningContext, resolveEditPlanningReferences } from "./edit-planning-context";
@@ -177,4 +178,96 @@ it("keeps the existing same-region unstyled correction on its original path", ()
   review.observations[0].visualEvidence = "19 is crossed out.";
   expect(strikeTargets(project)).toEqual([]);
   expect(option()).toBeUndefined();
+});
+
+function confirmation(id = "zen-complete", cut = .2) {
+  const { project, measurements } = fixture();
+  const sound = editorAudioCatalog.find(s => s.id === id)!;
+  const at = 5.04;
+  const start = at - catalogSoundPeakSeconds(sound);
+  const rows = measurements.map(m => m.state === "replace" ? { ...m, quietUntil: 6.96 } : m);
+  const ops = [
+    { type: "sound", start, end: start + sound.duration, label: "Confirmation on 125",
+      parameters: { assetId: "catalog:" + id, sourceIn: 0, volume: .12 } },
+    { type: "silence", start: 4.52, end: 4.52 + cut },
+    { type: "sound", start: 0, end: 7,
+      parameters: { assetId: "catalog:chill-lofi", volume: .1 } },
+  ].map((o,i) => ({ ...o, id: "op"+i, targetClipIds: ["take"], status: "proposed" })) as EditOperation[];
+  const cue = { sceneId: "chapter", edge: "start", align: "peak" };
+  const run = (raw: unknown = { cue }, request = "", input: "original" | "stills" = "original") =>
+    alignReplacementConfirmation(ops,project,rows,request,[{ assetId: "board",input }],[raw,{},{}]);
+  return { project, rows, ops, cue, run };
+}
+
+it.each(["zen-complete","zen-checkpoint"])("keeps all of %s on a distinct quiet replacement after a non-frame cut", id => {
+  const { ops, run, project } = confirmation(id, .237);
+  // The strike overlaps this speech. The independently quiet answer remains eligible.
+  project.transcript[0].start = 2;
+  const copy = structuredClone(ops);
+  const result = run();
+  expect(result[0].start - .237).toBeCloseTo(145/30,6);
+  expect(result[0].end-result[0].start).toBeCloseTo(ops[0].end-ops[0].start,6);
+  expect(result[0].parameters).toBe(ops[0].parameters);
+  expect(result.slice(1)).toEqual(ops.slice(1));
+  expect(ops).toEqual(copy);
+});
+
+it("keeps ambiguous confirmations and cuts hiding the rejection untouched", () => {
+  for (const label of ["Do not confirm 125", "Confirm 19 not 125", "Confirmation on 0125",
+    "Confirmation on 125 or 19", "Confirmation on 125.5", "Non dare conferma su 125"]) {
+    const f = confirmation();
+    f.ops[0].label = label;
+    expect(f.run(), label).toBe(f.ops);
+  }
+  for (const reason of ["Don't confirm 125", "Confirm 19 instead", "Evita il suono", "No confirmar 125"]) {
+    const f = confirmation();
+    f.ops[0].reason = reason;
+    expect(f.run(), reason).toBe(f.ops);
+  }
+  const f = confirmation();
+  Object.assign(f.ops[1], { start: 2, end: 2.5 });
+  expect(f.run()).toBe(f.ops);
+});
+
+it("aligns the attack with the first presented answer even just past a delivery frame", () => {
+  for (const label of ["Confirmation chime on the 125 reveal", "Soft confirmation on the 125 swap", "Conferma su 125"]) {
+    const f = confirmation("zen-complete", .24);
+    f.rows[1].sourceTime += 1e-9;
+    f.ops[0].label = label;
+    expect(f.run()[0].start - .24).toBeCloseTo(145/30, 6);
+  }
+});
+
+it("preserves explicit or linked cues, requests, signed changes and competing accents", () => {
+  const {ops,cue,run} = confirmation();
+  for (const raw of [null, { cue, start: ops[0].start }, { cue, end: ops[0].end },
+    { cue: { ...cue, align: "start" } }, { cue: { ...cue, wordIndex: 2 } },
+    { cue: { ...cue, speechId: "word" } }, { cue, parameters: { syncGraphicLabel: "arrow" } },
+    { cue, status: "accepted" }]) expect(run(raw)).toBe(ops);
+  expect(run({cue},"Use my exact peak")).toBe(ops);
+  expect(run({cue},"","stills")).toBe(ops);
+  ops[0].status = "accepted";
+  expect(run()).toBe(ops);
+  ops[0].status = "proposed";
+  ops[0].parameters!.syncGraphicSourceTime = 0;
+  expect(run()).toBe(ops);
+  delete ops[0].parameters!.syncGraphicSourceTime;
+  ops[2].parameters!.assetId = "catalog:zen-close";
+  expect(run()).toBe(ops);
+});
+
+it("requires both clocks and an intact quiet tail, with no second trim across the sound", () => {
+  for (const key of ["speech","clock","cut","quiet","stale","name","offset","bed","swipe"]) {
+    const {rows,ops,run,project} = confirmation();
+    if (key === "speech") project.transcript[0].end = 5.2;
+    if (key === "clock") rows[1].sourceTime += .08;
+    if (key === "cut") ops[1].end = 5.1;
+    if (key === "quiet") rows[1].quietUntil = 6.5;
+    if (key === "stale") rows[0].reviewedAt = "previous";
+    if (key === "name") ops[0].label = "Confirmation on 19";
+    if (key === "offset") ops[0].parameters!.sourceIn = .01;
+    if (key === "bed") ops[2].parameters!.volume = .5;
+    if (key === "swipe") ops[0].parameters!.assetId = "catalog:paint-swipe-01";
+    expect(run(), key).toBe(ops);
+  }
 });

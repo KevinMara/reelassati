@@ -4,8 +4,9 @@ import type {
   EditProject,
   WorkspaceDocument,
 } from "@contracts/workspace";
+import { acceptedChangesForBrief } from "@contracts/workspace";
 import { publishAutonomousSteps } from "./autonomous-live-publish";
-import { currentRevisionIndex, restoreEditorRevision } from "./editor-history";
+import { appendEditorRevisions, currentRevisionIndex, restoreEditorRevision } from "./editor-history";
 
 const original = () =>
   ({
@@ -30,6 +31,120 @@ const original = () =>
     frameRate: 30,
   }) as unknown as EditProject;
 describe("live publishing of a reviewed auto-edit", () => {
+  const accepted = (id: string) => ({
+    id, status: "accepted", reviewedAt: "2026-09-10T00:00:00Z",
+    provenance: { recordId: "origin-" + id },
+  } as EditOperation);
+  const reopened = (project: EditProject): EditProject => JSON.parse(JSON.stringify(project));
+  async function publish(before: EditProject, additions: EditOperation[]) {
+    let workspace = { projects: [before] } as WorkspaceDocument;
+    const saved: EditProject[] = [];
+    await publishAutonomousSteps({
+      original: before,
+      steps: additions.map((change, i) => ({
+        label: change.id,
+        project: {
+          ...before,
+          clips: before.clips.map(c => ({ ...c, exposure: i + .1 })),
+          proposedChanges: [...before.proposedChanges, ...additions.slice(0, i + 1)],
+        },
+      })),
+      update: async fn => {
+        workspace = fn(workspace);
+        saved.push(reopened(workspace.projects[0]));
+        return workspace;
+      },
+      checkpoint: vi.fn(),
+      onStep: vi.fn(),
+    });
+    return saved;
+  }
+
+  it("keeps a concurrent speech registration through a grade, Undo and Redo", async () => {
+    const before = original();
+    before.transcript = [{ id: "cue", start: 1, end: 2, text: "Hello" }];
+    before.sourceSpeech = [];
+    const latest = reopened(before);
+    latest.transcriptProvenance = { recordId: "new" } as EditProject["transcriptProvenance"];
+    latest.sourceSpeech = [{ assetId: "source", segments: latest.transcript, provenance: latest.transcriptProvenance }];
+    let workspace = { projects: [latest] } as WorkspaceDocument;
+    await publishAutonomousSteps({
+      original: before, gradeOnly: true,
+      steps: [{ label: "Color", project: {
+        ...before, proposedChanges: [accepted("grade")],
+        clips: before.clips.map(c => ({ ...c, exposure: .2 })),
+      } }],
+      update: async fn => (workspace = fn(workspace)), checkpoint: vi.fn(), onStep: vi.fn(),
+    });
+    const applied = reopened(workspace.projects[0]);
+    const undo = restoreEditorRevision(applied, 0), redo = restoreEditorRevision(undo, 1);
+    for (const project of [applied, undo, redo]) {
+      expect(project.sourceSpeech).toEqual(latest.sourceSpeech);
+      expect(project.transcriptProvenance).toEqual(latest.transcriptProvenance);
+    }
+    expect(acceptedChangesForBrief(undo)).toHaveLength(0);
+    expect(acceptedChangesForBrief(redo)).toHaveLength(1);
+  });
+
+  it("undoes all saved steps in the current brief while keeping approvals and their origin", async () => {
+    const before = original();
+    before.proposedChanges = [accepted("prior")];
+    const operations = [accepted("camera"), accepted("grade")];
+    const saved = await publish(before, operations);
+    for (const [i, step] of saved.entries()) {
+      // The server may reconcile origin after a step. Keep that exact record.
+      step.proposedChanges[1].provenance!.recordId = "reconciled";
+      const approvals = structuredClone(step.proposedChanges);
+      const history = structuredClone(step.revisions);
+      const undo = restoreEditorRevision(step, 0);
+      expect(acceptedChangesForBrief(undo)).toEqual(before.proposedChanges);
+      expect(undo.proposedChanges).toEqual(approvals);
+      expect(undo.revisions).toEqual(history);
+      expect(JSON.stringify(undo.revisions)).not.toContain("recordId");
+      const redo = restoreEditorRevision(reopened(undo), 1);
+      expect(acceptedChangesForBrief(redo)).toEqual(approvals);
+      expect(redo.clips).toEqual(step.clips);
+      expect(redo.revisions).toEqual(history);
+      expect(redo.proposedChanges).toHaveLength(i + 2);
+    }
+  });
+
+  it("leaves later chat, pending review and independent approvals alone when branching", async () => {
+    const [saved] = await publish(original(), [accepted("auto")]);
+    const pending = { id: "review", status: "proposed" } as EditOperation;
+    const later = accepted("chat");
+    saved.proposedChanges.push(pending, later);
+    saved.editorChat = { messages: [], actions: [] } as unknown as EditProject["editorChat"];
+    const undo = restoreEditorRevision(saved, 0);
+    expect(undo.editorChat).toBe(saved.editorChat);
+    expect(undo.proposedChanges).toBe(saved.proposedChanges);
+    expect(acceptedChangesForBrief(undo)).toEqual([later]);
+    expect(undo.proposedChanges).toContain(pending);
+    const branch = {
+      ...undo,
+      ...appendEditorRevisions(undo, [{ ...undo.revisions[0], id: "manual" }], undo.revisions[0]),
+    };
+    expect(acceptedChangesForBrief(reopened(branch))).toEqual([later]);
+    const [next] = await publish(reopened(branch), [accepted("new")]);
+    expect(acceptedChangesForBrief(next).map(op => op.id)).toEqual(["chat", "new"]);
+    expect(acceptedChangesForBrief(restoreEditorRevision(next, 0))).toEqual([later]);
+    const reviewed = { ...accepted("auto"), reviewedAt: "2026-09-11T00:00:00Z" };
+    expect(acceptedChangesForBrief({ ...undo, proposedChanges: [reviewed] })).toEqual([reviewed]);
+  });
+
+  it("crosses two Auto edits in either direction and makes no guesses for legacy snapshots", async () => {
+    const [first] = await publish(original(), [accepted("one")]);
+    const [second] = await publish(first, [accepted("two")]);
+    const previous = restoreEditorRevision(second, 2);
+    expect(acceptedChangesForBrief(previous).map(op => op.id)).toEqual(["one"]);
+    const start = restoreEditorRevision(previous, 0);
+    expect(acceptedChangesForBrief(start)).toEqual([]);
+    expect(acceptedChangesForBrief(restoreEditorRevision(start, 3))).toEqual(second.proposedChanges);
+    const legacy = reopened(second);
+    for (const revision of legacy.revisions) delete revision.autoEditKeys;
+    expect(acceptedChangesForBrief(restoreEditorRevision(legacy, 0))).toEqual(second.proposedChanges);
+  });
+
   it.each(["acknowledged", "optimistic", "manual"] as const)(
     "uses the write receipt when captions are normalized and the local timeline is %s",
     async state => {

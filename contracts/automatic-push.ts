@@ -1,3 +1,5 @@
+import { CAMERA_CONTINUITY_NOTE } from "./editorial-repair-notes";
+import { editReference } from "./reference-brief";
 import { delegatesEditChoices } from "./automatic-direction";
 import { normalizeVisual, type VisualKeyframe } from "./clip-visual";
 import { isPrimaryFootage } from "./timeline-layers";
@@ -5,7 +7,7 @@ import { effectiveTimelineClips } from "./timeline-mixer";
 import { LOCAL_SPEECH_MODEL } from "./local-speech-model";
 import type { EditOperation, EditProject } from "./workspace";
 
-export const CAMERA_CONTINUITY_NOTE = "Adjusted the camera movement to keep the framing continuous.";
+export { CAMERA_CONTINUITY_NOTE };
 
 // A ripple retains both pieces' original motion clock. Give the two sides
 // of each proposed gap the same pose, then advance at one constant rate
@@ -80,20 +82,55 @@ function repeatedJoin(
   return { styles, scale: 1 + (peak - 1) * kept / (kept + b.duration) };
 }
 
+// An active direct example can guide the opening move. Only settle one
+// unlinked, proposed push when the same untreated target shot continues.
+// A saved Style, authored move or explicit request remains authoritative.
+function referenceOpeningPush(project: EditProject, operations: EditOperation[]) {
+  const ref = editReference(project.referenceStyleBrief);
+  const clip = project.clips[0];
+  if (!ref?.aspects.includes("Framing and color") || project.clips.length !== 1 ||
+      !clip.assetId || clip.assetId === ref.assetId || clip.track !== "video" ||
+      clip.start !== 0 || clip.inPoint !== 0 || (clip.speed ?? 1) !== 1 ||
+      Math.abs(clip.duration - project.duration) > 1e-6 ||
+      Math.abs(clip.outPoint - clip.duration) > 1e-6 ||
+      clip.visual || clip.visualStart != null || clip.visualDuration != null ||
+      clip.shotTransition || clip.transitionHandle || project.storyBeats?.length ||
+      project.proposedChanges?.length ||
+      operations.some(op => op.status !== "proposed" || op.provenance || op.reviewedAt ||
+        op.targetClipIds.length !== 1 || op.targetClipIds[0] !== clip.id ||
+        op.parameters?.styleSource || op.parameters?.fit || op.parameters?.graphic ||
+        !["style", "silence", "sound"].includes(op.type))) return false;
+  const moves = operations.filter(op =>
+    op.type === "style" && (op.parameters?.visual || op.parameters?.scaleMove));
+  const move = moves[0], patch = move?.parameters?.visual;
+  const intent = (move?.label ?? "") + " " + (move?.reason ?? "");
+  return moves.length === 1 && move.start === 0 && move.end < clip.duration &&
+    move.parameters?.scaleMove?.from === 1 && !!patch && patch.keyframes?.length === 2 &&
+    patch.keyframes.every(k => k.easing === "linear") &&
+    operations.every(op => op.type !== "silence" || op.start > move.end) &&
+    // Unknown timing intent stays as proposed. Only a gentle opening
+    // emphasis is eligible, never an explicit hold through the cut.
+    /\b(?:gentle|soft|subtle|slow|restrained|legger[oa]|delicat[oa]|lento|douce?|léger|suave|sanft)\b/iu.test(intent) &&
+    /\b(?:opening|opener|introduction|hook|apertura|inizio|ouverture|inicio|einstieg)\b/iu.test(intent) &&
+    !/\b(?:reset|return|restart|snap|jump|punch|whip|cut|freeze|hold|keep|maintain|until|sustain|stay|remain|mantieni|mantenere|fino|taglio|mant[ée]n|mantener|hasta|corte|maintenir|maintien[st]?|garder|reste|coupe|jusqu|halte[n]?|bleib[et]?|bis|schnitt|halten|segure|manter)\b/iu.test(intent);
+}
+
 /** An automatic emphasis inside a continuous shot should settle before the
  * untreated tail. Do this before signing, without retiming any other layer
  * or changing how the renderer interprets saved or manual keyframes. */
 export function settleAutomaticPush(
   project: EditProject,
   operations: EditOperation[],
-  request: unknown
+  request: unknown,
+  activeDirectReference = false
 ): EditOperation[] | undefined {
   const ripples = operations.filter(op => op.type === "silence");
   if (
     !delegatesEditChoices(request) ||
     project.editStyleTemplate ||
     project.analyzerOptimization ||
-    project.referenceStyleBrief?.trim() ||
+    (project.referenceStyleBrief?.trim() &&
+      (!activeDirectReference || !referenceOpeningPush(project, operations))) ||
     ripples.some(cut =>
       cut.status !== "proposed" || cut.provenance || cut.reviewedAt ||
       !(cut.start >= 0 && cut.start < cut.end && cut.end <= project.duration)

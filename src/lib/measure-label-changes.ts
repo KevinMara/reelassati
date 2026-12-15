@@ -359,9 +359,10 @@ export async function measureLabelChanges(
             if (frame < 1 || ![edges[j]!.before, ...patches[index]].some(
               f => Math.abs(f.time - frameTimes![frame-1]) < .000002)) continue;
             const target = targets[j];
-            if (target.reviewedAt && state === "replace") {
+            if (target.reviewedAt) {
+              // Keep both decoded visual events. Speech over one event or
+              // an unavailable waveform cannot erase the other event.
               capture.set(state, { ...edges[j]!, target, sourceTime });
-              continue;
             }
             const wave = await timelineWaveform(localAsset, local);
             if (!localAsset.duration || Math.abs(wave.duration-localAsset.duration) > .02) continue;

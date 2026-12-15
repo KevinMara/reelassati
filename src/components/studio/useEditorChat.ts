@@ -1,3 +1,4 @@
+import { submitGradeCorrection } from "@/lib/grade-correction";
 import {
   resolveSharedCatalogAsset,
   applySharedCatalogAction,
@@ -21,7 +22,7 @@ import {
   applyChatCatalogEffect,
   resolveChatCatalogEffect,
 } from "@/lib/editor-chat-catalog-effect";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { chooseChatActions } from "@/lib/editor-chat-safety";
 import { v4 as uuid } from "uuid";
 import type {
@@ -300,6 +301,10 @@ export function useEditorChat(
     };
   }, [project.id, owner, brand]);
 
+  // Dispatch a queued addition only when its eligibility changes. A fresh
+  // handler on an unrelated render must not start another paid request.
+  const saveAddition = useEffectEvent(changeChat);
+  const sendAddition = useEffectEvent(send);
   useEffect(() => {
     if (
       externalBusy ||
@@ -319,7 +324,7 @@ export function useEditorChat(
       const ids = new Set(
         additions.current.splice(0).map(addition => `${addition.id}-reel`)
       );
-      void changeChat(s => ({
+      void saveAddition(s => ({
         ...s,
         messages: s.messages.map(message =>
           ids.has(message.id)
@@ -342,7 +347,7 @@ export function useEditorChat(
     // the rest using assumptions that were never applied.
     for (const addition of additions.current)
       addition.parentId = `${next.id}-reel`;
-    void send(
+    void sendAddition(
       request.prompt,
       request.references,
       request.range,
@@ -1357,6 +1362,20 @@ export function useEditorChat(
         })
       );
       return false;
+    }
+    if (!existingId) {
+      const correction = submitGradeCorrection(runKey, getProject(), prompt.trim(),
+        !references.length && !range && !options.ranges?.length && !options.taskPreset &&
+          options.executionMode !== "plan", selectedClipIds, async row => {
+          await changeChat(s => ({
+            ...s, messages: appendRequestMessages(s.messages, [row]),
+          }), [row.id]);
+        });
+      if (correction) {
+        const accepted = await correction;
+        if (!accepted) setError(translateUi("Your edit changed. Please try again with the current timeline."));
+        return accepted;
+      }
     }
     if (activeProjects.has(runKey) || externalBusy) {
       if (existingId) return false;

@@ -1,4 +1,4 @@
-import type { EditProject } from "@contracts/workspace";
+import { acceptedChangesForBrief, type EditProject } from "@contracts/workspace";
 
 type Response = { filename: string; brief: Record<string, unknown> };
 
@@ -39,9 +39,7 @@ function key(record: Record<string, unknown>) {
 function decisions(project: EditProject) {
   return key({
     ...project,
-    acceptedChanges: project.proposedChanges.filter(
-      c => c.status === "accepted"
-    ),
+    acceptedChanges: acceptedChangesForBrief(project),
     pendingChanges: project.proposedChanges.filter(
       c => c.status === "proposed"
     ),

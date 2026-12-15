@@ -31,6 +31,7 @@ const harness = vi.hoisted(() => ({
 
 // Exercise the hook's real async coordinator without mounting browser UI.
 vi.mock("react", () => ({
+  useEffectEvent: (handler: unknown) => handler,
   useRef: (current: unknown) => ({ current }),
   useState: (initial: unknown) => [
     typeof initial === "function" ? initial() : initial,
@@ -88,7 +89,8 @@ vi.mock("@/lib/catalog-overlay-preflight", () => ({
 }));
 
 import { useEditorChat } from "./useEditorChat";
-import { activeEditorProjects } from "@/lib/editor-run-lock";
+import { activeEditorProjects, editorRunKey } from "@/lib/editor-run-lock";
+import { beginGradeRun } from "@/lib/grade-correction";
 
 function deferred<T = void>() {
   let resolve!: (value: T) => void;
@@ -203,6 +205,68 @@ beforeEach(() => {
 afterEach(() => {
   for (const cleanup of harness.cleanups) cleanup();
   activeEditorProjects.clear();
+});
+
+describe("Auto-edit grade corrections", () => {
+  const prompt = "Correzione, applica il colore solo da 7 a 9 secondi. Lascia invariato tutto il resto.";
+  function useGradeTest() {
+    const project = harness.workspace.projects[0];
+    project.clips = [{
+      id: "original", assetId: "video", track: "video", label: "Original",
+      start: 0, duration: 10, inPoint: 0, outPoint: 10, locked: false, color: "#222222",
+    }];
+    const key = editorRunKey(scope.ownerEmail, scope.brandId, project.id);
+    activeEditorProjects.add(key);
+    const controller = new AbortController();
+    const run = beginGradeRun(key, "build", { start: 7, end: 10 }, controller.signal);
+    const chat = useEditorChat(project, { onSeek: vi.fn(), externalBusy: true });
+    return { run, chat, controller, key };
+  }
+  it("reserves before a slow save, deduplicates and never places a correction in the paid inbox", async () => {
+    const { run, chat, key } = useGradeTest(), gate = deferred();
+    try {
+      harness.update.mockImplementationOnce(async fn => {
+        await gate.promise;
+        harness.workspace = fn(harness.workspace);
+        return harness.workspace;
+      });
+      const first = chat.send(prompt, [], undefined, ["original"], { executionMode: "execute" });
+      const second = chat.send(prompt);
+      const reservation = run.lock();
+      expect(reservation?.range).toEqual({ start: 7, end: 9 });
+      expect(harness.workspace.projects[0].editorChat!.messages).toHaveLength(1);
+      gate.resolve();
+      expect(await Promise.all([first,second,reservation!.saved])).toEqual([true,true,true]);
+      expect(harness.update).toHaveBeenCalledTimes(1);
+      const saved = harness.workspace.projects[0];
+      expect(saved.editorChat!.messages).toHaveLength(2);
+      const last = saved.editorChat!.messages.at(-1)!;
+      expect(last).toMatchObject({ role: "user", text: prompt });
+      expect(last.request).toBeUndefined();
+      expect(last.pendingAddition).toBeUndefined();
+      run.finish();
+      activeEditorProjects.delete(key);
+      const reopened = useEditorChat(saved, { onSeek: vi.fn() });
+      expect(await reopened.send(prompt)).toBe(false);
+      expect(harness.editorChat).not.toHaveBeenCalled();
+    } finally { gate.resolve(); run.finish(); }
+  });
+  it.each(["late", "stopped", "failed", "wider", "mixed", "plan", "foreign"])("holds a %s correction", async scenario => {
+    const { run, chat, controller } = useGradeTest();
+    try {
+      if (scenario === "late") run.lock();
+      if (scenario === "stopped") controller.abort();
+      if (scenario === "failed") harness.update.mockRejectedValueOnce(new Error("offline"));
+      const input = scenario === "wider" ? prompt.replace("da 7", "da 6") :
+        scenario === "mixed" ? prompt + " Aggiungi musica." : prompt;
+      const sent = await chat.send(input, [], undefined, scenario === "foreign" ? ["elsewhere"] : [],
+        { executionMode: scenario === "plan" ? "plan" : "execute" });
+      expect(sent).toBe(false);
+      if (scenario === "failed") expect(await run.lock()!.saved).toBe(false);
+      else expect(() => run.lock()).toThrow();
+      expect(harness.editorChat).not.toHaveBeenCalled();
+    } finally { run.finish(); }
+  });
 });
 
 describe("Reel pause removal in the saved workspace", () => {

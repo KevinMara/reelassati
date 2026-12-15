@@ -1367,6 +1367,15 @@ export const platformApi = {
       options?.onCreditReceipt
     ),
 
+  narrowGrade: (
+    input: { projectId: string; buildId: string; changes: EditOperation[] },
+    options: { scope: UploadRequestScope; signal: AbortSignal }
+  ) => requestJson<{ changes: EditOperation[] }>(
+    "/api/projects/narrow-grade",
+    { method: "POST", body: JSON.stringify(input), signal: options.signal },
+    false, options.scope
+  ),
+
   generateEditPlan: async (
     input: {
       project: EditProject;

@@ -4,6 +4,7 @@ import { effectiveTimelineClips } from "./timeline-mixer";
 import type { EditOperation, EditProject, TimelineClip } from "./workspace";
 
 export type GradeOnlyRange = { start: number; end: number };
+export const gradeCorrectionPrefix = /^(?:correzione|correction)\s*[:,–—-]\s*/iu;
 
 const reject = (): never => {
   throw new Error("Cannot isolate this color grade. Choose one exact range of unlocked footage.");
@@ -31,6 +32,7 @@ function seconds(value: string) {
 export function parseGradeOnlyRequest(request: unknown): GradeOnlyRange | undefined {
   if (typeof request !== "string") return;
   const normalized = request.toLowerCase().replace(/’/g, "'").trim().replace(/\s+/g, " ")
+    .replace(gradeCorrectionPrefix, "")
     .replace(/^(?:please|per favore)[, ]+/, "").replace(/[.! ]+$/, "");
   const core = normalized
     .replace(new RegExp("^" + preserve.source + "[,.;: ]+(?:(?:and|e) )?"), "")

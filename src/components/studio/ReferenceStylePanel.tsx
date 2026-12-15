@@ -324,15 +324,13 @@ function ReferenceStyleSession({
         throw new Error(ui("The reference was removed."));
       const response = await (
         await import("@/lib/analyze-media")
-      ).analyzeMedia(
+      ).analyzeReference(
         source,
-        "instagram",
-        `Create an evidence-focused reference brief for ONLY these aspects: ${chosen.join(", ")}. Describe observed shot/action changes and relevant style or sound with source timestamps. Distinguish observations from unknowns. Exact font, color values, camera settings, sound identity and audio levels remain unknown unless measured. Editorial suggestions are not observations. Do not copy dialogue, melody or copyrighted assets. If the video cannot be inspected, say so; never invent a style.`,
+        chosen,
+        purpose,
         progress,
         signal,
-        scope,
-        undefined,
-        purpose === "edit"
+        scope
       );
       current();
       const localAudio = purpose === "edit" && chosen.includes("Music mood and sound placement")
@@ -524,7 +522,9 @@ function ReferenceStyleSession({
         )}
         {measured && (
           <p className="text-xs text-foreground/70">
-            {ui("Measured reference:")} {asset!.duration!.toFixed(2)}{" "}
+            {ui("Measured reference:")} {asset!.duration!.toLocaleString(getUiLocale(), {
+              minimumFractionDigits: 2, maximumFractionDigits: 2,
+            })}{" "}
             {ui("seconds · analysis costs")} {cost} {ui("credits.")}
           </p>
         )}

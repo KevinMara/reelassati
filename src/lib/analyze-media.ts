@@ -1,4 +1,4 @@
-import { translateUi } from "./i18n/ui";
+import { getUiLocale, translateUi } from "./i18n/ui";
 import { renderEngineBytes } from "./render-engine-bytes";
 import { FFmpeg, FFFSType } from "@ffmpeg/ffmpeg";
 import { VIDEO_ANALYSIS_SCHEMA_VERSION } from "@contracts/video-analysis";
@@ -18,6 +18,29 @@ import {
   verifyAnalysisProxy,
 } from "./analysis-proxy";
 
+/** Review prose follows the interface. Script writing and transcription have
+ * their own language choices. Never translate words quoted from the source. */
+export function analyzeReference(
+  asset: Asset,
+  aspects: readonly string[],
+  purpose: "edit" | "script",
+  progress: (stage: string) => void,
+  signal: AbortSignal,
+  scope: UploadRequestScope
+) {
+  const language = getUiLocale();
+  return analyzeMedia(
+    asset,
+    "instagram",
+    `Create an evidence-focused reference brief for ONLY these aspects: ${aspects.join(", ")}. Write the summary, review notes and interval descriptions in ${language}. Preserve quoted source words exactly in their original language. Describe observed shot/action changes and relevant style or sound with source timestamps. Keep summary, visualEvidence, audioEvidence, captionNote and audioNote factual. Put score bands, editorial estimates and suggestions only in their dedicated assessment fields. Distinguish observations from unknowns. Exact font, color values, camera settings, sound identity and audio levels remain unknown unless measured. Do not copy dialogue, melody or copyrighted assets. If the video cannot be inspected, say so; never invent a style.`,
+    progress,
+    signal,
+    scope,
+    language,
+    purpose === "edit"
+  );
+}
+
 /** Caller has selected an owned source and accepted its measured analysis cost. */
 export async function analyzeMedia(
   asset: Asset,
@@ -26,7 +49,7 @@ export async function analyzeMedia(
   onProgress?: (stage: string) => void,
   signal?: AbortSignal,
   requestScope?: UploadRequestScope,
-  language = "en",
+  language = getUiLocale(),
   extractStyle = false,
   onCreditReceipt?: import("./platform-api").UploadRequestOptions["onCreditReceipt"],
   onVerifiedCopy?: (file: Blob, duration: number) => void

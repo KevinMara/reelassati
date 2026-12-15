@@ -2,6 +2,7 @@ import { useUiText } from "@/lib/i18n/ui";
 import { StudioSelect } from "@/components/ui/studio-select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ReferenceStylePanel } from "@/components/studio/ReferenceStylePanel";
+import { REFERENCE_REVIEW_LIMITS } from "@/lib/reference-evidence";
 import { ScriptWritingPack } from "@/components/studio/ScriptWritingPack";
 import { normalizeScriptWritingPack } from "@contracts/script-writing-pack";
 import { editorialExperiment, scriptExperiment } from "@contracts/editorial-experiments";
@@ -326,7 +327,7 @@ function DirectScriptSession() {
       resolvedHook ? `Preferred opening direction: ${resolvedHook}` : "",
       scriptExperiment(experiment),
       referenceBrief
-        ? `Reference structure: ${referenceBrief}. Write original wording using this structure; do not copy claims or dialogue.`
+        ? `Reference structure: ${referenceBrief}. ${REFERENCE_REVIEW_LIMITS} Write original wording using this structure; do not copy claims or dialogue.`
         : "",
     ]
       .filter(Boolean)

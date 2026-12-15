@@ -8,8 +8,13 @@ import {
   savedAutoEditPlan,
 } from "./autonomous-result-receipt";
 import { INTERFACE_LANGUAGE_CODES } from "@contracts/interface-language";
-import { CAMERA_CONTINUITY_NOTE } from "@contracts/automatic-push";
-import { EDGE_NOTE } from "@contracts/edge-passage";
+import {
+  CAMERA_CONTINUITY_NOTE,
+  EDGE_NOTE,
+  TRAVEL_NOTE,
+  FOCUS_NOTE,
+  STYLE_CALLOUT_NOTE,
+} from "@contracts/editorial-repair-notes";
 import { loadUiLocale } from "./i18n/load-ui-locale";
 import type { EditOperation, EditProject } from "@contracts/workspace";
 import type { EditorChatMessage } from "@contracts/editor-chat";
@@ -46,10 +51,16 @@ describe("stopped Auto-edit receipts", () => {
   });
   const legacy = "Stopped. Provider work already submitted may still finish in your Library; no further steps will start. ";
 
-  it.each(INTERFACE_LANGUAGE_CODES)("translates only the appended camera notice in %s", async language => {
+  it.each(INTERFACE_LANGUAGE_CODES)("translates only fixed Auto-edit repair notices in %s", async language => {
     const catalog = await loadUiLocale(language);
     const ui = (key: string) => catalog[key] || key;
-    for (const suffix of [CAMERA_CONTINUITY_NOTE, EDGE_NOTE]) {
+    for (const suffix of [
+      CAMERA_CONTINUITY_NOTE,
+      EDGE_NOTE,
+      TRAVEL_NOTE,
+      FOCUS_NOTE,
+      STYLE_CALLOUT_NOTE,
+    ]) {
       const notice = language === "en" ? suffix : catalog[suffix];
       expect(notice).toBeTruthy();
       if (language !== "en") expect(notice).not.toBe(suffix);
@@ -57,6 +68,26 @@ describe("stopped Auto-edit receipts", () => {
       const msg = { activity: { kind: "auto-edit", planSummary } } as EditorChatMessage;
       expect(savedAutoEditPlan(msg, ui)).toBe(`${ui("Plan")}: ${suffix} Keep the original words. ${notice}`);
       expect(msg.activity?.planSummary).toBe(planSummary);
+
+      const raw = `Prepared 3 changes. ${suffix}`;
+      const counted = { activity: { kind: "auto-edit", planSummary: raw } } as EditorChatMessage;
+      const label = ui("Prepared changes");
+      if (language !== "en") {
+        expect(label.trim()).toBeTruthy();
+        expect(label).not.toBe("Prepared changes");
+      }
+      const expected = language === "en" ? raw : `${label} (3) · ${notice}`;
+      expect(savedAutoEditPlan(counted, ui)).toBe(`${ui("Plan")}: ${expected}`);
+      expect(counted.activity?.planSummary).toBe(raw);
+
+      const prose = `Prepared 3 changes. Keep the timing. ${suffix}`;
+      const mixed = { activity: { kind: "auto-edit", planSummary: prose } } as EditorChatMessage;
+      expect(savedAutoEditPlan(mixed, ui)).toBe(`${ui("Plan")}: Prepared 3 changes. Keep the timing. ${notice}`);
+      const quoted = `Keep this sentence. ${suffix} Do not rewrite it.`;
+      const authored = { activity: { kind: "auto-edit", planSummary: quoted } } as EditorChatMessage;
+      expect(savedAutoEditPlan(authored, ui)).toBe(`${ui("Plan")}: ${quoted}`);
+      const legacy = { activity: { kind: "auto-edit" }, text: raw } as EditorChatMessage;
+      expect(savedAutoEditPlan(legacy, ui)).toBe(`${ui("Plan")}: ${raw}`);
     }
   });
 

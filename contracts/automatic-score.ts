@@ -1,6 +1,7 @@
 import { delegatesEditChoices } from "./automatic-direction";
 import { editorAudioCatalog } from "./editor-audio-catalog";
 import { isGraphicLinkedSound } from "./edit-effect-evidence";
+import { directSoundReference } from "./reference-brief";
 import type { EditOperation, EditProject } from "./workspace";
 
 /** Before signing a new, whole-project Auto-edit only. Keep the approved
@@ -8,11 +9,25 @@ import type { EditOperation, EditProject } from "./workspace";
 export function continuousAutomaticScore(
   project: EditProject,
   operations: EditOperation[],
-  request: unknown
+  request: unknown,
+  activeDirectReference = false
 ): EditOperation[] | undefined {
+  const brief = project.referenceStyleBrief;
+  if (brief?.trim()) {
+    // The movie informs sound treatment. It supplies neither the backing
+    // track nor a beat map. Only carry a newly chosen bed across the cuts.
+    const [clip] = project.clips;
+    const source = activeDirectReference && directSoundReference(brief);
+    if (!source || project.clips.length !== 1 || source === clip.assetId ||
+        clip.audioMix || clip.muted || clip.graphicCue || clip.transitionHandle ||
+        project.storyBeats?.length || operations.some(op =>
+          (op.type === "silence" || op.type === "sound") &&
+          (op.targetClipIds.length !== 1 || op.targetClipIds[0] !== clip.id)
+        )) return;
+  }
   if (
     !delegatesEditChoices(request) ||
-    project.editStyleTemplate || project.referenceStyleBrief?.trim() ||
+    project.editStyleTemplate ||
     project.analyzerOptimization || project.trackSettings?.length ||
     project.clips.some(c => c.track === "audio" || c.locked || c.linkId || c.groupId || c.shotTransition) ||
     operations.some(op =>

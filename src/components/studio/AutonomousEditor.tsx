@@ -1,4 +1,6 @@
 import { delegatesEditChoices } from "@contracts/automatic-direction";
+import { beginGradeRun } from "@/lib/grade-correction";
+import { savedGradeCorrection } from "@contracts/grade-correction";
 import { measureSourceContacts } from "@contracts/source-contact";
 import { cachedTimelineWaveform, TIMELINE_MEDIA_LIMITS, type TimelineWaveform } from "@/lib/timeline-media";
 import { confirmedEndingNotes } from "@contracts/ending-offer";
@@ -101,6 +103,7 @@ import {
   AUTOMATIC_EDIT_DIRECTION,
 } from "@/lib/editor-production";
 import { ReferenceStylePanel } from "./ReferenceStylePanel";
+import { REFERENCE_REVIEW_LIMITS } from "@/lib/reference-evidence";
 import { ReferenceGuidance } from "./ReferenceGuidance";
 import { EditStyleTemplates } from "./EditStyleTemplates";
 import {
@@ -283,7 +286,9 @@ export function AutonomousEditor({
       )
     : undefined;
   const retryInputs = retryInput?.inputDetails;
-  const retryBrief = autoEditRetryDirection(retryInputs?.[0]);
+  const retryBrief = (retryActivityId && project.editorChat?.messages.find(
+    m => m.role === "user" && m.id === retryActivityId + "-grade"
+  )?.text) || autoEditRetryDirection(retryInputs?.[0]);
   // The dialog stays mounted across closes and workspace refreshes. Use the
   // same project value for the command, eligibility checks and disclosure.
   const referenceBrief = project.editStyleTemplate ? "" : (project.referenceStyleBrief ?? "");
@@ -660,6 +665,8 @@ export function AutonomousEditor({
     let timelineSaveStarted = false;
     let diagnosticStage: EditorRunStage = "activity-save";
     const messageId = createUuid();
+    const gradeRun = gradeOnly && !quoteOnly
+      ? beginGradeRun(runKey, messageId, gradeOnly, signal) : undefined;
     const inputMessage = {
       id: `${messageId}-input`,
       role: "user" as const,
@@ -1186,7 +1193,7 @@ export function AutonomousEditor({
             ...(reviewedDialogue ? { reviewedDialogue } : {}),
             command: gradeOnly && grade
               ? `Selective color correction only. The user's entire direction is: ${style.trim()}. Use a numeric style operation on ${gradeOnly.start}–${gradeOnly.end} timeline seconds. Cover that interval exactly once, with targetClipIds covering ${JSON.stringify(grade.targets)}. Aligned linked audio IDs serve only to preserve sync across splits. Use only exposure, temperature, tint, highlights, shadows, whites, blacks, brightness, contrast or saturation. Keep the existing visual style where possible. Do not change duration, composition, motion, audio, transcript, captions or other time ranges. No LUTs, media or additional changes.`
-              : `AUTONOMOUS COMPLETE EDIT. Style: ${style.trim() || AUTOMATIC_EDIT_DIRECTION}. Reference style evidence: ${referenceBrief || "No reference supplied"}. ${durationDirection} Brand: ${workspace.brandKit.name}; voice: ${workspace.brandKit.voice}; audience: ${workspace.brandKit.audience}. Review observations in project.sourceReviews use SOURCE timestamps; map them through each clip inPoint/start/speed before editing. Use project.sourceReviews for the recorded footage evidence and project.libraryMedia for eligible Library sources. Build the story form that fits this footage and brief; deliver its opening promise and meaningful ending without forcing an advertising structure. Remove only verified dead space or a demonstrably redundant take. Preserve complete speech, intentional repetition, meaningful pauses and every locked clip. Never call speech silence. Evaluate each retained occurrence on the supplied current timeline and do not cut an already removed passage again. ${captions ? "Use existing/transcribed words for captions; never fabricate spoken dialogue." : "Do not add captions."} Use editable graphic operations for motivated text, callouts, counters, arrows and highlights. Keep them clear of faces and existing source captions. Do not duplicate burned-in captions. Reuse appropriate library media. Choose supporting images and video shots from the story and actual coverage gaps, subject to every explicit user restriction. Use broll operations with parameters.prompt and parameters.mediaKind. Each generated image is 1K and each generated video is 5 seconds; fit the requested insert to its usable length. Prefer relevant licensed stock or owned footage when it achieves the intended picture. The user brief controls generation permission. If it excludes paid or generated media, use existing media and editable graphics only. Never treat these general editing instructions as overriding that restriction. Mark a generated shot parameters.optional=true only if the core story remains complete without it; required coverage is optional=false. This distinction informs the estimate, never a media quota. Do not add decorative filler just to spend credits. No new voiceover or unpriced generation. For audio, duck existing music under speech. Include executable parameters for every operation.${shotLight}`,
+              : `AUTONOMOUS COMPLETE EDIT. Style: ${style.trim() || AUTOMATIC_EDIT_DIRECTION}. Reference style evidence: ${referenceBrief || "No reference supplied"}. ${durationDirection} ${referenceBrief ? REFERENCE_REVIEW_LIMITS + " " : ""}Brand: ${workspace.brandKit.name}; voice: ${workspace.brandKit.voice}; audience: ${workspace.brandKit.audience}. Review observations in project.sourceReviews use SOURCE timestamps; map them through each clip inPoint/start/speed before editing. Use project.sourceReviews for the recorded footage evidence and project.libraryMedia for eligible Library sources. Build the story form that fits this footage and brief; deliver its opening promise and meaningful ending without forcing an advertising structure. Remove only verified dead space or a demonstrably redundant take. Preserve complete speech, intentional repetition, meaningful pauses and every locked clip. Never call speech silence. Evaluate each retained occurrence on the supplied current timeline and do not cut an already removed passage again. ${captions ? "Use existing/transcribed words for captions; never fabricate spoken dialogue." : "Do not add captions."} Use editable graphic operations for motivated text, callouts, counters, arrows and highlights. Keep them clear of faces and existing source captions. Do not duplicate burned-in captions. Reuse appropriate library media. Choose supporting images and video shots from the story and actual coverage gaps, subject to every explicit user restriction. Use broll operations with parameters.prompt and parameters.mediaKind. Each generated image is 1K and each generated video is 5 seconds; fit the requested insert to its usable length. Prefer relevant licensed stock or owned footage when it achieves the intended picture. The user brief controls generation permission. If it excludes paid or generated media, use existing media and editable graphics only. Never treat these general editing instructions as overriding that restriction. Mark a generated shot parameters.optional=true only if the core story remains complete without it; required coverage is optional=false. This distinction informs the estimate, never a media quota. Do not add decorative filler just to spend credits. No new voiceover or unpriced generation. For audio, duck existing music under speech. Include executable parameters for every operation.${shotLight}`,
             model,
             stock: stockMedia,
             catalogMedia: stockMedia,
@@ -1584,6 +1591,28 @@ export function AutonomousEditor({
         );
       }
       const steps: Array<{ label: string; project: EditProject }> = [];
+      // Take the final correction after asynchronous preparation and before
+      // the first timeline mutation. A missing signature never falls back to
+      // the broader grade or to a second planning request.
+      if (gradeRun) await verifyUploadRequestScope(scope);
+      checkpoint();
+      const correction = gradeRun?.lock();
+      if (correction) {
+        if (!(await correction.saved)) throw new Error(gradeScopeError);
+        checkpoint();
+        const signed = await platformApi.narrowGrade({
+          projectId: project.id, buildId: messageId, changes: result.changes,
+        }, { scope, signal });
+        await verifyUploadRequestScope(scope);
+        checkpoint();
+        const current = getWorkspaceSnapshot().projects.find(p => p.id === project.id);
+        if (!current || savedGradeCorrection(current.editorChat?.messages ?? [], messageId)?.text !== correction.text ||
+            signed.changes.some(op => op.provenance?.marking.status !== "verified" ||
+              op.provenance.recordId === result.provenance.recordId)) throw new Error(gradeScopeError);
+        checkGrade(project, correction.range, signed.changes);
+        executable = signed.changes;
+        working.proposedChanges = [...project.proposedChanges, ...executable];
+      }
       const appliedOperations: Array<Pick<EditOperation, "type">> = [];
       const beforeExecution = working.clips;
       const events: Array<{clips: EditProject["clips"]; operation: string}> = [];
@@ -1616,10 +1645,10 @@ export function AutonomousEditor({
       working.duration = gradeOnly ? project.duration : contentDuration(working.clips);
       working.playhead = Math.min(working.playhead ?? 0, working.duration);
       checkpoint();
-      await verifyUploadRequestScope(scope);
+      if (!gradeRun) await verifyUploadRequestScope(scope);
       checkpoint();
       timelineSaveStarted = true;
-      working.lastCommand = style.trim() || AUTOMATIC_EDIT_DIRECTION;
+      working.lastCommand = correction?.text || style.trim() || AUTOMATIC_EDIT_DIRECTION;
       editorialCoverage = captionReceiptCoverage(editorialCoverage, blockedText, rejectedCaptions);
       const omittedCaption = rejectedCaptions.length > 0 || editorialCoverage?.scenes.some(s => s.captionHold);
       // When the saved scene evidence is incomplete a generated description
@@ -1627,7 +1656,7 @@ export function AutonomousEditor({
       // Keep the factual steps, applied categories and coverage warning.
       const withholdDraft = omittedCaption || (useFrames && editorialCoverage?.status === "partial");
       const receipt = autonomousResultReceipt(
-        withholdDraft ? "" : result.summary,
+        correction || withholdDraft ? "" : result.summary,
         [...appliedOperations, ...preparationCategories],
         receiptReview,
         ui,
@@ -1643,7 +1672,9 @@ export function AutonomousEditor({
       });
       await publishAutonomousSteps({
         original: project,
-        steps,
+        gradeOnly: Boolean(gradeOnly),
+        // A corrected grade and its Undo snapshot are a single save.
+        steps: correction ? [{ label: executable.map(op => op.label).join(" · "), project: working }] : steps,
         update: updateWorkspace,
         checkpoint,
         onStep: (label, index) => {
@@ -1661,21 +1692,23 @@ export function AutonomousEditor({
       setCompletedSteps([...savedSteps]);
       decisionEvidence = appliedEvidence(decisionEvidence, beforeExecution, events, allAssets);
       planningCopies.clear();
+      const savedSummary = correction
+        ? receipt.summary + " " + executable.map(op => op.label).join(" · ") : receipt.summary;
       await saveActivity(
-        receipt.summary,
+        savedSummary,
         receipt.status,
         [...appliedOperations, ...preparationCategories].map(
           operation => operation.type
         ),
         receipt.planSummary,
         receipt.details,
-        pauses.held.length || withholdDraft ? endingNotes : result.editorialNotes,
+        correction ? undefined : pauses.held.length || withholdDraft ? endingNotes : result.editorialNotes,
         editorialCoverage,
         result.styleExampleUse
       );
       setFinished(true);
-      setStatus(receipt.summary);
-      onFinished(receipt.summary);
+      setStatus(savedSummary);
+      onFinished(savedSummary);
     } catch (e) {
       if (!signal.aborted)
         console.warn(
@@ -1713,6 +1746,7 @@ export function AutonomousEditor({
       ).catch(() => undefined);
       setStatus("");
     } finally {
+      gradeRun?.finish();
       if (signal.aborted) planningCopies.clear();
       activeEditorProjects.delete(runKey);
       if (runController.current === controller) {

@@ -84,8 +84,14 @@ export function ReferenceGuidance({ brief, summaryOnly = false }: {
   });
   const clean = (text: unknown) => prose(text, source.assetId);
   const summary = clean(data.summary);
+  const reviewLimits = (
+    <p className="text-foreground/70">
+      {data.observationSource !== "insights" && <>{ui("Editorial estimates")} · </>}
+      {ui("No measured audience response implied")}
+    </p>
+  );
   if (summaryOnly)
-    return summary ? <div className={layout}><Note text={summary} ui={ui} /></div> : null;
+    return summary ? <div className={layout}><Note text={summary} ui={ui} />{reviewLimits}</div> : null;
 
   const state = (value: unknown) =>
     value === "present" ? ui("Present") : value === "absent" ? ui("Absent") : ui("Unknown");
@@ -111,6 +117,7 @@ export function ReferenceGuidance({ brief, summaryOnly = false }: {
         <p className="text-foreground/70">{ui("Selected")} · {selectedAspects.map(a => referenceAspectLabel(a, ui)).join(" · ")}</p>
       </div>
       <Note text={summary} ui={ui} />
+      {reviewLimits}
       {selectedAspects.includes("Caption treatment") && (
         <div>
           <strong>{ui("Captions")}</strong> · {state(captions?.presence)}

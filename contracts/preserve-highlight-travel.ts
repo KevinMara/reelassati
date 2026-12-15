@@ -1,10 +1,12 @@
+import { TRAVEL_NOTE } from "./editorial-repair-notes";
 import type { Asset, EditOperation, EditProject } from "./workspace";
 import { delegatesEditChoices } from "./automatic-direction";
+import { isNumericGrade } from "./grade-only";
 import { normalizeVisual, visualPose } from "./clip-visual";
 import type { SourceEvidence } from "./edit-decision-evidence";
 import { plainPicture, samePictureRatio, type TitleSurfaces } from "./title-surface";
 
-export const TRAVEL_NOTE = "Reduced the proposed zoom to keep the slow movement of the bright detail visible.";
+export { TRAVEL_NOTE };
 export const TRAVEL_DIRECTION = "The sampled highlight moves in screen coordinates across a relatively steady shot. Check it against the original. Do not infer the cause or identity from brightness. Compare holding the original framing with a push. Preserve the subject’s movement and keep the first and last useful light visible. Start on a legible picture when the opening is already strong. A fade from black loses that frame. Let a late change finish before fading, or cut on the last useful image. Treat any added ambience as sound design, never as evidence of what was recorded. Never report sampled coordinates as exact tracking.";
 
 /** Accept only numeric measurements associated with a matching filmstrip
@@ -54,8 +56,18 @@ export function preserveHighlightTravel(
   if (!track || changes.some(op => op.status !== "proposed" || op.provenance || op.reviewedAt ||
       (op.type !== "style" && op.type !== "sound"))) return;
   const styles = changes.filter(op => op.type === "style");
-  const op = styles[0], params = op?.parameters, move = params?.scaleMove, patch = params?.visual;
-  if (styles.length !== 1 || op.start !== 0 || Math.abs(op.end - track.duration) > .000001 ||
+  const op = styles.find(item => item.parameters?.scaleMove);
+  if (!op || styles.length > 2) return;
+  // A planner can put the same shot's numeric grade on a separate operation.
+  // Leave it in place. A second move, preset, partial grade or other edit still vetoes.
+  if (styles.length === 2) {
+    const grade = styles.find(item => item !== op);
+    if (!grade || grade.id === op.id || grade.start !== op.start || grade.end !== op.end ||
+        grade.targetClipIds.length !== 1 || grade.targetClipIds[0] !== track.clipId ||
+        !isNumericGrade(grade.parameters)) return;
+  }
+  const params = op.parameters, move = params?.scaleMove, patch = params?.visual;
+  if (op.start !== 0 || Math.abs(op.end - track.duration) > .000001 ||
       op.targetClipIds.length !== 1 || op.targetClipIds[0] !== track.clipId ||
       !move || move.from !== 1 || !(move.to > 1 && move.to <= 1.12) ||
       !patch || !Array.isArray(patch.keyframes) || patch.keyframes.length !== 2 ||

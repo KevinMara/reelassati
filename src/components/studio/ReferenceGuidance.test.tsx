@@ -46,10 +46,12 @@ it("localizes display labels and times across every UI locale while preserving q
     const { ui, render } = await local(code);
     const html = render(brief);
     for (const key of ["Reference video", "Selected", "Captions", "Graphics", "Sound", "Unknown",
-      "Absent", "Source time", "Present", "Show all moments", "Show details", "Preview unavailable", "Audio evidence"]) {
+      "Absent", "Source time", "Present", "Show all moments", "Show details", "Preview unavailable", "Audio evidence",
+      "Editorial estimates", "No measured audience response implied"]) {
       if (code !== "en") expect(ui[key], code + " " + key).toBeTruthy();
     }
-    for (const key of ["Captions", "Graphics", "Sound", "Unknown", "Absent", "Source time"])
+    for (const key of ["Captions", "Graphics", "Sound", "Unknown", "Absent", "Source time",
+      "Editorial estimates", "No measured audience response implied"])
       expect(html, code).toContain(renderToStaticMarkup(<>{ui[key] ?? key}</>));
     expect(html, code).toContain(observation);
     expect(html.indexOf("FIRST TAKE")).toBeLessThan(html.indexOf(observation));
@@ -61,6 +63,33 @@ it("localizes display labels and times across every UI locale while preserving q
     }
   }
   expect(referenceEvidenceBrief(evidence)).toBe(brief);
+});
+
+it("identifies older mixed assessments without inferring their language or editing their contents", async () => {
+  const { render, t } = await local("it");
+  const saved = buildReferenceEvidence(source, {
+    summary: "An earlier review.",
+    retention: [{ start: 1, end: 3, note: "attention 40-60 band · “CORRECTED”" }],
+  }, EDIT_REFERENCE_ASPECTS);
+  const original = referenceEvidenceBrief(saved);
+  for (const summaryOnly of [false, true]) {
+    const html = render(original, summaryOnly);
+    expect(html).toContain(t("No measured audience response implied"));
+    expect(html).toContain(t("Editorial estimates"));
+    expect(html).toContain("An earlier review.");
+    if (!summaryOnly) expect(html).toContain("attention 40-60 band · “CORRECTED”");
+  }
+  expect(referenceEvidenceBrief(saved)).toBe(original);
+  const fresh = buildReferenceEvidence(source, {
+    summary: "Cambia il titolo.",
+    insights: [{ start: 1, end: 3, visualEvidence: "Si legge “CORRECTED”." }],
+    retention: [{ start: 1, end: 3, note: "attention 40-60 band" }],
+  }, EDIT_REFERENCE_ASPECTS);
+  const html = render(referenceEvidenceBrief(fresh));
+  expect(html).toContain("Cambia il titolo.");
+  expect(html).toContain("Si legge “CORRECTED”.");
+  expect(html).not.toContain("40-60 band");
+  expect(html).not.toContain(t("Editorial estimates"));
 });
 
 it("restores a submitted reference after locale change without rewriting storage, retry or planning", async () => {

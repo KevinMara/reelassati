@@ -90,3 +90,40 @@ it("ignores manual scope, stale ids, bad clocks, unverified media and conflictin
   project.clips[0].locked = true;
   expect(get()).toBeUndefined();
 });
+
+it("preserves a separate numeric grade in either position when easing one opposing move", () => {
+  const { get, move } = scene();
+  const grade: EditOperation = { ...move, id: "color", parameters: {
+    temperature: .08, highlights: -.1, shadows: .05, contrast: 1.05, saturation: 1.06,
+  } };
+  const sound = { ...move, type: "sound", id: "bed", parameters: { volume: .9 } } as EditOperation;
+  const track = get("auto");
+  const expected = preserveHighlightTravel(track, [move])![0];
+  const snapshot = structuredClone([move, grade, sound]);
+  for (const plan of [[move, grade, sound], [grade, sound, move]]) {
+    const result = preserveHighlightTravel(track, plan)!;
+    expect(result[plan.indexOf(move)]).toEqual(expected);
+    expect(result[plan.indexOf(grade)]).toBe(grade);
+    expect(result[plan.indexOf(sound)]).toBe(sound);
+  }
+  expect([move, grade, sound]).toEqual(snapshot);
+});
+
+it("keeps conflicting, partial, unrelated and reviewed operations out of the exception", () => {
+  const { get, move } = scene();
+  const color: EditOperation = { ...move, id: "color", parameters: { contrast: 1.04 } };
+  const patches: Partial<EditOperation>[] = [
+    { start: 1 }, { end: 9 }, { id: move.id }, { status: "accepted" }, { reviewedAt: "saved" },
+    { targetClipIds: ["elsewhere"] }, { targetClipIds: ["shot", "second"] },
+    { parameters: {} }, { parameters: { contrast: NaN } }, { parameters: { ...move.parameters } },
+    { parameters: { contrast: 3 } }, { parameters: { temperature: -1.1 } },
+    { parameters: { contrast: 1, fit: "cover" } }, { parameters: { contrast: 1, visual: {} } },
+    { parameters: { contrast: 1, colorLut: null } }, { parameters: { contrast: 1, speed: 1 } },
+    { parameters: { styleSource: { exampleId: "one", layerId: "two" } } },
+  ];
+  for (const patch of patches) {
+    expect(preserveHighlightTravel(get(), [move, { ...color, ...patch }])).toBeUndefined();
+  }
+  expect(preserveHighlightTravel(get(), [move, color, { ...color, id: "another" }])).toBeUndefined();
+  expect(preserveHighlightTravel(get(), [color])).toBeUndefined();
+});

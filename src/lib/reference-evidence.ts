@@ -6,6 +6,11 @@ import { AUTO_EDIT_DETAIL_LIMIT } from "@contracts/editor-chat";
 import type { ReferenceAudio } from "./reference-audio";
 export { EDIT_REFERENCE_ASPECTS };
 
+// Keep this outside the encoded envelope. Earlier projects and the timing
+// checks in the planner depend on the exact saved string.
+export const REFERENCE_REVIEW_LIMITS =
+  "Reference reviews may mix descriptions with editorial judgments. Use only observed source details for the selected aspects. Ignore score bands, suggestions and attention or retention predictions. They provide no measured audience response or target timing.";
+
 export const SCRIPT_REFERENCE_ASPECTS = [
   "Hook structure",
   "Story beats",
@@ -19,6 +24,7 @@ export interface ReferenceEvidence {
   version: 1;
   source: { assetId: string; duration: number; clock: "source" };
   selectedAspects: string[];
+  observationSource?: "insights";
   sampledFrom?: number;
   summary: string;
   observations: Array<{
@@ -45,19 +51,35 @@ function record(value: unknown): Record<string, unknown> {
     ? (value as Record<string, unknown>)
     : {};
 }
-function note(value: unknown, fallback = "") {
+const noteLength = 1500, encodedLength = 1800;
+const escapedLength = (text: string) => JSON.stringify(text).length - 2;
+function note(value: unknown, fallback = "", limit = noteLength, encoded = encodedLength) {
   if (typeof value !== "string") return fallback;
   const text = value.trim();
   // Keep the escaped field within budget too. Raw controls can occupy six
   // characters in JSON. Never split a surrogate pair or cut encoded JSON.
-  if (text.length <= 1500 && JSON.stringify(text).length <= 1802) return text;
+  if (text.length <= limit && escapedLength(text) <= encoded) return text;
   let out = "", size = 0;
   for (const point of text) {
-    size += JSON.stringify(point).length - 2;
-    if (out.length + point.length >= 1500 || size >= 1800) break;
+    size += escapedLength(point);
+    if (out.length + point.length >= limit || size >= encoded) break;
     out += point;
   }
   return out.trimEnd() + "…";
+}
+
+/** Split both budgets when a selected channel would crowd out the other.
+ * The separator is one text unit and two escaped JSON units. */
+function observationNote(picture: unknown, sound: unknown) {
+  const visual = typeof picture === "string" ? picture.trim() : "";
+  const audio = typeof sound === "string" ? sound.trim() : "";
+  if (!visual || !audio) return note(visual || audio);
+  const units = noteLength - 1, encoded = encodedLength - 2;
+  const first = note(visual, "",
+    units - Math.min(Math.floor(units/2), audio.length),
+    encoded - Math.min(Math.floor(encoded/2), escapedLength(audio)));
+  const second = note(audio, "", units-first.length, encoded-escapedLength(first));
+  return first + "\n" + second;
 }
 
 /** Sample whole observations across the source when the generated analysis
@@ -112,12 +134,18 @@ export function buildReferenceEvidence(
   const seen = new Set<string>();
   const captionsSelected = aspects.includes("Caption treatment");
   const audioSelected = aspects.includes("Music mood and sound placement");
+  // The v2 compatibility retention[].note is a score rationale. Never
+  // substitute it for missing, invalid or unselected source evidence.
+  const structured = "insights" in response || response.schemaVersion === "video-analysis-v2";
+  const rows = structured ? response.insights : response.retention;
+  const picture = purpose === "script" || aspects.some(a => a !== "Music mood and sound placement");
+  const sound = purpose === "script" || audioSelected;
   const observations: ReferenceEvidence["observations"] = [];
-  for (const raw of Array.isArray(response.retention)
-    ? response.retention.slice(0, 100)
-    : []) {
+  for (const raw of Array.isArray(rows) ? rows.slice(0, 180) : []) {
     const row = record(raw);
-    const text = note(row.note);
+    const text = structured
+      ? observationNote(picture && row.visualEvidence, sound && row.audioEvidence)
+      : note(row.note);
     if (
       typeof row.start !== "number" ||
       typeof row.end !== "number" ||
@@ -127,6 +155,7 @@ export function buildReferenceEvidence(
       row.end <= row.start ||
       row.end > source.duration ||
       !text ||
+      (typeof row.assetId === "string" && row.assetId !== source.assetId) ||
       (typeof row.sourceAssetId === "string" &&
         row.sourceAssetId !== source.assetId)
     )
@@ -145,6 +174,7 @@ export function buildReferenceEvidence(
     version: 1,
     source: { assetId: source.assetId, duration: source.duration, clock: "source" },
     selectedAspects: aspects,
+    ...(structured ? { observationSource: "insights" as const } : {}),
     summary: note(response.summary, "No reference summary was established."),
     observations,
     captions: {
@@ -181,7 +211,12 @@ export function buildReferenceEvidence(
   // Keep every formerly usable observation in a borderline brief. If a
   // sample is necessary anyway, include the measurements in its budget.
   if (observations.length <= 20 && encodeReferenceBrief(withAudio).length > AUTO_EDIT_DETAIL_LIMIT &&
-      encodeReferenceBrief(evidence).length <= AUTO_EDIT_DETAIL_LIMIT) return evidence;
+      encodeReferenceBrief(evidence).length <= AUTO_EDIT_DETAIL_LIMIT) {
+    // Dropping measurement detail cannot reinstate a contradicted claim.
+    if (reviewPresence !== "unknown" && withAudio.audio.presence === "unknown")
+      return fitReference({ ...evidence, audio: { ...evidence.audio, presence: "unknown", note: "" } });
+    return evidence;
+  }
   return fitReference(withAudio);
 }
 
