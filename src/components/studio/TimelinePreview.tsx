@@ -68,6 +68,7 @@ function MediaLayer({
   trackGain = 1,
   waitingForMedia = false,
   originalPicture = false,
+  canvasColor,
 }: {
   clip: TimelineClip;
   asset: Asset;
@@ -78,6 +79,7 @@ function MediaLayer({
   trackGain?: number;
   waitingForMedia?: boolean;
   originalPicture?: boolean;
+  canvasColor?: string;
 }) {
   const ref = useRef<HTMLMediaElement | null>(null);
   const pictureRef = useRef<HTMLVideoElement | HTMLImageElement | null>(null);
@@ -181,6 +183,9 @@ function MediaLayer({
   const crop = frame.visual.crop;
   const style = {
     objectFit: clip.fit ?? "contain",
+    // Apply the same shot filter to the measured border and the picture.
+    // Peeking at the ungraded original bypasses both together.
+    backgroundColor: canvasColor,
     filter: originalPicture ? "none" : `url(#${gradeId})`,
   } as const;
   const transformStyle = {
@@ -566,6 +571,7 @@ export function TimelinePreview({
           selected.inPoint, selected.speed, requestedTime, seekVersion])
       : null;
   const peek = useShotPeek(peekTarget);
+  const canvasColor = shortCanvasColor(sourceProject, sourceAssets);
   function begin(event: PointerEvent, resize = false) {
     if (
       peek.active ||
@@ -764,7 +770,7 @@ export function TimelinePreview({
           onDoubleClick={() => !peek.active && selected && onInspectClip?.(selected.id)}
           style={{
             transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
-            backgroundColor: shortCanvasColor(sourceProject, sourceAssets),
+            backgroundColor: canvasColor,
             pointerEvents: onSelectClip ? "auto" : "none",
             aspectRatio: aspect,
             width: fit?.width ?? "100%",
@@ -793,6 +799,7 @@ export function TimelinePreview({
                 active={mediaActive}
                 seekVersion={seekVersion}
                 originalPicture={peek.active && mediaActive && clip.id === selectedClipId}
+                canvasColor={clip.track === "video" ? canvasColor : undefined}
                 trackGain={timelineTrackGain(project, clip)}
               />
             ) : null;

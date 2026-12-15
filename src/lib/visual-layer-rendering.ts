@@ -19,6 +19,8 @@ export function visualLayerSourceFilter(
     scope: number;
     registerMatrix?: (matrix: number[]) => string;
     still: boolean;
+    /** Verified source swatch for a contained, graded short. */
+    canvasColor?: string;
     metadata?: RenderSourceMetadata;
     colorLuts?: ReadonlyMap<string, CubeLut>;
     /** Select from one continuous FPS clock before expensive visual treatment.
@@ -59,12 +61,19 @@ export function visualLayerSourceFilter(
   const clock = window
     ? `setpts=(PTS-${number(clip.inPoint)}/TB)/${speed},fps=${frameRate}:start_time=0:eof_action=pass,trim=start_frame=${window.start}:end_frame=${window.start + window.count}`
     : `settb=1/${sourceTicks},setpts=round((PTS-(${offsetTicks}))/${speed}),fps=${frameRate}:start_time=0:round=up:eof_action=pass,trim=end_frame=${frameCount}`;
+  const grade = colorGradeFilter(clip, options.scope, options.registerMatrix);
+  // Pad before the grade so the border and the video pass through exactly
+  // the same transform. Untreated intervals keep the original canvas.
+  const padColor =
+    grade !== "null" && options.canvasColor && /^#[0-9a-f]{6}$/.test(options.canvasColor)
+      ? "0x" + options.canvasColor.slice(1)
+      : "black@0";
   const fit =
     clip.fit === "cover"
       ? `scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height}`
       // Pad on the full pixel grid. Subsampled output can round an odd
       // scaled side down, dropping the last row or column of the image.
-      : `scale=${width}:${height}:force_original_aspect_ratio=decrease,format=rgba,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:color=black@0`;
+      : `scale=${width}:${height}:force_original_aspect_ratio=decrease,format=rgba,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:color=${padColor}`;
   const look = normalizeClipColorLut(clip.colorLut);
   let lut = "";
   if (look && look.amount > 0) {
@@ -97,5 +106,5 @@ export function visualLayerSourceFilter(
   const placement = window
     ? `setpts=PTS+${number(clip.start)}/TB`
     : `settb=1/${frameRate},setpts=PTS+${firstFrame}`;
-  return `${clock},format=rgba,${fit},setsar=1,${padding}${lut}${colorGradeFilter(clip, options.scope, options.registerMatrix)}${transform ? `,${transform}` : ""}${fades ? `,${fades}` : ""},${placement}`;
+  return `${clock},format=rgba,${fit},setsar=1,${padding}${lut}${grade}${transform ? `,${transform}` : ""}${fades ? `,${fades}` : ""},${placement}`;
 }

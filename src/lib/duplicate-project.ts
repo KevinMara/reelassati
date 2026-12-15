@@ -3,6 +3,7 @@ import type {
   EditRevision,
   WorkspaceDocument,
 } from "@contracts/workspace";
+import { shortCanvas } from "./short-canvas";
 import { selectedBrand } from "./workspace-scope";
 
 export class ProjectCopyError extends Error {}
@@ -70,6 +71,17 @@ export async function duplicateSavedProject({
         captionStyle: source.captionStyle,
         captionAppearance: source.captionAppearance,
       });
+      // Rebind only an eligible saved choice. Keep the measured source, clip
+      // IDs and derivative owner unchanged, including on a copy of a copy.
+      const match = shortCanvas(source, current.assets);
+      for (const clip of timeline.clips) {
+        if (!clip.canvasMatch) continue;
+        if (!match || clip.track !== "video") delete clip.canvasMatch;
+        else {
+          clip.canvasMatch.sourceProjectId = match.sourceProjectId ?? source.id;
+          clip.canvasMatch.projectId = id;
+        }
+      }
       const first: EditRevision = {
         ...structuredClone(timeline),
         id: `revision-${crypto.randomUUID()}`,

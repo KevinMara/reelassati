@@ -154,6 +154,8 @@ export interface TimelineClip {
   canvasMatch?: {
     /** A bounded Auto-edit derivative keeps the source clip ID for captions. */
     prepared?: { clipId: string; parentId: string };
+    /** A saved-project copy retains the original measurement's project. */
+    sourceProjectId?: string;
     source: string;
     projectId: string;
     from: number;

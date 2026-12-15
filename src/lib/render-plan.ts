@@ -189,7 +189,7 @@ export function buildRenderPlan(
     const trim = `start=${number(clip.inPoint)}:end=${end}`;
     if (!clip.hidden && clip.track !== "audio" && asset.kind !== "audio") {
       filters.push(
-        `[${index}:v]${visualLayerSourceFilter(clip, { width, height, frameRate }, { scope: index, still: asset.kind === "image", metadata: sourceMetadata.get(asset.id), colorLuts, registerMatrix })}[v${index}]`
+        `[${index}:v]${visualLayerSourceFilter(clip, { width, height, frameRate }, { scope: index, still: asset.kind === "image", metadata: sourceMetadata.get(asset.id), colorLuts, registerMatrix, canvasColor: swatch })}[v${index}]`
       );
       filters.push(
         ...visualCompositeFilters(

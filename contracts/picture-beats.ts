@@ -1,5 +1,6 @@
 import type { EditOperation, EditProject } from "./workspace";
 import {
+  catalogAttackFrame,
   catalogSoundPeakSeconds,
   editorAudioCatalog,
   hasMeasuredSoundPeak,
@@ -13,12 +14,97 @@ export type MeasuredLabelChange = {
   sourceTime: number;
 };
 type Region = SourceVisualEvidence["regions"][number];
+type Label = SourceVisualEvidence["observedText"][number];
+type LabelTarget = {
+  clip: EditProject["clips"][number];
+  text: Label;
+  rect: Region["rect"];
+  replacement?: boolean;
+};
 const key = (s: string) =>
   s
     .normalize("NFKC")
     .toLowerCase()
     .replace(/[^\p{L}\p{N}]+/gu, " ")
     .trim();
+
+// Reviewers sometimes give consecutive states of a single field distinct
+// boxes. Only join an isolated, unambiguous handoff on the same line. Sample
+// the union so the old ending and any new suffix both contribute pixels.
+function replacementBox(
+  view: SourceVisualEvidence,
+  region: Region,
+  text: Label
+) {
+  const at = text.start;
+  if (Math.abs(region.start - at) >= 0.001) return;
+  const a = region.rect;
+  const overlaps = (b: Region["rect"]) =>
+    a.x < b.x + b.width &&
+    b.x < a.x + a.width &&
+    a.y < b.y + b.height &&
+    b.y < a.y + a.height;
+  const nearby = view.regions.filter(
+    r =>
+      r.kind === "text" &&
+      r.id !== region.id &&
+      r.start < at + 0.65 &&
+      r.end > at - 0.65
+  );
+  const previous = nearby.filter(r => overlaps(r.rect));
+  if (previous.length !== 1) return;
+  const old = previous[0];
+  if (
+    old.confidence < 0.8 ||
+    old.start > at - 0.65 ||
+    Math.abs(old.end - at) >= 0.001
+  )
+    return;
+  const labels = view.observedText.filter(
+    t =>
+      (t.regionId === old.id || t.regionId === region.id) &&
+      t.id !== text.id &&
+      t.start < at + 0.65 &&
+      t.end > at - 0.65
+  );
+  const earlier = labels[0];
+  if (
+    labels.length !== 1 ||
+    earlier.regionId !== old.id ||
+    earlier.confidence < 0.8 ||
+    Math.abs(earlier.end - at) >= 0.001 ||
+    earlier.start > at - 0.65 ||
+    key(earlier.text).length < 4 ||
+    key(earlier.text) === key(text.text)
+  )
+    return;
+  const b = old.rect;
+  const x = Math.min(a.x, b.x),
+    y = Math.min(a.y, b.y);
+  const width = Math.max(a.x + a.width, b.x + b.width) - x;
+  const height = Math.max(a.y + a.height, b.y + b.height) - y;
+  const union = { x, y, width, height };
+  if (
+    !(width > 0 && height > 0) ||
+    Math.min(a.width, b.width) < 0.8 * width ||
+    Math.min(a.height, b.height) < 0.9 * height ||
+    Math.min(
+      Math.abs(a.x - b.x),
+      Math.abs(a.x + a.width - b.x - b.width),
+      Math.abs(a.x + a.width / 2 - b.x - b.width / 2)
+    ) > 0.012 ||
+    nearby.some(
+      r =>
+        r !== old &&
+        r.rect.x < x + width &&
+        r.rect.x + r.rect.width > x &&
+        r.rect.y < y + height &&
+        r.rect.y + r.rect.height > y
+    )
+  )
+    return;
+  return union;
+}
 
 /** A change between consecutive labels in a fixed region is observable. A
  * model's description of an action by itself isn't a measured frame. */
@@ -38,7 +124,7 @@ export function labelChanges(project: EditProject) {
       r => r.assetId === clip.assetId
     )?.visualProtection;
     if (view?.coverage !== "complete" || !view.observedText?.length) return [];
-    return view.observedText.flatMap(text => {
+    return view.observedText.flatMap<LabelTarget>(text => {
       const region = view.regions.find(
         (r: Region) => r.kind === "text" && r.id === text.regionId
       );
@@ -47,10 +133,14 @@ export function labelChanges(project: EditProject) {
         region.confidence < 0.8 ||
         text.confidence < 0.8 ||
         key(text.text).length < 4 ||
-        text.start - 0.65 < Math.max(clip.inPoint, region.start) ||
+        text.start - 0.65 < clip.inPoint ||
         text.start + 0.65 > Math.min(clip.outPoint, text.end, region.end)
       )
         return [];
+      if (text.start - 0.65 < region.start) {
+        const rect = replacementBox(view, region, text);
+        return rect ? [{ clip, text, rect, replacement: true }] : [];
+      }
       const before = view.observedText.filter(
         t =>
           t.regionId === region.id &&
@@ -80,7 +170,7 @@ export function pictureBeats(project: EditProject, measurements: unknown) {
   const visible = effectiveTimelineClips(project).filter(
     c => !c.hidden && c.track !== "audio" && c.track !== "captions"
   );
-  return labelChanges(project).flatMap(({ clip, text }) => {
+  return labelChanges(project).flatMap(({ clip, text, replacement }) => {
     const matches = measurements.filter(
       m => m?.clipId === clip.id && m.textId === text.id
     );
@@ -96,7 +186,12 @@ export function pictureBeats(project: EditProject, measurements: unknown) {
     )
       return [];
     return [
-      { clipId: clip.id, text: text.text, at: Math.round(at * 1e6) / 1e6 },
+      {
+        clipId: clip.id,
+        text: text.text,
+        at: Math.round(at * 1e6) / 1e6,
+        ...(replacement ? { replacement: true } : {}),
+      },
     ];
   });
 }
@@ -179,7 +274,21 @@ export function alignPictureBeats(
     )
       return op;
     const at = matches[0].at;
-    const start = Math.round((at - peak) * 1e6) / 1e6;
+    // Two-part checks can announce a new state before it becomes visible.
+    // For an implicit, unlinked short confirmation use the first measured
+    // attack. Respect an explicit peak request, long swell or graphic cue.
+    const attack = catalogAttackFrame(sound);
+    const replacement = matches.every(m => m.replacement);
+    const onset =
+      replacement &&
+      cue == null &&
+      !params.syncGraphicLabel &&
+      attack != null &&
+      attack <= 480 &&
+      peak <= 0.1 &&
+      sound.duration <= 0.35;
+    const anchor = onset ? attack / 48000 : peak;
+    const start = Math.round((at - anchor) * 1e6) / 1e6;
     const end = Math.round((start + op.end - op.start) * 1e6) / 1e6;
     if (
       start < 0 ||
@@ -206,6 +315,11 @@ export function alignPictureBeats(
     // Keep the parent relationship so a withdrawn graphic still withdraws its sound.
     return {
       ...op,
+      ...(replacement
+        ? {
+            reason: `Aligned the sound ${onset ? "attack" : "peak"} to the visible label change at ${at}s.`,
+          }
+        : {}),
       start,
       end,
       parameters: params.syncGraphicLabel

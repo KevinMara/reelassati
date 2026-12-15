@@ -27,6 +27,45 @@ describe("contained video edges in the browser renderer", () => {
   }, 20000);
   afterAll(() => vi.unstubAllGlobals());
 
+  it("grades a measured short border with the picture and otherwise leaves the padding transparent", () => {
+    const clip: TimelineClip = {
+      id: "clip", track: "video", assetId: "source", label: "Slate",
+      duration: 1, start: 0, inPoint: 0, outPoint: 1,
+      fit: "contain", locked: false, color: "blue",
+      brightness: 0.01, contrast: 1.14, saturation: 1.08,
+    };
+    const input = new Uint8Array(640 * 360 * 3);
+    for (let i = 0; i < input.length; i += 3) input.set([32, 41, 54], i);
+    core.FS.writeFile("slate.rgb", input);
+    const canvas = { width: 720, height: 1280, frameRate: 30 };
+    for (const canvasColor of ["#202936", undefined, "#202936:bad"]) {
+      const filter = visualLayerSourceFilter(clip, canvas, {
+        scope: 0, still: false, canvasColor,
+      });
+      core.exec(
+        "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgb24",
+        "-s", "640x360", "-framerate", "30", "-i", "slate.rgb",
+        "-filter_complex", `[0:v]${filter},format=rgba[out]`,
+        "-map", "[out]", "-frames:v", "1", "-f", "rawvideo", "slate.rgba",
+      );
+      const code = core.ret;
+      core.reset();
+      expect(code).toBe(0);
+      const pixels = core.FS.readFile("slate.rgba");
+      const pixel = (y: number) => {
+        const i = (y * canvas.width + 4) * 4;
+        return Array.from(pixels.subarray(i, i + 4));
+      };
+      const picture = pixel(500);
+      expect(picture[3]).toBe(255);
+      expect(picture[1]).toBeLessThan(41);
+      for (const y of [100, 436, 842, 1100]) {
+        if (canvasColor === "#202936") expect(pixel(y)).toEqual(picture);
+        else expect(pixel(y)[3]).toBe(0);
+      }
+    }
+  });
+
   it.each([
     // Both fitted short sides are 405 px. A 4:2:0 pad can truncate to 404.
     [640, 360, 720, 1280],

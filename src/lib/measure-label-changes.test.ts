@@ -87,6 +87,32 @@ describe("isolated visual events", () => {
     ).toBeUndefined();
     expect(firstChangedFrame(edge, [])).toBeUndefined();
   });
+  it("accepts a held picture only when its decoded successor is the next MP4 presentation", () => {
+    const [before, after] = frames([1, 20], 4.833333, 0.166667);
+    const edge = { before, after };
+    const probes = Array.from({ length: 6 }, () => before);
+    const clock = Float64Array.from([4.5, 28 / 6, 29 / 6, 5, 31 / 6]);
+    expect(firstChangedFrame(edge, probes)).toBeUndefined();
+    expect(firstChangedFrame(edge, probes, clock)).toBe(5);
+    expect(firstChangedFrame(edge, [], clock)).toBeUndefined();
+    expect(firstChangedFrame(edge, frames([1], 4.7), clock)).toBeUndefined();
+    for (const times of [
+      [29 / 6, 4.9, 5], // missed a picture
+      [4.833, 5], // rounded seek time
+      [29 / 6, 5.001], // shifted source clock
+      [29 / 6], // truncated table
+    ]) {
+      expect(firstChangedFrame(edge, probes, Float64Array.from(times))).toBeUndefined();
+    }
+  });
+  it("checks each intervening low-rate picture and rejects a dissolve", () => {
+    const [before, middle, after] = frames([1, 20, 20], 0, 1 / 12);
+    const edge = { before, after };
+    const clock = Float64Array.from([0, 1 / 12, 2 / 12]);
+    expect(firstChangedFrame(edge, [before, middle], clock)).toBe(middle.time);
+    expect(firstChangedFrame(edge, [before], clock)).toBeUndefined();
+    expect(firstChangedFrame(edge, frames([10], middle.time), clock)).toBeUndefined();
+  });
   for (const test of [
     [1, 1, 1, 1, 1, 1],
     [1, 1, 20, 1, 1, 1],

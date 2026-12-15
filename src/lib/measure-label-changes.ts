@@ -1,3 +1,4 @@
+import { readMp4VideoTimingByRange } from "@contracts/analysis-proxy";
 import { demonstrationChanges } from "@contracts/demonstration-accents";
 import type { Asset, EditProject } from "@contracts/workspace";
 import {
@@ -56,7 +57,8 @@ export function isolatedChange(frames: Patch[]) {
 
 export function firstChangedFrame(
   edge: { before: Patch; after: Patch },
-  samples: Patch[]
+  samples: Patch[],
+  frameTimes?: Float64Array
 ) {
   const { before, after } = edge,
     scale = contrast(before, after);
@@ -66,7 +68,18 @@ export function firstChangedFrame(
   let previous = before.time;
   let result: number | undefined;
   for (const p of [...interior, after]) {
-    if (p.time < previous || p.time - previous > 0.052) return;
+    if (p.time < previous) return;
+    if (p.time - previous > 0.052) {
+      // Repeated seeks can show one held frame. Only bridge a longer gap
+      // when the same MP4 proves that no intervening picture was skipped.
+      if (
+        !frameTimes || !samples.length || p.time - previous > 0.23 ||
+        samples.some(s => !(s.time >= before.time && s.time <= after.time))
+      ) return;
+      const tolerance = 0.000002; // WebCodecs timestamps are in microseconds.
+      const i = frameTimes.findIndex(t => Math.abs(t - previous) <= tolerance);
+      if (i < 0 || !(Math.abs(frameTimes[i + 1] - p.time) <= tolerance)) return;
+    }
     const old = contrast(p, before),
       fresh = contrast(p, after);
     if (fresh <= 0.3 * scale && old >= 0.7 * scale) result ??= p.time;
@@ -152,7 +165,8 @@ export async function measureLabelChanges(
 ) {
   const out: MeasuredLabelChange[] = [];
   const grouped = new Map<string, Target[]>();
-  for (const t of [...labelChanges(project), ...demonstrationChanges(project)]) {
+  const labels = labelChanges(project);
+  for (const t of [...labels, ...demonstrationChanges(project)]) {
     const k = JSON.stringify([t.clip.id, t.text.start]);
     const g = grouped.get(k) ?? [];
     g.push(t);
@@ -167,18 +181,20 @@ export async function measureLabelChanges(
     return out;
   const timeout = AbortSignal.timeout(18000);
   const local = AbortSignal.any([signal, timeout]);
-  // Two label changes on one small remote recording can otherwise require
-  // several independent network-backed decoders seeking the same bytes.
+  // Use one bounded copy for both the sample table and all pixel reads.
+  // Never apply one recording's timing to another recording's frames.
   const first: Target = grouped.values().next().value![0];
   const source = assets.find(a => a.id === first.clip.assetId);
   let localAsset: Asset | undefined;
+  let frameTimes: Float64Array | undefined;
   if (
-    grouped.size > 1 &&
     source?.kind === "video" &&
     source.status === "ready" &&
     source.size > 0 &&
     source.size <= TIMELINE_MEDIA_LIMITS.audioBytes &&
-    /^https?:/i.test(source.url) &&
+    ((grouped.size > 1 && /^https?:/i.test(source.url)) ||
+      (labels.length && source.contentType === "video/mp4" &&
+        /^(?:https?:|blob:|\/api\/)/i.test(source.url))) &&
     [...grouped.values()].every(g => g[0].clip.assetId === source.id)
   ) {
     try {
@@ -187,8 +203,15 @@ export async function measureLabelChanges(
         AbortSignal.any([local, AbortSignal.timeout(4000)])
       );
       local.throwIfAborted();
-      if (blob.size > 0 && blob.size === source.size)
+      if (blob.size > 0 && blob.size === source.size) {
         localAsset = { ...source, url: URL.createObjectURL(blob) };
+        if (labels.length) {
+          const timing = await readMp4VideoTimingByRange(blob.size, (offset, length) =>
+            blob.slice(offset, offset + length).arrayBuffer()
+          );
+          frameTimes = timing?.frameTimes;
+        }
+      }
     } catch {
       // Partial downloads and slow links retain the ordinary seek path.
       signal.throwIfAborted();
@@ -237,7 +260,9 @@ export async function measureLabelChanges(
           );
           for (const [index, j] of peers.entries()) {
             measured.add(j);
-            const sourceTime = confirmedChange(edges[j]!, patches[index]);
+            const sourceTime = targets[j].demonstration
+              ? confirmedChange(edges[j]!, patches[index])
+              : firstChangedFrame(edges[j]!, patches[index], frameTimes);
             if (sourceTime != null && Math.abs(sourceTime - text.start) <= 0.5)
               out.push({
                 clipId: clip.id,

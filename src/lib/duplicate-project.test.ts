@@ -7,7 +7,14 @@ import {
 import { INTERFACE_LANGUAGE_CODES } from "@contracts/interface-language";
 import { createClippingProject } from "./clipping-project";
 import { duplicateSavedProject } from "./duplicate-project";
+import { restoreEditorRevision } from "./editor-history";
 import { loadUiLocale } from "./i18n/load-ui-locale";
+import {
+  setShortCanvas,
+  shortCanvas,
+  shortCanvasColor,
+  shortSource,
+} from "./short-canvas";
 
 const owner = "owner@example.test";
 const fixture = () => {
@@ -112,9 +119,126 @@ const fixture = () => {
   return { workspace, project, options };
 };
 
+function matchedShort(prepared = true) {
+  const { workspace, project, options } = fixture();
+  const [asset] = workspace.assets;
+  const [clip] = project.clips;
+  const originalId = "project-short-" + "a".repeat(32);
+  project.id = prepared ? "project-auto-short-" + "b".repeat(40) : originalId;
+  options.sourceId = project.id;
+  Object.assign(asset, {
+    createdAt: "2026-03-04",
+    width: 640,
+    height: 360,
+    ...(prepared && { projectId: project.id, parentAssetId: "parent" }),
+  });
+  clip.id = "clip-" + originalId;
+  project.transcript[0].sourceClipId = clip.id;
+  if (!prepared) delete clip.exposure;
+  clip.canvasMatch = {
+    source: shortSource(asset)!,
+    projectId: project.id,
+    from: clip.inPoint,
+    to: clip.outPoint,
+    color: "#202936",
+    enabled: true,
+    ...(prepared && { prepared: { clipId: clip.id, parentId: "parent" } }),
+  };
+  return { workspace, project, options, asset };
+}
+
 afterEach(() => vi.unstubAllGlobals());
 
 describe("saved project copies", () => {
+  it.each([true, false])(
+    "preserves a verified canvas and its independent Undo history (prepared %s)",
+    async prepared => {
+      const { workspace, project, options } = matchedShort(prepared);
+      const original = structuredClone(workspace);
+      const copy: EditProject = JSON.parse(
+        JSON.stringify(await duplicateSavedProject(options))
+      );
+      const choice = shortCanvas(copy, workspace.assets)!;
+      expect(choice).toEqual({
+        ...project.clips[0].canvasMatch,
+        sourceProjectId: project.id,
+        projectId: copy.id,
+      });
+      expect(copy.revisions).toHaveLength(1);
+      expect(copy.revisions[0].clips).toEqual(copy.clips);
+      expect(copy.transcript[0].sourceClipId).toBe(project.clips[0].id);
+      const black = setShortCanvas(copy, workspace.assets, choice, false)!;
+      expect(shortCanvasColor(black, workspace.assets)).toBeUndefined();
+      expect(
+        shortCanvasColor(restoreEditorRevision(black, 0), workspace.assets)
+      ).toBe("#202936");
+      expect(workspace).toEqual(original);
+    }
+  );
+
+  it("keeps Black on every copied piece and the original derivative owner across copies", async () => {
+    const { workspace, project, options, asset } = matchedShort();
+    const [clip] = project.clips;
+    clip.canvasMatch!.enabled = false;
+    project.clips.push({
+      ...clip,
+      id: clip.id + "-after",
+      start: 2,
+      duration: 2,
+      inPoint: 7,
+    });
+    clip.duration = 2;
+    clip.outPoint = 7;
+    const first = await duplicateSavedProject(options);
+    const copy = await duplicateSavedProject({
+      ...options,
+      sourceId: first.id,
+    });
+    const choice = shortCanvas(copy, workspace.assets)!;
+    expect(choice).toMatchObject({
+      enabled: false,
+      projectId: copy.id,
+      sourceProjectId: project.id,
+      prepared: { parentId: "parent", clipId: clip.id },
+    });
+    expect(asset.projectId).toBe(project.id);
+    expect(copy.clips[2].canvasMatch).toEqual(choice);
+    expect(
+      shortCanvasColor(setShortCanvas(copy, [asset], choice, true)!, [asset])
+    ).toBe("#202936");
+    expect(shortCanvasColor(first, [asset])).toBeUndefined();
+    expect(shortCanvasColor(project, [asset])).toBeUndefined();
+  });
+
+  it("never revives a stale measurement or accepts a different copy, asset, parent or owner", async () => {
+    const { options, project, asset } = matchedShort();
+    const copy = await duplicateSavedProject(options);
+    const [clip] = copy.clips;
+    const match = clip.canvasMatch!;
+    expect(shortCanvasColor(copy, [asset])).toBe("#202936");
+    for (const delta of [
+      { projectId: "project-auto-short-" + "c".repeat(40) },
+      { parentAssetId: "other" },
+      { size: asset.size + 1 },
+    ])
+      expect(shortCanvas(copy, [{ ...asset, ...delta }])).toBeUndefined();
+    expect(
+      shortCanvas({ ...copy, id: "project-" + crypto.randomUUID() }, [asset])
+    ).toBeUndefined();
+    for (const delta of [
+      { projectId: project.id },
+      { sourceProjectId: undefined },
+      { sourceProjectId: "project-auto-short-" + "c".repeat(40) },
+    ]) {
+      clip.canvasMatch = { ...match, ...delta };
+      expect(shortCanvas(copy, [asset])).toBeUndefined();
+    }
+    project.clips[0].canvasMatch!.projectId = "stale";
+    const stale = await duplicateSavedProject(options);
+    expect(stale.clips[0].canvasMatch).toBeUndefined();
+    expect(stale.revisions[0].clips[0].canvasMatch).toBeUndefined();
+  });
+
   it("preserves the editable cut, captions, audio, controls and Library links, with one new independent revision", async () => {
     const { options, workspace, project } = fixture();
     const before = structuredClone(project);

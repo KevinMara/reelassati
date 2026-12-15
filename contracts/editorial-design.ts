@@ -147,6 +147,9 @@ animation:none|fade|pop|slide,rotation:-720..720. Compositions:
 composition:plain|lower-third|chapter|quote|statistic|progress,
 secondaryText (up to120 characters),accent:#RRGGBB,padding/cornerRadius:0..6,
 width:1..90,height:0.2..60 (both percent of canvas width),strokeWidth:0..4.
+For a focus outline use the center of the projected canvasPercent box, never the
+raw source rectangle. Convert its height to canvas-width units before padding
+both dimensions. Keep all four strokes outside the detail for the entire cue.
 For a filled freehand text card choose kind=callout: only a freehand callout draws background behind
 text. kind=text stays transparent, even when background or a statistic/quote
 composition is supplied. Choose readable foreground and secondary-text contrast

@@ -13,6 +13,7 @@ import {
 } from "./grade-only-plan";
 import { planningEvidence, type SourceEvidence } from "../contracts/edit-decision-evidence";
 import { demonstrationInset } from "../contracts/demonstration-inset";
+import { demonstrationFocus, FOCUS_NOTE } from "../contracts/demonstration-focus";
 import { CAMERA_CONTINUITY_NOTE, settleAutomaticPush } from "../contracts/automatic-push";
 import { EDGE_NOTE, edgeRelease, easeEdgePush } from "../contracts/edge-passage";
 import { alignDemonstrationAccents } from "../contracts/demonstration-accents";
@@ -7661,6 +7662,7 @@ async function handleAi(
         const plateSound = plate
           ? await matchPlateSound(plate, output.changes, sha256Hex)
           : undefined;
+        const alignedConfirmations = new Set<string>();
         const compileChanges = (
           raw: unknown,
           retainOriginalIndexes = false
@@ -7692,7 +7694,12 @@ async function handleAi(
             graphicSources,
             true
           );
+          const beforeSync = changes;
           changes = alignPictureBeats(changes, measuredReveals, duration, raw);
+          changes.forEach((op, i) => {
+            if (op !== beforeSync[i] && op.reason !== beforeSync[i].reason)
+              alignedConfirmations.add(op.reason);
+          });
           if (plateSound) changes = alignPlateSound(project, changes, raw, plateSound, stationaryHold?.alternative);
           if (automaticTreatment)
             changes = alignDemonstrationAccents(
@@ -8398,7 +8405,10 @@ async function handleAi(
             : undefined;
           const room = release == null ? undefined
             : easeEdgePush(qualityProject, changes, input.graphicRequest, release);
-          const settled = room ?? settleAutomaticPush(qualityProject, changes, input.graphicRequest);
+          const anchored = focus && changes.includes(focus) && inferDirection && !grade && !reviewedDialogue
+            ? demonstrationFocus(qualityProject, changes, qualityAssets, checkpoint)
+            : undefined;
+          const settled = anchored ?? room ?? settleAutomaticPush(qualityProject, changes, input.graphicRequest);
           if (settled) {
             try {
               assertExecutableEditPlan(settled);
@@ -8411,8 +8421,11 @@ async function handleAi(
                   !reviewed.omittedSounds?.length && !reviewed.omitted.length) {
                 const repaired = settled.filter((op, i) => op !== changes[i]).map(op => op.id);
                 changes = settled;
-                const note = room ? EDGE_NOTE : CAMERA_CONTINUITY_NOTE;
-                summary += " " + note;
+                const note = anchored ? FOCUS_NOTE : room ? EDGE_NOTE : CAMERA_CONTINUITY_NOTE;
+                if (anchored) {
+                  editorialNotes = [];
+                  summary = `Prepared ${changes.length} changes. ${note}`;
+                } else summary += " " + note;
                 qualityReview = {
                   withdrawn: [],
                   ...qualityReview,
@@ -8504,6 +8517,24 @@ async function handleAi(
               if (!(error instanceof EditPlanValidationError)) throw error;
               // A new plate can intersect a protected subject. Keep the approved draft.
             }
+          }
+        }
+        const synced = changes.filter(c => c.type === "sound" && alignedConfirmations.has(c.reason));
+        if (synced.length) {
+          // A draft explanation may still identify the approximate scene edge.
+          const notes = [...new Set(synced.map(c => c.reason))];
+          if (changes.some(c => c.reason === FOCUS_NOTE)) notes.push(FOCUS_NOTE);
+          if (!qualityReview?.withdrawn.length && !qualityReview?.omittedSounds?.length)
+            summary = `Prepared ${changes.length} changes. ${notes.join(" ")}`;
+          editorialNotes = [];
+          if (editorialCoverage) {
+            editorialCoverage = reconcileEditorialCoverage({
+              ...editorialCoverage,
+              scenes: editorialCoverage.scenes.map(s => {
+                const timed = synced.filter(c => s.operationIds.includes(c.id));
+                return timed.length ? { ...s, reason: timed.map(c => c.reason).join(" ") } : s;
+              }),
+            }, changes);
           }
         }
         const final = guardEndingOffer(automaticTreatment?.continuity.offerCheck, input.graphicRequest, {
