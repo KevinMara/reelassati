@@ -75,6 +75,36 @@ const missingEditResult: Partial<Record<InterfaceLanguage, string>> = {
   id: "Hasil penyuntingan belum diterima. Periksa koneksi dan buka kembali proyek sebelum mencoba lagi.",
   th: "ไม่ได้รับผลการตัดต่อ โปรดตรวจสอบการเชื่อมต่อและเปิดโปรเจกต์อีกครั้งก่อนลองใหม่",
 };
+const planCutShort: Record<InterfaceLanguage, string> = {
+  en: "The edit plan was cut short. No changes were applied. Try one change at a time.",
+  it: "Il piano di montaggio si è interrotto. Nessuna modifica applicata. Chiedi una modifica alla volta.",
+  es: "El plan de edición se interrumpió. No se aplicó ningún cambio. Pide un cambio a la vez.",
+  fr: "Le plan de montage a été interrompu. Aucune modification n’a été appliquée. Demandez une modification à la fois.",
+  de: "Der Schnittplan wurde abgebrochen. Es wurden keine Änderungen übernommen. Fordere jeweils nur eine Änderung an.",
+  pt: "O plano de edição foi interrompido. Nenhuma alteração foi aplicada. Peça uma alteração de cada vez.",
+  nl: "Het montageplan werd afgebroken. Er zijn geen wijzigingen toegepast. Vraag om één wijziging tegelijk.",
+  pl: "Tworzenie planu montażu zostało przerwane. Nie wprowadzono żadnych zmian. Proś o jedną zmianę naraz.",
+  ro: "Planul de montaj a fost întrerupt. Nu s-a aplicat nicio modificare. Cere câte o modificare pe rând.",
+  tr: "Düzenleme planı yarıda kesildi. Hiçbir değişiklik uygulanmadı. Her seferinde tek bir değişiklik isteyin.",
+  uk: "Створення плану монтажу перервано. Змін не внесено. Запитуйте по одній зміні за раз.",
+  ru: "Создание плана монтажа прервано. Изменения не внесены. Запрашивайте по одному изменению за раз.",
+  ar: "توقف إعداد خطة المونتاج قبل اكتمالها. لم يُطبَّق أي تغيير. اطلب تغييرًا واحدًا في كل مرة.",
+  hi: "एडिट की योजना बीच में रुक गई। कोई बदलाव लागू नहीं हुआ। एक बार में एक ही बदलाव माँगें।",
+  ja: "編集プランの作成が途中で止まりました。変更は適用されていません。一度に1つずつ変更を依頼してください。",
+  ko: "편집 계획 작성이 중단되었습니다. 변경 사항이 적용되지 않았습니다. 한 번에 한 가지씩 변경을 요청하세요.",
+  zh: "剪辑方案生成中断，未应用任何更改。请尝试每次只请求一项更改。",
+  vi: "Quá trình lập kế hoạch chỉnh sửa bị gián đoạn. Chưa áp dụng thay đổi nào. Hãy yêu cầu từng thay đổi một.",
+  da: "Redigeringsplanen blev afbrudt. Ingen ændringer blev anvendt. Bed om én ændring ad gangen.",
+  sv: "Redigeringsplanen avbröts. Inga ändringar gjordes. Be om en ändring i taget.",
+  no: "Redigeringsplanen ble avbrutt. Ingen endringer ble gjort. Be om én endring om gangen.",
+  fi: "Muokkaussuunnitelman luominen keskeytyi. Muutoksia ei tehty. Pyydä yhtä muutosta kerrallaan.",
+  cs: "Příprava plánu střihu byla přerušena. Žádné změny se neprovedly. Požádejte vždy jen o jednu změnu.",
+  hu: "A vágási terv készítése félbeszakadt. Nem történt módosítás. Egyszerre egy módosítást kérj.",
+  el: "Η δημιουργία του πλάνου μοντάζ διακόπηκε. Δεν εφαρμόστηκε καμία αλλαγή. Ζητήστε μία αλλαγή κάθε φορά.",
+  he: "הכנת תוכנית העריכה נקטעה. לא בוצעו שינויים. נסו לבקש שינוי אחד בכל פעם.",
+  id: "Penyusunan rencana penyuntingan terhenti. Tidak ada perubahan yang diterapkan. Minta satu perubahan setiap kali.",
+  th: "การสร้างแผนตัดต่อหยุดลงกลางคัน ยังไม่มีการเปลี่ยนแปลง ลองขอให้แก้ไขทีละอย่าง",
+};
 const planFailureText: Partial<Record<InterfaceLanguage, string>> = {
   it: "Reel non è riuscito a completare questo montaggio. Riprova.",
   es: "Reel no pudo terminar esta edición. Vuelve a intentarlo.",
@@ -598,6 +628,7 @@ export const editorNov1Ui = Object.fromEntries(
     ] =
       fontCharactersText[code as InterfaceLanguage] ??
       "This font does not support all caption characters. Choose another font.";
+    copy[planCutShort.en] = planCutShort[code as InterfaceLanguage];
     copy["Reel couldn't finish this edit. Please try again."] =
       planFailureText[code as InterfaceLanguage] ??
       "Reel couldn't finish this edit. Please try again.";

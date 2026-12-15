@@ -7,6 +7,7 @@ import { EditorialCoverage, StyleExampleSources } from "./EditorialCoverage";
 import { editorFailureMessage } from "@contracts/editor-errors";
 import { editorChatReceipt } from "@/lib/editor-chat-receipt";
 import { displayAutoEditInput } from "@/lib/auto-edit-direction";
+import { ReferenceGuidance } from "./ReferenceGuidance";
 import { persistedAutonomousReceipt, savedAutoEditPlan, savedContentDecisions } from "@/lib/autonomous-result-receipt";
 import {
   Tooltip,
@@ -514,7 +515,9 @@ export function EditorChat({
                 dir="auto"
                 className="mt-0.5 whitespace-pre-wrap [overflow-wrap:anywhere] leading-relaxed"
               >
-                {row.value}
+                {index < (message.inputDetails?.length ?? 0) && row.label === ui("Reference")
+                  ? <ReferenceGuidance brief={row.value} />
+                  : row.value}
               </dd>
             </div>
           ))}

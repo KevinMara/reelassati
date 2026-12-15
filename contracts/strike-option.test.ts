@@ -142,6 +142,19 @@ it("permits clean delegated target clocks with and without a separate sound refe
   expect(option()).toEqual(saved);
   expect(option("Start the sound at 2")).toBeUndefined();
   expect(selectedStrike(option(),choice,[])).toMatchObject({ start: 2.133333 });
+  const measured = {
+    basis: "local-decoded-channels-v1" as const, duration: 12, channels: 2,
+    peakDbfs: -9, rmsDbfs: -27, quiet: [[4, 5]] as [number, number][], accents: [5],
+  };
+  const local = (accents: number[]) => referenceEvidenceBrief(buildReferenceEvidence({
+    assetId: "other", duration: 12,
+    localAudio: { assetId: "other", sourceDuration: 12, measured: { ...measured, accents } },
+  }, { review: { audio: "unknown" } }, ["Music mood and sound placement"]));
+  project.referenceStyleBrief = local([5]);
+  expect(option()).toEqual(saved);
+  expect(selectedStrike(option(),choice,[])).toMatchObject({ start: 2.133333 });
+  project.referenceStyleBrief = local([]);
+  expect(option()).toBeUndefined();
   for (const other of [brief("absent"),brief("unknown"),brief("present","Cut pacing"),
     brief("present","Music mood and sound placement","board"),brief()+" Use the same clock.",
     "Use the reference cue at 2 seconds.",brief().replace('"version":1','"version":2')]) {

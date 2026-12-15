@@ -3,6 +3,7 @@ import { editorFailureMessage } from "@contracts/editor-errors";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { WandSparkles } from "lucide-react";
 import { SaveEditStyleTemplate } from "./EditStyleTemplates";
+import { ReferenceGuidance, referenceAspectLabel } from "./ReferenceGuidance";
 import {
   normalizeReferenceEditStyle,
   type EditStyleProfile,
@@ -37,6 +38,7 @@ interface ReferenceStylePanelProps {
   projectId?: string;
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
+  onBusyChange?: (busy: boolean) => void;
 }
 export function ReferenceStylePanel(props: ReferenceStylePanelProps) {
   const { user } = useAuth();
@@ -56,6 +58,7 @@ function ReferenceStyleSession({
   projectId,
   open,
   onOpenChange,
+  onBusyChange,
 }: ReferenceStylePanelProps) {
   const ui = useUiText();
   const { workspace, updateWorkspace, getWorkspaceSnapshot, capabilities } =
@@ -67,6 +70,11 @@ function ReferenceStyleSession({
   const [url, setUrl] = useState("");
   const [selected, setSelected] = useState<string[]>([...aspects]);
   const [busy, setBusy] = useState(false);
+  useLayoutEffect(() => {
+    if (!busy || !onBusyChange) return;
+    onBusyChange(true);
+    return () => onBusyChange(false);
+  }, [busy, onBusyChange]);
   const [detail, setDetail] = useState("");
   const [result, setResult] = useState("");
   const [styleProfile, setStyleProfile] = useState<EditStyleProfile>();
@@ -326,17 +334,29 @@ function ReferenceStyleSession({
         undefined,
         purpose === "edit"
       );
+      current();
+      const localAudio = purpose === "edit" && chosen.includes("Music mood and sound placement")
+        ? await import("@/lib/reference-audio")
+            .then(({ measureReferenceAudio }) => measureReferenceAudio(source, signal, scope))
+            .catch(error => {
+              if (error?.name === "AbortError") throw error;
+              signal.throwIfAborted();
+              return undefined;
+            })
+        : undefined;
       await verifyUploadRequestScope(scope);
       current();
-      if (!getWorkspaceSnapshot().assets.some(a => a.id === source.id))
+      if (!getWorkspaceSnapshot().assets.some(a => a.id === source.id &&
+        a.duration === source.duration && a.size === source.size && a.status === "ready"))
         throw new Error(ui("The reference was removed."));
       const evidence = buildReferenceEvidence(
-        { assetId: source.id, duration: source.duration! },
+        { assetId: source.id, duration: source.duration!, localAudio },
         response,
         chosen,
         purpose
       );
-      setResult(evidence.summary);
+      const brief = referenceEvidenceBrief(evidence);
+      setResult(brief);
       if (purpose === "edit") {
         const profile = normalizeReferenceEditStyle(response.editingStyle);
         if (profile) {
@@ -361,7 +381,7 @@ function ReferenceStyleSession({
           setStyleProfile(profile);
         }
       }
-      onChange(referenceEvidenceBrief(evidence));
+      onChange(brief);
       setDetail(
         ui("Valid source intervals · {{intervals}}. Exact settings are unknown.", {
           intervals: evidence.observations.length,
@@ -489,17 +509,7 @@ function ReferenceStyleSession({
                   );
                 }}
               />
-              {aspect === "Cut pacing"
-                ? ui("Pacing")
-                : aspect === "Framing and color"
-                  ? `${ui("Framing")} · ${ui("Color")}`
-                  : aspect === "Caption treatment"
-                    ? ui("Captions")
-                    : aspect === "Transitions and graphics"
-                      ? `${ui("Transitions")} · ${ui("Graphics")}`
-                      : aspect === "Music mood and sound placement"
-                        ? ui("Sound")
-                        : ui(aspect)}
+              {referenceAspectLabel(aspect, ui)}
             </label>
           ))}
         </div>
@@ -559,7 +569,7 @@ function ReferenceStyleSession({
           {error}
         </p>
       )}
-      {result && <p className="mt-3 whitespace-pre-wrap text-sm">{result}</p>}
+      {result && <ReferenceGuidance brief={result} summaryOnly={purpose === "edit"} />}
       {styleProfile && purpose === "edit" && (
         <div className="mt-3">
           <SaveEditStyleTemplate

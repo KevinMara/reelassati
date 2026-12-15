@@ -2,6 +2,23 @@ import { describe, expect, it } from "vitest";
 import { editorFailureMessage, editorRateLimitRetryAt } from "./editor-errors";
 
 describe("editor failure copy", () => {
+  it("explains a cut-short plan without confusing it with a review, invalid plan or lost response", () => {
+    const text = editorFailureMessage({
+      status: 422, reason: "edit_plan_output_limit",
+      message: "private speech timings and provider response", reference: "private-id",
+    });
+    expect(text).toBe("The edit plan was cut short. No changes were applied. Try one change at a time.");
+    expect(editorFailureMessage(text)).toBe(text);
+    expect(editorFailureMessage(new Error(text))).toBe(text);
+    expect(editorFailureMessage({ reason: "edit_plan_output_limit" })).toBe(text);
+    for (const other of [
+      { status: 422, reason: "review-output-limit" },
+      { status: 422, reason: "edit_plan_invalid" },
+      { status: 502, deliveryIssue: "incomplete" },
+      { status: 504, reason: "edit_plan_output_limit" },
+      "The edit plan is incomplete. No edit was applied.",
+    ]) expect(editorFailureMessage(other)).not.toBe(text);
+  });
   it("explains an undelivered plan and preserves that advice in history", () => {
     const text = editorFailureMessage({ status: 502, deliveryIssue: "incomplete" });
     expect(text).toContain("Check your connection and reopen the project");

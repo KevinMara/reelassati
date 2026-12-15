@@ -62,6 +62,8 @@ export const PAUSE_HELD =
   "Kept the original audio because the pause could not be verified.";
 export const SPEECH_TRIM_HELD =
   "Skipped a trim that could cut off speech. Select words in the transcript or specify an exact time range.";
+export const EDIT_PLAN_CUT_SHORT =
+  "The edit plan was cut short. No changes were applied. Try one change at a time.";
 
 /** Public copy is deliberately separate from provider diagnostics and receipts.
  * Also accepts persisted errors, so older conversations no longer expose internals. */
@@ -85,6 +87,7 @@ export function editorFailureMessage(error: unknown): string {
   // Messages are sanitized when saved and again when old chat history renders.
   // Keep that projection idempotent; an edit failure is not a service outage.
   const publicMessages = [
+    EDIT_PLAN_CUT_SHORT,
     "The sampled frames did not cover this timeline. Retry with full video.",
     PAUSE_HELD,
     VISUAL_PAUSE_HELD,
@@ -99,6 +102,9 @@ export function editorFailureMessage(error: unknown): string {
     "Reel is temporarily busy. Wait before sending your request again.",
     "Reel is paused by a service billing issue. Please contact support.",
   ];
+  if (row?.reason === "edit_plan_output_limit" &&
+      (row.status === 422 || row.status === undefined))
+    return EDIT_PLAN_CUT_SHORT;
   if (publicMessages.includes(text) || isVideoReviewFailureMessage(text))
     return text;
   const delivery = editDeliveryIssue(row?.deliveryIssue);

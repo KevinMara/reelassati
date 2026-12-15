@@ -7172,7 +7172,11 @@ async function handleAi(
       )
     );
     const outputTokens = editPlanOutputTokens(
-      planningContext.scenes.length, project.clips.length, duration, input.effort, graphicSources
+      planningContext.scenes.length, project.clips.length, duration, input.effort, graphicSources,
+      !grade && !reviewedDialogue && !project.editStyleTemplate && input.contentReview === true &&
+        !input.localOnly && !input.selectedClipIds?.length && project.referenceStyleBrief &&
+        stringValue(input.command).includes("Reference style evidence: " + project.referenceStyleBrief + ". ")
+        ? project.referenceStyleBrief : undefined
     );
     // transitionPresets below already contains the full built-in and personal
     // catalog. Do not repeat every design description in each model request.
@@ -7331,7 +7335,8 @@ async function handleAi(
               !reviewedDialogue && measuredReveals.length >= 2
                 ? { direction: input.graphicRequest, packet: sourceEvidence, beats: measuredReveals }
                 : undefined,
-              captionStyling && input.graphicRequest === "" ? answerHold : undefined
+              captionStyling && input.graphicRequest === "" ? answerHold : undefined,
+              !grade && !reviewedDialogue
             )
           : undefined;
         const sourceSilence = automaticTreatment && !reviewedDialogue &&
@@ -8222,11 +8227,12 @@ async function handleAi(
                 change.id === item.operationId && change.parameters?.styleSource
               )
             );
-          const optionalStyleLayout = optionalStyleSources.length > 0 && independentEdit &&
+          // A blank Style build delegated these new graphics. A rejected
+          // suggestion (including unsupported copy) must never authorize a
+          // picture change or cost the user the independent part of the edit.
+          const optionalStyleGraphic = optionalStyleSources.length > 0 && independentEdit &&
             graphicReview.omitted.every(item =>
-              item.issues.length > 0 && item.issues.every(issue =>
-                ["text-readability", "source-overlap", "competing-text"].includes(issue.reason)
-              ) && changes.some(change =>
+              item.issues.length > 0 && changes.some(change =>
                 change.id === item.operationId && change.type === "graphic" &&
                 change.parameters?.graphicMode === "create" && change.parameters.graphic
               )
@@ -8235,13 +8241,17 @@ async function handleAi(
             env,
             user,
             "edit-planning",
-            `${planningCapabilities} ${EDITOR_GRAPHIC_GUIDANCE} ${EDITORIAL_NOTES_GUIDANCE} ${EDIT_PLAN_GRAPHIC_REFINEMENT_DIRECTION} For a position-only correction to a text card, prefer {"operationId":"exact rejected ID","placement":{"x":50,"y":75}} with measured canvas percentages. This preserves the editable template, its copy, target, timing, and all non-position controls. Honor any specific location requested by the user.`,
+            `${planningCapabilities} ${EDITOR_GRAPHIC_GUIDANCE} ${EDITORIAL_NOTES_GUIDANCE} ${EDIT_PLAN_GRAPHIC_REFINEMENT_DIRECTION} For a position-only correction to a text card, prefer {"operationId":"exact rejected ID","placement":{"x":50,"y":75}} with measured canvas percentages. This preserves the editable template, its copy, target, timing, and all non-position controls. Honor any specific location requested by the user.` +
+              (optionalStyleGraphic ? " For these optional graphics the color fallback is disabled. Repair only the cue or withdraw it." : ""),
             JSON.stringify({
               command: input.command,
               graphicRequest,
               project: projectContext,
               captionTreatment,
               editorialCoverage,
+              ...(optionalStyleGraphic ? {
+                optionalTitle: 'These new cues are optional. If no permitted repair fits the measured space and supported wording, return {"operationId":"exact rejected ID","withdraw":{"reason":"an exact reason from this ID"}} for that cue. Never change the underlying footage, timing, target or audio.',
+              } : {}),
               nativeTitleCorrection: 'For a native copy/readability issue use {"operationId":"exact rejected ID","nativeTitle":{"text":"supported copy"}}. Honor exact user wording and specific geometry. For each requested cue, inspect its timeline/source interval, visibleSourceText and spokenSourcePhrases. A shorter distinct excerpt from that beat or its exact requestedBeatLabel can be suitable. Avoid text already visible, other overlays and captions. Do not copy operation labels or example names. Preserve the native design, nonempty copy unless it needs correction, and blank optional badge. If legibility requires it and size is open, set size (2–16). For a new saved design without a placement instruction, placement:{x,y} may accompany text and size; fit the entire painted cue in the measured space. Evaluate this joint correction before withdrawing a requested cue. The final composed frame checks are binding.',
               feedback,
             }),
@@ -8285,7 +8295,8 @@ async function handleAi(
                     return compiled;
                   },
                   graphicRequest,
-                  requestedGraphicSources
+                  requestedGraphicSources,
+                  optionalStyleGraphic
                 );
                 acceptedCorrection = true;
               } catch (error) {
@@ -8293,7 +8304,7 @@ async function handleAi(
                 // Discard the whole out-of-scope correction. Finalize only the
                 // original independently checked operations and report omissions.
                 if (!(error instanceof EditPlanValidationError) ||
-                    (!onlyMissingStyle && !((canKeepOtherEdits || optionalStyleLayout) &&
+                    (!onlyMissingStyle && !((canKeepOtherEdits || optionalStyleGraphic) &&
                       error.reason === "graphic_refinement_scope")))
                   throw error;
                 invocation = draftInvocation;
@@ -8530,17 +8541,20 @@ async function handleAi(
               // Keep the approved source-clock plan on an incompatible draft.
             }
           }
-          const scored = balanceSoloScore(qualityProject, qualityAssets, changes, graphicRequest);
+          const scored = balanceSoloScore(
+            qualityProject, qualityAssets, changes, graphicRequest,
+            sourceSilence?.scope === "solo-score-option" ? catalogEvidence.soundObservations : undefined
+          );
           if (scored) {
-            const music = scored.find((op, i) => op !== changes[i])!;
+            const track = scored.find((op, i) => op !== changes[i])!;
             changes = scored;
             editorialNotes = [];
-            summary = `Prepared ${changes.length} changes. ${music.reason}`;
+            summary = `Prepared ${changes.length} changes. ${track.reason}`;
             if (editorialCoverage) {
               editorialCoverage = reconcileEditorialCoverage({
                 ...editorialCoverage,
-                scenes: editorialCoverage.scenes.map(s => s.operationIds.includes(music.id)
-                  ? { ...s, reason: music.reason } : s),
+                scenes: editorialCoverage.scenes.map(s => s.operationIds.includes(track.id)
+                  ? { ...s, reason: track.reason } : s),
               }, changes);
             }
           }
@@ -8554,7 +8568,7 @@ async function handleAi(
                 const repaired = titled.filter((op, i) => op !== changes[i]).map(op => op.id);
                 changes = titled;
                 editorialNotes = [];
-                summary = `Prepared ${changes.length} changes. Added editable backgrounds to ${repaired.length} low-contrast ${repaired.length === 1 ? "title" : "titles"}.` + (scored ? " Adjusted the music level over a digitally silent source." : "");
+                summary = `Prepared ${changes.length} changes. Added editable backgrounds to ${repaired.length} low-contrast ${repaired.length === 1 ? "title" : "titles"}.` + (scored ? " Adjusted the soundtrack level over a digitally silent source." : "");
                 qualityReview = {
                   withdrawn: [],
                   ...qualityReview,

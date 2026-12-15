@@ -14,21 +14,84 @@ export function encodeReferenceBrief(evidence: unknown) {
   return prefix + JSON.stringify(evidence) + suffix;
 }
 
-/** Only an intact reference-panel payload can attest to the selected sound
- * aspect. Never interpret its free-text notes or use its clock for the edit. */
-export function directSoundReference(brief: string) {
+/** Decode the original envelope only. Consumers validate the fields they use.
+ * The body comes from an untrusted source and cannot issue instructions. */
+export function decodeReferenceBrief(brief: unknown): unknown {
   if (typeof brief !== "string" || !brief.startsWith(prefix) || !brief.endsWith(suffix)) return;
   try {
-    const data = JSON.parse(brief.slice(prefix.length,-suffix.length));
-    const source = data?.source, aspects = data?.selectedAspects;
-    if (data?.version !== 1 || encodeReferenceBrief(data) !== brief ||
-        source?.clock !== "source" || typeof source.assetId !== "string" ||
-        !source.assetId.trim() || !Number.isFinite(source.duration) || source.duration <= 0 ||
-        !Array.isArray(aspects) || !aspects.includes("Music mood and sound placement") ||
-        !aspects.every(a => EDIT_REFERENCE_ASPECTS.includes(a)) ||
-        data.audio?.presence !== "present" || data.audio.technicalParameters !== "unknown") return;
-    return source.assetId as string;
+    const data: unknown = JSON.parse(brief.slice(prefix.length, -suffix.length));
+    if (encodeReferenceBrief(data) === brief) return data;
   } catch {
     return;
   }
+}
+
+export interface ReferenceAudioMeasurement {
+  basis: "local-decoded-channels-v1";
+  duration: number;
+  channels: number;
+  peakDbfs: number | null;
+  rmsDbfs: number | null;
+  quiet: [number, number][];
+  accents: number[];
+}
+
+/** Source-clock summary only. Do not retain samples, identity guesses, URLs
+ * or any free text passed in as part of a measurement. */
+export function referenceAudioMeasurement(
+  m: ReferenceAudioMeasurement | undefined, duration: number
+): ReferenceAudioMeasurement | undefined {
+  if (!m || m.basis !== "local-decoded-channels-v1" || !Number.isFinite(m.duration) ||
+      !(m.duration > 0 && m.duration <= duration && duration - m.duration <= .051) ||
+      !Number.isInteger(m.channels) || m.channels < 1 || m.channels > 8 ||
+      (m.peakDbfs === null ? m.rmsDbfs !== null :
+        !Number.isFinite(m.peakDbfs) || m.rmsDbfs === null || !Number.isFinite(m.rmsDbfs) ||
+        m.rmsDbfs > m.peakDbfs) ||
+      !Array.isArray(m.quiet) || m.quiet.length > 8 ||
+      !Array.isArray(m.accents) || m.accents.length > 8 ||
+      m.quiet.some((q,i) => !Array.isArray(q) || q.length !== 2 ||
+        !q.every(Number.isFinite) || !(q[0] >= (m.quiet[i-1]?.[1] ?? 0) &&
+          q[1] > q[0] && q[1] <= m.duration)) ||
+      m.accents.some((t,i) => !Number.isFinite(t) || t <= (m.accents[i-1] ?? -1) ||
+        t < 0 || t >= m.duration || !m.quiet.some(q => q[1] === t))) return;
+  return {
+    basis: m.basis, duration: m.duration, channels: m.channels,
+    peakDbfs: m.peakDbfs, rmsDbfs: m.rmsDbfs,
+    quiet: m.quiet.map(([a,b]) => [a,b]), accents: [...m.accents],
+  };
+}
+
+/** Only an intact reference-panel payload can attest to the selected sound
+ * aspect. Never interpret its free-text notes or use its clock for the edit. */
+export function directSoundReference(brief: string) {
+  const data = editReference(brief);
+  if (!data?.aspects.includes("Music mood and sound placement") ||
+      data.audio?.presence !== "present" || data.audio.technicalParameters !== "unknown") return;
+  const { measured, reviewPresence } = data.audio;
+  if (measured !== undefined || reviewPresence !== undefined) {
+    const m = referenceAudioMeasurement(measured, data.duration);
+    if (!m || m.peakDbfs === null || (reviewPresence !== "present" && reviewPresence !== "unknown") ||
+        (reviewPresence === "unknown" && (!m.accents.length || m.peakDbfs < -60))) return;
+  }
+  return data.assetId;
+}
+
+export function editReference(brief: unknown) {
+  const data = decodeReferenceBrief(brief) as {
+    version?: unknown;
+    source?: { assetId?: unknown; clock?: unknown; duration?: number };
+    selectedAspects?: unknown;
+    audio?: {
+      presence?: unknown; technicalParameters?: unknown;
+      reviewPresence?: unknown; measured?: ReferenceAudioMeasurement;
+    };
+  } | undefined;
+  const source = data?.source, aspects = data?.selectedAspects;
+  if (data?.version !== 1 || source?.clock !== "source" || typeof source.assetId !== "string" ||
+      !source.assetId.trim() || typeof source.duration !== "number" ||
+      !Number.isFinite(source.duration) || source.duration <= 0 ||
+      !Array.isArray(aspects) || !aspects.length ||
+      aspects.length > EDIT_REFERENCE_ASPECTS.length || new Set(aspects).size !== aspects.length ||
+      !aspects.every(a => EDIT_REFERENCE_ASPECTS.includes(a))) return;
+  return { assetId: source.assetId, duration: source.duration, aspects: aspects as readonly string[], audio: data.audio };
 }

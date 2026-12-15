@@ -21,6 +21,7 @@ import { captureEditBlueprint } from "../contracts/edit-template-blueprint";
 import { normalizeGraphic } from "../contracts/motion-graphics";
 import { nativeGraphicTextProblems } from "../contracts/native-graphics";
 import { editPlanQualityAssets } from "../contracts/edit-plan-quality";
+import { encodeReferenceBrief, EDIT_REFERENCE_ASPECTS } from "../contracts/reference-brief";
 import { executeAutonomousPlan } from "../contracts/autonomous-execution";
 import { applyAutonomousCaptionTreatment } from "../contracts/editorial-captions";
 import { replaceTimelineClip } from "../src/lib/editor-manual";
@@ -3325,12 +3326,13 @@ describe("foreground K3 auto-edit planning", () => {
     }
   });
 
-  it.each(["blank", "directed", "partial", "malformed", "only-title"] as const)(
-    "discards an invalid layout repair only for independent blank Style work (%s)",
+  it.each(["blank", "unsafe-copy", "regrade", "directed", "partial", "malformed", "only-title"] as const)(
+    "discards an out-of-scope graphic repair only for independent blank Style work (%s)",
     async mode => {
       const body = await graphicInput();
       const graphic = normalizeGraphic({
-        kind: "callout", text: "30 domande", x: 50, y: 40, size: 5, animation: "none",
+        kind: "callout", text: mode === "unsafe-copy" ? "UNSUPPORTED PRIVATE CLAIM" : "30 domande",
+        x: 50, y: 40, size: 5, animation: "none",
       })!;
       const example = {
         ...body.project,
@@ -3376,7 +3378,8 @@ describe("foreground K3 auto-edit planning", () => {
           editorialNotes: [{ kind: "limitation", text: "Invalid correction was accepted" }],
           corrections: mode === "malformed" ? [] : [{
             operationId: prior.operationId,
-            operation: { ...prior.operation, type: "style", parameters: { opacity: 0 } },
+            operation: { ...prior.operation, type: "style",
+              parameters: mode === "regrade" ? { exposure: 0.1 } : { opacity: 0 } },
           }],
         };
       };
@@ -3386,16 +3389,18 @@ describe("foreground K3 auto-edit planning", () => {
           graphicRequest: mode === "directed" ? "Keep the title centered" : "",
         });
         const result = await response.json();
-        expect(reasons).toContain("source-overlap");
+        expect(reasons).toContain(mode === "unsafe-copy" ? "unsupported-source-copy" : "source-overlap");
         expect(providerCalls.length).toBe(calls + 2);
-        if (mode === "blank") {
+        if (mode === "blank" || mode === "unsafe-copy" || mode === "regrade") {
           expect(response.status, JSON.stringify(result.validation)).toBe(200);
           expect(result.changes.map((c: EditOperation) => c.type)).toEqual(["style", "sound"]);
           expect(result.changes[0].parameters).toMatchObject({ contrast: 1.03 });
           expect(result.changes[0].parameters).not.toHaveProperty("opacity");
+          expect(result.changes[0].parameters).not.toHaveProperty("exposure");
           expect(result.changes[0].provenance).toBeDefined();
           expect(result.qualityReview.withdrawn).toHaveLength(1);
           expect(JSON.stringify(result)).not.toContain("Invalid correction was accepted");
+          expect(JSON.stringify(result.changes)).not.toContain("UNSUPPORTED PRIVATE CLAIM");
           expect(result.editorialCoverage.status).toBe("partial");
           expect(result.summary).toContain("left out");
           expect(balance()).toBe(before - 5);
@@ -4311,6 +4316,35 @@ describe("authenticated paid editing chat route", () => {
     } finally {
       release();
       providerGate = undefined;
+    }
+  });
+  it("budgets the five direct movie traits only when the build carries the corresponding evidence", async () => {
+    const body = await planningInput();
+    const brief = encodeReferenceBrief({
+      version: 1, source: { assetId: "donor", duration: 14.866667, clock: "source" },
+      selectedAspects: EDIT_REFERENCE_ASPECTS,
+    });
+    const before = balance(), calls = providerCalls.length;
+    providerStreamFailure = "length";
+    try {
+      for (const [index, reference] of ["No reference supplied", brief].entries()) {
+        const response = await request("/api/ai/edit-plan", {
+          ...body, requestId: "direct-movie-output-limit-" + index,
+          project: { ...body.project, referenceStyleBrief: brief },
+          command: "AUTONOMOUS COMPLETE EDIT. Reference style evidence: " + reference + ". Detect the right pace.",
+          contentReview: true, graphicRequest: "", range: { start: 0, end: body.project.duration },
+        });
+        expect(response.status).toBe(422);
+        expect(await response.json()).toMatchObject({
+          reason: "edit_plan_output_limit",
+          creditReceipt: { status: "released", credits: 0 },
+        });
+        expect(balance()).toBe(before);
+      }
+      expect(providerCalls).toHaveLength(calls + 2);
+      expect(providerCalls[calls + 1].max_tokens).toBe((providerCalls[calls].max_tokens as number) + 4608);
+    } finally {
+      providerStreamFailure = undefined;
     }
   });
   it("returns a zero-credit receipt for an exhausted edit completion without applying a partial plan", async () => {

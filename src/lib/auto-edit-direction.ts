@@ -143,6 +143,17 @@ export function displayAutoEditInput(
   detail: Detail,
   ui: (key: string) => string
 ) {
+  // Activity rows predate the current locale. Keep their saved evidence intact.
+  const reference = Object.values(uiLocales).filter(
+    text => (text.Reference ?? "Reference") === detail.label
+  );
+  if (reference.length)
+    return {
+      label: ui("Reference"),
+      value: reference.some(text => (text.None ?? "None") === detail.value)
+        ? ui("None")
+        : detail.value,
+    };
   if (detail.label === styleCanvasLabel)
     return {
       label: `${ui("Aspect ratio")} · ${ui("Frame rate")}`,

@@ -784,7 +784,8 @@ export function mergeGraphicRefinement(
   response: unknown,
   compile: (raw: unknown) => EditOperation[],
   request = "",
-  savedSources: readonly SavedGraphicSource[] = []
+  savedSources: readonly SavedGraphicSource[] = [],
+  graphicOnly = false
 ): {
   changes: EditOperation[];
   summary: string;
@@ -905,6 +906,7 @@ export function mergeGraphicRefinement(
     if (
       !operation ||
       row.withdraw !== undefined ||
+      (graphicOnly && operation.type !== "graphic") ||
       !["graphic", "style"].includes(String(operation.type))
     )
       throw scopeError();

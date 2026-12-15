@@ -39,6 +39,61 @@ afterEach(() => {
 
 describe("platform API transport", () => {
   it.each([
+    ["auto", false], ["auto", true], ["chat", false], ["chat", true],
+  ] as const)("preserves a cut-short %s plan and its receipt without replay (streamed %s)", async (kind, streamed) => {
+    const creditReceipt = { id: "planner", credits: 0, status: "released" };
+    const body = {
+      error: "private provider output and timings", reason: "edit_plan_output_limit",
+      reference: "diagnostic-id", creditReceipt,
+    };
+    const response = streamed
+      ? new Response(JSON.stringify({ type: "result", status: 422, body: JSON.stringify(body) }) + "\n",
+          { headers: { "Content-Type": ANALYZER_STREAM_TYPE } })
+      : Response.json(body, { status: 422 });
+    const fetchMock = vi.fn();
+    if (kind === "auto") fetchMock.mockResolvedValueOnce(planCapabilities());
+    vi.stubGlobal("fetch", fetchMock.mockResolvedValueOnce(response));
+    const onCreditReceipt = vi.fn();
+    const request = kind === "auto"
+      ? platformApi.generateEditPlan({
+          project: {} as never, command: "Auto-edit", selectedClipIds: [],
+        }, { onCreditReceipt })
+      : platformApi.editorChat({
+          projectId: "project", requestId: "request", prompt: "Edit",
+          mode: "ask", executionMode: "plan", maxCredits: 5,
+        }, { onCreditReceipt });
+    const failure = await request.catch(error => error);
+    expect(failure).toBeInstanceOf(PlatformApiError);
+    expect(failure).toMatchObject({
+      status: 422, reason: body.reason, reference: body.reference, releasedEditorPlan: kind === "chat",
+      message: "The edit plan was cut short. No changes were applied. Try one change at a time.",
+    });
+    expect(editorFailureMessage(failure)).toBe(failure.message);
+    expect(failure.releasedPlanTimeoutReceiptId).toBeUndefined();
+    expect(onCreditReceipt).toHaveBeenCalledExactlyOnceWith(creditReceipt);
+    expect(fetchMock).toHaveBeenCalledTimes(kind === "auto" ? 2 : 1);
+  });
+
+  it("only accepts the typed plan limit on a 422 from planning", async () => {
+    const body = { reason: "edit_plan_output_limit", error: "private" };
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(Response.json(body, { status: 422 }))
+      .mockResolvedValueOnce(planCapabilities())
+      .mockResolvedValueOnce(Response.json(body, { status: 503 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const unrelated = await platformApi.session().catch(error => error);
+    const outage = await platformApi.generateEditPlan({
+      project: {} as never, command: "Edit", selectedClipIds: [],
+    }).catch(error => error);
+    for (const error of [unrelated, outage]) {
+      expect(error).toBeInstanceOf(PlatformApiError);
+      expect(error.reason).toBeUndefined();
+      expect(editorFailureMessage(error)).not.toContain("cut short");
+    }
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([
     [504, "released", true], [504, "settled", false], [504, "reserved", false],
     [504, "absent", false], [504, "invalid", false],
     [422, "released", false], [502, "released", false], [503, "released", false],

@@ -1,6 +1,7 @@
 import { createInstance } from "i18next";
 import { describe, expect, it } from "vitest";
 import { INTERFACE_LANGUAGE_CODES } from "@contracts/interface-language";
+import { editorFailureMessage } from "@contracts/editor-errors";
 import { uiLocales } from "./locales/ui";
 import { westernUi } from "./locales/ui-critical-west";
 import { loadUiLocale } from "./load-ui-locale";
@@ -15,6 +16,21 @@ function placeholders(text: string) {
 }
 
 describe("interface localization", () => {
+  it("shows a localized next step for a cut-short edit plan after reopening", async () => {
+    const message = editorFailureMessage({ status: 422, reason: "edit_plan_output_limit" });
+    const key = editorFailureMessage(message);
+    for (const code of INTERFACE_LANGUAGE_CODES) {
+      const catalog = await loadUiLocale(code);
+      if (code === "en") {
+        expect(key).toContain("one change at a time");
+        continue;
+      }
+      expect(catalog[key], code).toBeTruthy();
+      expect(catalog[key], code).not.toBe(key);
+      expect(uiLocales[code][key], code).toBe(catalog[key]);
+    }
+    expect(uiLocales.it[key]).toContain("una modifica alla volta");
+  });
   it("localizes spoken time estimates and project creation failures in both catalogs", async () => {
     for (const code of INTERFACE_LANGUAGE_CODES) {
       if (code === "en") continue;

@@ -8,6 +8,7 @@ import {
 } from "@contracts/credit-receipt";
 import { ANALYZER_STREAM_TYPE, type EditDeliveryIssue } from "@contracts/analyzer-transport";
 import { videoReviewFailureMessage } from "@contracts/video-analysis-errors";
+import { EDIT_PLAN_CUT_SHORT } from "@contracts/editor-errors";
 import { AnalyzerTransportError, unwrapAnalyzerResponse } from "./analyzer-response";
 import type {
   Asset,
@@ -264,8 +265,11 @@ async function requestJson<T>(
         (receipt?.status === "released" || receipt?.status === "settled")
       )
         window.dispatchEvent(new Event("reelassati:credits-changed"));
+      const planCutShort =
+        (path === "/api/ai/edit-plan" || path === "/api/ai/editor-chat") &&
+        response.status === 422 && body.reason === "edit_plan_output_limit";
       const failure = new PlatformApiError(
-        body.error || body.message || `Request failed (${response.status})`,
+        planCutShort ? EDIT_PLAN_CUT_SHORT : body.error || body.message || `Request failed (${response.status})`,
         response.status,
         body.missing,
         typeof body.reference === "string" &&
@@ -277,6 +281,8 @@ async function requestJson<T>(
           : body.reason === "provider_billing_unavailable" &&
           response.status === 503
           ? body.reason
+          : planCutShort
+          ? "edit_plan_output_limit"
           : path === "/api/ai/edit-plan" && response.status === 422 && body.reason === "edit_plan_invalid"
           ? body.reason
           : path === "/api/ai/analyze" &&

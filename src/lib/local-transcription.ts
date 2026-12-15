@@ -56,7 +56,7 @@ async function decodedChannelsAreSilent(audio: AudioBuffer, signal: AbortSignal)
   return true;
 }
 
-async function decodeOriginal(source: Blob, signal: AbortSignal) {
+export async function decodeOriginal(source: Blob, signal: AbortSignal) {
   const context = new AudioContext();
   try {
     const bytes = await whileActive(signal, () => source.arrayBuffer());

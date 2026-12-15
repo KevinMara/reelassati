@@ -1,3 +1,5 @@
+import { editReference } from "./reference-brief";
+
 export const EDIT_MODELS = [
   "moonshotai/kimi-k3",
   "moonshotai/kimi-k3.1-pro",
@@ -20,7 +22,8 @@ export function editPlanOutputTokens(
   clips: number,
   seconds: number,
   effort: unknown,
-  graphicSources: readonly { exampleId: string }[] = []
+  graphicSources: readonly { exampleId: string }[] = [],
+  referenceBrief?: string
 ) {
   const beats = Math.max(scenes, clips, Math.ceil(seconds / 3));
   const timelineBudget = (effort === "max" ? 8_192 : 6_144) + 384 * beats;
@@ -28,5 +31,10 @@ export function editPlanOutputTokens(
   // protected copy, and per-example attribution in the same complete JSON.
   const examples = new Set(graphicSources.map(source => source.exampleId)).size;
   const graphicBudget = examples * 2_048 + graphicSources.length * 512;
-  return Math.min(24_000, timelineBudget + graphicBudget);
+  // A Library movie has no saved editable layers. Budget a source and its
+  // selected traits as we do for a layered example. Keep the two paths
+  // exclusive. Free-form notes, repeated traits and stale text add nothing.
+  const reference = !graphicSources.length && editReference(referenceBrief);
+  const referenceBudget = reference ? 2_048 + reference.aspects.length * 512 : 0;
+  return Math.min(24_000, timelineBudget + graphicBudget + referenceBudget);
 }

@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { AUTO_EDIT_DETAIL_LIMIT, oversizedAutoEditField } from "@contracts/editor-chat";
+import { decodeReferenceBrief } from "@contracts/reference-brief";
 import {
   buildReferenceEvidence,
   referenceEvidenceBrief,
@@ -7,6 +9,26 @@ import {
 const source = { assetId: "reference-video", duration: 12.125 };
 const aspects = ["Cut pacing", "Caption treatment"];
 describe("reference source evidence", () => {
+  it.each(["useful observation ", "🎧", '\u0001\\"'])("fits long generated notes and preserves the late reveal (%s)", filler => {
+    const text = filler.repeat(1501);
+    const retention = Array.from({ length: 44 }, (_, i) => ({
+      start: i / 4, end: (i + 1) / 4, note: (i === 43 ? "Final proof " : "Detail ") + text,
+    })).reverse();
+    const evidence = buildReferenceEvidence(source, {
+      summary: text, review: { captionNote: text, audioNote: text }, retention,
+    }, [...aspects, "Music mood and sound placement"]);
+    const brief = referenceEvidenceBrief(evidence);
+    expect(brief.length).toBeLessThanOrEqual(AUTO_EDIT_DETAIL_LIMIT);
+    expect(oversizedAutoEditField("", brief)).toBeUndefined();
+    expect(brief).not.toMatch(/[\ud800-\udfff]/u);
+    expect(decodeReferenceBrief(brief)).toEqual(evidence);
+    expect(evidence.sampledFrom).toBe(44);
+    expect(evidence.observations[0].start).toBe(0);
+    expect(evidence.observations.at(-1)).toMatchObject({ start: 10.75, end: 11 });
+    expect(evidence.observations.at(-1)?.note).toMatch(/^Final proof /);
+    expect(evidence.observations.length).toBeLessThanOrEqual(20);
+    expect(retention[0].note).toBe("Final proof " + text);
+  });
   it("retains source identity, subsecond clock and only selected aspects", () => {
     const evidence = buildReferenceEvidence(
       source,

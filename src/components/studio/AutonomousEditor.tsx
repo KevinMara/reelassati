@@ -101,6 +101,7 @@ import {
   AUTOMATIC_EDIT_DIRECTION,
 } from "@/lib/editor-production";
 import { ReferenceStylePanel } from "./ReferenceStylePanel";
+import { ReferenceGuidance } from "./ReferenceGuidance";
 import { EditStyleTemplates } from "./EditStyleTemplates";
 import {
   pendingStyleExampleAssets,
@@ -114,7 +115,7 @@ import {
   checkpointAnalyzerReport,
   type SavedAnalyzerReport,
 } from "@contracts/analyzer-report";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { workspaceSaveError } from "@/lib/workspace-save-error";
 import { AlertCircle, Loader2, Sparkles, Square } from "lucide-react";
 import type {
@@ -203,6 +204,39 @@ async function waitForSupportingVideo(
   );
 }
 
+/** Authentication can finish out of order, before the workspace save queue.
+ * Only the latest selection may enter that queue. */
+export async function saveReferenceDirection(
+  brief: string,
+  { projectId, ownerEmail, brandId }: { projectId: string; ownerEmail: string; brandId: string },
+  { getWorkspaceSnapshot, updateWorkspace }: Pick<ReturnType<typeof useWorkspace>, "getWorkspaceSnapshot" | "updateWorkspace">,
+  current: () => boolean
+) {
+  const target = (w: WorkspaceDocument) => {
+    const project = w.projects.find(p => p.id === projectId);
+    if (!current() || !project || project.editStyleTemplate ||
+        w.profile.email.toLowerCase() !== ownerEmail || selectedBrand(ownerEmail) !== brandId)
+      throw new Error("The reference project changed before saving.");
+    return project;
+  };
+  const previous = target(getWorkspaceSnapshot()).referenceStyleBrief;
+  const scope = await captureUploadRequestScope();
+  if (!current()) return;
+  if (scope.ownerEmail !== ownerEmail || scope.brandId !== brandId)
+    throw new Error("The reference workspace changed. Reopen the intended project.");
+  await verifyUploadRequestScope(scope);
+  if (!current()) return;
+  await updateWorkspace(w => {
+    if (target(w).referenceStyleBrief !== previous)
+      throw new Error("The reference project changed before saving.");
+    return {
+      ...w,
+      projects: w.projects.map(p => p.id === projectId
+        ? { ...p, referenceStyleBrief: brief || undefined } : p),
+    };
+  });
+}
+
 export function AutonomousEditor({
   project,
   onFinished,
@@ -250,9 +284,38 @@ export function AutonomousEditor({
     : undefined;
   const retryInputs = retryInput?.inputDetails;
   const retryBrief = autoEditRetryDirection(retryInputs?.[0]);
-  const [referenceBrief, setReferenceBrief] = useState(
-    project.editStyleTemplate ? "" : (project.referenceStyleBrief ?? "")
-  );
+  // The dialog stays mounted across closes and workspace refreshes. Use the
+  // same project value for the command, eligibility checks and disclosure.
+  const referenceBrief = project.editStyleTemplate ? "" : (project.referenceStyleBrief ?? "");
+  const [referenceBusy, setReferenceBusy] = useState(false);
+  const [referenceWrite, setReferenceWrite] = useState<{
+    key: string; brief: string; error?: string;
+  }>();
+  const referenceSequence = useRef(0);
+  useLayoutEffect(() => {
+    const sequence = referenceSequence;
+    return () => { sequence.current++; };
+  }, [runKey]);
+  const writing = referenceWrite?.key === runKey ? referenceWrite : undefined;
+  const referencePending = referenceBusy || Boolean(writing && !writing.error);
+  function changeReference(brief: string) {
+    const sequence = ++referenceSequence.current;
+    if (!brief && !writing?.error &&
+        !getWorkspaceSnapshot().projects.find(p => p.id === project.id)?.referenceStyleBrief) {
+      setReferenceWrite(undefined);
+      return;
+    }
+    const current = () => referenceSequence.current === sequence;
+    setReferenceWrite({ key: runKey, brief });
+    void saveReferenceDirection(brief,
+      { projectId: project.id, ownerEmail: referenceOwner, brandId: referenceBrand },
+      { getWorkspaceSnapshot, updateWorkspace }, current
+    ).then(() => {
+      if (current()) setReferenceWrite(undefined);
+    }, cause => {
+      if (current()) setReferenceWrite({ key: runKey, brief, error: workspaceSaveError(cause) });
+    });
+  }
   const [matchMode, setMatchMode] = useState<"style" | "reference" | null>(
     project.editStyleTemplate
       ? "style"
@@ -276,7 +339,11 @@ export function AutonomousEditor({
     ? `${ui("Style")} · ${styleCanvas.aspectRatio} · ${styleCanvas.frameRate ?? 30} fps`
     : undefined;
   async function chooseMatch(mode: "style" | "reference" | null) {
-    if (busy || matching) return;
+    if (busy || matching || referencePending) return;
+    if (mode === "style") {
+      referenceSequence.current++;
+      setReferenceWrite(undefined);
+    }
     setMatchMode(mode);
     setMatchError("");
 
@@ -300,7 +367,6 @@ export function AutonomousEditor({
             : p
         ),
       }));
-      if (clearsReference) setReferenceBrief("");
       if (clearsStyle) setSelectedCanvas(undefined);
     } catch (error) {
       setMatchMode(matchMode);
@@ -525,7 +591,11 @@ export function AutonomousEditor({
   async function run(quoteOnly = false) {
     if (sampled && (quoteOnly || !canReadFrames)) return;
     if (oversizedField || dialogueBlocked || grade === null) return;
-    if (matching || runController.current) return;
+    if (matching || referenceBusy || writing || runController.current) return;
+    if (getWorkspaceSnapshot().projects.find(p => p.id === project.id)?.referenceStyleBrief !== project.referenceStyleBrief) {
+      setFailure(ui("Your edit changed. Please try again with the current timeline."));
+      return;
+    }
     // Validate before scope capture, paid preparation, or any provider request.
     if (chosenCaptions && !captionChoiceCurrent(project, getWorkspaceSnapshot().projects, chosenCaptions)) {
       setCaptionChoice(undefined);
@@ -1735,9 +1805,8 @@ export function AutonomousEditor({
                   <div className="mt-3">
                     <EditStyleTemplates
                       project={project}
-                      disabled={busy || matching}
+                      disabled={busy || matching || referencePending}
                       onSelect={() => {
-                        setReferenceBrief("");
                         setSelectedCanvas(undefined);
                       }}
                       compact
@@ -1769,75 +1838,14 @@ export function AutonomousEditor({
                   <div>
                     {" "}
                     <ReferenceStylePanel
-                      key={`${project.id}-${Boolean(project.editStyleTemplate)}`}
+                      key={`${project.id}-${Boolean(project.editStyleTemplate)}-${matchMode === "style"}`}
                       projectId={project.id}
                       open={matchMode === "reference"}
                       onOpenChange={next =>
                         void chooseMatch(next ? "reference" : null)
                       }
-                      onChange={brief => {
-                        const current = getWorkspaceSnapshot();
-                        if (
-                          !mounted.current ||
-                          current.profile.email.toLowerCase() !==
-                            referenceOwner ||
-                          selectedBrand(referenceOwner) !== referenceBrand ||
-                          !current.projects.some(p => p.id === project.id)
-                        )
-                          return;
-                        setReferenceBrief(brief);
-                        void (async () => {
-                          const scope = await captureUploadRequestScope();
-                          if (
-                            scope.ownerEmail !== referenceOwner ||
-                            scope.brandId !== referenceBrand
-                          )
-                            throw new Error(
-                              ui(
-                                "The reference workspace changed. Reopen the intended project."
-                              )
-                            );
-                          await verifyUploadRequestScope(scope);
-                          await updateWorkspace(w => {
-                            if (
-                              !mounted.current ||
-                              w.profile.email.toLowerCase() !==
-                                referenceOwner ||
-                              selectedBrand(referenceOwner) !==
-                                referenceBrand ||
-                              !w.projects.some(p => p.id === project.id)
-                            )
-                              throw new Error(
-                                ui(
-                                  "The reference project changed before saving."
-                                )
-                              );
-                            return {
-                              ...w,
-                              projects: w.projects.map(p =>
-                                p.id === project.id
-                                  ? {
-                                      ...p,
-                                      referenceStyleBrief: brief,
-                                      ...(brief
-                                        ? { editStyleTemplate: undefined }
-                                        : {}),
-                                    }
-                                  : p
-                              ),
-                            };
-                          });
-                        })().catch(e => {
-                          const latest = getWorkspaceSnapshot();
-                          if (
-                            mounted.current &&
-                            latest.profile.email.toLowerCase() ===
-                              referenceOwner &&
-                            selectedBrand(referenceOwner) === referenceBrand
-                          )
-                            setStatus(workspaceSaveError(e));
-                        });
-                      }}
+                      onChange={changeReference}
+                      onBusyChange={setReferenceBusy}
                       disabled={
                         busy || matching || Boolean(project.editStyleTemplate)
                       }
@@ -1849,10 +1857,19 @@ export function AutonomousEditor({
                     {matchError}
                   </p>
                 )}
-                {referenceBrief && (
+                {writing?.error && (
+                  <p role="alert" className="mb-3 text-xs text-destructive">
+                    {ui(writing.error)}{" "}
+                    <button type="button" className="underline" disabled={busy || matching || referenceBusy}
+                      onClick={() => changeReference(writing.brief)}>
+                      {ui("Retry save")}
+                    </button>
+                  </p>
+                )}
+                {referenceBrief && !writing && (
                   <details className="mb-2 text-xs">
                     <summary>{ui("Saved reference direction")}</summary>
-                    <p className="mt-2 whitespace-pre-wrap">{referenceBrief}</p>
+                    <ReferenceGuidance brief={referenceBrief} />
                   </details>
                 )}
                 <div className="auto-edit-direction border-t border-border pt-4">
@@ -2108,7 +2125,7 @@ export function AutonomousEditor({
                 <button
                   type="button"
                   disabled={
-                    busy || grade === null || !ready || !project.clips.length || !durationTarget || Boolean(oversizedField) || dialogueBlocked || Boolean(retryTime) || (sampled && !canReadFrames)
+                    busy || matching || referenceBusy || Boolean(writing) || grade === null || !ready || !project.clips.length || !durationTarget || Boolean(oversizedField) || dialogueBlocked || Boolean(retryTime) || (sampled && !canReadFrames)
                   }
                   onClick={() => void run(false)}
                   className="ai-magic flex w-full items-center justify-center gap-2 rounded-lg px-3 py-2.5 text-sm font-medium disabled:opacity-40"
@@ -2137,7 +2154,7 @@ export function AutonomousEditor({
                   ) : <button
                     type="button"
                     disabled={
-                      busy || grade === null || !ready || !project.clips.length || !durationTarget || Boolean(oversizedField) || dialogueBlocked || Boolean(retryTime)
+                      busy || matching || referenceBusy || Boolean(writing) || grade === null || !ready || !project.clips.length || !durationTarget || Boolean(oversizedField) || dialogueBlocked || Boolean(retryTime)
                     }
                     onClick={() => void run(true)}
                     title={`${ui("Estimating runs paid review and planning: up to {{credits}} credits. Completed preparation is reused.", { credits: estimatePreparationCost })}${unreviewedExamples.length ? ` ${ui("Style example review: {{credits}} credits.", { credits: styleExampleCost })}` : ""}`}

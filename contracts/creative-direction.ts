@@ -237,13 +237,67 @@ function answerRuns(
     return runs;
 }
 
+// A recognizer can split a qualifier from its claim or leave the opening
+// subject in the next row. Widen only already-selected pointers. Punctuation
+// bounds a listening check, never a speaker attribution or a cut.
+function speechContext(
+  clip: EditProject["clips"][number],
+  rows: ReturnType<typeof buildEditorialSpeechEvidence>,
+  anchors: (Omit<Moment, "weight" | "clipId"> & { clipId?: string })[]
+) {
+  if (rows.length < 2 || clip.locked || clip.start || clip.inPoint ||
+      (clip.speed ?? 1) !== 1) return;
+  const near = (a: number, b: number) => Math.abs(a - b) <= 1e-6;
+  const compact = (s: string) => s.replace(/\s+/gu, "");
+  const ends = /[.!?。！？؟।]$/u;
+  const joined = new Map<number, { at: number; until: number }>();
+  let first = 0, count = 0, valid = true;
+  for (const [i, row] of rows.entries()) {
+    const prev = rows[i - 1];
+    if (row.clipId !== clip.id || row.assetId !== clip.assetId ||
+        row.speaker !== rows[0].speaker || row.partial ||
+        !(row.end > row.start && row.start >= 0 && row.end <= clip.duration + 1e-6) ||
+        !near(row.sourceStart, row.start) || !near(row.sourceEnd, row.end) ||
+        (prev && row.start < prev.end - 1e-6)) return;
+    if (first < i && !near(prev.end, row.start)) valid = false;
+    const words = row.words;
+    count += words.length;
+    const text = row.text.trim();
+    if (i - first >= 3 || count > 21 || row.end - rows[first].start > 6 ||
+        !words.length || !near(words[0].start, row.start) ||
+        !near(words.at(-1)!.end, row.end) ||
+        words.some((w, j) => !w.text.trim() || !(w.end > w.start) ||
+          (j > 0 && w.start < words[j - 1].end - 1e-6)) ||
+        compact(words.map(w => w.text).join("")) !== compact(text) ||
+        /[.!?。！？؟।]/u.test(text.slice(0, -1))) valid = false;
+    if (!ends.test(text)) continue;
+    if (valid && first < i) {
+      const span = { at: round(rows[first].start), until: round(row.end) };
+      for (let j = first; j <= i; j++) joined.set(round(rows[j].start), span);
+    }
+    first = i + 1;
+    count = 0;
+    valid = true;
+  }
+  const seen = new Set<number>();
+  const result = anchors.flatMap(a => {
+    const span = a.basis === "timed words" && a.clipId === clip.id && joined.get(a.at);
+    if (!span) return [a];
+    if (seen.has(span.at)) return [];
+    seen.add(span.at);
+    return [{ ...a, ...span, basis: "adjacent timed words for context" }];
+  });
+  return seen.size ? result : undefined;
+}
+
 export function creativeDirection(
   project: EditProject,
   brand?: Partial<BrandKit>,
   measured = buildEditorialSpeechEvidence(project),
   contacts: readonly SourceContact[] = [],
   labels?: PairedLabelInput,
-  hold?: MeasuredHold
+  hold?: MeasuredHold,
+  allowSpeechContext = false
 ) {
   const visible = effectiveTimelineClips(project);
   const clips = visible
@@ -499,6 +553,16 @@ export function creativeDirection(
       explanation.opening = "Try the answer on mute. Check whether the opening image communicates the question. A topic heading or progress indicator alone cannot prove an action.";
       explanation.cut = "If the answer teaches a process, favor a readable explanation timed to the full reply over decorative movement. Keep prerequisites, order, negations, final conditions and complete speech.";
       explanation.finish = "Prefer existing readable proof. Add editable text only with supported wording, timing and clear placement. Never point to an unseen action. Preserve uncertain material and flag any missing coverage privately in the summary.";
+    }
+  }
+  if (allowSpeechContext && !hold && !project.editStyleTemplate && !project.referenceStyleBrief?.trim() &&
+      !project.transcript.length && clips.length === 1 && project.clips.length === 1) {
+    const spoken = options.find(o => o.form === "explanation");
+    const context = spoken && speechContext(clips[0], measured, spoken.anchors);
+    if (spoken && context) {
+      spoken.anchors = context;
+      spoken.opening = "Compare the first image on mute with the full opening thought. Can a new viewer tell who needs this and why? Check existing proof before adding emphasis.";
+      spoken.cut = "Read adjacent timed words together. Keep each claim with its conditions, each step with its prerequisites and the last words that qualify the result. Verify against the footage.";
     }
   }
   options.push({ form: "preserve", anchors: [], ...treatments.preserve });
