@@ -28,7 +28,8 @@ export async function analyzeMedia(
   requestScope?: UploadRequestScope,
   language = "en",
   extractStyle = false,
-  onCreditReceipt?: import("./platform-api").UploadRequestOptions["onCreditReceipt"]
+  onCreditReceipt?: import("./platform-api").UploadRequestOptions["onCreditReceipt"],
+  onVerifiedCopy?: (file: Blob, duration: number) => void
 ) {
   const scope = requestScope ?? (await captureUploadRequestScope());
   const input = {
@@ -180,6 +181,9 @@ export async function analyzeMedia(
     );
     temporaryAssetId = uploaded.id;
     signal?.throwIfAborted();
+    // Keep the already-verified local bytes available to this Auto-edit only.
+    // An interrupted or mismatched download cannot establish source identity.
+    if (source.size === asset.size) onVerifiedCopy?.(file, metadata.duration);
     onProgress?.(
       translateUi("Analyzing {{name}} · source frame cadence and complete audio…", { name: asset.name })
     );

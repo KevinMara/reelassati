@@ -9,6 +9,7 @@ import {
   type PlannerStill,
 } from "@contracts/planning-footage";
 import { timelineThumbnails, TIMELINE_MEDIA_LIMITS } from "./timeline-media";
+import type { PlanningCopy } from "./planning-copies";
 
 interface Placement {
   clip: TimelineClip;
@@ -96,7 +97,8 @@ function sampleTimes(p: Placement, project: EditProject) {
 function framePlacements(
   project: EditProject,
   assets: Asset[],
-  gradeRange?: GradeOnlyRange
+  gradeRange?: GradeOnlyRange,
+  hasCopy?: (asset: Asset) => boolean
 ): Placement[] {
   const range = { start: 0, end: project.duration ?? Infinity };
   if (
@@ -127,10 +129,9 @@ function framePlacements(
     if (
       !Number.isSafeInteger(asset.size) ||
       asset.size <= 0 ||
-      asset.size >
-        (image
-          ? TIMELINE_MEDIA_LIMITS.imageBytes
-          : TIMELINE_MEDIA_LIMITS.videoBytes) ||
+      (image
+        ? asset.size > TIMELINE_MEDIA_LIMITS.imageBytes
+        : asset.size > TIMELINE_MEDIA_LIMITS.videoBytes && !hasCopy?.(asset)) ||
       (asset.width ?? 0) * (asset.height ?? 0) >
         TIMELINE_MEDIA_LIMITS.sourcePixels ||
       (!image &&
@@ -203,7 +204,9 @@ function framePlacements(
   return placements;
 }
 
-export function canSampleTimeline(project: EditProject, assets: Asset[]) {
+export function canSampleTimeline(
+  project: EditProject, assets: Asset[], hasCopy?: (asset: Asset) => boolean
+) {
   return (
     typeof AbortSignal.any === "function" &&
     typeof AbortSignal.timeout === "function" &&
@@ -211,7 +214,7 @@ export function canSampleTimeline(project: EditProject, assets: Asset[]) {
       typeof VideoFrame === "function" ||
       typeof HTMLVideoElement.prototype.requestVideoFrameCallback ===
         "function") &&
-    framePlacements(project, assets).length > 0
+    framePlacements(project, assets, undefined, hasCopy).length > 0
   );
 }
 
@@ -220,9 +223,10 @@ async function timedFrames(
   assets: Asset[],
   signal: AbortSignal,
   read: typeof timelineThumbnails,
-  gradeRange?: GradeOnlyRange
+  gradeRange?: GradeOnlyRange,
+  copy?: PlanningCopy
 ): Promise<PlannerStill[]> {
-  const placements = framePlacements(project, assets, gradeRange);
+  const placements = framePlacements(project, assets, gradeRange, a => Boolean(copy?.(a)));
   if (!placements.length) return [];
 
   // Group split takes to reuse one decoder, preserving clip IDs for overlapping visits.
@@ -338,7 +342,8 @@ export async function planningStills(
   signal: AbortSignal,
   read = timelineThumbnails,
   mode?: "timed-frames",
-  gradeRange?: GradeOnlyRange
+  gradeRange?: GradeOnlyRange,
+  copy?: PlanningCopy
 ): Promise<PlannerStill[]> {
   signal.throwIfAborted();
   if (
@@ -346,8 +351,27 @@ export async function planningStills(
     typeof AbortSignal.timeout !== "function"
   )
     return [];
+  // Keep the original size, ID and placement clocks for request budgeting.
+  // Only the local decoder sees the smaller copy. Lossy analysis frames
+  // cannot establish pixel-level evidence of a stationary hold or contact.
+  const decode: typeof timelineThumbnails = async (asset, times, abort, mode, refine) => {
+    if (asset.kind !== "video" || asset.size <= TIMELINE_MEDIA_LIMITS.videoBytes)
+      return read(asset, times, abort, mode, refine);
+    const blob = copy?.(asset);
+    if (!blob) return [];
+    abort.throwIfAborted();
+    const url = URL.createObjectURL(blob);
+    try {
+      const local = { ...asset, url, contentType: blob.type, size: blob.size };
+      const frames = await read(local, times, abort, mode, undefined, true);
+      abort.throwIfAborted();
+      return frames.map(({ url, sourceTime }) => ({ url, sourceTime }));
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  };
   if (mode === "timed-frames")
-    return timedFrames(project, assets, signal, read, gradeRange);
+    return timedFrames(project, assets, signal, decode, gradeRange, copy);
   const { ordered } = planningFootage(project);
   const byId = new Map(assets.map(a => [a.id, a]));
   let bytes = MAX_AI_MEDIA_BYTES,
@@ -399,7 +423,7 @@ export async function planningStills(
             ? [clip.inPoint + span / 2]
             : [0.16, 0.5, 0.84].map(f => clip.inPoint + span * f);
       try {
-        const frames = await read(a, times, abort);
+        const frames = await decode(a, times, abort);
         slots[index] = frames
           .filter(
             f =>

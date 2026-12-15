@@ -1,6 +1,6 @@
 import { delegatesEditChoices } from "@contracts/automatic-direction";
 import { measureSourceContacts } from "@contracts/source-contact";
-import { cachedTimelineWaveform, type TimelineWaveform } from "@/lib/timeline-media";
+import { cachedTimelineWaveform, TIMELINE_MEDIA_LIMITS, type TimelineWaveform } from "@/lib/timeline-media";
 import { confirmedEndingNotes } from "@contracts/ending-offer";
 import { appliedEvidence, readDecisionEvidence } from "@contracts/edit-decision-evidence";
 import { sharedCatalogPlanningAssets } from "@contracts/shared-media-catalog";
@@ -32,6 +32,7 @@ import { measureLabelChanges } from "@/lib/measure-label-changes";
 import { ReviewedDialogueFile, useReviewedDialogue } from "./ReviewedDialogueFile";
 import { measureShotLight } from "@/lib/shot-light";
 import { canSampleTimeline, planningStills } from "@/lib/planning-stills";
+import { copyInputsCurrent, createPlanningCopies } from "@/lib/planning-copies";
 import { captionChoiceCurrent, sameRecordingCaptions, withSelectedCaptions, type ReusableLines } from "@/lib/reuse-source-captions";
 import { preflightEditColorLuts } from "@/lib/catalog-color-lut-preflight";
 import {
@@ -398,6 +399,7 @@ export function AutonomousEditor({
   const [stage, setStage] = useState("");
   const preparationCache = useRef(createAutonomousPreparationCache());
   const [planCache] = useState(createAutonomousPlanCache);
+  const [planningCopies] = useState(createPlanningCopies);
   const stopped = useRef(false);
   const runController = useRef<AbortController | null>(null);
   const mounted = useRef(true);
@@ -416,8 +418,9 @@ export function AutonomousEditor({
     return () => {
       runController.current?.abort();
       cache.clear();
+      planningCopies.clear();
     };
-  }, [referenceOwner, referenceBrand, project.id, planCache]);
+  }, [referenceOwner, referenceBrand, project.id, planCache, planningCopies]);
   const sources = workspace.assets.filter(
     a =>
       project.clips.some(c => c.assetId === a.id) &&
@@ -497,20 +500,27 @@ export function AutonomousEditor({
   const oversizedField = oversizedAutoEditField(style, referenceBrief);
 
   // A cooldown on its own says nothing about a charge or the failed operation.
-  const frameRetryKey =
+  const [frameChoice, setFrameChoice] = useState<string>();
+  const frameAttempt =
     ready && !busy && !retryTime &&
     capabilities.timedFramePlanningVersion === "frames-v1" &&
-    retryActivity && frameOrigin &&
-    canSampleTimeline(project, workspace.assets)
+    retryActivity && frameOrigin
       ? JSON.stringify([runKey, retryActivity.id, frameOrigin, quoteKey])
       : undefined;
-  const [frameChoice, setFrameChoice] = useState<string>();
+  const canReadFrames = Boolean(frameAttempt && canSampleTimeline(
+    project, workspace.assets, asset => planningCopies.has(asset, {
+      ownerEmail: referenceOwner, brandId: referenceBrand, projectId: project.id,
+    })
+  ));
+  // An expiring local copy must never turn a selected frame attempt into
+  // a full review. Keep it checked until the user deliberately opts out.
+  const frameRetryKey = canReadFrames || frameChoice === frameAttempt ? frameAttempt : undefined;
   const sampled = Boolean(frameChoice && frameChoice === frameRetryKey);
   // Discard the choice on dismissal, account/brand switch or another retry.
   if (frameChoice && frameChoice !== frameRetryKey) setFrameChoice(undefined);
 
   async function run(quoteOnly = false) {
-    if (quoteOnly && sampled) return;
+    if (sampled && (quoteOnly || !canReadFrames)) return;
     if (oversizedField || dialogueBlocked || grade === null) return;
     if (matching || runController.current) return;
     // Validate before scope capture, paid preparation, or any provider request.
@@ -734,6 +744,10 @@ export function AutonomousEditor({
           )
         );
       const requestOptions = { scope, signal, onCreditReceipt };
+      const copyScope = { ...scope, projectId: project.id };
+      const copy = planningCopies.reader(copyScope, useFrames);
+      if (useFrames && !canSampleTimeline(project, getWorkspaceSnapshot().assets, a => Boolean(copy(a))))
+        throw localFrameFailure;
       diagnosticStage = "source-metadata";
       const measuredSources = await resolveAutonomousSourceMetadata(
         project,
@@ -761,6 +775,17 @@ export function AutonomousEditor({
         });
         checkpoint();
       }
+      const needsLargeSource = runWorkspace.assets.some(a =>
+        a.kind === "video" && a.size > TIMELINE_MEDIA_LIMITS.videoBytes &&
+        project.clips.some(c => c.assetId === a.id)
+      );
+      const checkCopyInputs = () => {
+        if (!needsLargeSource) return;
+        const latest = getWorkspaceSnapshot();
+        if (!copyInputsCurrent(project, runWorkspace.assets,
+          latest.projects.find(p => p.id === project.id), latest.assets))
+          throw new Error(ui("Your edit changed. Please try again with the current timeline."));
+      };
       const pendingStyleExamples = gradeOnly ? [] : pendingStyleExampleAssets(
         project.editStyleTemplate,
         runWorkspace.assets
@@ -866,7 +891,11 @@ export function AutonomousEditor({
               scope,
               getUiLocale(),
               false,
-              onCreditReceipt
+              onCreditReceipt,
+              (file, duration) => {
+                if (!signal.aborted && mounted.current)
+                  planningCopies.remember(asset, copyScope, file, duration);
+              }
             );
             activeSourceRequest = undefined;
             checkpoint();
@@ -935,6 +964,7 @@ export function AutonomousEditor({
           : prepared.working;
         for (const { example, asset } of pendingStyleExamples) {
           checkpoint();
+          checkCopyInputs();
           diagnosticStage = "style-review";
           setStage(ui("Style examples"));
           setStatus(ui("Reviewing {{name}}…", { name: asset.name }));
@@ -1027,8 +1057,8 @@ export function AutonomousEditor({
             ? measureShotLight(working, runWorkspace.assets, signal, undefined, value => { titleSurfaces = value; })
             : "",
           useFrames
-            ? planningStills(working, runWorkspace.assets, signal, undefined, "timed-frames", gradeOnly)
-            : planningStills(working, runWorkspace.assets, signal),
+            ? planningStills(working, runWorkspace.assets, signal, undefined, "timed-frames", gradeOnly, copy)
+            : planningStills(working, runWorkspace.assets, signal, undefined, undefined, undefined, copy),
           automaticChoices && automaticDuration && durationMode === "none" && !reviewedDialogue &&
               !referenceBrief && !chosenCaptions && !project.transcript.length && project.clips.length === 1
             ? measureAnswerHold(working, runWorkspace.assets, signal, a =>
@@ -1047,6 +1077,7 @@ export function AutonomousEditor({
           ? measureSourceContacts(working, runWorkspace.assets, style, a =>
               readyWaves.get(a.id) ?? cachedTimelineWaveform(a))
           : [];
+        checkCopyInputs();
         activeSourceRequest = "planning";
         result = await platformApi.generateEditPlan(
           {
@@ -1521,6 +1552,7 @@ export function AutonomousEditor({
       if (verifiedRepeat) savedSteps.push(ui("Removed one duplicate recording of the same sentence."));
       setCompletedSteps([...savedSteps]);
       decisionEvidence = appliedEvidence(decisionEvidence, beforeExecution, events, allAssets);
+      planningCopies.clear();
       await saveActivity(
         receipt.summary,
         receipt.status,
@@ -1573,6 +1605,7 @@ export function AutonomousEditor({
       ).catch(() => undefined);
       setStatus("");
     } finally {
+      if (signal.aborted) planningCopies.clear();
       activeEditorProjects.delete(runKey);
       if (runController.current === controller) {
         runController.current = null;
@@ -2028,6 +2061,7 @@ export function AutonomousEditor({
                       {ui("Sampled frames for this retry")}
                       <span className="mt-1 block text-xs leading-relaxed text-muted-foreground">
                         {ui("For this build, K3 uses frames and any available transcript or review. It cannot hear the original audio from frames. Planning costs the same. Leave off for full video.")}
+                        {sampled && !canReadFrames && <span role="alert" className="block">{ui(frameCoverageError)}</span>}
                         {captions && !chosenCaptions && ` ${ui("Automatic captions are skipped where existing text cannot be checked.")}`}
                       </span>
                     </span>
@@ -2036,7 +2070,7 @@ export function AutonomousEditor({
                 <button
                   type="button"
                   disabled={
-                    busy || grade === null || !ready || !project.clips.length || !durationTarget || Boolean(oversizedField) || dialogueBlocked || Boolean(retryTime)
+                    busy || grade === null || !ready || !project.clips.length || !durationTarget || Boolean(oversizedField) || dialogueBlocked || Boolean(retryTime) || (sampled && !canReadFrames)
                   }
                   onClick={() => void run(false)}
                   className="ai-magic flex w-full items-center justify-center gap-2 rounded-lg px-3 py-2.5 text-sm font-medium disabled:opacity-40"

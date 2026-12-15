@@ -53,11 +53,11 @@ it.skipIf(!chrome)(
           retryActivityId={window.retry} onOpenChange={v=>{open=v;show()}} onBusyChange={busy=>{if(!busy)window.done++}}
           activityHost={null} onFinished={()=>{}}/>);
         window.reopen=()=>{open=true;show()};
-        window.retryLatest=()=>{
+        window.retryLatest=(remount=true)=>{
           const project=window.ws.projects[0];
           project.editorChat=normalizeEditorChatState(JSON.parse(JSON.stringify(project.editorChat)));
           window.retry=project.editorChat.messages.at(-1).id;
-          session++;window.reopen();
+          if(remount)session++;window.reopen();
         };
         window.dismiss=()=>{open=false;show()};
         window.configure=(scenario="ok")=>{
@@ -82,6 +82,7 @@ it.skipIf(!chrome)(
           if(scenario==="unrelated")failure.rateLimitAction="other";
           const asset={id:"asset",status:"ready",name:"Source",duration:8,width:640,height:360,
             kind:scenario==="photo"?"image":"video",size:500,contentType:"video/mp4",url:"blob:offline"};
+          if(scenario==="large-limit")Object.assign(asset,{createdAt,size:80*1024*1024});
           const clip={id:"clip",assetId:asset.id,label:"Source",start:0,inPoint:0,outPoint:8,duration:8,
             speed:1,track:"video",volume:1,hidden:scenario==="hidden",locked:scenario==="grade-locked"};
           const project={id:"project",title:"Test",platform:"instagram",aspectRatio:"9:16",duration:8,playhead:0,
@@ -148,7 +149,7 @@ it.skipIf(!chrome)(
             export const createAutonomousPreparationCache=()=>({}),savedSourceSpeech=()=>undefined;
             export const prepareAutonomousSources=async({project,sourceMode,sources,transcribe,review})=>{
               window.preparedFrom=sourceMode??"full";
-              if(window.scenario==="review-limit"&&!sourceMode)await review(sources[0]);
+              if(["review-limit","large-limit"].includes(window.scenario)&&!sourceMode)await review(sources[0]);
               if(window.scenario==="local-speech"||window.scenario==="swallowed"){
                 try{await transcribe(sources[0])}catch(e){if(window.scenario!=="swallowed")throw e}
               }
@@ -157,7 +158,8 @@ it.skipIf(!chrome)(
             export const transcribeMediaLocally=async()=>{throw new Error("Unusable speech timing")};
             export const analyzeMedia=async(...args)=>{
               window.reviewCalls++;
-              args.at(-1)({id:"released-review",status:"released",credits:0});
+              if(window.scenario==="large-limit")args[9](new Blob(["checked"],{type:"video/mp4"}),8);
+              args[8]({id:"released-review",status:"released",credits:0});
               throw Object.assign(new PlatformApiError("Busy"),{status:429,reason:"provider_rate_limited"});
             };
             export const measureLabelChanges=async()=>[],measureShotLight=async()=>"";
@@ -353,6 +355,32 @@ it.skipIf(!chrome)(
             .toEqual([[0,3,0,1],[3,3,0.25,1],[6,2,0,1]]);
         }
       }
+      // The large source becomes eligible only in the same editor, after
+      // verification and a confirmed release. Explicit consent still applies.
+      await render("window.configure('large-limit')");
+      expect(await page.evaluate("Boolean(window.choice())")).toBe(false);
+      await page.evaluate("window.clickAction('Build my edit')");
+      await waitDone(1);
+      await render("window.retryLatest(false)");
+      expect(await page.evaluate("window.choice()?.checked")).toBe(false);
+      expect(await page.evaluate("window.sent.length")).toBe(0);
+      await render("window.choice().click()");
+      await page.evaluate("window.clickAction('Continue edit')");
+      await waitDone(2);
+      expect(await page.evaluate("window.reviewCalls")).toBe(1);
+      expect(await page.evaluate("window.sent[0]?.sourceMode")).toBe("timed-frames");
+      expect(await page.evaluate("window.sent[0].sourceStills.length")).toBeGreaterThan(2);
+      expect(await page.evaluate("JSON.stringify(window.sent).includes('blob:')")).toBe(false);
+      await render("window.configure('large-limit')");
+      await page.evaluate("window.clickAction('Build my edit')");
+      await waitDone(1);
+      await render("window.retryLatest(false)");
+      await render("window.choice().click()");
+      await render("window.realNow=Date.now; Date.now=()=>window.realNow()+601000; window.reopen()");
+      expect(await page.evaluate("window.choice()?.checked")).toBe(true);
+      await page.evaluate("window.clickAction('Continue edit')");
+      await render("Date.now=window.realNow");
+      expect(await page.evaluate("[window.reviewCalls,window.sent.length,window.done]")).toEqual([1,0,1]);
       // Follow the failed activity's own Retry through a remount. The sampled
       // choice is offered again after a local failure, never submitted for us.
       await render("window.configure('review-limit')");

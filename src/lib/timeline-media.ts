@@ -506,12 +506,42 @@ export function waitMedia(
   });
 }
 
+// Chrome can finish a seek before WebCodecs has a decoded surface.
+// Retry only this transient read. Keep the same seek, deadline and PTS checks.
+export async function pausedPicture(video: HTMLVideoElement, signal: AbortSignal) {
+  for (const delay of [0, 20, 60, 160, 320]) {
+    signal.throwIfAborted();
+    if (delay) {
+      await new Promise<void>((resolve, reject) => {
+        const cancel = () => {
+          clearTimeout(timer);
+          reject(abortError());
+        };
+        const timer = setTimeout(() => {
+          signal.removeEventListener("abort", cancel);
+          resolve();
+        }, delay);
+        signal.addEventListener("abort", cancel, { once: true });
+      });
+    }
+    signal.throwIfAborted();
+    try {
+      return new VideoFrame(video);
+    } catch (error) {
+      if (!(error instanceof DOMException) || error.name !== "InvalidStateError")
+        throw error;
+    }
+  }
+  throw new Error("The requested source picture was unavailable.");
+}
+
 export function timelineThumbnails(
   asset: Asset,
   sourceTimes: readonly number[],
   signal: AbortSignal,
   mode?: "timed-frames",
-  refine?: "state-change"
+  refine?: "state-change",
+  localCopyOnly = false
 ) {
   const planning = mode === "timed-frames";
   // Slow tabs can deliver a seek late. Keep the 35 s per-source deadline.
@@ -519,9 +549,7 @@ export function timelineThumbnails(
   const times = sourceTimes
     .slice(0, planning ? STILL_COUNT : TIMELINE_MEDIA_LIMITS.thumbnails)
     .map(time => Math.round(time * 1000) / 1000);
-  return thumbnailCache.get(
-    `${planning ? "timed-frames:" : ""}${refine ? "state:" : ""}${identity(asset)}:${JSON.stringify(times)}`,
-    outer =>
+  const produce = (outer: AbortSignal) =>
       limited(outer, () =>
         withDeadline(outer, 35_000, async shared => {
           const image = asset.kind === "image";
@@ -599,8 +627,10 @@ export function timelineThumbnails(
             } else {
               try {
                 await load(asset.url);
-              } catch {
+              } catch (error) {
                 shared.throwIfAborted();
+                // A failed analysis copy must never fetch its much larger original.
+                if (localCopyOnly) throw error;
                 await loadBounded();
               }
             }
@@ -650,8 +680,9 @@ export function timelineThumbnails(
                   video.currentTime = time;
                 }, eventLimit);
                 signal.throwIfAborted();
-                const frame = new VideoFrame(video);
+                const frame = await pausedPicture(video, signal);
                 try {
+                  signal.throwIfAborted();
                   sourceTime = frame.timestamp / 1e6;
                   if (
                     !Number.isFinite(sourceTime) ||
@@ -777,7 +808,13 @@ export function timelineThumbnails(
           }
         }),
         planning
-      ),
+      );
+  // A single-use blob URL cannot serve another job. Release its pictures
+  // with this request, without leaving a project-independent cache entry.
+  if (localCopyOnly) return produce(signal);
+  return thumbnailCache.get(
+    `${planning ? "timed-frames:" : ""}${refine ? "state:" : ""}${identity(asset)}:${JSON.stringify(times)}`,
+    produce,
     signal,
     // Share successes and in-flight work. Explicit retries must not replay
     // a rejected one-minute cache entry from the previous Build.

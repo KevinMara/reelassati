@@ -64,13 +64,21 @@ it.skipIf(!chrome || spawnSync("ffmpeg", ["-version"]).status !== 0)(
       stdin: {
         contents: `
         import {planningStills} from "./src/lib/planning-stills";
+        import {createPlanningCopies} from "./src/lib/planning-copies";
         import {timelineThumbnails} from "./src/lib/timeline-media";
-        window.check = async (data, project) => {
+        window.check = async (data, project, large = false) => {
           const blob = new Blob([Uint8Array.from(atob(data), c=>c.charCodeAt(0))], {type:"video/mp4"});
           const asset = {kind:"video",contentType:blob.type,status:"ready",id:"source",url:"https://fixture.invalid/sample",size:blob.size,duration:project.duration};
+          const cache=createPlanningCopies();
+          const scope={ownerId:"o",brandId:"b",projectId:"p",ownerEmail:"a@example.invalid"};
+          if (large) {
+            asset.size=85838496;
+            asset.createdAt="unchanged";
+            cache.remember(asset,scope,blob,project.duration);
+          }
           let fetched=0;
           window.fetch=async (url)=>{
-            if (url!==asset.url || ++fetched>1) throw Error("Unexpected request");
+            if (++fetched>1 || url!==asset.url) throw Error("Unexpected request");
             return new Response(blob);
           };
           let failure="", reads=0;
@@ -78,11 +86,11 @@ it.skipIf(!chrome || spawnSync("ffmpeg", ["-version"]).status !== 0)(
           HTMLVideoElement.prototype.requestVideoFrameCallback = () => ++reads;
           try {
             const result=await planningStills(project,[asset],new AbortController().signal,async(...args)=>{
-              try{return await timelineThumbnails(...args)}catch(e){failure=e.name+": "+e.message; throw e}
-            },"timed-frames",{start:7.25,end:7.35});
-            if (fetched!==1) throw Error("Expected one bounded media fetch");
+              try{return await timelineThumbnails(...args)}catch(e){failure=e.name+": "+e.message+" "+(window.lastSeek||""); throw e}
+            },"timed-frames",{start:7.25,end:7.35},cache.reader(scope));
+            if (fetched!==(large?0:1)) throw Error("Unexpected media request count");
             return {result,failure,reads,leaked:document.querySelectorAll("video").length};
-          } finally {delete window.fetch;}
+          } finally {cache.clear();delete window.fetch;}
         };`,
         resolveDir: process.cwd(),
       },
@@ -179,6 +187,48 @@ it.skipIf(!chrome || spawnSync("ffmpeg", ["-version"]).status !== 0)(
         "timed-frames"
       );
       expect(parts.filter(p => p.type === "image_url")).toHaveLength(18);
+      // Exercise the same decoder using a bounded local copy. An optional
+      // full-duration private fixture also exercises long seeks in release QA.
+      const fixture = process.env.REEL_VERIFIED_COPY_148;
+      const longProject = fixture ? {
+        ...project, duration: 148.04,
+        clips: [{ ...project.clips[0], duration: 148.04, outPoint: 148.04 }],
+      } : project;
+      await page.evaluate(() => {
+        document.addEventListener("seeked", e => {
+          const v = e.target as HTMLVideoElement;
+          Object.assign(window, { lastSeek: [v.currentTime, v.readyState, v.duration, v.error?.message] });
+        }, true);
+      });
+      const local = await page.evaluate(
+        (data, p) => (window as unknown as {
+          check: (s: string, p: EditProject, large: boolean) => Promise<{
+            failure: string; leaked: number; result: import("@contracts/planning-footage").PlannerStill[];
+          }>;
+        }).check(data, p, true),
+        (fixture ? readFileSync(fixture) : bytes).toString("base64"), longProject
+      );
+      expect(local.failure).toBe("");
+      expect(local.leaked).toBe(0);
+      expect(local.result).toHaveLength(18);
+      expect(local.result.at(-1)!.sourceTime).toBeGreaterThan(longProject.duration! - 0.21);
+      expect(local.result.some(f => f.sourceTime >= 7.25 && f.sourceTime < 7.35)).toBe(true);
+      expect(local.result.every(f => f.clipId === "sole" && !f.box && !f.plate)).toBe(true);
+      const encoded = encodeEditRequest(
+        { project: longProject, sourceStills: local.result, sourceMode: "timed-frames" }, "sample"
+      );
+      expect(encoded).not.toContain("blob:");
+      const frames = await editorSourceMedia(
+        longProject,
+        {
+          owned: async () => ({content_type: "video/mp4", bytes: 85_838_496, r2_key: "large"}),
+          read: async () => { throw Error("No large original expected"); },
+        }, new AbortController().signal, [], { start: 0, end: longProject.duration! },
+        JSON.parse(encoded).sourceStills, [], "timed-frames"
+      );
+      expect(frames.filter(p => p.type === "image_url")).toHaveLength(18);
+      if (fixture)
+        console.info("Decoded local copy at", local.result.map(f => f.sourceTime).join(", "));
     } finally {
       await browser.close();
     }
