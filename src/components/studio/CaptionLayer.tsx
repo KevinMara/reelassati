@@ -1,8 +1,9 @@
+import { sideCaptionLayout } from "@contracts/caption-side";
 import { getCaptionPreset } from "@contracts/editor-presets";
 import { captionRuns, captionMotion } from "@contracts/caption-runs";
 import { captionMotionFrame } from "@contracts/caption-motion";
 import type { TranscriptSegment } from "@contracts/workspace";
-import { captionTextCss } from "@/lib/caption-rendering";
+import { captionFrameTime, captionOnFrameGrid, captionTextCss } from "@/lib/caption-rendering";
 import { useEffect, useState } from "react";
 import { loadEditorFont } from "@/lib/editor-fonts";
 import { useUiText } from "@/lib/i18n/ui";
@@ -11,7 +12,7 @@ import { missingEditorFontCharacters } from "@contracts/editor-fonts";
 export function CaptionLayer({
   segments,
   presetId,
-  time,
+  time: previewTime,
   appearance,
   frameRate = 30,
   sample = false,
@@ -53,9 +54,11 @@ export function CaptionLayer({
         p.motion.verticalAnchor !== "auto"
       ? p.motion.verticalAnchor
       : p.position;
+  const time = captionFrameTime(previewTime, frameRate);
   const active = segments.filter(
-    s => s.start <= time && s.end > time && s.text.trim()
-  );
+    s => captionFrameTime(s.start, frameRate) <= time &&
+      captionFrameTime(s.end, frameRate) > time && s.text.trim()
+  ).map(s => captionOnFrameGrid(s, frameRate));
   if (!active.length) return null;
   if (
     active.some(
@@ -98,6 +101,21 @@ export function CaptionLayer({
         )}
       </div>
     );
+  if (!sample && active.length === 1) {
+    const layout = sideCaptionLayout(active[0], p, segments);
+    if (layout)
+      return (
+        <span dir="auto" className="pointer-events-none absolute z-20"
+          style={{
+            ...captionTextCss(p),
+            [layout.side]: `${layout.inset}%`,
+            top: `${layout.center}%`,
+            transform: "translateY(-50%)",
+            textAlign: layout.side,
+          }}
+        >{layout.text}</span>
+      );
+  }
   return (
     <div
       className="pointer-events-none absolute inset-x-[8%] z-20 flex flex-col items-center text-center"

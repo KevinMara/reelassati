@@ -28,7 +28,7 @@ it.skipIf(!chrome)(
       import {AnalyzerWorkspace} from "./src/components/studio/AnalyzerWorkspace";
       const shot={start:0,end:2,role:"hook",roleReason:"Question",label:"Introduction",attention:80,clarity:80,processingLoad:30,stimulation:20,confidence:.8,visualEvidence:"The presenter holds a tool.",audioEvidence:"No verified audio.",strength:"Tool visible.",improvement:"Unrelated instruction",rationale:"More contrast."};
       const action={id:"start",start:0,end:2,label:"First scene",observation:"Crowded introduction",action:"Simplify the opening.",reason:"One focus.",priority:"high",confidence:.85};
-      const report={summary:"A demonstration",insights:[shot,{...shot,start:2,end:6,role:"payoff"}],
+      const report={provenance:{recordId:"comparison-report"},summary:"A demonstration",insights:[shot,{...shot,start:2,end:6,role:"payoff"}],
         recommendations:[{...action,action:"Simplify the opening. ".repeat(600)},{...action,id:"finish",start:2,end:6,action:"Keep the result longer."}]};
       createRoot(document.querySelector("main")).render(<MemoryRouter><Routes>
         <Route path="/" element={<PostComparison/>}/>

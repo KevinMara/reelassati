@@ -3,6 +3,7 @@ import { LOCAL_SPEECH_MODEL } from "@contracts/local-speech-model";
 import { detectLocalSpeechLanguage } from "./local-speech-language";
 import { transcribeWithSpeechConsensus } from "./local-speech-consensus";
 import { recoverSeparatedTurns } from "./local-speech-turns";
+import { recoverMultilingualSpeech } from "./local-speech-multilingual";
 import { confirmRepeatedSpeech, type transcriptionWitnesses } from "./local-speech-refrain";
 self.onmessage = async (
   event: MessageEvent<{ audio: Float32Array; language?: string; witnesses?: ReturnType<typeof transcriptionWitnesses> }>
@@ -92,8 +93,17 @@ self.onmessage = async (
     );
     const turns = explicit ? undefined :
       await recoverSeparatedTurns(event.data.audio, output, language, detect, recognize);
-    // A bilingual transcript cannot carry a single-language cache stamp.
-    self.postMessage(turns ? {type: "result", output: turns} : {type: "result", output, language});
+    const mixed = explicit || turns ? undefined : await recoverMultilingualSpeech(
+      event.data.audio, output, language, async samples => {
+        let share = 0;
+        const code = await detectLocalSpeechLanguage(transcriber, Tensor, samples,
+          (_, value) => { share = value; });
+        return { language: code, share };
+      }, recognize
+    );
+    // Do not label a mixed recording with the first detected language.
+    if (mixed) self.postMessage({type: "result", output: mixed, multilingual: true});
+    else self.postMessage(turns ? {type: "result", output: turns} : {type: "result", output, language});
   } catch (error) {
     self.postMessage({
       type: "error",

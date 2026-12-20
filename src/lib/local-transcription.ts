@@ -3,7 +3,7 @@ import { localSpeechSource } from "./local-speech-source";
 import type { SourceReview } from "@contracts/source-review";
 import { transcriptionWitnesses } from "./local-speech-refrain";
 import type { Asset, TranscriptSegment } from "@contracts/workspace";
-import { LOCAL_SILENCE_CHECK, LOCAL_SPEECH_MODEL, LOCAL_WINDOW_RECOGNITION, LOCAL_WORD_RECOGNITION } from "@contracts/local-speech-model";
+import { LOCAL_MULTILINGUAL, LOCAL_SILENCE_CHECK, LOCAL_SPEECH_MODEL, LOCAL_WINDOW_RECOGNITION, LOCAL_WORD_RECOGNITION } from "@contracts/local-speech-model";
 import { LocalSpeechUnavailable } from "./local-speech-cache";
 import { isItalianSpeech, ITALIAN_RANGE } from "./local-speech-range";
 import { decodedWaveform, TIMELINE_MEDIA_LIMITS } from "./timeline-media";
@@ -185,6 +185,7 @@ export async function transcribeMediaLocally(
       ? await decodedWaveform(decoded, current)
       : undefined;
     let recognizedLanguage: string | undefined;
+    let multilingual = false;
     const register = async (segments: TranscriptSegment[], method?: typeof LOCAL_SILENCE_CHECK) => {
       current.throwIfAborted();
       onProgress?.(translateUi("Saving local speech timing · no AI credits…"));
@@ -195,17 +196,18 @@ export async function transcribeMediaLocally(
         )
       );
       current.throwIfAborted();
-      return {
-        ...result,
-        ...(waveform && { waveform }),
-        ...(recognizedLanguage && { localRecognition: {
+      const localRecognition = multilingual ? LOCAL_MULTILINGUAL : recognizedLanguage && {
           revision: isItalianSpeech(recognizedLanguage)
             ? ITALIAN_RANGE.revision
             : decoded.duration > 30 && /^(en|english)$/i.test(recognizedLanguage)
               ? LOCAL_WINDOW_RECOGNITION.revision
               : LOCAL_WORD_RECOGNITION.revision,
           language: recognizedLanguage,
-        } }),
+      };
+      return {
+        ...result,
+        ...(waveform && { waveform }),
+        ...(localRecognition && { localRecognition }),
       };
     };
     // A mono downmix can cancel opposite-phase stereo. Inspect each decoded channel.
@@ -283,7 +285,8 @@ export async function transcribeMediaLocally(
         }
         else if (event.data.type === "result") {
           cleanup();
-          if (typeof event.data.language === "string")
+          if (event.data.multilingual === true && !language?.trim()) multilingual = true;
+          else if (typeof event.data.language === "string")
             recognizedLanguage = event.data.language;
           resolve(
             Array.isArray(event.data.output)

@@ -73,7 +73,7 @@ export function buildEditPlanningContext(
   speechRestarts?: unknown,
   automaticCues = false
 ) {
-  const { speechEvidence, reviewFacts, caution } = planningCues(
+  const { speechEvidence, reviewFacts, caution, reviewClips } = planningCues(
     project,
     planningSpeech(project, buildEditorialSpeechEvidence(project), speechRestarts),
     automaticCues
@@ -238,6 +238,7 @@ export function buildEditPlanningContext(
     ),
     speechEvidence,
     ...(caution ? { speechCaution: caution } : {}),
+    ...(reviewClips.length ? { multilingualClips: reviewClips } : {}),
     scenes,
     graphicLayout: graphicPlanningSpace(project, assets, scenes),
     libraryMedia,

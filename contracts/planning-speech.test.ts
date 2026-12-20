@@ -224,6 +224,14 @@ function stretchedFixture() {
 }
 
 describe("precision of automatic word cues", () => {
+  it("marks recovered multilingual recordings only while unreviewed and relevant to an automatic choice", () => {
+    const { source, context } = stretchedFixture();
+    source.localRecognition = { language:"mul",revision:"speech-passages-v1" };
+    expect(context().multilingualClips).toEqual(["full"]);
+    expect(context(false).multilingualClips).toBeUndefined();
+    source.provenance!.humanReview = {status:"approved"};
+    expect(context().multilingualClips).toBeUndefined();
+  });
   it("keeps facts, sparse IDs and word positions through the provider, resolver and local coverage review", () => {
     const { project, assets, context } = stretchedFixture();
     const before = structuredClone(project);

@@ -37,6 +37,8 @@ import {
   restoreEditorRevision,
 } from "@/lib/editor-history";
 import { CompactSelect } from "@/components/ui/compact-select";
+import { getCaptionPreset } from "@contracts/editor-presets";
+import { CaptionPosition } from "@/components/studio/CaptionPosition";
 import { CaptionAppearanceEditor } from "@/components/studio/CaptionAppearanceEditor";
 import {
   captionIssues,
@@ -2833,6 +2835,9 @@ export default function EditorPage() {
     </div>
   );
   const editorLines = speechDraft?.lines ?? transcriptDraft;
+  const linePreset = getCaptionPreset(project.captionStyle, project.captionAppearance);
+  const previewPositions = leftTool === "captions" && !speechDraft && !transcriptConflict &&
+    editorLines.some((row, i) => row.captionSide !== project.transcript[i]?.captionSide);
   const speechBusy = saving || Boolean(busyAction) || reelBusy || autoEditing;
   const addSpeechCaptions = async () => {
     if (!speechDraft || speechBusy) return;
@@ -3043,6 +3048,15 @@ export default function EditorPage() {
           {transcriptionProvenance ? (
             <div className="mb-4">
               <AiProvenanceBadge provenance={transcriptionProvenance} compact />
+              {project.sourceSpeech?.some(row =>
+                row.provenance?.recordId === transcriptionProvenance.recordId &&
+                row.localRecognition?.language === "mul" &&
+                (!row.provenance?.humanReview || row.provenance.humanReview.status === "not-reviewed")
+              ) && (
+                <p className="mt-1 text-xs text-muted-foreground" role="note">
+                  {ui("Word timings are approximate. Verify the transcript against the recording. Speech recognition does not identify music or sound effects.")}
+                </p>
+              )}
             </div>
           ) : null}
 
@@ -3111,6 +3125,19 @@ export default function EditorPage() {
                     <X className="h-3.5 w-3.5" />
                   </button>
                 </div>
+                {!speechDraft && (
+                  <CaptionPosition row={segment} rows={editorLines} preset={linePreset}
+                    index={index} change={side => {
+                      setTranscriptDraft(current => current.map((item, itemIndex) => {
+                        if (itemIndex !== index || item.id !== segment.id) return item;
+                        const updated = { ...item };
+                        if (side) updated.captionSide = side;
+                        else delete updated.captionSide;
+                        return updated;
+                      }));
+                    }}
+                  />
+                )}
                 <textarea
                   aria-label={ui("Type the spoken line")}
                   value={segment.text}
@@ -3706,7 +3733,7 @@ export default function EditorPage() {
                             : c
                         ),
                       }
-                    : project
+                    : previewPositions ? { ...project, transcript: editorLines } : project
                 }
                 assets={workspace.assets}
                 time={playhead}

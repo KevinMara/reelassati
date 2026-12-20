@@ -1,3 +1,4 @@
+import { sideCaptionLayout } from "./caption-side";
 import { automaticCueSource, cueTranscript, reliableWordRuns } from "./planning-speech";
 import type {
   Asset,
@@ -1013,6 +1014,23 @@ export function automaticGraphicProblems(
       captionHeight = 0,
       captionShift = 0;
     for (const segment of captions) {
+      const layout = sideCaptionLayout(segment, preset, displayCaptions);
+      if (layout) {
+        const unit = canvas.width / 100;
+        const pad = (preset.outline + 1) * unit;
+        const width = layout.width * unit;
+        const height = layout.height * unit;
+        const x = layout.side === "left" ? layout.inset * unit
+          : canvas.width - layout.inset * unit - width;
+        const y = canvas.height * layout.center / 100 - height / 2;
+        if (painted.some(area => paintIntersects(area, {
+          x: x - pad, y: y - pad, width: width + 2 * pad, height: height + 2 * pad,
+        }))) record({
+          reason: "competing-text",
+          detail: "The graphic overlaps the editable caption layer.",
+        });
+        continue;
+      }
       const runs = captionRuns(segment, preset, time);
       const motion = captionMotion(
         segment,

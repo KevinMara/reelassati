@@ -5,6 +5,7 @@ import {
 } from "@contracts/editor-presets";
 import type { TranscriptSegment } from "@contracts/workspace";
 import { assTime, escapeAss } from "./graphic-ass";
+import { sideCaptionLayout } from "@contracts/caption-side";
 import { numberRevealAt } from "@contracts/number-reveal";
 import { captionRuns, captionMotion } from "@contracts/caption-runs";
 import { normalizeTranscriptWords } from "@contracts/transcript-timing";
@@ -71,6 +72,31 @@ export function captionAssStyle(
   return `Style: Caption,${fields},1\nStyle: CaptionBidi,${fields},-1`;
 }
 
+/** Arithmetic on a moved cue can put an exact edge a few floating-point
+ * increments past the frame. Only project those near-equalities for display.
+ * Retain measured sub-frame times and the original transcript for editing. */
+export function captionFrameTime(time: number, fps: number) {
+  const edge = Math.round(time * fps) / fps;
+  return Math.abs(time - edge) <= Number.EPSILON * 4 * Math.max(1, Math.abs(time))
+    ? edge
+    : time;
+}
+
+export function captionOnFrameGrid(segment: TranscriptSegment, fps: number) {
+  const start = captionFrameTime(segment.start, fps);
+  const end = captionFrameTime(segment.end, fps);
+  const words = normalizeTranscriptWords(segment.text, segment.words);
+  if (!words) return { ...segment, start, end };
+  return {
+    ...segment, start, end,
+    words: words.map(w => ({
+      ...w,
+      start: captionFrameTime(w.start, fps),
+      end: captionFrameTime(w.end, fps),
+    })),
+  };
+}
+
 export function captionAssEvents(
   segments: readonly TranscriptSegment[],
   presetId: string | undefined,
@@ -113,7 +139,10 @@ export function captionAssEvents(
   const stamp = (mark: number) =>
     onGrid ? Math.max(0, Math.ceil((mark * 100) / fps) - 1) / 100 : mark;
   return visibleSegments
-    .flatMap(s => {
+    .flatMap(segment => {
+      const s = onGrid ? captionOnFrameGrid(segment, fps) : segment;
+      const layout = options.width && options.height
+        ? sideCaptionLayout(segment, preset, visibleSegments) : undefined;
       const style = hasCaptionRtl(s.text) ? "CaptionBidi" : "Caption";
       const start = Math.max(0, s.start),
         end = Math.min(duration, s.end);
@@ -178,7 +207,7 @@ export function captionAssEvents(
             })
             .join("\n");
         }
-        const text = captionRuns(s, preset, time)
+        const text = layout ? escapeAss(layout.text) : captionRuns(s, preset, time)
           .map(run =>
             run.hidden
               ? `{\\alpha&HFF&}${escapeAss(run.text)}{\\alpha&H00&}`
@@ -192,8 +221,9 @@ export function captionAssEvents(
         const alpha = Math.round((1 - motion.opacity) * 255)
           .toString(16)
           .padStart(2, "0");
-        const position =
-          options.width && options.height && preset.animation === "word-slide"
+        const position = layout && options.width && options.height
+          ? `\\an${layout.side === "left" ? 4 : 6}\\q2\\pos(${(options.width * (layout.side === "left" ? layout.inset : 100 - layout.inset) / 100).toFixed(2)},${(options.height * layout.center / 100).toFixed(2)})`
+          : options.width && options.height && preset.animation === "word-slide"
             ? `\\pos(${(options.width / 2).toFixed(2)},${(options.height * (preset.position === "top" ? preset.margin / 100 : 1 - preset.margin / 100) + (motion.y * options.width) / 100).toFixed(2)})`
             : "";
         return text

@@ -47,6 +47,33 @@ describe.each(exportFrameRates)("caption export at %i fps", rate => {
       .toEqual([[], [], ["Brief"], [], ["After"], []]);
   });
 
+  it("keeps moved frame edges stable without rounding a real sub-frame offset", () => {
+    const text = "One two";
+    const start = 2 + Number.EPSILON * 2;
+    const edge = 3 + Number.EPSILON * 2;
+    const end = 4 + Number.EPSILON * 4;
+    const cue = {
+      id: "moved", text, start, end,
+      words: [{ text: "One", start, end: edge }, { text: "two", start: edge, end }],
+    };
+    const saved = structuredClone(cue);
+    const still = rendered(captionAssEvents([cue], "classic", 5, undefined, canvas), rate);
+    const words = rendered(captionAssEvents([cue], "classic", 5, { animation: "word-only" }, canvas), rate);
+    expect(still(2 * rate)[0]).toContain(text);
+    expect(words(2 * rate)[0]).toContain("One");
+    expect(words(3 * rate)[0]).toContain("two");
+    expect(still(4 * rate)).toEqual([]);
+    expect(words(4 * rate)).toEqual([]);
+    expect(cue).toEqual(saved);
+    const late = rendered(captionAssEvents([
+      { id: "late", text, start: 2 + 1e-9, end: 4 + 1e-9 },
+    ], "classic", 5, undefined, canvas), rate);
+    expect(late(2 * rate)).toEqual([]);
+    expect(late(2 * rate + 1)[0]).toContain(text);
+    expect(late(4 * rate)[0]).toContain(text);
+    expect(late(4 * rate + 1)).toEqual([]);
+  });
+
   it("reads words and animated glyphs at preview time without changing measured speech", () => {
     const cue = {
       id: "cue", start: 0, end: 1, text: "One two",

@@ -89,12 +89,17 @@ export function planningCues(
   automatic: boolean
 ) {
   const eligible = new Set<string>();
+  const multilingual = new Set<string>();
   const seen = new Set<string>();
   if (automatic) for (const source of project.sourceSpeech ?? []) {
     // Same first non-rejected record as buildEditorialSpeechEvidence.
     if (source.provenance?.humanReview?.status === "rejected" || seen.has(source.assetId)) continue;
     seen.add(source.assetId);
     if (automaticCueSource(source)) eligible.add(source.assetId);
+    if (source.provenance?.marking?.status === "verified" &&
+        (!source.provenance.humanReview || source.provenance.humanReview.status === "not-reviewed") &&
+        sourceRecognitionStamp(source).localRecognition?.language === "mul")
+      multilingual.add(source.assetId);
   }
   const speed = new Map(project.clips.map(c => [c.id, c.speed ?? 1]));
   const wording: { clipId: string; order: number; text: string; speaker?: string }[] = [];
@@ -152,7 +157,8 @@ export function planningCues(
     sourceReviews: project.sourceReviews?.map(reviewFacts),
     transcript: cueTranscript(project),
   } : undefined;
-  return { speechEvidence, reviewFacts, caution };
+  const reviewClips = [...new Set(rows.filter(r => multilingual.has(r.assetId)).map(r => r.clipId))];
+  return { speechEvidence, reviewFacts, caution, reviewClips };
 }
 
 export function cueSpeechPayload(rows: CueRow[]) {

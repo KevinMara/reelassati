@@ -507,6 +507,18 @@ describe("foreground local transcription lifetime", () => {
     expect(localApi.registerLocalTranscript).not.toHaveBeenCalled();
   });
 
+  it("retains a multi-language reading without applying a single-language stamp", async () => {
+    const pending = transcribeMediaLocally(asset);
+    const worker = await waitForWorker();
+    worker.onmessage!({data:{
+      type:"result", multilingual:true, language:"en",
+      output:{ text:"Hi Hola", chunks:[
+        {text:"Hi",timestamp:[0.1,0.5]}, {text:" Hola",timestamp:[0.6,0.9]},
+      ]},
+    }});
+    expect((await pending).localRecognition).toEqual({language:"mul",revision:"speech-passages-v1"});
+    expect(localApi.registerLocalTranscript).toHaveBeenCalledOnce();
+  });
   it("saves measured words and clears the worker and timeout after success", async () => {
     await i18n.init({
       lng: "it",

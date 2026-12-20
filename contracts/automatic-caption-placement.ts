@@ -55,6 +55,7 @@ export function placeFreshAutomaticCaptions(
     !delegatesEditChoices(direction) || original.transcript.length ||
     original.captionStyle || original.captionAppearance || original.analyzerOptimization ||
     project.editStyleTemplate || !project.transcript.length || !project.sourceReviews?.length ||
+    project.transcript.some(row => row.captionSide) ||
     project.clips.some(c => c.track === "captions" || c.shotTransition?.native)
   ) return project;
 

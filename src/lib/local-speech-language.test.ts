@@ -58,13 +58,15 @@ describe("source language detection", () => {
       },
       forward,
     };
+    const observed = vi.fn();
     expect(
       await detectLocalSpeechLanguage(
         { processor, model },
         Tensor,
-        new Float32Array(16_000 * 45)
+        new Float32Array(16_000 * 45), observed
       )
     ).toBe("it");
+    expect(observed).toHaveBeenCalledWith("it", 1 / (1 + Math.exp(-3)));
     expect(processor.mock.calls[0][0]).toHaveLength(16_000 * 30);
     expect(prompt).toBeInstanceOf(TensorFixture);
     expect(prompt?.type).toBe("int64");

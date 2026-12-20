@@ -20,6 +20,7 @@ import { CAMERA_CONTINUITY_NOTE, settleAutomaticPush } from "../contracts/automa
 import { highlightTravel, preserveHighlightTravel, TRAVEL_DIRECTION, TRAVEL_NOTE } from "../contracts/preserve-highlight-travel";
 import { CLOSING_TEXT_NOTE, holdClosingText } from "../contracts/closing-text-hold";
 import { EDGE_NOTE, edgeRelease, easeEdgePush } from "../contracts/edge-passage";
+import { withCaptionSides } from "../contracts/caption-side";
 import { withNumberReveals } from "../contracts/number-reveal";
 import { verifiedReplacementLinks } from "../contracts/replacement-cues";
 import { strikeOption, selectedStrike, alignReplacementConfirmation, STRIKE_DIRECTION } from "../contracts/strike-option";
@@ -3255,12 +3256,12 @@ async function reconcileWorkspaceProvenance(
 
     if (exactRow && exactMetadata) {
       return {
-        transcript: withNumberReveals(exactMetadata.segments, transcriptValue),
+        transcript: withCaptionSides(withNumberReveals(exactMetadata.segments, transcriptValue), transcriptValue),
         transcriptProvenance: provenanceFromRow(exactRow),
       };
     }
     if (suppliedProvenance) rejectedClientProjections += 1;
-    return { transcript: withNumberReveals(suppliedSegments, transcriptValue) };
+    return { transcript: withCaptionSides(withNumberReveals(suppliedSegments, transcriptValue), transcriptValue) };
   };
 
   const projects: WorkspaceDocument["projects"] = [];
@@ -7316,6 +7317,10 @@ async function handleAi(
       clipTargets: planningContext.clipTargets.map(({id,clipRef,track,start,end,locked}) => ({id,clipRef,track,start,end,locked})),
       transcript: cueProject.transcript,
       speechEvidence: caution ? cueSpeechPayload(planningContext.speechEvidence) : planningContext.speechEvidence,
+      ...(planningContext.multilingualClips ? {
+        multilingualClips: planningContext.multilingualClips,
+        multilingualReview: "Unreviewed local speech recovered in multiple languages. Preserve the speaker's language changes and repeated meaning across languages. Check the source before quoting, cutting or highlighting. Protect uncertain names, pauses, quantities and negations. Never treat a translated phrase as a repeated take.",
+      } : {}),
       ...(caution ? {
         untimedSpeech: caution.wording,
         existingCaptionCount: project.transcript.length,

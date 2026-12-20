@@ -1,6 +1,7 @@
 import { parseLocalTranscriptSegments } from "./local-transcript";
 import {
   LOCAL_SILENCE_CHECK,
+  LOCAL_MULTILINGUAL,
   LOCAL_SPEECH_MODEL,
   LOCAL_WINDOW_RECOGNITION,
   LOCAL_WORD_RECOGNITION,
@@ -27,6 +28,8 @@ export function sourceRecognitionStamp(
     typeof provenance.recordId !== "string" || !provenance.recordId.trim()
   ) return {};
   const { language, revision } = stamp;
+  if (language === LOCAL_MULTILINGUAL.language && revision === LOCAL_MULTILINGUAL.revision)
+    return {localRecognition: { language, revision }};
   if (!whisperLanguages.has(language)) return {};
   const known = language === "it"
     ? ["italian-range-v1", "italian-range-v2", "italian-speech-v3", "italian-speech-v4"].includes(revision)

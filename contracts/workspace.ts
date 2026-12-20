@@ -199,6 +199,8 @@ export interface TranscriptSegment {
   emphasis?: boolean;
   /** Display-only hold on a corroborated, automatically captioned correction. */
   numberReveal?: { text: string; phase: number };
+  /** Optional per-line placement, independent of transcript content. */
+  captionSide?: "left" | "right";
 }
 
 export interface EditOperation {

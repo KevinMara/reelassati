@@ -43,7 +43,8 @@ export async function detectLocalSpeechLanguage(
     processor(audio: Float32Array): Promise<Record<string, unknown>>;
   },
   Tensor: typeof TransformerTensor,
-  audio: Float32Array
+  audio: Float32Array,
+  observe?: (language: string, share: number) => void
 ): Promise<string> {
   const config = transcriber.model.generation_config as {
     decoder_start_token_id?: number;
@@ -81,7 +82,18 @@ export async function detectLocalSpeechLanguage(
     const scores = new Float64Array(logits.data.length);
     for (let index = 0; index < scores.length; index++)
       scores[index] = Number(logits.data[index]);
-    return selectWhisperLanguage(scores, config.lang_to_id);
+    const language = selectWhisperLanguage(scores, config.lang_to_id);
+    if (observe) {
+      // Share relative to the language tokens, not a calibrated probability
+      // of the transcript or an estimate of word accuracy.
+      const top = scores[config.lang_to_id[`<|${language}|>`]];
+      let total = 0;
+      for (const [token,id] of Object.entries(config.lang_to_id))
+        if (/^<\|[a-z]{2,3}\|>$/.test(token) && Number.isInteger(id) && Number.isFinite(scores[id]))
+          total += Math.exp(scores[id] - top);
+      observe(language, 1 / total);
+    }
+    return language;
   } finally {
     for (const value of new Set([
       decoderInput,
