@@ -113,6 +113,28 @@ const round = (n: number) => Math.round(n * 1000) / 1000;
 
 const inspection = "observed change of view between recorded contacts";
 
+// An opening movement and a later emergence can be two distinct picture
+// observations. A region identifies where to check, never the sound or cause.
+function delayedView(rows: SourceObservation[], picture?: SourceVisualEvidence) {
+  if (!picture || picture.coverage === "unknown") return;
+  const lifts: SourceObservation[] = [], views: SourceObservation[] = [];
+  for (const o of rows) {
+    if ((o.confidence ?? 0) < 0.8 || o.end - o.start > 3) continue;
+    const text = o.visualEvidence.normalize("NFC").toLowerCase();
+    if (/["'“”‘’«»?]|\b(?:camera|shot|frame|screen|labels?|text|captions?|reads?|says?|ocr|inquadra\w*|campo|telecamera|schermo|scritta|testo)\b/u.test(text) ||
+        /\b(?:may|might|could|seems?|appears? to|possibly|unclear|unknown|uncertain|cannot|no|not|never|nothing|without|hidden|occluded|out of (?:the )?(?:view|focus)|forse|sembra|non|senza|nessun\w*|niente|nulla|mai)\b/u.test(text)) continue;
+    if (/\b(?:lifts|raises|solleva)\b/u.test(text)) lifts.push(o);
+    if (/\b(?:(?:pops?|springs?|slides?|comes?) out of|emerges? from|(?:esce|spunta|emerge|fuoriesce) (?:da|dal|dalla|dallo|dai|dalle|dagli))\b/u.test(text)) views.push(o);
+  }
+  if (lifts.length !== 1 || views.length !== 1) return;
+  const [lift] = lifts, [view] = views;
+  if (view.start - lift.end < 0.2 || view.end - lift.start > 5 ||
+      !picture.reviewedRanges.some(t => t.start <= lift.start && t.end >= view.end) ||
+      !picture.regions.some(r => r.kind === "demonstration" && r.confidence >= 0.8 &&
+        r.start <= lift.start && r.end >= view.end && r.end - r.start <= 6)) return;
+  return { lift, view };
+}
+
 // A demonstration box alone can be a stationary prop. Look for an observed
 // manipulation and a newly visible detail in the same short, located event.
 // Neither the contacts on either side nor the description certifies silence.
@@ -342,6 +364,7 @@ export function creativeDirection(
       byAsset.set(raw.assetId, sourceReviewFacts(raw));
   }
   const map = new Map<Form, Moment[]>();
+  let delayed: { clipId: string; at: number; until: number; liftAt: number } | undefined;
   const put = (key: Form, m: Moment) => {
     if (!(m.until > m.at)) return;
     const dest = map.get(key) ?? [];
@@ -385,6 +408,11 @@ export function creativeDirection(
       );
     let seen = false;
     const retain = retainedObservation(clip, project.duration, timelineTrackGain(project, clip));
+    const pair = project.clips.length === 1 && clip.track === "video" && !clip.locked &&
+      !clip.visual && clip.fit !== "cover" && !clip.shotTransition && !clip.transitionHandle &&
+      !project.editStyleTemplate && !project.referenceStyleBrief?.trim() &&
+      !project.analyzerOptimization && !project.transcript.length && !measured.length
+      ? delayedView(review.observations ?? [], review.visualProtection) : undefined;
     for (const o of review.observations ?? []) {
       const at = projectTime(o.start),
         until = projectTime(o.end);
@@ -397,6 +425,8 @@ export function creativeDirection(
       )
         continue;
       seen = true;
+      if (pair && o === pair.view && until - at >= 0.35 && retain(pair.lift)?.picture === "full")
+        delayed = { clipId: clip.id, at, until, liftAt: projectTime(pair.lift.start) };
       const observed = signals(o.visualEvidence.replace(labelledProp, "$1"));
       const inspectionTurn =
         !project.editStyleTemplate && !project.referenceStyleBrief?.trim() &&
@@ -585,6 +615,16 @@ export function creativeDirection(
     .sort((a, b) => b.score - a.score)
     .map(({ form, anchors }) => ({ form, anchors, ...treatments[form] }));
   const demo = options.find(o => o.form === "demonstration");
+  // Keep the original ranking and comparison count. Extend only the lone
+  // opening pointer, and only if both intervals survived on this timeline.
+  const reveal = options.find(o => o.form === "reveal");
+  if (delayed && reveal?.anchors.length === 1 && reveal.anchors[0].at === delayed.liftAt) {
+    const { clipId, at, until } = delayed;
+    reveal.anchors.push({ clipId, at, until, basis: "picture" });
+    reveal.opening = "Compare the lift with the first clear result. Keep the order truthful.";
+    reveal.cut = "Check the wait and hold through the visible change. The strongest sound may come earlier.";
+    reveal.finish = "Verify sync. Leave the result clear before the next gesture.";
+  }
   if (demo?.anchors.some(a => a.basis === inspection)) {
     demo.cut = "Keep prerequisites, contact and result together. If a repeat costs the clearest view of the turn, favor that view even when quieter. Compare the full rhythm if the result is already clear. Check each contact and its decay.";
   }

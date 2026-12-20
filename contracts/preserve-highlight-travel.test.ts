@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import type { Asset, EditOperation, EditProject } from "./workspace";
 import { measureSubjectTravel } from "./subject-travel";
-import { highlightTravel, preserveHighlightTravel } from "./preserve-highlight-travel";
+import { highlightTravel, preserveHighlightTravel, preserveGroundedHighlightTravel, TRAVEL_NOTE } from "./preserve-highlight-travel";
 
 function frames(step = 1, compete = false) {
   const width = 240, height = 135;
@@ -126,4 +126,102 @@ it("keeps conflicting, partial, unrelated and reviewed operations out of the exc
   }
   expect(preserveHighlightTravel(get(), [move, color, { ...color, id: "another" }])).toBeUndefined();
   expect(preserveHighlightTravel(get(), [color])).toBeUndefined();
+});
+
+function groundedShot() {
+  const { get, move } = scene();
+  const track = get("auto")!;
+  const keys = structuredClone(move.parameters!.visual!.keyframes!);
+  keys[1].scale = 1.08;
+  keys[1].y = -1;
+  const push: EditOperation = { ...move, parameters: { visual: { keyframes: keys } } };
+  const colorLut = { id: "stock-" + "a".repeat(24), sha256: "a".repeat(64), name: "Look", amount: .55 };
+  const grade: EditOperation = { ...move, id: "grade", parameters: { colorLut } };
+  const music = { ...move, id: "bed", type: "sound", parameters: { volume: .14 } } as EditOperation;
+  return { track, push, grade, music, keys, colorLut, get, move };
+}
+
+it("keeps the existing first pass separate and scales a grounded offset with the allowed approach", () => {
+  const { track, push, grade, music, move } = groundedShot();
+  expect(preserveHighlightTravel(track, [push, grade, music])).toBeUndefined();
+  expect(preserveGroundedHighlightTravel(track, [move])).toBeUndefined();
+  const original = structuredClone([push, grade, music]);
+  for (const changes of [[push, grade, music], [grade, music, push]]) {
+    const next = preserveGroundedHighlightTravel(track, changes)!;
+    const repaired = next[changes.indexOf(push)];
+    expect(repaired.reason).toBe(TRAVEL_NOTE);
+    expect(repaired.parameters).not.toHaveProperty("scaleMove");
+    const [a, b] = repaired.parameters!.visual!.keyframes!;
+    expect(a).toEqual(push.parameters!.visual!.keyframes![0]);
+    expect(b.scale).toBeGreaterThan(1);
+    expect(b.scale).toBeLessThan(1.08);
+    expect(b.y).toBeCloseTo(-(b.scale - 1) / .08, 10);
+    expect(next[changes.indexOf(grade)]).toBe(grade);
+    expect(next[changes.indexOf(music)]).toBe(music);
+    expect(preserveGroundedHighlightTravel(track, next)).toBeUndefined();
+  }
+  expect([push, grade, music]).toEqual(original);
+});
+
+it("preserves a combined look and dissolve, and keeps any declared move consistent", () => {
+  const { track, push, colorLut, keys, grade } = groundedShot();
+  const exit = { kind: "dissolve" as const, duration: 1.2 };
+  const centered = { ...push, parameters: { colorLut, visual: { exit,
+    keyframes: [keys[0], { ...keys[1], y: 0 }] } } };
+  const [changed] = preserveGroundedHighlightTravel(track, [centered])!;
+  expect(changed.parameters?.colorLut).toBe(colorLut);
+  expect(changed.parameters?.visual?.exit).toBe(exit);
+  expect(changed.parameters?.visual?.keyframes?.[1].y).toBe(0);
+  expect(changed.parameters).not.toHaveProperty("scaleMove");
+  const declared = { ...push, parameters: { ...push.parameters, scaleMove: { from: 1, to: 1.08 } } };
+  const [adjusted] = preserveGroundedHighlightTravel(track, [declared, grade])!;
+  expect(adjusted.parameters!.scaleMove!.to).toBe(adjusted.parameters!.visual!.keyframes![1].scale);
+  const alternate = { ...grade, parameters: { contrast: 1.03, saturation: 1.05 } };
+  expect(preserveGroundedHighlightTravel(track, [push, alternate])?.[1]).toBe(alternate);
+});
+
+it("includes vertical displacement in the projected loss and covers intermediate poses", () => {
+  const { track, push, keys } = groundedShot();
+  const descending = { ...track, points: track.points.map((p, i) => ({ ...p, x: .5, y: .25 + i * .004 })) };
+  const upward = preserveGroundedHighlightTravel(descending, [push])![0];
+  const centered = { ...push, parameters: { visual: { keyframes: [keys[0], { ...keys[1], y: 0 }] } } };
+  const straight = preserveGroundedHighlightTravel(descending, [centered])![0];
+  expect(upward.parameters!.visual!.keyframes![1].scale).toBeLessThan(straight.parameters!.visual!.keyframes![1].scale);
+  const end = upward.parameters!.visual!.keyframes![1];
+  for (let i = 0; i <= 100; i++) {
+    const f = i / 100, p = f * f * (3 - 2 * f);
+    expect(Math.abs(end.y * p) / 100).toBeLessThanOrEqual((end.scale - 1) * p / 2);
+  }
+  const movingAway = { ...track, points: track.points.map(p => ({ ...p, x: p.x + .60 })) };
+  expect(preserveGroundedHighlightTravel(movingAway, [push])).toBeUndefined();
+});
+
+it("leaves manual or signed work, second moves, edited opacity, authored paths and conflicts alone", () => {
+  const { track, push, keys, grade, colorLut, get } = groundedShot();
+  expect(preserveGroundedHighlightTravel(get("Pan up"), [push])).toBeUndefined();
+  const visual = push.parameters!.visual!;
+  for (const which of [0, 1]) {
+    for (const patch of [{ x: .25 }, { opacity: .8 }, { rotation: 1 }, { easing: "hold" as const }]) {
+      const keyframes = keys.map((k, i) => i === which ? { ...k, ...patch } : k);
+      expect(preserveGroundedHighlightTravel(track, [{ ...push, parameters: { visual: { keyframes } } }])).toBeUndefined();
+    }
+  }
+  for (const patch of [
+    { keyframes: [{ ...keys[0], y: .5 }, keys[1]] },
+    { keyframes: [keys[0], { ...keys[1], y: -2 }] },
+    { keyframes: [keys[0], { ...keys[1], scale: 1.01, y: 1 }] },
+    { keyframes: [...keys, keys[1]] }, { opacity: .5 }, { scale: 1.4 },
+    { entrance: { kind: "zoom" as const, duration: .3 } }, { exit: { kind: "dissolve" as const, at: 4, duration: .2 } },
+  ]) expect(preserveGroundedHighlightTravel(track,
+    [{ ...push, parameters: { visual: { ...visual, ...patch } } }])).toBeUndefined();
+  for (const extra of [
+    { ...push, id: "again" }, { ...grade, reviewedAt: "saved" }, { ...grade, end: 9 },
+    { ...grade, parameters: { colorLut: null } }, { ...grade, parameters: { colorLut: { ...colorLut, amount: 2 } } },
+    { ...grade, parameters: { colorLut, visual: {} } }, { ...grade, targetClipIds: ["elsewhere"] },
+    { ...grade, id: push.id }, { ...grade, status: "accepted" as const },
+  ]) expect(preserveGroundedHighlightTravel(track, [push, extra])).toBeUndefined();
+  expect(preserveGroundedHighlightTravel(track, [push, grade, { ...grade, id: "other" }])).toBeUndefined();
+  expect(preserveGroundedHighlightTravel(track, [{ ...push, parameters: {
+    visual, scaleMove: { from: 1, to: 1.06 },
+  } }])).toBeUndefined();
 });

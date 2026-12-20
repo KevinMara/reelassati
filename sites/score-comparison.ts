@@ -8,6 +8,10 @@ import { assertPlannedAutonomousComposition } from "../contracts/autonomous-oper
 import { preflightAutonomousPlan } from "../contracts/autonomous-execution";
 import { EditPlanValidationError } from "../contracts/edit-plan-validation";
 import { FRAME_AND_QUIET_NOTE, QUIET_ROOM_NOTE, FRAME_AND_SCORE_NOTE, ORIGINAL_FRAME_NOTE, SCORE_ROOM_NOTE } from "../contracts/editorial-repair-notes";
+import {
+  MARGIN_NOTE, MARGIN_AND_QUIET_NOTE, MARGIN_AND_SCORE_NOTE,
+  TRAVEL_NOTE, TRAVEL_AND_QUIET_NOTE, TRAVEL_AND_SCORE_NOTE,
+} from "../contracts/editorial-repair-notes";
 import { reconcileEditorialCoverage } from "../contracts/editorial-coverage";
 import type { guardEndingOffer } from "./ending-offer";
 
@@ -126,12 +130,21 @@ export function leaveRoomForRecording(
   const prior = plan.qualityReview?.repairedOperationIds ?? [];
   // Only the route's just-completed frame comparison can be combined.
   // A separate push can disappear entirely, leaving no retained style ID.
-  if (heldFrameThisPass && (
-    plan.summary !== "Prepared " + plan.changes.length + " changes. " + ORIGINAL_FRAME_NOTE ||
-    !plan.qualityReview || prior.length > 1 || prior.some(id => !plan.changes.some(c =>
-      c.id === id && c.type === "style" && c.reason === ORIGINAL_FRAME_NOTE &&
-      !c.parameters?.scaleMove && !c.parameters?.visual?.keyframes?.length))
-  )) return plan;
+  const camera = heldFrameThisPass && [
+    { reason: ORIGINAL_FRAME_NOTE, quiet: FRAME_AND_QUIET_NOTE, score: FRAME_AND_SCORE_NOTE },
+    { reason: MARGIN_NOTE, quiet: MARGIN_AND_QUIET_NOTE, score: MARGIN_AND_SCORE_NOTE },
+    { reason: TRAVEL_NOTE, quiet: TRAVEL_AND_QUIET_NOTE, score: TRAVEL_AND_SCORE_NOTE },
+  ].find(c => plan.summary === "Prepared " + plan.changes.length + " changes. " + c.reason);
+  if (heldFrameThisPass) {
+    if (!camera || !plan.qualityReview || prior.length > 1) return plan;
+    const moving = camera.reason === TRAVEL_NOTE;
+    if (moving && prior.length !== 1) return plan;
+    if (prior.some(id => !plan.changes.some(c =>
+      c.id === id && c.type === "style" && c.reason === camera.reason &&
+      (moving ? c.parameters?.visual?.keyframes?.length === 2 :
+        !c.parameters?.scaleMove && !c.parameters?.visual?.keyframes?.length)
+    ))) return plan;
+  }
   if (!scoreSource(project, assets, request) || (!heldFrameThisPass && prior.length) ||
       plan.qualityReview?.omittedSounds?.length || plan.qualityReview?.withdrawn.length ||
       plan.changes.some(c => c.status !== "proposed" || c.provenance || c.reviewedAt ||
@@ -164,7 +177,7 @@ export function leaveRoomForRecording(
     return plan;
   }
   const coverage = plan.editorialCoverage;
-  const note = heldFrameThisPass ? (details ? FRAME_AND_QUIET_NOTE : FRAME_AND_SCORE_NOTE) : reason;
+  const note = camera ? (details ? camera.quiet : camera.score) : reason;
   return {
     ...plan, changes, summary: "Prepared " + changes.length + " changes. " + note,
     editorialNotes: plan.editorialNotes.filter(n => n.kind !== "decision"),

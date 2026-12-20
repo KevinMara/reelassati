@@ -395,7 +395,7 @@ export function AnalyzerWorkspace({
             <p className="mt-2 max-w-2xl text-sm text-foreground/65">
               {ui("Open a separate edit with these recommendations.")}
             </p>
-            {experiment && <ExperimentNote experiment={experiment} disabled={busy} />}
+            {experiment && <ExperimentNote experiment={experiment} disabled={busy} optimizationOnly />}
           </div>
           <button
             type="button"

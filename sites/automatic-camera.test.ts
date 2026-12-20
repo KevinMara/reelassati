@@ -3,7 +3,7 @@ import { buildEditPlanningContext } from "../contracts/edit-planning-context";
 import { editPlanQualityAssets } from "../contracts/edit-plan-quality";
 import { compileDeclaredScaleMotion } from "../contracts/edit-effect-evidence";
 import { executeAutonomousPlan } from "../contracts/autonomous-execution";
-import { ORIGINAL_FRAME_NOTE } from "../contracts/editorial-repair-notes";
+import { MARGIN_NOTE, ORIGINAL_FRAME_NOTE } from "../contracts/editorial-repair-notes";
 import type { Asset, EditOperation, EditProject } from "../contracts/workspace";
 import { cameraCues, compareAutomaticCamera } from "./automatic-camera";
 
@@ -87,6 +87,40 @@ describe("a full-shot camera choice on a fresh automatic edit", () => {
     const proposal = [localized, grade, bed];
     expect(compare(choice, proposal).changes).toBe(proposal);
   });
+  it("checks the frame edge throughout a cited move, including a later object", () => {
+    const region = { id: "dial", kind: "demonstration" as const, confidence: .9, start: 8, end: 10,
+      // The unshifted push leaves ~2.4% on the right, a 1% left
+      // offset restores ~3.4% and clears the margin.
+      rect: { x: .695, y: .5, width: .25, height: .3 } };
+    const guarded = (item = region, sourceDuration = duration, end = duration) => ({
+      ...project, sourceReviews: [{ ...project.sourceReviews![0], visualProtection: {
+        version: 1 as const, coverage: "partial" as const, sourceDuration,
+        reviewedRanges: [{ start: 0, end }], regions: [item], observedText: [],
+      } }],
+    });
+    const base = guarded();
+    const held = compare(choice, plan.changes, base);
+    expect(held.summary).toBe("Prepared 2 changes. " + MARGIN_NOTE);
+    expect(held.changes).toEqual([grade, bed]);
+    expect(compare(null, plan.changes, base).summary).toContain(ORIGINAL_FRAME_NOTE);
+    for (const other of [
+      guarded({ ...region, rect: { ...region.rect, x: .5 } }),
+      guarded({ ...region, confidence: .6 }),
+      guarded({ ...region, start: 0, end: 1 }),
+      guarded({ ...region, start: 9.9 }),
+      guarded(region, duration + 1), guarded(region, duration, 7),
+      { ...base, aspectRatio: "9:16" as const },
+    ]) expect(compare(choice, plan.changes, other).changes).toBe(plan.changes);
+    expect(compare(choice, plan.changes, base, "Zoom in on the dial.").changes).toBe(plan.changes);
+    const endKeys = push.parameters!.visual!.keyframes!;
+    const offset = (x: number) => ({ ...push, parameters: { ...push.parameters, visual: {
+      keyframes: [endKeys[0], { ...endKeys[1], x }],
+    } } });
+    expect(compare(choice, [offset(1), grade, bed], base).summary).toContain(MARGIN_NOTE);
+    const away = [offset(-1), grade, bed];
+    expect(compare(choice, away, base).changes).toBe(away);
+  });
+
   it("rejects stale scene, conflicting citation types, unrelated reasons and quote-only explanations", () => {
     for (const bad of [null, {}, { ...choice, sceneId: "scene:0" }, { ...choice, observationIndex: 1 },
       { ...choice, speechId: "speech:0" }, { ...choice, detail: "steady red car" }, { ...choice, detail: "dial" }])

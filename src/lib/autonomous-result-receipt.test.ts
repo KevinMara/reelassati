@@ -11,6 +11,8 @@ import { INTERFACE_LANGUAGE_CODES } from "@contracts/interface-language";
 import {
   CAMERA_CONTINUITY_NOTE,
   ORIGINAL_FRAME_NOTE,
+  MARGIN_NOTE, MARGIN_AND_QUIET_NOTE, MARGIN_AND_SCORE_NOTE,
+  TRAVEL_AND_QUIET_NOTE, TRAVEL_AND_SCORE_NOTE,
   EDGE_NOTE,
   TRAVEL_NOTE,
   SCORE_ROOM_NOTE,
@@ -62,6 +64,8 @@ describe("stopped Auto-edit receipts", () => {
     for (const suffix of [
       CAMERA_CONTINUITY_NOTE,
       ORIGINAL_FRAME_NOTE,
+      MARGIN_NOTE, MARGIN_AND_QUIET_NOTE, MARGIN_AND_SCORE_NOTE,
+      TRAVEL_AND_QUIET_NOTE, TRAVEL_AND_SCORE_NOTE,
       EDGE_NOTE,
       TRAVEL_NOTE,
       SCORE_ROOM_NOTE,
@@ -75,6 +79,13 @@ describe("stopped Auto-edit receipts", () => {
       expect(notice).toBeTruthy();
       if (suffix === FRAME_AND_QUIET_NOTE)
         expect(notice).toBe(ui(ORIGINAL_FRAME_NOTE) + " " + ui(QUIET_ROOM_NOTE));
+      for (const [prefix, quiet, score] of [
+        [MARGIN_NOTE, MARGIN_AND_QUIET_NOTE, MARGIN_AND_SCORE_NOTE],
+        [TRAVEL_NOTE, TRAVEL_AND_QUIET_NOTE, TRAVEL_AND_SCORE_NOTE],
+      ]) {
+        if (suffix === quiet) expect(notice).toBe(ui(prefix) + " " + ui(QUIET_ROOM_NOTE));
+        if (suffix === score) expect(notice).toBe(ui(prefix) + " " + ui(SCORE_ROOM_NOTE));
+      }
       if (suffix === FRAME_AND_SCORE_NOTE)
         expect(notice).toBe(ui(ORIGINAL_FRAME_NOTE) + " " + ui(SCORE_ROOM_NOTE));
       if (language !== "en") expect(notice).not.toBe(suffix);

@@ -27,6 +27,8 @@ describe.skipIf(!chrome)("Library and Analyzer video links", () => {
       import {editorNov1Ui} from "./src/lib/i18n/locales/ui-editor-nov1";
       import {editorReceiptUi} from "./src/lib/i18n/locales/ui-editor-receipts";
       import {italianUi} from "./src/lib/i18n/locales/ui-it";
+      import {comparisonUi} from "./src/lib/i18n/locales/ui-post-comparison";
+      import {analyzerUi} from "./src/lib/i18n/locales/ui-analyzer";
       import {VIDEO_ANALYSIS_SCHEMA_VERSION} from "./contracts/video-analysis";
       import {createElement} from "react";
       const source=(id,duration,patch={})=>({id,duration,name:"Imported video.webm",kind:"video",
@@ -37,14 +39,28 @@ describe.skipIf(!chrome)("Library and Analyzer video links", () => {
         source("different",100,{url:"https://fixture.invalid/api/assets/other"}),
         source("audio",30,{kind:"audio"}),
       ],projects:[],activity:[]};
+      if (document.querySelector("main[data-entry]")) {
+        const shot={start:0,end:2,role:"hook",roleReason:"Question",label:"Opening",attention:80,
+          clarity:80,processingLoad:30,stimulation:20,confidence:.8,visualEvidence:"Tool on table.",
+          audioEvidence:"No verified audio.",strength:"Tool visible.",improvement:"More contrast.",rationale:"Readability."};
+        ws.assets.push(source("saved",6));
+        ws.analyzerReports = [{assetId:"saved", duration:6, platform:"tiktok", createdAt:"2026-01-01",
+          result:{summary:"Originale del cliente", provenance:{recordId:"fixture"}, changes:[],
+            insights:[shot,{...shot,start:2,end:6,role:"payoff"}]}}];
+      }
       const scope={ownerEmail:ws.profile.email,ownerId:"local",brandId:"fixture"};
       window.probe={saved:[],timeline:[],requests:0,uploads:0,analysis:0};
       export const platformApiUrl=path=>"https://fixture.invalid"+path;
       crypto.randomUUID ??= () => "local-event";
-      export const useUiText = () => key => editorNov1Ui.it[key] || editorReceiptUi.it[key] ||
-        (key==="Cancel" ? italianUi.Cancel : key);
-      export const translateUi = useUiText(), getUiLocale = () => "it";
-      export const useTranslation = () => ({i18n:{language:"it"}});
+      export const getUiLocale = () => document.documentElement.lang || "it";
+      export const useUiText = () => {
+        const code = getUiLocale(), comparison = comparisonUi(code);
+        return (key, vars) => comparison[key]?.replace("{{action}}",vars?.action) ||
+          (["Optimize this video","Saved analysis"].includes(key) && analyzerUi[code][key]) ||
+          editorNov1Ui.it[key] || editorReceiptUi.it[key] || (key==="Cancel" ? italianUi.Cancel : key);
+      };
+      export const translateUi = useUiText();
+      export const useTranslation = () => ({i18n:{language:getUiLocale()}});
       export const useWorkspace = () => ({
         workspace:ws,updateWorkspace:async update=>{
           Object.assign(ws,update(ws));
@@ -72,11 +88,11 @@ describe.skipIf(!chrome)("Library and Analyzer video links", () => {
             contentType:file.type,url:URL.createObjectURL(file)};
         }
       };
-      export const AnalyzerWorkspace = () => null, StudioSelect = props => createElement("select",props),
+      export const AnalysisReview = () => null, StudioSelect = props => createElement("select",props),
         AiProvenanceBadge = () => null;
       const icon = () => null;
       export const XIcon = icon, VolumeX = props => createElement("svg",props);
-      export {icon as AlertCircle, icon as Check, icon as ChevronRight, icon as Film, icon as Gauge,
+      export {icon as ArrowRight, icon as Download, icon as AlertCircle, icon as Check, icon as ChevronRight, icon as Film, icon as Gauge,
         icon as Link2, icon as Loader2, icon as Search, icon as Sparkles, icon as Upload, icon as WandSparkles};
       export default {};
     `;
@@ -85,13 +101,28 @@ describe.skipIf(!chrome)("Library and Analyzer video links", () => {
         resolveDir: process.cwd(), loader: "tsx",
         contents: `
           import {createRoot} from "react-dom/client";
-          import {MemoryRouter} from "react-router-dom";
+          import {useState} from "react";
+          import {MemoryRouter,useLocation} from "react-router-dom";
           import VideoAnalyzer from "./src/pages/dashboard/VideoAnalyzer";
           import {DirectVideoImport} from "./src/components/studio/DirectVideoImport";
-          createRoot(document.querySelector("main")).render(<MemoryRouter>
+          const entry = document.querySelector("main").dataset.entry;
+          function Query(){return <output hidden id="query">{useLocation().search}</output>}
+          function Analyzer(){
+            const [ar,setAr]=useState(false);
+            return <>
+              {entry && <button id="switch-locale" onClick={()=>{
+                document.documentElement.lang=ar?"it":"ar";
+                document.documentElement.dir=ar?"ltr":"rtl";
+                setAr(!ar);
+              }}>Locale</button>}
+              <VideoAnalyzer/>
+            </>;
+          }
+          createRoot(document.querySelector("main")).render(<MemoryRouter initialEntries={[entry || "/"]}>
+            {entry && <Query/>}
             <DirectVideoImport onUpload={()=>{}} onImported={asset=>window.probe.saved.push(asset)}
               onInsertSaved={asset=>window.probe.timeline.push(asset.id)}/>
-            <VideoAnalyzer/>
+            <Analyzer/>
           </MemoryRouter>);
         `,
       },
@@ -101,7 +132,7 @@ describe.skipIf(!chrome)("Library and Analyzer video links", () => {
         const replaced = new Set([
           "react-i18next", "lucide-react", "@/providers/workspace", "@/lib/i18n/ui", "@/lib/platform-api",
           "@/lib/posthog", "./i18n/ui", "./platform-api", "@/lib/workspace-scope", "@/lib/runtime",
-          "@/lib/analyze-media", "@/lib/local-transcription", "@/components/studio/AnalyzerWorkspace",
+          "@/lib/analyze-media", "@/lib/local-transcription", "./AnalysisReview", "@/lib/timeline-media",
           "@/components/ui/studio-select", "@/components/compliance/AiProvenanceBadge",
         ]);
         builder.onResolve({ filter: /^(?:@\/|\.\/|react-i18next|lucide-react)/ }, ({path}) =>
@@ -126,6 +157,47 @@ describe.skipIf(!chrome)("Library and Analyzer video links", () => {
     await page.click('[data-tour="analysis-source"] button[aria-pressed=false]');
   }, 90000);
   afterAll(async () => { await browser?.close(); }, 60000);
+
+  it("keeps a single removable Optimize test from upload to saved analysis", async () => {
+    const tab = await browser.newPage();
+    try {
+      await tab.setOfflineMode(true);
+      await tab.setViewport({ width: 360, height: 800 });
+      await tab.setContent('<main data-entry="/?asset=film&amp;experiment=opening&amp;keep=1"></main>');
+      await tab.addScriptTag({ content: bundle });
+      await tab.waitForSelector("#existing-video");
+      const note = "Si applica solo a «Ottimizza questo video».";
+      const count = () => tab.$eval("main", (el, label) => el.innerText.split(label).length - 1, note);
+      const focus = () => tab.$eval("#analysis-direction", el => (el as HTMLTextAreaElement).value);
+      expect(await count()).toBe(1);
+      expect(await focus()).toBe("");
+      await tab.select("#existing-video", "speaker");
+      expect(await count()).toBe(1);
+      await tab.click("button:has(> strong)");
+      await tab.waitForFunction(() => document.body.innerText.includes("Originale del cliente"));
+      expect(await count()).toBe(1);
+      await tab.click('button[aria-expanded="false"]');
+      await tab.waitForSelector("#optimization-saved");
+      expect(await tab.$eval("#optimization-saved", el => (el as HTMLTextAreaElement).value))
+        .toContain("EDITORIAL TEST at 0.00–2.00s");
+      const status = () => tab.$eval('p[role="status"]', el => el.textContent);
+      expect(await status()).toBe("Analisi salvate");
+      await tab.click("#switch-locale");
+      expect(await status()).toBe("التحليلات المحفوظة");
+      expect(await tab.$eval("main", el => el.innerText)).toContain("Originale del cliente");
+      await tab.click("#switch-locale");
+      await tab.select("#existing-video", "speaker");
+      await tab.type("#analysis-direction", "Only my direction");
+      await tab.waitForFunction(() => !document.body.innerText.includes("Originale del cliente"));
+      expect(await count()).toBe(1);
+      await tab.click('[role="note"] button');
+      await tab.waitForFunction(() => document.querySelector("#query")?.textContent === "?asset=film&keep=1");
+      expect(await count()).toBe(0);
+      expect(await focus()).toBe("Only my direction");
+      expect(await tab.$eval("#existing-video", el => (el as HTMLSelectElement).value)).toBe("speaker");
+      expect(await tab.evaluate("window.probe")).toMatchObject({analysis:0, uploads:0, requests:0});
+    } finally { await tab.close(); }
+  }, 30000);
 
   it.each([
     ["Library", 'input[aria-label="Link video"]', 'button[aria-label="Importa"]'],

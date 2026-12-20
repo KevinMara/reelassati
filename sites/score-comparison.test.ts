@@ -8,6 +8,10 @@ import { executeAutonomousPlan } from "../contracts/autonomous-execution";
 import { compareAutomaticCamera } from "./automatic-camera";
 import { compileDeclaredScaleMotion } from "../contracts/edit-effect-evidence";
 import { FRAME_AND_QUIET_NOTE, QUIET_ROOM_NOTE, FRAME_AND_SCORE_NOTE, ORIGINAL_FRAME_NOTE, SCORE_ROOM_NOTE } from "../contracts/editorial-repair-notes";
+import {
+  MARGIN_NOTE, MARGIN_AND_QUIET_NOTE, MARGIN_AND_SCORE_NOTE,
+  TRAVEL_NOTE, TRAVEL_AND_QUIET_NOTE, TRAVEL_AND_SCORE_NOTE,
+} from "../contracts/editorial-repair-notes";
 import type { Asset, EditOperation, EditProject } from "../contracts/workspace";
 import { compareScoreOptions, leaveRoomForRecording } from "./score-comparison";
 
@@ -218,6 +222,27 @@ describe("a camera comparison and a music comparison on the same fresh shot", ()
     expect(trial(current, decision)).toBe(current);
   });
 
+  it("keeps a second framing decision distinct from an absent citation when music is adjusted", () => {
+    const atEdge = { ...project, sourceReviews: [{ ...project.sourceReviews[0], visualProtection: {
+      version: 1 as const, coverage: "complete" as const, sourceDuration: duration,
+      reviewedRanges: [{ start: 0, end: duration }], observedText: [],
+      regions: [{ id: "part", kind: "demonstration" as const, confidence: .95,
+        start: duration - 2, end: duration, rect: { x: 0, y: .3, width: .25, height: .25 } }],
+    } }] };
+    const current = compareAutomaticCamera(atEdge, quality, ctx, "", citation,
+      { ...plan, changes: [combined, bed] }, () => {});
+    expect(current.changes[0].reason).toBe(MARGIN_NOTE);
+    expect(trial(current).summary).toContain(MARGIN_AND_SCORE_NOTE);
+    const moving = { ...current, summary: "Prepared 2 changes. " + TRAVEL_NOTE,
+      changes: [{ ...combined, reason: TRAVEL_NOTE }, bed] };
+    const result = trial(moving);
+    expect(result.summary).toContain(TRAVEL_AND_SCORE_NOTE);
+    expect(result.changes[0]).toBe(moving.changes[0]);
+    const conflict = { ...moving, changes: current.changes };
+    expect(trial(conflict)).toBe(conflict);
+    expect(trial(moving, undefined, false)).toBe(moving);
+  });
+
   it("keeps grounded motion and deliberate music independently", () => {
     const current = compare([combined, bed], citation);
     expect(current.changes).toEqual([combined, bed]);
@@ -324,6 +349,15 @@ describe("quiet recordings with isolated peaks", () => {
       qualityReview: { repairedOperationIds: [], withdrawn: [] } };
     expect(leaveRoomForRecording(p, quality, "", evidence, null, held, () => {}, true).summary)
       .toContain(FRAME_AND_QUIET_NOTE);
+    const margin = { ...held, summary: "Prepared 1 changes. " + MARGIN_NOTE };
+    expect(leaveRoomForRecording(p, quality, "", evidence, null, margin, () => {}, true).summary)
+      .toContain(MARGIN_AND_QUIET_NOTE);
+    const moved = { ...held, summary: "Prepared 2 changes. " + TRAVEL_NOTE,
+      changes: [{ ...compileDeclaredScaleMotion({ ...bed, type: "style", id: "move",
+        parameters: { scaleMove: { from: 1, to: 1.02 } } }, p.clips), reason: TRAVEL_NOTE }, bed],
+      qualityReview: { ...held.qualityReview, repairedOperationIds: ["move"] } };
+    expect(leaveRoomForRecording(p, quality, "", evidence, null, moved, () => {}, true).summary)
+      .toContain(TRAVEL_AND_QUIET_NOTE);
   });
 });
 

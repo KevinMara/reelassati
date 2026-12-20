@@ -399,3 +399,53 @@ it("compares the changed view with the contact rhythm on the retained clock", ()
     expect(hasChoice(q)).toBe(false);
   }
 });
+
+it("keeps a later appearance separate from the opening lift on the edited clock", () => {
+  const project = (lift: string, view: string) => {
+    const p = turnedPiece(lift);
+    const review = p.sourceReviews![0];
+    review.observations = [
+      { start: 5.1, end: 6.3, visualEvidence: lift, audioEvidence: "A bang.", confidence: 0.9 },
+      { start: 7.4, end: 8.4, visualEvidence: view, audioEvidence: "", confidence: 0.9 },
+    ];
+    return p;
+  };
+  const lift = "The hand lifts the shutter.";
+  const view = "A card slides out of the slot.";
+  const result = (p: EditProject) => creativeDirection(p).options;
+  for (const [a, b] of [[lift, view], ["La leva si solleva.", "Un foglio esce dal rullo."]]) {
+    const options = result(project(a, b));
+    expect(options.map(o => o.form)).toEqual(["reveal", "preserve"]);
+    expect(options[0].anchors).toEqual([
+      { clipId: "take", at: 3.55, until: 4.15, basis: "picture" },
+      { clipId: "take", at: 4.7, until: 5.2, basis: "picture" },
+    ]);
+    expect(options[0].cut).toContain("sound may come earlier");
+    expect(JSON.stringify(options)).not.toContain(b);
+  }
+  const changed = (p: EditProject) => result(p).some(o => o.cut.includes("sound may come earlier"));
+  for (const other of [
+    "An empty slot.", "A card slides out of view.", "A card might emerge from the slot.",
+    "Text reads: " + view, "The camera slides out of the case.", "Nessun foglio esce dal rullo.",
+    "Nothing emerges from the slot.", "A card appears to slide out of the slot.",
+  ]) expect(changed(project(lift, other)), other).toBe(false);
+  for (const edit of [
+    (p: EditProject) => { p.clips[0].inPoint = 5.4; },
+    (p: EditProject) => { p.clips[0].outPoint = 8; },
+    (p: EditProject) => { p.clips[0].locked = true; },
+    (p: EditProject) => { p.clips[0].fit = "cover"; },
+    (p: EditProject) => { p.referenceStyleBrief = "Keep the pace"; },
+    (p: EditProject) => { p.sourceReviews![0].observations![0].confidence = null; },
+    (p: EditProject) => { p.sourceReviews![0].observations![1].confidence = 0.7; },
+    (p: EditProject) => { p.sourceReviews![0].visualProtection!.regions[0].confidence = 0.7; },
+    (p: EditProject) => { p.sourceReviews![0].visualProtection!.regions[0].end = 7; },
+    (p: EditProject) => { p.sourceReviews![0].visualProtection!.reviewedRanges[0].start = 6; },
+    (p: EditProject) => { p.sourceReviews![0].observations!.push({
+      start: 8.5, end: 9, visualEvidence: view, audioEvidence: "", confidence: 0.9,
+    }); },
+  ]) {
+    const p = project(lift, view);
+    edit(p);
+    expect(changed(p)).toBe(false);
+  }
+});

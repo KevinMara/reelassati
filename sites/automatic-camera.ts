@@ -8,11 +8,15 @@ import { EditPlanValidationError } from "../contracts/edit-plan-validation";
 import type { EditPlanQualityReview } from "../contracts/edit-plan-quality";
 import type { EditorialNote } from "../contracts/editorial-notes";
 import { reconcileEditorialCoverage, type EditorialCoverageReview } from "../contracts/editorial-coverage";
-import { ORIGINAL_FRAME_NOTE } from "../contracts/editorial-repair-notes";
+import { MARGIN_NOTE, ORIGINAL_FRAME_NOTE, TRAVEL_NOTE } from "../contracts/editorial-repair-notes";
+import { preserveGroundedHighlightTravel } from "../contracts/preserve-highlight-travel";
+import { normalizeSourceVisualEvidence } from "../contracts/source-visual-evidence";
+import { normalizeVisual, visualPose } from "../contracts/clip-visual";
 
 export const CAMERA_COMPARISON = [
   "Before combining a full-shot push-in, color treatment and music bed, compare the moving crop with the original framing.",
   "What would be lost by holding the original shot? Prefer it unless a specific visible or spoken event benefits from the zoom.",
+  "Look through the end of the move. Keep room for the next subject, labels and hands at the frame edge even when the opening warrants a closer view.",
   "To choose that push, include a short exact distinctive excerpt from the current scene's visualEvidence in the style reason and explain the advantage there.",
   "Return top-level cameraChoice:{sceneId,observationIndex,detail} with that same excerpt in detail (8 or more letters or numbers).",
   "Only when no visual observation is available use {sceneId,speechId,detail} from complete speechEvidence instead. Keep citations out of on-screen copy.",
@@ -109,28 +113,74 @@ function fullPush(project: EditProject, context: EditPlanningContext, operations
   return op;
 }
 
+// The cited moment can be well framed while a later hand, label or
+// subject runs out of room. A reviewed rectangle is a conservative union
+// over its interval. It describes risk, never exact pixel loss.
+function crowdsEdge(project: EditProject, assets: Asset[], push: EditOperation) {
+  const [clip] = project.clips;
+  const asset = assets.find(a => a.id === clip.assetId);
+  const reviews = project.sourceReviews?.filter(r => r.assetId === clip.assetId);
+  if (!asset || asset.kind !== "video" || asset.status !== "ready" ||
+      !asset.width || !asset.height || !asset.duration || reviews?.length !== 1 ||
+      Math.abs(asset.duration - clip.duration) > .001) return false;
+  const ratio = project.aspectRatio === "9:16" ? 9 / 16 :
+    project.aspectRatio === "16:9" ? 16 / 9 : project.aspectRatio === "1:1" ? 1 : 0;
+  // Avoid projecting into a different framing or an inferred fit.
+  if (!ratio || Math.abs(asset.width / asset.height / ratio - 1) > .001) return false;
+  const view = normalizeSourceVisualEvidence(reviews[0].visualProtection, asset.duration);
+  if (view.coverage === "unknown") return false;
+  const v = normalizeVisual(push.parameters?.visual);
+  return view.regions.some(({ start, end, rect: r, confidence }) => {
+    if (confidence < .75 || end - start < .25 ||
+        !view.reviewedRanges.some(t => t.start <= start && t.end >= end)) return false;
+    // At least 250 ms of encroachment on this monotone two-key move.
+    // Allow ordinary centered subjects and small changes in clearance.
+    const pose = visualPose(v, (end - .25) / clip.duration);
+    const cramped = (margin: number, shift: number) => {
+      const after = .5 + (margin - .5) * pose.scale + shift / 100;
+      return margin - after >= .015 && after <= .03;
+    };
+    return cramped(r.x, pose.x) || cramped(1 - r.x - r.width, -pose.x) ||
+      cramped(r.y, pose.y) || cramped(1 - r.y - r.height, -pose.y);
+  });
+}
+
 /** One comparison before signing. Neither branch starts a repair request.
  * Keep independent color, fades and mix settings byte-for-byte. */
 export function compareAutomaticCamera(
   project: EditProject, assets: Asset[], context: EditPlanningContext,
-  request: string, choice: unknown, plan: Result, checkpoint: () => void
+  request: string, choice: unknown, plan: Result, checkpoint: () => void,
+  travel?: Parameters<typeof preserveGroundedHighlightTravel>[0]
 ): Result {
   const prior = plan.qualityReview;
   if (prior?.withdrawn.length || prior?.omittedSounds?.length || prior?.repairedOperationIds.length) return plan;
   const cues = cameraCues(project, request, context);
   if (!cues.length) return plan;
   const push = fullPush(project, context, plan.changes);
-  if (!push || grounded(cues, choice, push.reason)) return plan;
-
-  const parameters = { ...push.parameters };
-  delete parameters.scaleMove;
-  const visual = { ...parameters.visual };
-  delete visual.keyframes;
-  if (Object.keys(visual).length) parameters.visual = visual;
-  else delete parameters.visual;
-  const retained = Object.keys(parameters).length > 0;
-  const changes = plan.changes.flatMap(op => op !== push ? [op] : retained
-    ? [{ ...op, label: "Style", reason: ORIGINAL_FRAME_NOTE, parameters }] : []);
+  if (!push) return plan;
+  const cited = grounded(cues, choice, push.reason);
+  const crowded = cited && crowdsEdge(project, assets, push);
+  let changes: EditOperation[];
+  let reason: string;
+  if (cited && !crowded) {
+    // The usual travel comparison precedes this one. Only consider
+    // additional recipes after the shot has actually earned its move.
+    const reduced = preserveGroundedHighlightTravel(travel, plan.changes);
+    if (!reduced || !reduced.some(op => op.id === push.id && op.reason === TRAVEL_NOTE)) return plan;
+    changes = reduced;
+    reason = TRAVEL_NOTE;
+  } else {
+    reason = crowded ? MARGIN_NOTE : ORIGINAL_FRAME_NOTE;
+    const parameters = { ...push.parameters };
+    delete parameters.scaleMove;
+    const visual = { ...parameters.visual };
+    delete visual.keyframes;
+    if (Object.keys(visual).length) parameters.visual = visual;
+    else delete parameters.visual;
+    changes = plan.changes.flatMap(op => op !== push ? [op] : Object.keys(parameters).length
+      ? [{ ...op, label: "Style", reason, parameters }] : []);
+  }
+  const retained = changes.some(op => op.id === push.id);
   try {
     assertExecutableEditPlan(changes);
     assertPlannedAutonomousComposition(project, changes);
@@ -145,13 +195,13 @@ export function compareAutomaticCamera(
   const coverage = plan.editorialCoverage;
   return {
     ...plan, changes,
-    summary: "Prepared " + changes.length + " changes. " + ORIGINAL_FRAME_NOTE,
+    summary: "Prepared " + changes.length + " changes. " + reason,
     editorialNotes: plan.editorialNotes.filter(n => n.kind !== "decision"),
     qualityReview: { ...prior, repairedOperationIds: retained ? [push.id] : [], withdrawn: [] },
     editorialCoverage: coverage && reconcileEditorialCoverage({
       ...coverage,
       scenes: coverage.scenes.map(s => s.operationIds.includes(push.id)
-        ? { ...s, reason: ORIGINAL_FRAME_NOTE } : s),
+        ? { ...s, reason } : s),
     }, changes),
   };
 }

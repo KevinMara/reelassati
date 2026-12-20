@@ -8818,7 +8818,7 @@ async function handleAi(
         const prepared = { summary, changes, editorialCoverage, editorialNotes, qualityReview };
         const compared = compareCamera && !stockReview.omitted.length
           ? compareAutomaticCamera(qualityProject, qualityAssets, planningContext, graphicRequest,
-              output.cameraChoice, prepared, checkpoint)
+              output.cameraChoice, prepared, checkpoint, travel)
           : prepared;
         const final = guardEndingOffer(automaticTreatment?.continuity.offerCheck, input.graphicRequest,
           compared, automaticTreatment ? project : undefined);

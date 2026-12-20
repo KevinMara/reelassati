@@ -1,6 +1,7 @@
 import { TRAVEL_NOTE } from "./editorial-repair-notes";
 import type { Asset, EditOperation, EditProject } from "./workspace";
 import { delegatesEditChoices } from "./automatic-direction";
+import { normalizeClipColorLut } from "./color-lut";
 import { isNumericGrade } from "./grade-only";
 import { normalizeVisual, visualPose } from "./clip-visual";
 import type { SourceEvidence } from "./edit-decision-evidence";
@@ -80,10 +81,21 @@ export function preserveHighlightTravel(
       Object.values(proposed.crop).some(Boolean) ||
       [proposed.entrance, proposed.exit].some(effect => !["none","dissolve"].includes(effect.kind)) ||
       [first, last, proposed].some(k => k.x || k.y || k.rotation || k.opacity !== 1)) return;
+  const loss = travelLoss(track, proposed);
+  if (!(loss > 1 / 3)) return;
+  const to = 1 + (move.to - 1) * .2 / loss;
+  return changes.map(item => item === op ? {
+    ...item, label: "Gentle camera move", reason: TRAVEL_NOTE,
+    parameters: { ...params, scaleMove: { from: 1, to },
+      visual: { ...patch, keyframes: [first, { ...last, scale: to }] } },
+  } : item);
+}
+
+function travelLoss(track: NonNullable<ReturnType<typeof highlightTravel>>, proposed: ReturnType<typeof normalizeVisual>) {
   const { points, ratio } = track;
   const projected = points.map(p => {
-    const {scale} = visualPose(proposed, p.time / track.duration);
-    return { x: (p.x - .5) * scale, y: (p.y - .5) * scale };
+    const { scale, x, y } = visualPose(proposed, p.time / track.duration);
+    return { x: (p.x - .5) * scale + x / 100, y: (p.y - .5) * scale + y / 100 };
   });
   let loss = 0;
   for (const [i,j] of [[0,11],[2,9],[3,8]]) {
@@ -93,11 +105,61 @@ export function preserveHighlightTravel(
     if (Math.hypot(dx, dy) < .01) continue;
     loss = Math.max(loss, 1 - (px * dx + py * dy) / (dx * dx + dy * dy));
   }
-  if (!(loss > 1 / 3)) return;
-  const to = 1 + (move.to - 1) * .2 / loss;
+  return loss;
+}
+
+function independentLook(params: EditOperation["parameters"]) {
+  if (isNumericGrade(params)) return true;
+  if (!params?.colorLut || Object.keys(params).length !== 1) return false;
+  const look = normalizeClipColorLut(params.colorLut);
+  return !!look && look.amount === params.colorLut.amount && look.name === params.colorLut.name;
+}
+
+/** Only after the automatic camera comparison has retained this exact
+ * grounded push. Running this earlier could rescue an unsupported push.
+ * Keyframes are sufficient without adding a missing scale declaration. */
+export function preserveGroundedHighlightTravel(
+  track: ReturnType<typeof highlightTravel>, changes: EditOperation[]
+): EditOperation[] | undefined {
+  if (!track || track.points.length !== 12 || changes.some(op =>
+    op.status !== "proposed" || op.provenance || op.reviewedAt || op.parameters?.styleSource ||
+    (op.type !== "style" && op.type !== "sound"))) return;
+  const styles = changes.filter(op => op.type === "style");
+  const op = styles.find(item => item.parameters?.visual);
+  if (!op || styles.length > 2 || op.start !== 0 || !Number.isFinite(op.end) ||
+      Math.abs(op.end - track.duration) > .000001 || styles.some(item =>
+        item.start !== op.start || item.end !== op.end || item.targetClipIds.length !== 1 ||
+        item.targetClipIds[0] !== track.clipId)) return;
+  const grade = styles.find(item => item !== op);
+  if (styles.length === 2 && (!grade || grade.id === op.id || !independentLook(grade.parameters))) return;
+
+  const params = op.parameters, patch = params?.visual, move = params?.scaleMove;
+  if (!patch || !Array.isArray(patch.keyframes) || patch.keyframes.length !== 2 ||
+      params?.fit || Object.keys(patch).some(k => !["keyframes", "entrance", "exit"].includes(k)) ||
+      [patch.entrance, patch.exit].some(t => t &&
+        (t.kind !== "dissolve" || t.at != null || t.sourceDuration != null))) return;
+  const [first, last] = patch.keyframes;
+  if (!first || !last || first.at !== 0 || last.at !== 1 || first.scale !== 1 ||
+      !(last.scale > 1 && last.scale <= 1.12) || first.y !== 0 || !Number.isFinite(last.y) ||
+      Math.abs(last.y) > Math.min(1, (last.scale - 1) * 50) ||
+      patch.keyframes.some(k => k.x !== 0 || k.opacity !== 1 || k.rotation !== 0 ||
+        !["linear", "ease-in", "ease-out", "ease-in-out"].includes(k.easing)) ||
+      (move !== undefined && (!move || move.from !== 1 || move.to !== last.scale))) return;
+  // The earlier, pre-comparison pass owns ordinary declared centered
+  // pushes, including a separate numeric grade. Never retry that pass.
+  if (move && !last.y && !grade?.parameters?.colorLut) return;
+
+  const loss = travelLoss(track, normalizeVisual(patch));
+  if (!(loss > 1 / 3) || !Number.isFinite(loss)) return;
+  // Both properties interpolate with the same easing. Reducing the
+  // offset and the excess scale together preserves the motion direction
+  // and keeps the image covering the canvas throughout the move.
+  const fraction = .2 / loss;
+  const to = 1 + (last.scale - 1) * fraction;
+  const end = { ...last, scale: to, y: last.y * fraction };
   return changes.map(item => item === op ? {
     ...item, label: "Gentle camera move", reason: TRAVEL_NOTE,
-    parameters: { ...params, scaleMove: { from: 1, to },
-      visual: { ...patch, keyframes: [first, { ...last, scale: to }] } },
+    parameters: { ...params, ...(move && { scaleMove: { from: 1, to } }),
+      visual: { ...patch, keyframes: [first, end] } },
   } : item);
 }

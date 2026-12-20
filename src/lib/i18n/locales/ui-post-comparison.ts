@@ -479,6 +479,40 @@ const rows: Record<InterfaceLanguage, string[]> = {
   ],
 };
 
+const optimization: Record<InterfaceLanguage, string> = {
+  en: "Applies only to “{{action}}”.",
+  it: "Si applica solo a «{{action}}».",
+  es: "Solo se aplica a «{{action}}».",
+  fr: "S’applique uniquement à « {{action}} ».",
+  de: "Gilt nur für „{{action}}“.",
+  pt: "Aplica-se apenas a “{{action}}”.",
+  nl: "Geldt alleen voor ‘{{action}}’.",
+  pl: "Dotyczy tylko opcji „{{action}}”.",
+  ro: "Se aplică doar opțiunii „{{action}}”.",
+  tr: "Yalnızca “{{action}}” seçeneği için geçerlidir.",
+  uk: "Застосовується лише до дії «{{action}}».",
+  ru: "Применяется только к действию «{{action}}».",
+  ar: "ينطبق فقط على «{{action}}».",
+  hi: "सिर्फ़ “{{action}}” पर लागू होता है।",
+  ja: "「{{action}}」にのみ適用されます。",
+  ko: "‘{{action}}’에만 적용됩니다.",
+  zh: "仅适用于“{{action}}”。",
+  vi: "Chỉ áp dụng cho “{{action}}”.",
+  da: "Gælder kun for »{{action}}«.",
+  sv: "Gäller bara för ”{{action}}”.",
+  no: "Gjelder bare for «{{action}}».",
+  fi: "Koskee vain toimintoa ”{{action}}”.",
+  cs: "Platí pouze pro možnost „{{action}}“.",
+  hu: "Csak a(z) „{{action}}” műveletre vonatkozik.",
+  el: "Ισχύει μόνο για την επιλογή «{{action}}».",
+  he: "חל רק על הפעולה ״{{action}}״.",
+  id: "Hanya berlaku untuk “{{action}}”.",
+  th: "ใช้กับ “{{action}}” เท่านั้น",
+};
+
 export function comparisonUi(code: InterfaceLanguage) {
-  return Object.fromEntries(rows.en.map((key, i) => [key, rows[code][i]]));
+  return {
+    ...Object.fromEntries(rows.en.map((key, i) => [key, rows[code][i]])),
+    [optimization.en]: optimization[code],
+  };
 }

@@ -1,5 +1,7 @@
 import { useUiText } from "@/lib/i18n/ui";
 import { AnalyzerWorkspace } from "@/components/studio/AnalyzerWorkspace";
+import { ExperimentNote } from "@/components/analytics/ExperimentNote";
+import { editorialExperiment, type EditorialExperiment } from "@contracts/editorial-experiments";
 import { videoReviewFailureMessage } from "@contracts/video-analysis-errors";
 import {
   checkpointAnalyzerReport,
@@ -123,11 +125,13 @@ export default function VideoAnalyzer() {
   return <AnalyzerSession
     key={JSON.stringify([owner, brand, requested, initial?.id])}
     owner={owner} brand={brand} initial={initial}
+    experiment={editorialExperiment(search.get("experiment"))}
   />;
 }
 
-function AnalyzerSession({ owner, brand, initial }: {
+function AnalyzerSession({ owner, brand, initial, experiment }: {
   owner: string; brand: string; initial?: Asset;
+  experiment?: EditorialExperiment;
 }) {
   const ui = useUiText();
   const { i18n } = useTranslation("ui");
@@ -151,7 +155,7 @@ function AnalyzerSession({ owner, brand, initial }: {
   const [queued, setQueued] = useState(false);
   const [creatingProject, setCreatingProject] = useState(false);
   const [error, setError] = useState<string | Error | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNotice] = useState<"saved" | { credits: number } | null>(null);
   const [analysisStage, setAnalysisStage] = useState("");
   const videoOnly = useVideoOnlyChoice();
   const [analyzedAsset, setAnalyzedAsset] = useState<Asset | null>(null);
@@ -312,14 +316,12 @@ function AnalyzerSession({ owner, brand, initial }: {
       }
       // Supplying a file never resumes a previous request for paid analysis.
       if (estimateOnly || original || changedSource) {
-        setNotice(
-          ui("Analyze video · {{credits}} credits", {
-            credits: timedCreditCost(
-              readyAsset.duration,
-              AI_CREDIT_COSTS.videoAnalysisPerMinute
-            ),
-          })
-        );
+        setNotice({
+          credits: timedCreditCost(
+            readyAsset.duration,
+            AI_CREDIT_COSTS.videoAnalysisPerMinute
+          ),
+        });
         return;
       }
       let creditsUsed: number | undefined;
@@ -434,7 +436,7 @@ function AnalyzerSession({ owner, brand, initial }: {
       setSourceAsset(asset);
       setPlatform(report.platform as Platform);
       setResult(report.result);
-      setNotice(ui("Saved analysis"));
+      setNotice("saved");
     } catch (cause) {
       setError(
         cause instanceof Error
@@ -758,6 +760,10 @@ function AnalyzerSession({ owner, brand, initial }: {
             "Review your video, find its strongest moments, and plan the next edit."
           )}
         </p>
+        {/* Once a report is open, its Optimize section owns this control. */}
+        {experiment && !(result && reportAsset) && (
+          <ExperimentNote experiment={experiment} disabled={analyzing} optimizationOnly />
+        )}
       </div>
 
       {!loading && !analysisReady ? (
@@ -1076,7 +1082,9 @@ function AnalyzerSession({ owner, brand, initial }: {
             className="mt-3 rounded-lg bg-emerald-500/5 px-3 py-2 text-sm text-emerald-600 dark:text-emerald-400"
             role="status"
           >
-            {notice}
+            {notice === "saved"
+              ? ui("Saved analysis")
+              : ui("Analyze video · {{credits}} credits", { credits: notice.credits })}
           </p>
         ) : null}
         {error ? (

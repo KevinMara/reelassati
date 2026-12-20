@@ -36,18 +36,10 @@ export interface SpeechCaptionDraft {
   checked: boolean;
 }
 
-// Reuse the word cutter's source, clip, mixer and timing checks without
-// starting recognition or borrowing another project's display transcript.
-export function speechCaptionDraft(
-  project: EditProject,
-  workspace: Sources
-): SpeechCaptionDraft | undefined {
-  if (
-    project.transcript.length ||
-    project.clips.some(c => c.track === "captions") ||
-    !project.sourceSpeech?.length
-  )
-    return;
+// Project the recording alone. Never borrow another project's display text
+// or treat the captions being compared as evidence for their own timing.
+function recordingLines(project: EditProject, workspace: Sources) {
+  if (!project.sourceSpeech?.length) return;
   const reports = reportSpeechRows(workspace.analyzerReports);
   const sourceSpeech = project.sourceSpeech.filter(
     row =>
@@ -56,7 +48,7 @@ export function speechCaptionDraft(
   );
   if (!sourceSpeech.length) return;
   const words = getTranscriptCutWords(
-    { ...project, sourceSpeech },
+    { ...project, sourceSpeech, transcript: [] },
     workspace.assets
   );
   const owners = new Map(project.clips.map(c => [c.id, c]));
@@ -92,6 +84,72 @@ export function speechCaptionDraft(
     previous = word;
   }
   if (!lines.length) return;
+  return { lines, sourceSpeech, owners, reports };
+}
+
+/** A long measured interval can include a pause or the previous syllable.
+ * Offer the surrounding audio, without judging spelling or changing timing. */
+export function captionListeningContext(
+  project: EditProject,
+  lines: readonly TranscriptSegment[],
+  workspace: Sources
+) {
+  const result = new Map<TranscriptSegment, {
+    text: string; seconds: number; start: number; end: number;
+  }>();
+  if (!lines.length || project.transcriptProvenance) return result;
+  const source = recordingLines(project, workspace);
+  if (!source) return result;
+  const typical = new Map<string, number>();
+  for (const row of source.sourceSpeech) {
+    if (!needsMultilingualReview(withBoundedReview(row, workspace.projects, source.reports)) ||
+        (!row.provenance && !(row.range && row.parentSpeechRecordId?.trim()))) continue;
+    const durations = row.segments.flatMap(s =>
+      (normalizeTranscriptWords(s.text, s.words) ?? [])
+        .filter(w => /^\p{L}[\p{L}\p{M}]*[.,!?…;:]?$/u.test(w.text))
+        .map(w => w.end - w.start)
+    ).sort((a, b) => a - b);
+    if (durations.length >= 8) typical.set(row.assetId, durations[Math.floor(durations.length / 2)]);
+  }
+  const byStart = new Map(source.lines.map(row => [row.start, row]));
+  for (const line of lines) {
+    const clip = line.sourceClipId ? source.owners.get(line.sourceClipId) : undefined;
+    if (!clip?.assetId) continue;
+    const median = typical.get(clip.assetId);
+    const original = byStart.get(line.start);
+    if (!median || !original?.words || original.sourceClipId !== clip.id ||
+        line.text !== original.text || line.end !== original.end ||
+        line.words?.length !== original.words.length ||
+        line.words.some((w, i) => w.text !== original.words![i].text ||
+          w.start !== original.words![i].start || w.end !== original.words![i].end))
+      continue;
+    for (const word of line.words) {
+      if (word.text.length > 32 || !/^\p{L}[\p{L}\p{M}]*[.,!?…;:]?$/u.test(word.text)) continue;
+      const seconds = word.end - word.start;
+      const duration = seconds * (clip.speed ?? 1);
+      // Prioritize possible names in scripts with case. Long outliers in
+      // other scripts still qualify. Require corroboration by the local pace.
+      const minimum = /^\p{Lu}\p{Ll}{3,}[.,!?…;:]?$/u.test(word.text) ? 1 : 1.5;
+      if (duration + 1e-6 < Math.max(minimum, median * 3)) continue;
+      result.set(line, {
+        text: word.text, seconds,
+        start: Math.max(clip.start, line.start - 2.5),
+        end: Math.min(project.duration, clip.start + clip.duration, line.end + 0.65),
+      });
+      break;
+    }
+  }
+  return result;
+}
+
+export function speechCaptionDraft(
+  project: EditProject,
+  workspace: Sources
+): SpeechCaptionDraft | undefined {
+  if (project.transcript.length || project.clips.some(c => c.track === "captions")) return;
+  const projected = recordingLines(project, workspace);
+  if (!projected) return;
+  const { lines, owners, sourceSpeech, reports } = projected;
   const included = new Set(lines.map(line => owners.get(line.sourceClipId!)?.assetId));
   const multilingualReview = sourceSpeech.some(row =>
     included.has(row.assetId) &&

@@ -93,8 +93,40 @@ const confirmSource: Record<InterfaceLanguage, string> = {
   th: "ตรวจสอบชื่อและช่วงที่เปลี่ยนภาษากับเสียงที่บันทึกไว้",
 };
 
+const context: Record<InterfaceLanguage, string> = {
+  en: "Listen in context",
+  it: "Ascolta nel contesto",
+  es: "Escuchar en contexto",
+  fr: "Écouter en contexte",
+  de: "Im Kontext anhören",
+  pt: "Ouvir no contexto",
+  nl: "In context beluisteren",
+  pl: "Posłuchaj w kontekście",
+  ro: "Ascultă în context",
+  tr: "Bağlamıyla dinle",
+  uk: "Прослухати в контексті",
+  ru: "Прослушать в контексте",
+  ar: "استمع في السياق",
+  hi: "संदर्भ के साथ सुनें",
+  ja: "前後を含めて聞く",
+  ko: "앞뒤 내용과 함께 듣기",
+  zh: "连同前后文一起听",
+  vi: "Nghe cả đoạn",
+  da: "Lyt i sammenhæng",
+  sv: "Lyssna i sitt sammanhang",
+  no: "Lytt i sammenheng",
+  fi: "Kuuntele asiayhteydessä",
+  cs: "Přehrát v kontextu",
+  hu: "Meghallgatás szövegkörnyezetben",
+  el: "Άκουσε και τα συμφραζόμενα",
+  he: "האזנה בהקשר",
+  id: "Dengarkan dalam konteks",
+  th: "ฟังพร้อมบริบท",
+};
+
 export function speechCaptionUi(code: InterfaceLanguage) {
   return Object.fromEntries([
+    [context.en, context[code]],
     [confirmSource.en, confirmSource[code]],
     ...rows.en.map((key, index) => [key, rows[code][index]]),
     ...listen.en.map((key, index) => [key, listen[code][index]]),

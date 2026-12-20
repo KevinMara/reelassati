@@ -1,6 +1,8 @@
 // Shared with the UI so rendering a saved note never loads the planning algorithms.
 export const ORIGINAL_FRAME_NOTE =
   "Kept the original framing because the proposed zoom had no matching cue in this shot.";
+export const MARGIN_NOTE =
+  "Kept the original framing to leave room for details near the edge.";
 export const CAMERA_CONTINUITY_NOTE =
   "Adjusted the camera movement to keep the framing continuous.";
 export const CLOSING_TEXT_NOTE =
@@ -15,6 +17,10 @@ export const QUIET_ROOM_NOTE =
 export const FRAME_AND_QUIET_NOTE = ORIGINAL_FRAME_NOTE + " " + QUIET_ROOM_NOTE;
 export const TRAVEL_NOTE =
   "Reduced the proposed zoom to keep the slow movement of the bright detail visible.";
+export const MARGIN_AND_SCORE_NOTE = MARGIN_NOTE + " " + SCORE_ROOM_NOTE;
+export const MARGIN_AND_QUIET_NOTE = MARGIN_NOTE + " " + QUIET_ROOM_NOTE;
+export const TRAVEL_AND_SCORE_NOTE = TRAVEL_NOTE + " " + SCORE_ROOM_NOTE;
+export const TRAVEL_AND_QUIET_NOTE = TRAVEL_NOTE + " " + QUIET_ROOM_NOTE;
 export const FOCUS_NOTE =
   "Aligned the outline to the demonstrated area in the fitted video.";
 export const STYLE_CALLOUT_NOTE =
@@ -23,10 +29,15 @@ export const STYLE_CALLOUT_NOTE =
 export const EDITORIAL_REPAIR_NOTES: readonly string[] = [
   CAMERA_CONTINUITY_NOTE,
   ORIGINAL_FRAME_NOTE,
+  MARGIN_NOTE,
   CLOSING_TEXT_NOTE,
   EDGE_NOTE,
   TRAVEL_NOTE,
   // Match the exact pair before its final sentence.
+  MARGIN_AND_QUIET_NOTE,
+  MARGIN_AND_SCORE_NOTE,
+  TRAVEL_AND_QUIET_NOTE,
+  TRAVEL_AND_SCORE_NOTE,
   FRAME_AND_QUIET_NOTE,
   QUIET_ROOM_NOTE,
   FRAME_AND_SCORE_NOTE,

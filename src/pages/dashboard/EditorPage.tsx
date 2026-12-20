@@ -10,7 +10,7 @@ import { ProjectTitleInput } from "@/components/studio/ProjectTitleInput";
 import { duplicateSavedProject, ProjectCopyError } from "@/lib/duplicate-project";
 import { TimelineSections } from "@/components/studio/TimelineSections";
 import { ColorPanel } from "@/components/studio/ColorPanel";
-import { useUiText } from "@/lib/i18n/ui";
+import { getUiLocale, useUiText } from "@/lib/i18n/ui";
 import { isPrimaryFootage } from "@contracts/timeline-layers";
 import { insertMotionKit } from "@/lib/motion-kits";
 import { findSavedAutonomousReview } from "@/lib/autonomous-preparation";
@@ -48,6 +48,7 @@ import {
 import { SpeechCaptionActions } from "@/components/studio/SpeechCaptionActions";
 import {
   applySpeechCaptions,
+  captionListeningContext,
   captionsNeedListening,
   speechCaptionDraft,
   speechCaptionStatus,
@@ -517,6 +518,14 @@ export default function EditorPage() {
       captionsNeedListening(project, transcriptDraft, workspace),
     [project, leftTool, speechDraft, transcriptDraft, workspace]
   );
+  const listeningContext = useMemo(() => {
+    if (!project || leftTool !== "captions" || transcriptConflict) return;
+    if (speechDraft) {
+      if (!speechDraft.multilingualReview || availableSpeech?.scope !== speechDraft.scope) return;
+      return captionListeningContext(project, speechDraft.lines, workspace);
+    }
+    if (checkLanguages) return captionListeningContext(project, transcriptDraft, workspace);
+  }, [project, leftTool, transcriptConflict, speechDraft, availableSpeech, checkLanguages, transcriptDraft, workspace]);
   const [playbackProjectId, setPlaybackProjectId] = useState(project?.id);
   if (playbackProjectId !== project?.id) {
     setPlaybackProjectId(project?.id);
@@ -3076,7 +3085,9 @@ export default function EditorPage() {
 
           </>}
           <fieldset disabled={Boolean(speechDraft && speechBusy)} className="min-w-0 space-y-2">
-            {editorLines.map((segment, index) => (
+            {editorLines.map((segment, index) => {
+              const context = listeningContext?.get(segment);
+              return (
               <div
                 key={segment.id}
                 className="rounded-xl border border-border bg-background/55 p-3"
@@ -3190,17 +3201,27 @@ export default function EditorPage() {
                   {(speechDraft || checkLanguages) && (
                     <button
                       type="button"
-                      aria-label={ui("Listen to line {{number}}", { number: index + 1 })}
+                      aria-label={context ? undefined : ui("Listen to line {{number}}", { number: index + 1 })}
                       title={ui("Listen to line {{number}}", { number: index + 1 })}
                       disabled={!Number.isFinite(segment.start) || !Number.isFinite(segment.end) ||
                         segment.start < 0 || segment.end <= segment.start || segment.end > project.duration}
                       onClick={() => {
-                        seekTimeline(Math.max(0, segment.start - 0.35), segment.end + 0.35);
+                        if (context) seekTimeline(context.start, context.end);
+                        else seekTimeline(Math.max(0, segment.start - 0.35), segment.end + 0.35);
                         setPlaying(true);
                       }}
-                      className="inline-flex min-h-8 min-w-8 items-center justify-center rounded-md border border-border hover:bg-accent disabled:opacity-50"
+                      className="inline-flex min-h-8 min-w-8 max-w-full items-center justify-center gap-1.5 rounded-md border border-border px-1.5 hover:bg-accent disabled:opacity-50"
                     >
-                      <Headphones className="h-4 w-4" aria-hidden="true" />
+                      <Headphones className="h-4 w-4 shrink-0" aria-hidden="true" />
+                      {context && (
+                        <span className="min-w-0 break-words py-1 text-start leading-4">
+                          {ui("Listen in context")} · <bdi className="font-medium">{context.text}</bdi>{" "}
+                          <bdi>{new Intl.NumberFormat(getUiLocale(), {
+                            style: "unit", unit: "second", maximumFractionDigits: 2,
+                          }).format(context.seconds)}</bdi>
+                          <span className="sr-only"> {ui("Listen to line {{number}}", { number: index + 1 })}</span>
+                        </span>
+                      )}
                     </button>
                   )}
                   <button
@@ -3278,7 +3299,8 @@ export default function EditorPage() {
                   )
                 )}
               </div>
-            ))}
+              );
+            })}
           </fieldset>
 
           {speechDraft ? (
