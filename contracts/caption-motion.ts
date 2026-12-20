@@ -4,6 +4,7 @@ import {
   normalizeCaptionMotion,
   type CaptionPreset,
 } from "./editor-presets";
+import { numberRevealAt } from "./number-reveal";
 import { normalizeTranscriptWords, spokenText } from "./transcript-timing";
 import type { TranscriptSegment } from "./workspace";
 import { hasCaptionRtl, captionBidiPositions } from "./caption-bidi";
@@ -81,6 +82,7 @@ export function captionMotionFrame(
   const settings = normalizeCaptionMotion(preset.motion);
   const fps = Number.isFinite(frameRate) && frameRate > 0 ? frameRate : 30;
   const t = Math.floor(time * fps + 1e-7) / fps;
+  const hold = t < (numberRevealAt(segment) ?? -Infinity);
   const boundaries: number[] = [];
   words.reduce((sum, w) => {
     const next =
@@ -144,7 +146,10 @@ export function captionMotionFrame(
     const layout = bidi ? captionBidiPositions(line, parts, widths) : undefined;
     let cursor = 0;
     for (const [index, group] of groups.entries()) {
-      const shown = parts[index];
+      // Preserve the full layout and line animation while the last digits wait.
+      const shown = hold
+        ? group.filter(c => c.wordIndex !== words.length-1).map(c => c.text).join("")
+        : parts[index];
       const width = widths[index];
       const initialX = origin + (layout?.[index].x ?? cursor);
       cursor += width;

@@ -92,7 +92,8 @@ export function sourceSpeechCache(
         row.assetId === asset.id &&
         !row.range &&
         eligible(row) &&
-        row.localRecognition?.revision === policy.revision &&
+        (row.localRecognition?.revision === policy.revision ||
+          (multiWindow && row.localRecognition?.revision === LOCAL_WINDOW_RECOGNITION.previous)) &&
         (italian ? isItalianSpeech(row.localRecognition.language) : /^(en|english)$/i.test(row.localRecognition.language))
       ),
     }))
@@ -136,7 +137,8 @@ export async function refreshBorrowedSpeech<
       if (stamp.revision === ITALIAN_RANGE.revision && isItalianSpeech(stamp.language))
         return fresh;
     } else if ((stamp.revision === LOCAL_WORD_RECOGNITION.revision ||
-                stamp.revision === LOCAL_WINDOW_RECOGNITION.revision) &&
+                stamp.revision === LOCAL_WINDOW_RECOGNITION.revision ||
+                stamp.revision === LOCAL_WINDOW_RECOGNITION.previous) &&
                /^(en|english)$/i.test(stamp.language)) {
       return fresh;
     }

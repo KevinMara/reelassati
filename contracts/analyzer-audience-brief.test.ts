@@ -6,6 +6,7 @@ import {
   type AudienceResponse,
 } from "./analyzer-report";
 import { AUTO_EDIT_DETAIL_LIMIT, oversizedAutoEditField } from "./editor-chat";
+import type { SourceSpeech } from "./source-speech";
 
 describe("owner-directed Optimize", () => {
   const action = {
@@ -157,6 +158,68 @@ describe("owner-directed Optimize", () => {
     expect(oversizedAutoEditField(brief, "")).toBeDefined();
     expect(brief).toContain("Select fewer improvements");
     for (const row of recommendations) expect(brief).toContain(row.action);
+  });
+  it("packs a full short-cue sequence under the same limit without losing exact source time or fields", () => {
+    const insights = Array.from({ length: 36 }, (_, i) => ({
+      ...section, start: i === 3 ? 5.987 : 2 * i, end: i === 2 ? 5.987 : 2 * i + 2,
+      visualEvidence: "Visible “cue” " + i + ". " + "x".repeat(115),
+      audioEvidence: "Text only in this test.",
+    }));
+    const { brief } = buildAnalyzerOptimization({ ...source, duration: 72, insights, recommendations: [] });
+    expect(oversizedAutoEditField(brief, "")).toBeUndefined();
+    expect(brief).toContain("columnsAfterTimeAndRole");
+    expect(brief).toContain("5.987–8.00s [hook]");
+    for (const row of insights) {
+      expect(brief).toContain(JSON.stringify([row.visualEvidence, row.audioEvidence, row.strength,
+        row.improvement, row.rationale, row.roleReason, row.confidence]));
+    }
+  });
+  it("keeps a short late cue among extra context, with the selected edit still the only instruction", () => {
+    const insights = Array.from({ length: 96 }, (_, i) => ({
+      ...dense.insights[0], start: i === 90 ? 181.76 : i * 2, end: i === 89 ? 181.76 : i * 2 + 2,
+      role: i % 2 || i === 90 ? "setup" as const : "proof" as const,
+      visualEvidence: "Sequence " + i + " — " + "x".repeat(120),
+    }));
+    const { brief } = buildAnalyzerOptimization({
+      ...dense, duration: 192, insights, selectedRecommendationIds: ["finish"],
+    });
+    expect(oversizedAutoEditField(brief, "")).toBeUndefined();
+    expect(brief).toContain("Condensed context.");
+    expect(brief).toContain("apply ONLY");
+    expect(brief).toContain("Brighten only the final label.");
+    expect(brief).toContain("58.00–60.00s [setup]");
+    expect(brief).toContain("181.76–182.00s [setup]");
+    expect(brief).toContain("190.00–192.00s [setup]");
+    expect(brief).not.toContain(section.improvement);
+    expect(brief).not.toContain(section.rationale);
+    expect(brief).not.toContain(action.action);
+    expect(brief).not.toContain("Sequence 88 — ");
+  });
+  it.each([13, 420])("preserves the timing notice without adding %i private words to the brief", n => {
+    const insights = Array.from({ length: 35 }, (_, i) => ({
+      ...section, start: 2 * i, end: 2 * i + 2, role: "unclassified" as const,
+      roleReason: "test", confidence: .5, visualEvidence: "shot " + i + " " + "x".repeat(90),
+      audioEvidence: "Unmeasured in fixture", strength: "fixture", improvement: "fixture", rationale: "fixture",
+    }));
+    const words = Array.from({ length: n }, (_, i) => ({
+      text: "PRIVATE-TEST", start: i / 10, end: (i + 1) / 10,
+    }));
+    const sourceSpeech: SourceSpeech = {
+      assetId: source.assetId,
+      segments: [{ id: "s1", text: words.map(w => w.text).join(" "), start: 0, end: n / 10, words }],
+      provenance: {
+        recordId: "local-evidence", operation: "transcription", provider: "Local browser",
+        model: "onnx-community/whisper-base_timestamped",
+      } as SourceSpeech["provenance"],
+    };
+    const { brief } = buildAnalyzerOptimization({
+      ...source, duration: 70, insights, sourceSpeech, recommendations: [],
+    });
+    expect(brief.length).toBeLessThanOrEqual(AUTO_EDIT_DETAIL_LIMIT);
+    expect(brief).toContain('"reportIntervals":35,"included":35');
+    expect(brief).toContain("All " + n + " word timings are attached");
+    expect(brief).not.toContain("PRIVATE-TEST");
+    expect(sourceSpeech.segments[0].words).toEqual(words);
   });
   it("leaves a previously stored long brief verbatim on read", () => {
     const saved = {

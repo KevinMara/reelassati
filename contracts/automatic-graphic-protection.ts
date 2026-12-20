@@ -1,9 +1,11 @@
+import { automaticCueSource, cueTranscript, reliableWordRuns } from "./planning-speech";
 import type {
   Asset,
   EditProject,
   TimelineClip,
   TranscriptSegment,
 } from "./workspace";
+import { canAuthorizeGraphics } from "./automatic-direction";
 import { visualFrame } from "./clip-visual";
 import { requestedEditorialCueCopy } from "./editorial-cue-labels";
 import {
@@ -151,7 +153,8 @@ function timedSpeechPhrases(
   segments: readonly TranscriptSegment[],
   start: number,
   end: number,
-  retained: { start: number; end: number }
+  retained: { start: number; end: number },
+  guardWords = false
 ): CopyEvidence[] {
   const phrases: (CopyEvidence & { end: number; speaker?: string; sourceClipId?: string })[] = [];
   const nearby = segments
@@ -163,34 +166,37 @@ function timedSpeechPhrases(
       ?.filter(word => word.start >= retained.start - 0.000001 && word.end <= retained.end + 0.000001);
     // The title window does not trim audio. Overlapping measured words can
     // support exact copy, but words outside a source trim never qualify.
-    const words = retainedWords?.filter(
+    const selected = retainedWords?.filter(
       word => word.start < end - 0.000001 && word.end > start + 0.000001
     );
-    if (words ? !words.length : segment.start < start - 0.000001 || segment.end > end + 0.000001)
-      continue;
-    const first = words?.[0]?.start ?? segment.start;
-    const last = words?.at(-1)?.end ?? segment.end;
-    const text = words ? words.map(word => word.text).join(" ") : segment.text;
-    const sameVoice = (other: { speaker?: string; sourceClipId?: string }) =>
-      other.speaker === segment.speaker && other.sourceClipId === segment.sourceClipId;
-    const previous = phrases.at(-1);
-    if (previous && sameVoice(previous) && first >= previous.end - 0.000001 && first - previous.end <= 0.15) {
-      previous.text += " " + text;
-      previous.end = last;
-      continue;
+    const runs = guardWords && selected ? reliableWordRuns(selected) : [selected];
+    for (const words of runs) {
+      if (words ? !words.length : segment.start < start - 0.000001 || segment.end > end + 0.000001)
+        continue;
+      const first = words?.[0]?.start ?? segment.start;
+      const last = words?.at(-1)?.end ?? segment.end;
+      const text = words ? words.map(word => word.text).join(" ") : segment.text;
+      const sameVoice = (other: { speaker?: string; sourceClipId?: string }) =>
+        other.speaker === segment.speaker && other.sourceClipId === segment.sourceClipId;
+      const previous = phrases.at(-1);
+      if (previous && sameVoice(previous) && first >= previous.end - 0.000001 && first - previous.end <= 0.15) {
+        previous.text += " " + text;
+        previous.end = last;
+        continue;
+      }
+      // A title entering one frame after "not" still needs its context. This
+      // lead-in may veto a match but can never supply an out-of-window word.
+      const prior = nearby[index - 1];
+      const head = prior && sameVoice(prior) && prior.start >= retained.start &&
+        prior.end <= segment.start && segment.start - prior.end <= 0.35
+        ? prior.text : "";
+      const lead = retainedWords?.filter(word => word.end <= (guardWords ? first : start) + 0.000001 && word.end >= first - 1)
+        .map(word => word.text).join(" ") ?? "";
+      phrases.push({
+        text, end: last, speaker: segment.speaker, sourceClipId: segment.sourceClipId,
+        before: (head + " " + lead).trim(),
+      });
     }
-    // A title entering one frame after "not" still needs its context. This
-    // lead-in may veto a match but can never supply an out-of-window word.
-    const prior = nearby[index - 1];
-    const head = prior && sameVoice(prior) && prior.start >= retained.start &&
-      prior.end <= segment.start && segment.start - prior.end <= 0.35
-      ? prior.text : "";
-    const lead = retainedWords?.filter(word => word.end <= start + 0.000001 && word.end >= first - 1)
-      .map(word => word.text).join(" ") ?? "";
-    phrases.push({
-      text, end: last, speaker: segment.speaker, sourceClipId: segment.sourceClipId,
-      before: (head + " " + lead).trim(),
-    });
   }
   return phrases;
 }
@@ -376,7 +382,9 @@ export function graphicRequestScope(
   const intent =
     typeof policy === "string"
       ? policy
-      : automaticGraphicIntent(policy.request, graphic);
+      : canAuthorizeGraphics(project, policy.request)
+        ? automaticGraphicIntent(policy.request, graphic)
+        : "automatic";
   const replacementRegions =
     typeof policy !== "string" && intent === "replace"
       ? new Set(
@@ -754,7 +762,7 @@ export function automaticGraphicProblems(
     record({ reason: "text-readability", detail: otherReadability.join("; ") });
   if (intent === "automatic" || intent === "source-design") {
     const sourceCopy = timedSpeechPhrases(
-      project.transcript,
+      intent === "automatic" ? cueTranscript(project) : project.transcript,
       graphicClip.start,
       graphicClip.start + graphicClip.duration,
       { start: 0, end: project.duration }
@@ -778,16 +786,17 @@ export function automaticGraphicProblems(
           .filter(text => text.start < end && text.end > start)
           .map(text => ({ text: text.text, before: "" }))
       );
+      const speech = project.sourceSpeech?.find(s => s.assetId === clip.assetId);
       sourceCopy.push(
         ...timedSpeechPhrases(
-          project.sourceSpeech?.find(speech => speech.assetId === clip.assetId)
-            ?.segments ?? [],
+          speech?.segments ?? [],
           start,
           end,
           {
             start: clip.inPoint,
             end: Math.min(clip.outPoint, clip.inPoint + clip.duration * speed),
-          }
+          },
+          intent === "automatic" && automaticCueSource(speech)
         )
       );
     }

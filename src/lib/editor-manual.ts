@@ -1,5 +1,6 @@
 import { bindPlannedGraphicSounds, followGraphicSoundEdges, withDependentSoundIds } from "@contracts/graphic-sound-cues";
 import { mapTranscriptTime } from "@contracts/transcript-timing";
+import { followReplacementCues } from "@contracts/replacement-cues";
 import type {
   Asset,
   EditProject,
@@ -79,10 +80,10 @@ export function splitClipGroup(
     splits.map(s => s.original.id)
   );
   return {
-    project: {
+    project: followReplacementCues(project, {
       ...splitGrouping(project, splits, makeId),
       transcript: projectSplitCaptions(project, splits),
-    },
+    }, splits),
     ids: splits.map(s => s.pieces[1].id),
   };
 }
@@ -224,7 +225,8 @@ export function replaceTimelineClip(
   assets?: Asset[]
 ): EditProject {
   const before = bindPlannedGraphicSounds(project);
-  return followGraphicSoundEdges(before, replaceSelectedClip(before, id, replacement, assets));
+  const edited = replaceSelectedClip(before, id, replacement, assets);
+  return followReplacementCues(before, followGraphicSoundEdges(before, edited));
 }
 
 function replaceSelectedClip(
@@ -485,11 +487,11 @@ export function moveClipGroup(
     const original = group.find(c => c.id === owner?.id);
     return original ? [mapTranscriptTime(segment, t => t + delta)] : [segment];
   });
-  return {
+  return followReplacementCues(project, {
     ...project,
     transcript,
     clips: project.clips.map(c => moving.find(m => m.id === c.id) ?? c),
-  };
+  });
 }
 
 export function deleteClipGroup(
@@ -502,13 +504,13 @@ export function deleteClipGroup(
   if (group.some(c => c.locked))
     throw new Error("Unlock the selected clips before deleting them.");
   assertNoShotTransition(project, ids);
-  return normalizeClipGroups({
+  return followReplacementCues(project, normalizeClipGroups({
     ...project,
     clips: project.clips.filter(c => !ids.includes(c.id)),
     transcript: project.transcript.filter(
       s => !group.some(c => c.id === captionOwner(project, s)?.id)
     ),
-  });
+  }));
 }
 
 export function pasteClipGroup(
@@ -545,6 +547,8 @@ export function pasteClipGroup(
   );
   const copiedIds = new Map(source.map((c,index) => [c.id, added[index].id]));
   added.forEach(c => {
+    // A copy is a fresh placement, never the accepted recommendation.
+    delete c.replacementLink;
     if (!c.graphicCue) return;
     const parent = copiedIds.get(c.graphicCue.graphicClipId);
     if (parent) c.graphicCue = { ...c.graphicCue, graphicClipId: parent };

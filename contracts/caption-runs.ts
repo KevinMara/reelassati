@@ -1,3 +1,4 @@
+import { numberRevealAt } from "./number-reveal";
 import { captionLines, type CaptionPreset } from "./editor-presets";
 import { normalizeTranscriptWords, spokenText } from "./transcript-timing";
 import type { TranscriptSegment } from "./workspace";
@@ -10,7 +11,9 @@ export function captionRuns(
 ): Array<{ text: string; active: boolean; hidden?: boolean }> {
   const text = captionLines(segment.text, preset);
   const words = normalizeTranscriptWords(segment.text, segment.words);
-  if (preset.animation === "none" || preset.animation === "motion" || !words)
+  const still = preset.animation === "none" || preset.animation === "motion";
+  const hold = time < (numberRevealAt(segment) ?? -Infinity);
+  if ((still && !hold) || !words)
     return [{ text, active: false }];
   const normalized = words.map(w =>
     spokenText(preset.uppercase ? w.text.toUpperCase() : w.text)
@@ -23,6 +26,7 @@ export function captionRuns(
     )
   ) {
     const word = words.find(w => w.start <= time && time < w.end);
+    if (hold && word === words.at(-1)) return [];
     let shown = word
       ? preset.uppercase
         ? word.text.toUpperCase()
@@ -66,11 +70,12 @@ export function captionRuns(
     if (length)
       while (index < words.length - 1 && offset >= boundaries[index]) index++;
     const active =
-      !/\s/u.test(char) &&
+      !still && !/\s/u.test(char) &&
       words[index].start <= time &&
       time < words[index].end;
     const hidden =
-      preset.animation === "word-reveal" && time < words[index].start;
+      (hold && index === words.length - 1) ||
+      (preset.animation === "word-reveal" && time < words[index].start);
     offset += length;
     if (
       runs.length &&

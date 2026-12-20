@@ -108,7 +108,7 @@ function bounded(value: unknown, key = "", depth = 0): unknown {
       .slice(0, 80)
       .filter(
         ([name]) =>
-          !["__proto__", "constructor", "prototype", "result"].includes(name)
+          !["__proto__", "constructor", "prototype", "result", "replacementCue", "replacementLink", "answerCue", "answerPictureId", "numberReveal"].includes(name)
       )
       .map(([name, item]) => [name, bounded(item, name, depth + 1)])
   );

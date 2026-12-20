@@ -1,7 +1,8 @@
 import { editAttribution, editSourceAssetIds } from "@contracts/media-attribution";
 import { projectDisplayCaptions } from "@contracts/speech-cut-boundaries";
 import { useAuth } from "@/hooks/useAuth";
-import { useUiText } from "@/lib/i18n/ui";
+import { getUiLocale, useUiText } from "@/lib/i18n/ui";
+import { exportAudioNotice } from "@/lib/export-audio-check";
 import posthog from "@/lib/posthog";
 import { useEffect, useId, useRef, useState } from "react";
 import { Link } from "react-router-dom";
@@ -84,6 +85,7 @@ export function RenderExportPanel({
   const [busy, setBusy] = useState(false);
   const [hasRender, setHasRender] = useState(false);
   const [audioPeakDbfs, setAudioPeakDbfs] = useState<number>();
+  const peak = exportAudioNotice(audioPeakDbfs, getUiLocale());
   const [error, setError] = useState<string | null>(null);
   const [needsRefresh, setNeedsRefresh] = useState(false);
   const [saved, setSaved] = useState<Asset | null>(null);
@@ -498,15 +500,14 @@ export function RenderExportPanel({
             {ui("Cancel export")}
           </button>
         )}
-        {!workspaceChanged && audioPeakDbfs !== undefined && (
+        {!workspaceChanged && peak && (
           <p role="status" className="text-sm text-muted-foreground">
-            {audioPeakDbfs <= -60
+            {peak.kind === "full" && (
+              <>{ui("The exported audio reaches full scale.")}{" "}</>
+            )}
+            {peak.kind === "quiet"
               ? ui("The exported audio is silent or very quiet.")
-              : audioPeakDbfs >= 0
-                ? ui("The exported audio reaches full scale.")
-                : ui("Exported audio peak {{level}} dBFS", {
-                    level: audioPeakDbfs.toFixed(1),
-                  })}
+              : ui("Exported audio peak {{level}} dBFS", { level: peak.level })}
           </p>
         )}
         {download && !workspaceChanged && !busy && (

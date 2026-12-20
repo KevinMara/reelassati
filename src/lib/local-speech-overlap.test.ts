@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { transcribeWithSpeechConsensus } from "./local-speech-consensus";
+import { localSpeechSegments } from "./local-speech-segments";
+import { parseLocalTranscriptSegments } from "@contracts/local-transcript";
 import type { LocalSpeechOutput } from "./local-speech-segments";
 
 type Chunk = NonNullable<LocalSpeechOutput["chunks"]>[number];
@@ -22,6 +24,76 @@ const crop: Chunk[] = [
   { text: " pounds", timestamp: [7.08, 7.26] },
 ];
 const transcript = (chunks: Chunk[]) => ({ text: chunks.map(c => c.text).join(""), chunks });
+
+describe("measured recovery of a lost speech window", () => {
+  const source = new Float32Array(68 * 16000);
+  const tokens = (times: number[], text: string, offset = 0): Chunk[] =>
+    text.split(" ").map((word, i) => ({
+      text: " " + word,
+      timestamp: [times[2 * i] - offset, times[2 * i + 1] - offset],
+    }));
+  const broken = transcript(tokens([
+    29.08,29.34, 29.34,29.42, 29.42,29.84, 49.98,49.98, 40,40.58,
+    40.58,40.82, 40.82,41.1, 41.1,41.32, 41.32,41.36,
+  ], "as it descended. The The crew believed him to"));
+  const witness = tokens([
+    29.1,29.34, 29.34,29.42, 29.42,29.82,
+    30.24,30.96, 31.24,32.08, 32.38,33.34, 33.34,34.2,
+    34.42,35.42, 35.42,36.16, 36.16,37.66, 37.98,38.86, 38.86,40.34,
+    40.52,40.6, 40.6,40.82, 40.82,41.1, 41.1,41.3,
+  ], "as it descended, one two three four five six seven eight nine. The crew believed him", 24);
+  async function recover(crop: Chunk[] | Error, input = broken) {
+    const run = vi.fn(async (samples: Float32Array) => {
+      if (samples === source) return input;
+      if (crop instanceof Error) throw crop;
+      return transcript(crop);
+    });
+    const output = await transcribeWithSpeechConsensus(source, "en", run, () => "");
+    return { run, output };
+  }
+  it("uses the same recording and replaces the overlapping right edge without losing a word", async () => {
+    const before = structuredClone(broken);
+    const { run, output } = await recover(witness);
+    expect(run).toHaveBeenCalledTimes(2);
+    const span = run.mock.calls[1][0];
+    expect(span.buffer).toBe(source.buffer);
+    expect([span.byteOffset / 4, span.length]).toEqual([384000, 352000]);
+    expect(output.text).toBe(" as it descended. one two three four five six seven eight nine. The crew believed him to");
+    const segments = parseLocalTranscriptSegments(localSpeechSegments(output, 68), 68);
+    const words = segments.flatMap(s => s.words!);
+    expect(words.slice(11,14)).toEqual([
+      {text:"nine.",start:38.86,end:40.34},
+      {text:"The",start:40.52,end:40.6},
+      {text:"crew",start:40.6,end:40.82},
+    ]);
+    expect(broken).toEqual(before);
+  });
+  it("leaves the invalid result rejected on a weak or missing witness", async () => {
+    const substitute = (i: number, patch: Partial<Chunk>) =>
+      witness.map((word, j) => i === j ? {...word, ...patch} : word);
+    for (const candidate of [
+      new Error("unavailable"), [], substitute(0,{text:" other"}),
+      substitute(13,{text:" staff"}), substitute(12,{text:" And"}),
+      substitute(7,{timestamp:[null,11.4]}), substitute(2,{timestamp:[5.5,6.1]}),
+      witness.slice(0,4).concat(witness.slice(-4)),
+      witness.slice(0,6).concat(witness.slice(9)),
+    ]) {
+      const {output} = await recover(candidate);
+      expect(output).toBe(broken);
+      expect(() => localSpeechSegments(output,68)).toThrow("unordered");
+    }
+  });
+  it("does not re-read an unrelated backward jump or valid repeated word", async () => {
+    for (const patch of [
+      {text:" No"}, {timestamp:[47,47]}, {timestamp:[39.6,39.9]},
+    ] as Partial<Chunk>[]) {
+      const input = transcript(broken.chunks.map((word,j) => j === 3 ? {...word,...patch} : word));
+      const {output,run} = await recover(witness,input);
+      expect(output).toBe(input);
+      expect(run).toHaveBeenCalledOnce();
+    }
+  });
+});
 const check = async (original = transcript(phrase), confirmation: LocalSpeechOutput | Error = transcript(crop), language = "en") => {
   const read = vi.fn(async (samples: Float32Array) => {
     if (samples === audio) return original;

@@ -35,6 +35,73 @@ function fakeEngine(reports: unknown[]) {
   };
 }
 
+describe("WebM timeline origin", () => {
+  const picture = { codec_type: "video", codec_name: "vp9", time_base: "1/1000", start_time: "0" };
+  const audio = {
+    codec_type: "audio", codec_name: "opus", sample_rate: "48000",
+    time_base: "1/1000", start_time: "-0.007000", extradata_size: 19,
+  };
+  const format = { format_name: "matroska,webm", start_time: "-0.007000" };
+  const opusHead = (skip: string) => ({
+    streams: [{ codec_name: "opus", extradata:
+      "\n00000000: 4f70 7573 4865 6164 0102 " + skip + " 80bb 0000  OpusHead" }],
+  });
+  const webm = { streams: [picture, audio], format };
+
+  it("aligns both streams before sampling without shifting the next input or its AAC trim", async () => {
+    const engine = fakeEngine([webm, opusHead("3801")]);
+    const metadata = await probeRenderSource(engine, "source");
+    expect(metadata.webmOpusPreroll).toBe(true);
+    expect(engine.deleteFile).toHaveBeenCalledTimes(2);
+    const assets = ["webm", "mp4"].map(id => ({
+      id, kind: "video", status: "ready", duration: 4,
+    })) as Asset[];
+    const project = {
+      duration: 3, aspectRatio: "9:16", transcript: [],
+      clips: ["webm", "mp4", "webm"].map((assetId, start) => ({
+        id: "clip-" + start, assetId, start, duration: 1, inPoint: start, speed: 1, track: "video",
+      })),
+    } as unknown as EditProject;
+    const plan = buildRenderPlan(project, assets, new Set(["webm", "mp4"]),
+      { resolution: 720, frameRate: 25, format: "mp4" }, new Map([["webm", metadata]]));
+    const args = plan.args.slice(0, plan.args.indexOf("-filter_complex"));
+    expect(args.slice(args.indexOf("-itsoffset"))).toEqual([
+      "-itsoffset", "-0.007", "-i", "input-0",
+      "-flags2:a", "+skip_manual", "-i", "input-1",
+      "-itsoffset", "-0.007", "-i", "input-0",
+    ]);
+    const graph = plan.args[plan.args.indexOf("-filter_complex") + 1];
+    expect(graph).toContain("fps=25:start_time=0:round=up");
+    expect(graph).toContain("PTS-(24000000)");
+    expect(graph).toContain("atrim=start=2:end=3");
+  });
+
+  it.each([
+    ["no pre-skip", opusHead("0000")],
+    ["different delay", opusHead("8002")],
+    ["missing header", { streams: [] }],
+  ])("retains a negative timestamp with %s", async (_, extra) => {
+    const metadata = await probeRenderSource(fakeEngine([webm, extra]), "source");
+    expect(metadata.webmOpusPreroll).toBeUndefined();
+  });
+
+  it.each([
+    ["positive video offset", { ...webm, streams: [{ ...picture, start_time: "0.042" }, audio] }],
+    ["positive audio offset", { ...webm, streams: [picture, { ...audio, start_time: "0.1" }] }],
+    ["another codec", { ...webm, streams: [picture, { ...audio, codec_name: "aac" }] }],
+    ["already aligned", { ...webm, format: { ...format, start_time: "0" } }],
+    ["missing origin", { streams: [picture, audio] }],
+    ["extra tracks", { ...webm, streams: [picture, audio, audio] }],
+    ["other container", { ...webm, format: { ...format, format_name: "mov,mp4" } }],
+    ["unknown video clock", { ...webm, streams: [{ ...picture, time_base: "N/A" }, audio] }],
+  ])("keeps the existing clock for %s", async (_, first) => {
+    const engine = fakeEngine([first]);
+    const metadata = await probeRenderSource(engine, "source");
+    expect(metadata.webmOpusPreroll).toBeUndefined();
+    expect(engine.ffprobe).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("verified short source-video tails", () => {
   it("uses opaque square-pixel geometry only when the stream has no rotation", async () => {
     const v = {

@@ -16,8 +16,10 @@ export const LOCAL_WORD_RECOGNITION = {
   maxSeconds: 27,
 } as const;
 
-/** Multi-window English can have a duplicated word at a decoder join. */
+/** v2 adds a recovery pass for a backwards clock that v1 could never save.
+ * Previously accepted v1 transcripts remain usable without re-recognition. */
 export const LOCAL_WINDOW_RECOGNITION = {
-  revision: "word-overlap-v1",
+  revision: "word-overlap-v2",
+  previous: "word-overlap-v1",
   maxSeconds: LOCAL_SPEECH_MODEL.maxSeconds,
 } as const;

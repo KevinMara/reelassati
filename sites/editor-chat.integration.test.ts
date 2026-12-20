@@ -1,5 +1,9 @@
 import { editorChatRetryAt, editorRateLimitRetryAt, manualEditorRetryRequest } from "../contracts/editor-errors";
 import { catalogSoundPeakSeconds } from "../contracts/edit-planning-context";
+import * as picture from "../contracts/picture-beats";
+import * as creative from "../contracts/creative-direction";
+import * as direction from "../contracts/automatic-direction";
+import * as endingOffer from "./ending-offer";
 import { CAMERA_CONTINUITY_NOTE } from "../contracts/automatic-push";
 import { editorAudioCatalog } from "../contracts/editor-audio-catalog";
 import { LOCAL_SILENCE_CHECK } from "../contracts/local-speech-model";
@@ -2713,6 +2717,81 @@ describe("foreground K3 auto-edit planning", () => {
       nextOutput = original;
     }
   });
+  it.each(["edited", "deleted", "saved only"])(
+    "keeps Analyzer direction while rejecting inferred replacement authority (%s)", async mode => {
+      const body = await graphicInput();
+      const visual = body.project.sourceReviews![0].visualProtection!;
+      visual.regions = [{ ...visual.regions[0], id: "box", kind: "text" }];
+      visual.observedText = [{ id: "old", regionId: "box", start: 0, end: 5,
+        text: "READ MORE", confidence: 1 }];
+      const text = 'Replace the existing text "READ MORE" with "MORE INFO". Keep the timing. Use a subtle grade and quiet music.';
+      const brief = mode === "edited" ? "My revised instructions\n" + text : text;
+      const optimization = { version: 1 as const, assetId: "source", sourceDuration: 30,
+        createdAt: new Date().toISOString(), brief: "ANALYZER OPTIMIZATION BRIEF\n" + text };
+      const { workspace } = await (await request("/api/workspace")).json() as { workspace: WorkspaceDocument };
+      if (mode === "saved only") {
+        const previous = structuredClone(workspace);
+        previous.projects[0].analyzerOptimization = optimization;
+        expect((await request("/api/workspace", { workspace: previous }, "owner@example.com", "PUT")).status).toBe(200);
+        expect((await input()).project.analyzerOptimization).toEqual(optimization);
+      } else body.project.analyzerOptimization = optimization;
+      const beats = vi.spyOn(picture, "pictureBeats");
+      const infer = vi.spyOn(creative, "creativeDirection");
+      const catalog = vi.spyOn(direction, "automaticCatalogQuery");
+      const offer = vi.spyOn(endingOffer, "guardEndingOffer");
+      const before = balance();
+      const draft = graphicDraft();
+      draft.changes[2].parameters.graphic!.text = "MORE INFO";
+      let issues: string[] = [];
+      let quote: string | undefined;
+      providerOutputFactory = payload => {
+        const sent = qualityInput(payload);
+        if (!sent.feedback) return { ...draft, editorialCoverage: [
+          { sceneId: "scene:0", purpose: "Explain the demonstrated number",
+            decision: "improve", reason: "The explanation requires source-supported emphasis.",
+            evidence: { speechIds: ["speech:0"], observationIndexes: [] }, operationIndexes: [2] },
+        ] };
+        const item = sent.feedback.rejected[0];
+        issues = item.issues.map(issue => issue.reason);
+        quote = sent.graphicRequest;
+        return { summary: "Retain the grade and music", corrections: [
+          { operationId: item.operationId, withdraw: { reason: "source-overlap" } },
+        ] };
+      };
+      try {
+        const response = await request("/api/ai/edit-plan", {
+          ...body, command: "AUTONOMOUS COMPLETE EDIT. Style: " + brief,
+          graphicRequest: brief, contentReview: true, range: { start: 0, end: 30 },
+          measuredLabelChanges: [{ clipId: "clip", textId: "old", sourceTime: 0.1 }],
+        });
+        const result = await response.json();
+        expect(response.status, JSON.stringify(result.validation)).toBe(200);
+        expect(beats).not.toHaveBeenCalled();
+        expect(infer).not.toHaveBeenCalled();
+        expect(catalog).toHaveBeenCalledWith(brief, brief);
+        expect(catalog.mock.results[0].value).toBe(brief);
+        expect(offer.mock.calls[0][1]).toBe(brief);
+        expect(direction.delegatesEditChoices(offer.mock.calls[0][1])).toBe(false);
+        expect(issues).toContain("source-overlap");
+        expect(quote).toBe("");
+        expect(result.changes.map((op: EditOperation) => op.type)).toEqual(["style", "sound"]);
+        expect(balance()).toBe(before - 5);
+      } finally {
+        providerOutputFactory = undefined;
+        beats.mockRestore();
+        infer.mockRestore();
+        catalog.mockRestore();
+        offer.mockRestore();
+        if (mode === "saved only") {
+          const latest = (await (await request("/api/workspace")).json()).workspace;
+          expect((await request("/api/workspace", {
+            workspace: { ...workspace, revision: latest.revision },
+          }, "owner@example.com", "PUT")).status).toBe(200);
+        }
+      }
+    }
+  );
+
   it.each([true, false])("distinguishes measured silence from no detected words on a solo score (%s)", async measured => {
     const original = nextOutput, before = balance();
     const body = await input();

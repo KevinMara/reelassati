@@ -33,6 +33,7 @@ import {
 } from "./color-lut";
 import {
   probeRenderSource,
+  sourceClockArguments,
   type RenderSourceMetadata,
 } from "./render-source-probe";
 import {
@@ -215,6 +216,7 @@ export function overlayStageArguments(
       ? ["-loop", "1", "-framerate", String(canvas.frameRate)]
       : []),
     ...(asset.catalog?.alpha ? ["-c:v", "libvpx-vp9"] : []),
+    ...sourceClockArguments(metadata),
     "-i",
     input,
     "-an",

@@ -140,6 +140,7 @@ export function AnalyzerWorkspace({
       buildAnalyzerOptimization({
         experiment,
         selectedRecommendationIds: selectedIds,
+        reportRecordId: result.provenance.recordId,
         assetId: asset.id,
         sourceName: asset.name,
         duration: asset.duration!,
@@ -155,7 +156,7 @@ export function AnalyzerWorkspace({
   );
   const tooManyActions = optimization.brief.length > AUTO_EDIT_DETAIL_LIMIT;
   const projectScope = JSON.stringify([asset.id, platform, sourceSpeech?.provenance?.recordId,
-    experiment, optimization.brief]);
+    experiment, optimization.selection, optimization.brief]);
   const projectId = createdProject?.scope === projectScope ? createdProject.id : "";
   function setProjectId(id: string) {
     setCreatedProject(id ? { id, scope: projectScope } : undefined);
@@ -448,7 +449,7 @@ export function AnalyzerWorkspace({
                     }}
                   />
                   <label htmlFor={`analysis-improvement-${index}`} className="font-semibold tabular-nums">
-                    {row.start.toFixed(2)}–{row.end.toFixed(2)}s · {row.label}
+                    <bdi dir="ltr">{row.start}–{row.end}s</bdi> · <bdi>{row.label}</bdi>
                     <span className="block font-normal text-muted-foreground">{row.action}</span>
                   </label>
                 </div>

@@ -472,6 +472,12 @@ export type AnalyzerOptimization = {
   sourceDuration: number;
   createdAt: string;
   brief: string;
+  /** Identifies an explicit selection. Never permission to erase recorded words. */
+  selection?: {
+    recordId: string;
+    platform: string;
+    actions: Pick<VideoEditorialRecommendation, "id" | "label" | "start" | "end" | "action">[];
+  };
 };
 
 const QUIET_AUDIO_DBFS = -50;
@@ -625,6 +631,7 @@ function audienceBriefPoints(points: AudienceResponse["points"], limit = MAX_BRI
 export function buildAnalyzerOptimization(input: {
   experiment?: EditorialExperiment;
   selectedRecommendationIds?: readonly string[];
+  reportRecordId?: string;
   assetId: string;
   sourceName: string;
   duration: number;
@@ -733,6 +740,8 @@ export function buildAnalyzerOptimization(input: {
     speechDetail = `\n\n${label}\n${JSON.stringify(words)}`;
     speechNote = `\n\n${label} All ${words.length} word timings are attached to this project's sourceSpeech.`;
   }
+  const speechFor = (text: string) => [speechDetail, speechNote].find(s =>
+    s && text.length + s.length <= AUTO_EDIT_DETAIL_LIMIT) ?? "";
   // Keep the full report intact. Only the editable, newly generated handoff
   // has the Build limit. Never clip a sentence or lose a late selected action.
   if (brief.length > AUTO_EDIT_DETAIL_LIMIT) {
@@ -771,18 +780,57 @@ export function buildAnalyzerOptimization(input: {
       kept.add(i);
       remaining -= cost;
     }
-    evidence.push(...context.filter((_, i) => kept.has(i)));
-    brief = assemble(commands, evidence, measurements);
-  }
-  if (speechDetail && brief.length + speechDetail.length <= AUTO_EDIT_DETAIL_LIMIT)
-    brief += speechDetail;
-  else if (brief.length + speechNote.length <= AUTO_EDIT_DETAIL_LIMIT)
-    brief += speechNote;
+    const renderRows = (lines: string[], header?: string) => assemble(commands,
+      [...evidence, ...(header ? [header] : []), ...lines.filter((_, i) => kept.has(i))], measurements);
+    brief = renderRows(context);
+    // Keep the former speech payload exactly. Freeing space for observations
+    // must not expand an attachment notice into a verbatim transcript.
+    const speechPayload = speechFor(brief);
+    if (kept.size < rows.length && brief.length <= AUTO_EDIT_DETAIL_LIMIT) {
+      // Write the field names once. Keep every previously included moment,
+      // speech detail and instruction. No additional actions in scoped edits.
+      const fields = ["observation.visual", "observation.audio", "preserve",
+        ...(!scoped ? ["improve", "rationale"] : []), "roleEvidence", "evidenceConfidence"];
+      const compact = rows.map(row =>
+        `${actionTime(row.start)}–${actionTime(row.end)}s [${row.role}] ${JSON.stringify([
+          row.visualEvidence, row.audioEvidence, row.strength,
+          ...(!scoped ? [row.improvement, row.rationale] : []), row.roleReason, row.confidence,
+        ])}`
+      );
+      const header = (included: number) => JSON.stringify({
+        reportIntervals: rows.length, included, columnsAfterTimeAndRole: fields,
+      });
+      // Budget for the widest possible count, then print the actual count.
+      const reserved = renderRows(compact, header(rows.length)).length + speechPayload.length;
+      let room = AUTO_EDIT_DETAIL_LIMIT - reserved;
+      // Protect selected intervals and the two ends first. For extra context
+      // favor short events, even when many long shots share a proof label.
+      const span = (i: number) => rows[i].end - rows[i].start;
+      const previous = kept.size;
+      order.sort((a, b) => Math.min(a.rank, 2) - Math.min(b.rank, 2) ||
+        span(a.i) - span(b.i) || a.rank - b.rank);
+      for (const { i } of order) {
+        const cost = compact[i].length + 2;
+        if (kept.has(i) || cost > room) continue;
+        kept.add(i);
+        room -= cost;
+      }
+      if (kept.size > previous) brief = renderRows(compact, header(kept.size));
+    }
+    brief += speechPayload;
+  } else brief += speechFor(brief);
   return {
     version: 1,
     assetId: input.assetId,
     sourceDuration: input.duration,
     createdAt: new Date().toISOString(),
+    ...(input.reportRecordId && !experiment && input.selectedRecommendationIds ? {
+      selection: {
+        recordId: input.reportRecordId,
+        platform: input.platform,
+        actions: actions.map(({ id, label, start, end, action }) => ({ id, label, start, end, action })),
+      },
+    } : {}),
     brief,
   };
 }

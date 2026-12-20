@@ -3,11 +3,15 @@ import { afterEach, expect, it, vi } from "vitest";
 import { pairedRoutes } from "@/lib/paired-routes";
 import { exportRecoveryUi } from "@/lib/i18n/locales/ui-export-recovery";
 import { RouteLoadBoundary } from "./RouteLoadBoundary";
+import { recoverSavedEditorEntry, watchSavedEditorEntry } from "@/lib/editor-entry";
 
 vi.mock("@/lib/i18n/ui", () => ({
   useUiText: () => (key: string) => exportRecoveryUi.it[key] ?? key,
 }));
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
 
 it("keeps the first working Coach module through a release without mounting it", async () => {
   const component = vi.fn();
@@ -115,4 +119,130 @@ it("does not repeat jobs, move to a new route or classify render errors as stale
   expect(
     failed("/dashboard/coaching", missing, "/dashboard/editor?asset=x").html
   ).toContain("<button");
+});
+
+const origin = "https://example.test";
+const owner = "owner@example.test";
+const id = "project-abc";
+const route = "/dashboard/edit?project=" + id;
+const asset = origin + "/assets/EditorPage-A1b2c3_d.js";
+const moduleError = (url = asset) =>
+  new TypeError("Failed to fetch dynamically imported module: " + url);
+
+function freshEntry(current = route, type = "navigate", source = origin + "/") {
+  vi.useFakeTimers();
+  const reload = vi.fn();
+  const location = Object.assign(new URL(origin + "/#" + current), { reload });
+  const tab = Object.assign(new EventTarget(), {
+    location, navigator: { onLine: true }, setTimeout, clearTimeout,
+    performance: { getEntriesByType: () => [{ type, name: source }] },
+  });
+  vi.stubGlobal("window", tab);
+  watchSavedEditorEntry();
+  const preload = (payload: unknown) =>
+    tab.dispatchEvent(Object.assign(new Event("vite:preloadError"), { payload }));
+  const fail = (error: Error, path = current, email = owner,
+                projects: { id: string }[] | null = [{ id }]) => {
+    const boundary = new RouteLoadBoundary({
+      route: path, children: "Editor",
+      onModuleError: cause => recoverSavedEditorEntry(cause, path, email,
+        projects && { profile: { email: owner }, projects } || undefined),
+    });
+    boundary.state = { ...boundary.state, ...RouteLoadBoundary.getDerivedStateFromError(error) };
+    const html = renderToStaticMarkup(<>{boundary.render()}</>);
+    expect(html).toContain('role="alert"');
+    expect(html).toContain('<button type="button"');
+    expect(html).toContain("focus-visible:outline");
+    expect(html).not.toMatch(/target="_blank"|project-abc|EditorPage-|example.test/);
+    boundary.componentDidCatch(error);
+  };
+  return { tab, reload, fail, preload };
+}
+
+it("recovers a clean, owned editor link once, after commit, keeping the project URL", () => {
+  for (const source of [origin + "/", origin + route, origin + "/#" + route]) {
+    const { tab, reload, fail, preload } = freshEntry(route, "navigate", source);
+    const error = moduleError();
+    preload(error);
+    expect(reload).not.toHaveBeenCalled();
+    fail(error);
+    fail(error);
+    expect(reload).toHaveBeenCalledOnce();
+    expect(tab.location.href).toBe(origin + "/#" + route);
+    expect(vi.getTimerCount()).toBe(0);
+  }
+  for (const type of ["reload", "back_forward", "prerender"]) {
+    const { reload, fail, preload } = freshEntry(route, type);
+    const error = moduleError();
+    preload(error);
+    fail(error);
+    expect(reload).not.toHaveBeenCalled();
+  }
+});
+
+it("leaves interaction, in-app history, route changes and slow loads to explicit Refresh", () => {
+  for (const event of ["pointerdown", "click", "keydown", "input", "change", "submit",
+    "drop", "popstate", "hashchange", "pagehide", "timeout", "offline", "changed"]) {
+    const { tab, reload, fail, preload } = freshEntry();
+    const error = moduleError();
+    preload(error);
+    if (event === "timeout") vi.advanceTimersByTime(30_001);
+    else if (event === "offline") tab.navigator.onLine = false;
+    else if (event === "changed") tab.location.hash = route + "&asset=other";
+    else tab.dispatchEvent(new Event(event));
+    fail(error);
+    expect(reload, event).not.toHaveBeenCalled();
+  }
+});
+
+it("never replays an action, callback, foreign project, unknown workspace or mixed URL", () => {
+  const cases = [route + "&project=" + id, route + "&asset=x", route + "&optimize=1",
+    route + "&panel=styles", route + "#section", route + "%2Fbad", "/dashboard/edit",
+    "/dashboard/edit?project=bad", "/dashboard/billing", "/auth/oauth-success"];
+  for (const current of cases) {
+    const { reload, fail, preload } = freshEntry(current);
+    const error = moduleError();
+    preload(error);
+    fail(error);
+    expect(reload, current).not.toHaveBeenCalled();
+  }
+  for (const source of [origin + "/?ref=x", origin + "/auth/login", origin + "/dashboard"]) {
+    const { reload, fail, preload } = freshEntry(route, "navigate", source);
+    const error = moduleError();
+    preload(error);
+    fail(error);
+    expect(reload).not.toHaveBeenCalled();
+  }
+  for (const check of ["unknown", "foreign", "other", "different"]) {
+    const { reload, fail, preload } = freshEntry();
+    const error = moduleError();
+    preload(error);
+    fail(error, check === "different" ? route + "x" : route,
+      check === "foreign" ? "another@example.test" : owner,
+      check === "unknown" ? null : check === "other" ? [] : [{ id }]);
+    expect(reload).not.toHaveBeenCalled();
+  }
+});
+
+it("requires the same Vite failure for the entry asset and retains a blocked reload fallback", () => {
+  for (const error of [missing, moduleError(asset + "?x=1"), moduleError(asset.replace("example", "other")),
+      new Error("Render error"), new TypeError("Importing a module script failed."),
+      moduleError(asset.replace("EditorPage", "EditorPanel"))]) {
+    const { tab, reload, fail, preload } = freshEntry();
+    preload(error);
+    fail(error);
+    expect(reload).not.toHaveBeenCalled();
+    tab.dispatchEvent(new Event("pagehide"));
+  }
+  const first = freshEntry();
+  first.preload(moduleError());
+  first.fail(moduleError());
+  expect(first.reload).not.toHaveBeenCalled();
+  const blocked = freshEntry();
+  blocked.reload.mockImplementation(() => { throw new Error("blocked"); });
+  const error = moduleError();
+  blocked.preload(error);
+  blocked.fail(error);
+  blocked.fail(error);
+  expect(blocked.reload).toHaveBeenCalledOnce();
 });

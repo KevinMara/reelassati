@@ -122,6 +122,10 @@ export interface TimelineClip {
   linkId?: string;
   /** Explicit catalog sound attachment, independent from linked AV tracks. */
   graphicCue?: import("./graphic-sound-cues").GraphicSoundCue;
+  /** A measured source event, independent of any editable title. */
+  replacementLink?: import("./replacement-cues").ReplacementLink;
+  /** The unique recorded occurrence for an automatic saved-style answer. */
+  answerPictureId?: string;
   /** One-based lane within the visual, audio, text or graphic track family. */
   lane?: number;
   /** Preserve primary-story identity when a transition raises the visual lane. */
@@ -193,6 +197,8 @@ export interface TranscriptSegment {
   text: string;
   speaker?: string;
   emphasis?: boolean;
+  /** Display-only hold on a corroborated, automatically captioned correction. */
+  numberReveal?: { text: string; phase: number };
 }
 
 export interface EditOperation {
@@ -245,6 +251,10 @@ export interface EditOperation {
     syncGraphicSourceTime?: number;
     /** Issued by whole-project Auto-edit for a new continuous catalog score. */
     scoreClock?: "retained";
+    /** Issued solely by the compiler before it signs the sound operation. */
+    replacementCue?: import("./replacement-cues").ReplacementCue;
+    /** Issued solely by the automatic saved-style correction composer. */
+    answerCue?: import("./replacement-cues").ReplacementCue;
     prompt?: string;
     mediaKind?: "image" | "video";
     /** An alternative enhancement, rather than coverage required by the story. Used for cost forecasts. */

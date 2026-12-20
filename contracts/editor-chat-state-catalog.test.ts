@@ -48,6 +48,16 @@ describe("catalog actions survive workspace persistence", () => {
     expect(persisted(library)[0]).toMatchObject({ graphicCue });
     expect(persisted({ ...library, graphicCue: { ...graphicCue, edge: "unknown" } })).toEqual([]);
   });
+  it("does not grant saved chat actions a measured replacement attachment", () => {
+    const marker = { pictureId: "video", audioAssetId: "cue" };
+    const catalog = { ...action, replacementCue: marker, insert: { ...action.insert, replacementLink: marker } };
+    const library = { ...action, kind: "insert", assetId: "library-cue", start: 4, replacementLink: marker };
+    for (const raw of [catalog, library]) {
+      const rows = persisted(raw);
+      expect(rows).toHaveLength(1);
+      expect(JSON.stringify(rows)).not.toContain("replacement");
+    }
+  });
   it("round-trips exact short-SFX timing, saved asset and lifecycle state", () => {
     const original = {
       ...action,

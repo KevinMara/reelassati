@@ -54,6 +54,7 @@ interface WorkspaceContextValue {
   workspace: WorkspaceDocument;
   /** Read synchronously inside async tasks; rendered state may be one update behind. */
   getWorkspaceSnapshot: () => WorkspaceDocument;
+  getUntouchedWorkspace: () => WorkspaceDocument | undefined;
   capabilities: CapabilityState;
   loading: boolean;
   saving: boolean;
@@ -100,6 +101,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const saveChainRef = useRef(Promise.resolve());
   const queuedSnapshots = useRef(new Set<{ workspace: WorkspaceDocument; epoch: number }>());
   const mutationRef = useRef(0);
+  const initialRead = useRef(false);
   const serverRevisionRef = useRef(0);
   const saveLifecycle = useRef(new WorkspaceSaveLifecycle());
   const readyRef = useRef(false);
@@ -117,6 +119,12 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   // Every mutation below writes this ref before publishing React state. Never
   // mirror an older render back into it: in-flight editing reads the latest ref.
   const getWorkspaceSnapshot = useCallback(() => currentRef.current, []);
+  // The initial read increments the counter once. A later write increments
+  // it synchronously, before React publishes saving or any optimistic data.
+  const getUntouchedWorkspace = useCallback(() =>
+    initialRead.current && readyRef.current && mutationRef.current === 1 && saveLifecycle.current.isIdle() &&
+    !unsavedRef.current && !saveConflictRef.current && !uncertainSave.current
+      ? currentRef.current : undefined, []);
 
   useEffect(() => {
     if (typeof BroadcastChannel === "undefined") return;
@@ -188,6 +196,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       );
       if (!result) return false;
       if (!saveLifecycle.current.current(epoch)) return false;
+      initialRead.current = mutationRef.current === 0;
       mutationRef.current += 1;
       setWorkspace(result.workspace);
       currentRef.current = result.workspace;
@@ -437,6 +446,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     () => ({
       workspace,
       getWorkspaceSnapshot,
+      getUntouchedWorkspace,
       capabilities,
       loading,
       saving,
@@ -451,6 +461,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     [
       workspace,
       getWorkspaceSnapshot,
+      getUntouchedWorkspace,
       capabilities,
       loading,
       saving,

@@ -2238,8 +2238,8 @@ export default function EditorPage() {
       if (!controller.signal.aborted)
         setLocalError(
           cause instanceof Error
-            ? cause.message
-            : "The media could not be transcribed."
+            ? ui(cause.message)
+            : ui("Speech timings could not be verified for this source.")
         );
     } finally {
       localSpeechController.current = null;
@@ -2318,6 +2318,7 @@ export default function EditorPage() {
         <AutonomousEditor
           key={runningProject.id}
           project={runningProject}
+          saveCorrection={runningProject.id === project?.id ? commitProject : undefined}
           activityHost={autoEditActivityHost}
           retryActivityId={autoEditRetryActivity}
           open={autoEditOpen && runningProject.id === selectedProjectId}

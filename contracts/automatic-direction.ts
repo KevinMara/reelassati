@@ -7,6 +7,7 @@ export const DETECT_ENDING = "Detect the last meaningful ending from source evid
 const delegations = new Set([
   "automatic", "auto", "auto edit", "auto-edit", "edit it", "edit the video",
   "edit this video", "make it better", "improve this video", "improve it",
+  "make it great", "make it look great",
   "make it look good", "make it professional", "make it look professional",
   "make it perfect", "do your best", "you decide", "your choice",
   "do what you think is best", "use your judgment", "use your judgement",
@@ -22,6 +23,15 @@ const delegations = new Set([
   "du bestemmer", "du bestämmer", "päätä sinä", "rozhodni ty", "dönts te",
   "αποφάσισε εσύ", "תחליט אתה", "kamu yang tentukan", "คุณตัดสินใจเลย",
 ]);
+
+/** Mixed or generated Analyzer copy cannot grant an exception to source
+ * protection. Keep the actual request for every edit-scope decision. */
+export function canAuthorizeGraphics(
+  project: { analyzerOptimization?: unknown },
+  request: string
+): boolean {
+  return !project.analyzerOptimization && !/\banalyzer\s+optimization\s+brief\b/iu.test(request);
+}
 
 export function delegatesEditChoices(request: unknown): boolean {
   if (typeof request !== "string") return false;

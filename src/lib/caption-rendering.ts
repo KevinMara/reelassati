@@ -5,6 +5,7 @@ import {
 } from "@contracts/editor-presets";
 import type { TranscriptSegment } from "@contracts/workspace";
 import { assTime, escapeAss } from "./graphic-ass";
+import { numberRevealAt } from "@contracts/number-reveal";
 import { captionRuns, captionMotion } from "@contracts/caption-runs";
 import { normalizeTranscriptWords } from "@contracts/transcript-timing";
 import { captionMotionFrame } from "@contracts/caption-motion";
@@ -128,6 +129,8 @@ export function captionAssEvents(
       const boundaries = [start, end, ...(words
         ?.flatMap(w => [w.start, w.end])
         .filter(t => t > start && t < end) ?? [])];
+      const reveal = numberRevealAt(s);
+      if (reveal != null && reveal > start && reveal < end) boundaries.push(reveal);
       const marks = new Set(boundaries.map(t =>
         onGrid ? frameAt(t) : Math.round(t * 100) / 100
       ));

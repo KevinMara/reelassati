@@ -8,6 +8,7 @@ import { PlatformApiError } from "@/lib/platform-api";
 
 const service = vi.hoisted(() => ({
   scope: vi.fn(),
+  read: vi.fn(),
   save: vi.fn(),
   planner: vi.fn(),
 }));
@@ -25,10 +26,10 @@ vi.mock("@/lib/workspace-scope", async original => ({
 vi.mock("@/lib/platform-api", async original => ({
   ...(await original<typeof import("@/lib/platform-api")>()),
   captureUploadRequestScope: service.scope,
-  platformApi: { saveWorkspace: service.save, editorChat: service.planner },
+  platformApi: { workspace: service.read, saveWorkspace: service.save, editorChat: service.planner },
 }));
 
-function editor(externalBusy = false) {
+function editor(externalBusy = false, adopt = true) {
   let workspace!: ReturnType<typeof useWorkspace>;
   let chat!: ReturnType<typeof useEditorChat>;
   const project = {
@@ -52,7 +53,7 @@ function editor(externalBusy = false) {
       </WorkspaceProvider>
     </MemoryRouter>
   );
-  workspace.adoptWorkspace({
+  if (adopt) workspace.adoptWorkspace({
     ...workspace.getWorkspaceSnapshot(),
     projects: [project],
   });
@@ -71,6 +72,32 @@ describe("ordinary chat and the workspace save queue", () => {
       workspace: structuredClone({ ...w, revision: w.revision + 1 }),
     }));
   });
+
+  it.each(["failed", "conflict", "success", "adopt"])(
+    "permits editor entry recovery only on the untouched first read (%s)",
+    async outcome => {
+      expect(editor().workspace.getUntouchedWorkspace()).toBeUndefined();
+      const { workspace } = editor(false, false);
+      const snapshot = workspace.getWorkspaceSnapshot();
+      expect(workspace.getUntouchedWorkspace()).toBeUndefined();
+      service.read.mockResolvedValue({ workspace: snapshot, capabilities: {} });
+      await expect(workspace.refresh()).resolves.toBe(true);
+      expect(workspace.getUntouchedWorkspace()).toBe(snapshot);
+      if (outcome === "adopt") {
+        workspace.adoptWorkspace(snapshot);
+      } else {
+        if (outcome !== "success") service.save.mockRejectedValueOnce(
+          outcome === "failed" ? new TypeError("Offline") : new PlatformApiError("Conflict", 409)
+        );
+        const save = workspace.updateWorkspace(current => current);
+        expect(workspace.getUntouchedWorkspace()).toBeUndefined();
+        if (outcome === "success") await save;
+        else await expect(save).rejects.toThrow();
+      }
+      expect(workspace.getUntouchedWorkspace()).toBeUndefined();
+      expect(service.planner).not.toHaveBeenCalled();
+    }
+  );
 
   it.each([false, true])(
     "removes rejected rows from the visible project and a later queued save (busy=%s)",

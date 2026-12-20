@@ -9,7 +9,7 @@ import { creativeDirection, DIRECTION_GUIDANCE } from "../contracts/creative-dir
 import { plannerSourceContacts } from "../contracts/source-contact";
 import { guardEndingOffer } from "./ending-offer";
 import { reviewedDialogueForPlan, REVIEWED_DIALOGUE_GUIDANCE } from "../contracts/reviewed-dialogue";
-import { automaticCatalogQuery, delegatesEditChoices, DETECT_ENDING, OPEN_DURATION } from "../contracts/automatic-direction";
+import { automaticCatalogQuery, canAuthorizeGraphics, delegatesEditChoices, DETECT_ENDING, OPEN_DURATION } from "../contracts/automatic-direction";
 import {
   compileGradeOnly, gradeOnlyContext, gradeOnlyScope, GRADE_ONLY_DIRECTION,
 } from "./grade-only-plan";
@@ -18,7 +18,10 @@ import { demonstrationInset } from "../contracts/demonstration-inset";
 import { demonstrationFocus, FOCUS_NOTE } from "../contracts/demonstration-focus";
 import { CAMERA_CONTINUITY_NOTE, settleAutomaticPush } from "../contracts/automatic-push";
 import { highlightTravel, preserveHighlightTravel, TRAVEL_DIRECTION, TRAVEL_NOTE } from "../contracts/preserve-highlight-travel";
+import { CLOSING_TEXT_NOTE, holdClosingText } from "../contracts/closing-text-hold";
 import { EDGE_NOTE, edgeRelease, easeEdgePush } from "../contracts/edge-passage";
+import { withNumberReveals } from "../contracts/number-reveal";
+import { verifiedReplacementLinks } from "../contracts/replacement-cues";
 import { strikeOption, selectedStrike, alignReplacementConfirmation, STRIKE_DIRECTION } from "../contracts/strike-option";
 import { alignNumberSounds, correctionSoundDirection } from "../contracts/number-state";
 import { alignDemonstrationAccents } from "../contracts/demonstration-accents";
@@ -254,6 +257,7 @@ import {
   type ProviderTranscript,
 } from "../contracts/transcript-timing";
 import { normalizeReview, sourceReviewFacts } from "../contracts/source-review";
+import { cueSpeechPayload } from "../contracts/planning-speech";
 import {
   SOURCE_VISUAL_EVIDENCE_GUIDANCE,
   normalizeSourceVisualEvidence,
@@ -2338,7 +2342,8 @@ async function getWorkspace(
         Math.abs(asset.duration - report.duration) <= 0.25
     )
   );
-  workspace.projects = workspace.projects.map(project => ({
+  // Check again against the actual owner/brand assets, including revision links.
+  workspace.projects = workspace.projects.map(project => verifiedReplacementLinks({
     ...project,
     activeAssetId:
       project.activeAssetId && availableAssetIds.has(project.activeAssetId)
@@ -2347,7 +2352,7 @@ async function getWorkspace(
     clips: project.clips.filter(
       clip => !clip.assetId || availableAssetIds.has(clip.assetId)
     ),
-  }));
+  }, workspace!.assets));
   workspace.posts = workspace.posts.map(post => ({
     ...post,
     mediaAssetId:
@@ -3250,12 +3255,12 @@ async function reconcileWorkspaceProvenance(
 
     if (exactRow && exactMetadata) {
       return {
-        transcript: exactMetadata.segments,
+        transcript: withNumberReveals(exactMetadata.segments, transcriptValue),
         transcriptProvenance: provenanceFromRow(exactRow),
       };
     }
     if (suppliedProvenance) rejectedClientProjections += 1;
-    return { transcript: suppliedSegments };
+    return { transcript: withNumberReveals(suppliedSegments, transcriptValue) };
   };
 
   const projects: WorkspaceDocument["projects"] = [];
@@ -3319,12 +3324,12 @@ async function reconcileWorkspaceProvenance(
     }
     const withoutTranscriptProjection = { ...project };
     delete withoutTranscriptProjection.transcriptProvenance;
-    projects.push({
+    projects.push(verifiedReplacementLinks({
       ...withoutTranscriptProjection,
       ...currentTranscript,
       proposedChanges,
       revisions,
-    });
+    }, workspace.assets));
   }
 
   if (
@@ -7197,11 +7202,19 @@ async function handleAi(
       if (!sourceEvidence.length || sourceEvidence.some(s => s.input !== "original"))
         return errorResponse("The original footage is unavailable for this color grade.", 422);
     }
-    const factualSourceReviews =
-      input.project.sourceReviews?.map(sourceReviewFacts);
     analysisControl.diagnosticStage = "workspace";
     const presetWorkspace = await getWorkspace(env, user);
-    const gradeHistory = grade && presetWorkspace.projects.find(p => p.id === projectId)?.editorChat?.messages;
+    const savedProject = presetWorkspace.projects.find(p => p.id === projectId);
+    // Retain the saved handoff when an older client dropped it. Do not
+    // blank the direction: blank means a whole-edit delegation.
+    const graphicProject = input.contentReview === true &&
+      !project.analyzerOptimization && savedProject?.analyzerOptimization
+      ? { ...project, analyzerOptimization: savedProject.analyzerOptimization }
+      : project;
+    const graphicRequest = stringValue(input.graphicRequest);
+    const quotedGraphicRequest = canAuthorizeGraphics(graphicProject, graphicRequest)
+      ? graphicRequest : "";
+    const gradeHistory = grade && savedProject?.editorChat?.messages;
     const gradeActivity = gradeHistory?.filter(m => m.role === "assistant" && m.activity?.kind === "auto-edit").at(-1);
     const gradeInput = gradeActivity?.status === "running" &&
       gradeHistory?.find(m => m.id === gradeActivity.id+"-input" && m.role === "user")?.inputDetails?.[0];
@@ -7247,6 +7260,10 @@ async function handleAi(
           "Adjacent-shot transitions are unavailable in this client."
         );
     analysisControl.diagnosticStage = "context";
+    const automaticPictureChoices =
+      input.contentReview === true && delegatesEditChoices(input.graphicRequest) &&
+      !input.localOnly && !input.selectedClipIds?.length &&
+      input.range?.start === 0 && input.range.end === duration;
     const planningContext = buildEditPlanningContext(
       project,
       presetWorkspace.assets,
@@ -7256,8 +7273,12 @@ async function handleAi(
       presetWorkspace.transitionPresets,
       !grade && !reviewedDialogue && input.contentReview === true && !input.localOnly &&
         !input.selectedClipIds?.length && input.range?.start === 0 && input.range.end === duration
-        ? input.speechRestarts : undefined
+        ? input.speechRestarts : undefined,
+      automaticPictureChoices && !grade && !reviewedDialogue
     );
+    const caution = planningContext.speechCaution;
+    const factualSourceReviews = caution ? caution.sourceReviews : project.sourceReviews?.map(sourceReviewFacts);
+    const cueProject = caution ? { ...project, transcript: caution.transcript, sourceReviews: factualSourceReviews } : project;
     const presetCatalog = plannerPresetPayload(
       editorPresetCatalog(
         personalStyles,
@@ -7279,10 +7300,6 @@ async function handleAi(
         ([key]) => key !== "transitions" && key !== "personalTransitions"
       )
     );
-    const automaticPictureChoices =
-      input.contentReview === true && delegatesEditChoices(input.graphicRequest) &&
-      !input.localOnly && !input.selectedClipIds?.length &&
-      input.range?.start === 0 && input.range.end === duration;
     const measuredReveals = automaticPictureChoices &&
         Array.isArray(input.measuredLabelChanges) && input.measuredLabelChanges.length
       ? pictureBeats(project, input.measuredLabelChanges)
@@ -7297,8 +7314,13 @@ async function handleAi(
       aspectRatio: input.project.aspectRatio,
       clips: input.project.clips,
       clipTargets: planningContext.clipTargets.map(({id,clipRef,track,start,end,locked}) => ({id,clipRef,track,start,end,locked})),
-      transcript: input.project.transcript,
-      speechEvidence: planningContext.speechEvidence,
+      transcript: cueProject.transcript,
+      speechEvidence: caution ? cueSpeechPayload(planningContext.speechEvidence) : planningContext.speechEvidence,
+      ...(caution ? {
+        untimedSpeech: caution.wording,
+        existingCaptionCount: project.transcript.length,
+        speechTiming: "Protect all dialogue. untimedSpeech is context only, in original speech row order. Never infer silence, edit times or copy anchors from it. IDs may skip numbers. Do not copy or accent an uncertain word. Use only supplied speechEvidence IDs and non-null word slots at their original zero-based indices for word cues. Preserve existing captions.",
+      } : {}),
       scenes: planningContext.scenes,
       graphicLayout: planningContext.graphicLayout,
       planningClock: planningContext.clock,
@@ -7320,7 +7342,7 @@ async function handleAi(
           }),
       mediaExcerpts: planningContext.mediaExcerpts,
       storyEvidence: buildStoryBeatEvidence({
-        ...input.project,
+        ...cueProject,
         sourceReviews: factualSourceReviews,
       }),
       qualitySignals: input.project.qualitySignals.slice(0, 30),
@@ -7337,8 +7359,8 @@ async function handleAi(
       localOnly: input.localOnly === true,
       ...(graphicSources.length ? {
         savedGraphicSources: graphicSources,
-        graphicRequest: stringValue(input.graphicRequest),
-        cueDesign: savedCuePlanningContext(stringValue(input.graphicRequest), graphicSources),
+        graphicRequest: quotedGraphicRequest,
+        cueDesign: savedCuePlanningContext(graphicRequest, graphicSources),
       } : {}),
       editingStyle: normalizeEditStyleTemplate(project.editStyleTemplate)
         ?.profile,
@@ -7425,15 +7447,15 @@ async function handleAi(
           ? plannerAnswerHold(project, sourceEvidence, input.answerHold) : undefined;
         const automaticTreatment = inferDirection
           ? creativeDirection(
-              project, presetWorkspace.brandKit, planningContext.speechEvidence, contacts,
+              cueProject, presetWorkspace.brandKit, planningContext.speechEvidence, contacts,
               !reviewedDialogue && measuredReveals.length >= 2
                 ? { direction: input.graphicRequest, packet: sourceEvidence, beats: measuredReveals }
                 : undefined,
               captionStyling && input.graphicRequest === "" ? answerHold : undefined,
-              !grade && !reviewedDialogue
+              !grade && !reviewedDialogue && !project.transcript.length
             )
           : undefined;
-        const sourceSilence = automaticTreatment && !reviewedDialogue &&
+        const sourceSilence = automaticTreatment && !reviewedDialogue && !caution &&
           !planningContext.speechEvidence.length && input.range?.end === project.duration
           ? await plannerSourceSilence(project, presetWorkspace.assets, sourceEvidence, async ids => {
               // Only local registrations for the current owner. The source itself
@@ -7469,7 +7491,7 @@ async function handleAi(
             )
           ? strikeOption(project, input.measuredLabelChanges, input.graphicRequest, sourceEvidence)
           : undefined;
-        const travel = automaticTreatment && !grade && !reviewedDialogue && !frameRetry &&
+        const travel = automaticTreatment && !grade && !reviewedDialogue && !frameRetry && !caution &&
             !planningContext.speechEvidence.length &&
             stringValue(input.command).includes(OPEN_DURATION + " " + DETECT_ENDING)
           ? highlightTravel(project, presetWorkspace.assets, sourceEvidence, input.graphicRequest, input.titleSurfaces)
@@ -7931,11 +7953,8 @@ async function handleAi(
           stockMedia
         );
         const qualityProject = captionTreatment
-          ? applyAutonomousCaptionTreatment(project, captionTreatment, output.changes)
-          : project;
-        // Human intent is separate from the generated editing command. Old
-        // clients default to automatic protection, never inferred permission.
-        const graphicRequest = stringValue(input.graphicRequest);
+          ? applyAutonomousCaptionTreatment(graphicProject, captionTreatment, output.changes)
+          : graphicProject;
         const requestedGraphicSources = requestsSavedGraphicDesign(graphicRequest, output.nativeGraphicDirectionQuote) ? graphicSources : [];
         // A selected Style is useful evidence on a blank full Build. It does
         // not make every new graphic an explicit design request.
@@ -8357,7 +8376,7 @@ async function handleAi(
               (optionalStyleGraphic ? " For these optional graphics the color fallback is disabled. Repair only the cue or withdraw it." : ""),
             JSON.stringify({
               command: input.command,
-              graphicRequest,
+              graphicRequest: quotedGraphicRequest,
               project: projectContext,
               captionTreatment,
               editorialCoverage,
@@ -8587,7 +8606,11 @@ async function handleAi(
             ? demonstrationFocus(qualityProject, changes, qualityAssets, checkpoint)
             : undefined;
           const protectedTravel = !anchored && !room ? preserveHighlightTravel(travel, changes) : undefined;
-          const settled = anchored ?? room ?? protectedTravel ?? settleAutomaticPush(qualityProject, changes, input.graphicRequest, activeDirectReference);
+          const heldText = !anchored && !room && !protectedTravel && inferDirection &&
+              !grade && !reviewedDialogue && !activeDirectReference
+            ? holdClosingText(qualityProject, changes, input.graphicRequest)
+            : undefined;
+          const settled = anchored ?? room ?? protectedTravel ?? heldText ?? settleAutomaticPush(qualityProject, changes, input.graphicRequest, activeDirectReference);
           if (settled) {
             try {
               assertExecutableEditPlan(settled);
@@ -8600,8 +8623,9 @@ async function handleAi(
                   !reviewed.omittedSounds?.length && !reviewed.omitted.length) {
                 const repaired = settled.filter((op, i) => op !== changes[i]).map(op => op.id);
                 changes = settled;
-                const note = anchored ? FOCUS_NOTE : room ? EDGE_NOTE : protectedTravel ? TRAVEL_NOTE : CAMERA_CONTINUITY_NOTE;
-                if (anchored || protectedTravel) {
+                const note = anchored ? FOCUS_NOTE : room ? EDGE_NOTE : protectedTravel ? TRAVEL_NOTE : heldText ? CLOSING_TEXT_NOTE : CAMERA_CONTINUITY_NOTE;
+                if (heldText) summary = `Prepared ${changes.length} changes. ${note}`;
+                else if (anchored || protectedTravel) {
                   editorialNotes = [];
                   summary = `Prepared ${changes.length} changes. ${note}`;
                 } else summary += " " + note;
@@ -8756,6 +8780,7 @@ async function handleAi(
           const notes = [...new Set(synced.map(c => c.reason))];
           if (changes.some(c => c.reason === FOCUS_NOTE)) notes.push(FOCUS_NOTE);
           if (changes.some(c => c.reason === TRAVEL_NOTE)) notes.push(TRAVEL_NOTE);
+          if (changes.some(c => c.reason === CLOSING_TEXT_NOTE)) notes.push(CLOSING_TEXT_NOTE);
           if (changes.some(c => c.reason === STYLE_CALLOUT_NOTE)) notes.push(STYLE_CALLOUT_NOTE);
           if (!qualityReview?.withdrawn.length && !qualityReview?.omittedSounds?.length)
             summary = `Prepared ${changes.length} changes. ${notes.join(" ")}`;

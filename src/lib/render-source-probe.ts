@@ -8,6 +8,8 @@ type ProbeEngine = {
 
 export interface RenderSourceMetadata {
   hasAudio: boolean;
+  /** 312 samples of verified Opus preroll, with the picture starting at zero. */
+  webmOpusPreroll?: true;
   opaquePicture?: { width: number; height: number };
   /** Only present after decoding the terminal video frames in this render. */
   terminalVideo?: {
@@ -57,6 +59,14 @@ async function report(engine: ProbeEngine, filename: string, args: string[]) {
   }
 }
 
+// The shipped Matroska demuxer reports -7 ms for 312 samples at 48 kHz on a
+// millisecond clock. By default FFmpeg shifts both streams forward, so even
+// a 0 ms picture misses its first tick under fps:round=up. Undo only that
+// proven input shift. Preserve the source timestamps, including VFR and cuts.
+export function sourceClockArguments(metadata?: RenderSourceMetadata): string[] {
+  return metadata?.webmOpusPreroll ? ["-itsoffset", "-0.007"] : [];
+}
+
 /** Header metadata never authorizes a hold by itself. Seek near the final second
  * for a small audio/video mismatch (decoding may start at an earlier keyframe),
  * then require the last frame to reach the declared video end. Unknown timing
@@ -100,6 +110,28 @@ export async function probeRenderSource(
     }
   }
   if (!video || !audio) return result;
+  const format = object(metadata.format);
+  if (
+    streams.length === 2 && format.format_name === "matroska,webm" &&
+    numeric(format.start_time) === -0.007 && numeric(video.start_time) === 0 &&
+    numeric(audio.start_time) === -0.007 && video.codec_name === "vp9" &&
+    audio.codec_name === "opus" && numeric(audio.sample_rate) === 48000 &&
+    video.time_base === "1/1000" && audio.time_base === "1/1000" &&
+    numeric(audio.extradata_size) === 19 && !video.extradata_size
+  ) {
+    // A negative timestamp alone may be an intentional offset. Confirm
+    // OpusHead, version 1, mono/stereo and little-endian pre-skip 0x0138.
+    // Ask only for these small codec headers. No extra frame decode.
+    const headers = await report(engine, filename, [
+      "-show_entries", "stream=codec_name,extradata", "-show_data",
+    ]);
+    const opus = Array.isArray(headers.streams)
+      ? headers.streams.map(object).find(s => s.codec_name === "opus")
+      : undefined;
+    if (typeof opus?.extradata === "string" &&
+        /^\s*00000000:\s+4f70 7573 4865 6164 010[12] 3801\s/i.test(opus.extradata))
+      result.webmOpusPreroll = true;
+  }
   const videoEnd = numeric(video.duration);
   const audioEnd = numeric(audio.duration);
   const containerEnd = numeric(object(metadata.format).duration);

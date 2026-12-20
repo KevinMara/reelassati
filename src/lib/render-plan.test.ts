@@ -59,6 +59,24 @@ const project = {
 } as EditProject;
 
 describe("timeline rendering", () => {
+  it("uses the sample clock before trimming only a verified primed WebM", () => {
+    function planFor(inPoint: number, confirmed: boolean) {
+      const clip = { ...project.clips[0], inPoint, muted: false };
+      const plan = buildRenderPlan(
+        { ...project, duration: 2, clips: [clip] }, assets, new Set(["video"]), 720,
+        new Map([["video", { hasAudio: true, webmOpusPreroll: confirmed ? true : undefined }]])
+      );
+      return plan.args[plan.args.indexOf("-filter_complex") + 1];
+    }
+    const align = "aresample=48000:async=1:first_pts=0";
+    const cut = planFor(6.68, true);
+    expect(cut).toContain(`[0:a]${align},atrim=`);
+    expect(cut.split(align)).toHaveLength(3);
+    for (const other of [planFor(0, true), planFor(6.68, false)]) {
+      expect(other).toContain("[0:a]atrim=");
+      expect(other.split(align)).toHaveLength(2);
+    }
+  });
   it("selects the alpha-preserving VP9 input decoder only for catalog alpha media", () => {
     const alphaAssets = assets.map(asset =>
       asset.id === "video"

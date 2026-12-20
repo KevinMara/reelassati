@@ -14,6 +14,37 @@ function transcribe(parts: string[], step = 0.25, phraseStarts?: number[]) {
 }
 
 describe("numeric continuations in fresh local recognition", () => {
+  it.each([
+    [" 100", "%", 12.78, 13.04, 13.06],
+    [" counter", "-flowing", 9.66, 10.7, 11.14],
+    [" ٧", "٪", 1, 1.2, 1.5],
+    [" prêt", "‑à", 1, 1.2, 1.5],
+  ] as const)("respects the exact joined spelling of %s%s and both clocks", (head, tail, a, b, c) => {
+    const text = (head + tail).trim();
+    const input: LocalSpeechOutput = {
+      text,
+      chunks: [{ text: head, timestamp: [a, b] }, { text: tail, timestamp: [b, c] }],
+    };
+    const [cue] = localSpeechSegments(input, 15);
+    expect(cue.words).toEqual([{ text, start: a, end: c }]);
+    expect(parseLocalTranscriptSegments([cue], 15)).toEqual([cue]);
+    const preset = getCaptionPreset("classic", { animation: "word-only" });
+    expect(captionRuns(cue, preset, b)).toEqual([{ text, active: true }]);
+    for (const variant of [
+      { ...input, phraseStarts: [b] },
+      { ...input, text: head + " " + tail },
+      { ...input, chunks: [input.chunks![0], { text: " " + tail, timestamp: [b, c] as [number, number] }] },
+    ]) expect(localSpeechSegments(variant, 15).flatMap(s => s.words)).toHaveLength(2);
+  });
+  it("preserves a dash, numeric range, isolated sign and intentional space", () => {
+    for (const [first, second] of [["and","—then"],["2","-4"],["50","-%"],["one"," ‑two"]]) {
+      const cues = localSpeechSegments({text:first+second,chunks:[
+        {text:first,timestamp:[0,1]},{text:second,timestamp:[1,2]},
+      ]},2);
+      expect(cues[0].words).toHaveLength(2);
+    }
+  });
+
   it("keeps measured number edges, both overlapping words and the next cue", () => {
     const chunks: LocalSpeechOutput["chunks"] = [
       { text: "sellers", timestamp: [25.72, 26.16] },

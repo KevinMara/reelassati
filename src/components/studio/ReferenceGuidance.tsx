@@ -3,6 +3,7 @@ import { decodeReferenceBrief } from "@contracts/reference-brief";
 import {
   EDIT_REFERENCE_ASPECTS,
   SCRIPT_REFERENCE_ASPECTS,
+  referenceMomentLimit,
   type ReferenceEvidence,
 } from "@/lib/reference-evidence";
 
@@ -96,7 +97,7 @@ export function ReferenceGuidance({ brief, summaryOnly = false }: {
   const state = (value: unknown) =>
     value === "present" ? ui("Present") : value === "absent" ? ui("Absent") : ui("Unknown");
   const measured = audio?.measured?.basis === "local-decoded-channels-v1";
-  const moments = data.observations.slice(0, 20)
+  const moments = data.observations.slice(0, referenceMomentLimit(data))
     .filter(row => row?.sourceAssetId === source.assetId &&
       Number.isFinite(row.start) && Number.isFinite(row.end) &&
       row.start >= 0 && row.start < row.end && row.end <= source.duration &&

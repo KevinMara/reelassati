@@ -255,11 +255,16 @@ function speechContext(
   for (const [i, row] of rows.entries()) {
     const prev = rows[i - 1];
     if (row.clipId !== clip.id || row.assetId !== clip.assetId ||
-        row.speaker !== rows[0].speaker || row.partial ||
+        row.speaker !== rows[0].speaker || (row.partial && !("cueWords" in row)) ||
         !(row.end > row.start && row.start >= 0 && row.end <= clip.duration + 1e-6) ||
         !near(row.sourceStart, row.start) || !near(row.sourceEnd, row.end) ||
         (prev && row.start < prev.end - 1e-6)) return;
-    if (first < i && !near(prev.end, row.start)) valid = false;
+    // Never call a suffix a complete thought when its first row was withheld.
+    // Resume normally after a sentence boundary.
+    const expected = prev && "id" in prev && typeof prev.id === "string"
+      ? Number(prev.id.slice("speech:".length)) + 1 : i;
+    if (row.partial || ("id" in row && row.id !== "speech:" + expected) ||
+        (first < i && !near(prev.end, row.start))) valid = false;
     const words = row.words;
     count += words.length;
     const text = row.text.trim();
@@ -425,7 +430,8 @@ export function creativeDirection(
     const label = matches.length === 1 && matches[0].text.trim() === span.text.trim()
       ? matches[0].speaker?.trim() : undefined;
     return {
-      id: `speech:${index}`, sourceClipId: span.clipId,
+      id: "id" in span && typeof span.id === "string" ? span.id : `speech:${index}`,
+      sourceClipId: span.clipId,
       start: span.start, end: span.end, speaker: label || span.speaker,
       text: span.partial ? span.words.map(w => w.text).join(" ") : span.text,
     };

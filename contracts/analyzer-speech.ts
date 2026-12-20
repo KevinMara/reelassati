@@ -31,7 +31,8 @@ export function sourceRecognitionStamp(
   const known = language === "it"
     ? ["italian-range-v1", "italian-range-v2", "italian-speech-v3", "italian-speech-v4"].includes(revision)
     : revision === LOCAL_WORD_RECOGNITION.revision ||
-      (language === "en" && revision === LOCAL_WINDOW_RECOGNITION.revision);
+      (language === "en" && (revision === LOCAL_WINDOW_RECOGNITION.revision ||
+        revision === LOCAL_WINDOW_RECOGNITION.previous));
   return known ? { localRecognition: { language, revision } } : {};
 }
 

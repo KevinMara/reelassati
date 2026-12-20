@@ -5,6 +5,7 @@ import { isExportModuleUnavailable as isModuleUnavailable } from "@/lib/export-r
 type Props = {
   route: string;
   children: ReactNode;
+  onModuleError?: (error: unknown) => void;
 };
 
 function RouteLoadError({ freshTab }: { freshTab?: string }) {
@@ -50,6 +51,10 @@ export class RouteLoadBoundary extends Component<Props> {
 
   static getDerivedStateFromError(error: unknown) {
     return { failed: true, freshTab: isModuleUnavailable(error) };
+  }
+
+  componentDidCatch(error: unknown) {
+    if (isModuleUnavailable(error)) this.props.onModuleError?.(error);
   }
 
   render() {

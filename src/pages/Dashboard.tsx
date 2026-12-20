@@ -1,4 +1,5 @@
 import { resolveSavedProject } from "@/lib/auth-next";
+import { recoverSavedEditorEntry } from "@/lib/editor-entry";
 import { pairedRoutes } from "@/lib/paired-routes";
 import { getUiLocale, translateUi, useUiText } from "@/lib/i18n/ui";
 import { RouteLoadBoundary } from "@/components/RouteLoadBoundary";
@@ -505,7 +506,7 @@ export default function Dashboard() {
   const { t } = useTranslation();
   const { user, logout, loading: authLoading } = useAuth();
   const { theme, toggleTheme } = useTheme();
-  const { loading: workspaceLoading, workspace } = useWorkspace();
+  const { loading: workspaceLoading, workspace, getUntouchedWorkspace } = useWorkspace();
   const location = useLocation();
   const [pinned, setPinned] = useState(
     () => localStorage.getItem("reelassati:sidebar-pinned") === "true"
@@ -852,7 +853,16 @@ export default function Dashboard() {
 
         <main className="studio-main flex-1 min-w-0 w-full">
           <Suspense fallback={<StudioPageFallback />}>
-            <RouteLoadBoundary route={path + location.search}>
+            <RouteLoadBoundary
+              route={path + location.search}
+              onModuleError={
+                path === "/dashboard/edit" && location.key === "default" && !workspaceLoading
+                  ? error => recoverSavedEditorEntry(
+                      error, path + location.search, user.email, getUntouchedWorkspace()
+                    )
+                  : undefined
+              }
+            >
               {workspaceLoading ? (
                 <StudioPageFallback />
               ) : (

@@ -1,6 +1,8 @@
 // Shared with the UI so rendering a saved note never loads the planning algorithms.
 export const CAMERA_CONTINUITY_NOTE =
   "Adjusted the camera movement to keep the framing continuous.";
+export const CLOSING_TEXT_NOTE =
+  "Kept the color grade and removed the proposed fade so the closing text stays visible.";
 export const EDGE_NOTE =
   "Eased back to the original framing before the moving foreground reached the side.";
 export const TRAVEL_NOTE =
@@ -12,6 +14,7 @@ export const STYLE_CALLOUT_NOTE =
 
 export const EDITORIAL_REPAIR_NOTES: readonly string[] = [
   CAMERA_CONTINUITY_NOTE,
+  CLOSING_TEXT_NOTE,
   EDGE_NOTE,
   TRAVEL_NOTE,
   FOCUS_NOTE,

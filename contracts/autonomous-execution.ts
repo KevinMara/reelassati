@@ -5,6 +5,7 @@ import type {
   TimelineClip,
 } from "./workspace";
 import { applyEditOperation } from "./edit-timeline";
+import { attachAnswerCard, attachReplacement } from "./replacement-cues";
 import { assertSupportingMedia } from "./supporting-media";
 import { auditAutomatedEdit } from "./automated-edit-audit";
 import type { PreservedSourceScene } from "./editorial-coverage";
@@ -716,10 +717,15 @@ export function executeAutonomousPlan(
               roots
             )
           : applyEditOperation(working, execution);
+      if (operation.type === "graphic" && operation.parameters?.answerCue)
+        working = attachAnswerCard(working, execution, assets);
       // Staging sound must not shrink the original clock before a later cut
       // addresses an intentional gap or outro within that clock.
-      if (operation.type === "sound")
+      if (operation.type === "sound") {
         working.duration = Math.max(before.duration, working.duration);
+        if (operation.parameters?.replacementCue)
+          working = attachReplacement(working, execution, assets);
+      }
     } catch (error) {
       throw fail(
         "execution_apply_failed",

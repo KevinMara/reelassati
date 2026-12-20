@@ -2,6 +2,7 @@ import type { InterfaceLanguage } from "@contracts/interface-language";
 import { videoOnlyUi } from "./ui-video-only";
 import {
   CAMERA_CONTINUITY_NOTE,
+  CLOSING_TEXT_NOTE,
   EDGE_NOTE,
   TRAVEL_NOTE,
   FOCUS_NOTE,
@@ -75,6 +76,37 @@ const briefFailure: Record<string, string> = {
   he: "לא ניתן להוריד את הוראות העריכה. יש לנסות שוב.",
   id: "Panduan penyuntingan tidak dapat diunduh. Coba lagi.",
   th: "ดาวน์โหลดคำแนะนำการตัดต่อไม่ได้ โปรดลองอีกครั้ง",
+};
+
+const closingTextNote: Record<string, string> = {
+  en: CLOSING_TEXT_NOTE,
+  it: "Ho mantenuto la correzione colore e tolto la dissolvenza proposta per lasciare visibile il testo finale.",
+  es: "Conservé la corrección de color y quité el fundido propuesto para que el texto final siga visible.",
+  fr: "J’ai conservé l’étalonnage et retiré le fondu proposé pour que le texte final reste visible.",
+  de: "Ich habe die Farbkorrektur beibehalten und die vorgeschlagene Ausblendung entfernt, damit der Schlusstext sichtbar bleibt.",
+  pt: "Mantive a correção de cor e retirei o desvanecimento proposto para que o texto final continue visível.",
+  nl: "Ik heb de kleurcorrectie behouden en de voorgestelde vervaging verwijderd zodat de eindtekst zichtbaar blijft.",
+  pl: "Zachowano korekcję barw i usunięto proponowane wygaszenie, aby tekst końcowy pozostał widoczny.",
+  ro: "Am păstrat corecția de culoare și am eliminat estomparea propusă pentru ca textul final să rămână vizibil.",
+  tr: "Son metnin görünür kalması için renk düzenlemesini korudum ve önerilen kararmayı kaldırdım.",
+  uk: "Збережено корекцію кольору й вилучено запропоноване згасання, щоб кінцевий текст залишався видимим.",
+  ru: "Цветокоррекция сохранена, а предложенное затемнение убрано, чтобы текст в конце оставался видимым.",
+  ar: "أبقيت على تصحيح الألوان وأزلت التلاشي المقترح ليظل النص الختامي ظاهرًا.",
+  hi: "रंगों का सुधार बनाए रखा और सुझाया गया फ़ेड हटा दिया ताकि अंत का टेक्स्ट दिखाई देता रहे।",
+  ja: "カラー調整を維持し、最後のテキストが見えるように提案されたフェードを取り除きました。",
+  ko: "색상 보정은 유지하고 마지막 문구가 계속 보이도록 제안된 페이드 효과를 제거했습니다.",
+  zh: "保留了调色，移除了建议的淡出效果，让片尾文字保持可见。",
+  vi: "Đã giữ phần chỉnh màu và bỏ hiệu ứng mờ dần được đề xuất để chữ ở cuối vẫn hiển thị.",
+  da: "Farvekorrektionen er bevaret, og den foreslåede udtoning er fjernet, så slutteksten forbliver synlig.",
+  sv: "Färgkorrigeringen är kvar och den föreslagna uttoningen har tagits bort så att sluttexten syns.",
+  no: "Fargejusteringen er beholdt og den foreslåtte uttoningen er fjernet slik at slutteksten fortsatt vises.",
+  fi: "Värimäärittely säilytettiin ja ehdotettu häivytys poistettiin, jotta lopputeksti pysyy näkyvissä.",
+  cs: "Barevné úpravy zůstaly zachovány a navržené stmívání bylo odstraněno, aby závěrečný text zůstal viditelný.",
+  hu: "A színkorrekció megmaradt, a javasolt elsötétítést eltávolítottam, hogy a záró szöveg látható maradjon.",
+  el: "Διατήρησα τη χρωματική διόρθωση και αφαίρεσα το προτεινόμενο σβήσιμο για να παραμείνει ορατό το τελικό κείμενο.",
+  he: "תיקון הצבע נשמר והעמעום המוצע הוסר כדי שטקסט הסיום יישאר גלוי.",
+  id: "Koreksi warna dipertahankan dan efek memudar yang disarankan dihapus agar teks penutup tetap terlihat.",
+  th: "คงการปรับสีไว้และนำเอฟเฟกต์เฟดที่เสนอออกเพื่อให้เห็นข้อความตอนจบได้ตลอด",
 };
 
 const edgeNote: Record<string, string> = {
@@ -1587,6 +1619,7 @@ export const editorReceiptUi = Object.fromEntries(
       [cameraContinuity.en]: cameraContinuity[language],
       ...frameRetryUi[language],
       [edgeNote.en]: edgeNote[language],
+      [closingTextNote.en]: closingTextNote[language],
       [preparedChanges.en]: preparedChanges[language],
       [travelNote.en]: travelNote[language],
       [focusNote.en]: focusNote[language],

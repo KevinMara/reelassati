@@ -10,6 +10,7 @@ import { PostHogPageviewTracker } from "@/components/analytics/PostHogPageviewTr
 import App from "./App";
 import { usePrivacyPreferences } from "@/components/compliance/PrivacyChoices";
 import { hashRouteForDeepLink } from "@/lib/deep-link";
+import { watchSavedEditorEntry } from "@/lib/editor-entry";
 
 const deepLink = hashRouteForDeepLink(
   location.pathname,
@@ -17,6 +18,7 @@ const deepLink = hashRouteForDeepLink(
   location.hash
 );
 if (deepLink) history.replaceState(null, "", deepLink);
+watchSavedEditorEntry();
 
 function OptionalAnalytics() {
   const preferences = usePrivacyPreferences();

@@ -240,6 +240,7 @@ export function alignReplacementConfirmation(
       typeof cue?.sceneId !== "string" || !cue.sceneId || cue.edge !== "start" || cue.align !== "peak" ||
       cue.speechId != null || cue.wordIndex != null || row.start != null || row.end != null ||
       row.parameters?.syncGraphicLabel || row.parameters?.syncGraphicSourceTime != null ||
+      row.parameters?.replacementCue != null || row.parameters?.replacementLink != null ||
       !confirmsAnswer(op, after.text.text)) return ops;
   const end = round(start + sound.duration);
   if (end + guard > Math.min(p.duration,second.quietUntil + offset,after.text.end + offset) ||
@@ -249,7 +250,13 @@ export function alignReplacementConfirmation(
       bed.targetClipIds?.length !== 1 || bed.targetClipIds[0] !== clip.id ||
       bed.parameters?.syncGraphicLabel || bed.parameters?.syncGraphicSourceTime != null ||
       (bed.parameters?.volume ?? 1) > .15)) return ops;
+  if (!clip.assetId) return ops;
   const aligned = { ...op, start, end,
+    parameters: { ...params, replacementCue: {
+      projectId: p.id, operationId: op.id, sourceClipId: clip.id,
+      sourceAssetId: clip.assetId, sourceTime: second.sourceTime,
+      delay: start - at, reviewedAt: after.reviewedAt, textId: after.text.id,
+    } },
     reason: "Start the full confirmation at the visible replacement " + after.text.text + "." };
   return ops.map(o => o === op ? aligned : o);
 }

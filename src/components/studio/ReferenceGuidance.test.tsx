@@ -4,6 +4,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
 import { INTERFACE_LANGUAGE_CODES, type InterfaceLanguage } from "@contracts/interface-language";
 import { encodeReferenceBrief } from "@contracts/reference-brief";
+import { AUTO_EDIT_DETAIL_LIMIT } from "@contracts/editor-chat";
 import { normalizeEditorChatState } from "@contracts/editor-chat-state";
 import { loadUiLocale } from "@/lib/i18n/load-ui-locale";
 import { displayAutoEditInput } from "@/lib/auto-edit-direction";
@@ -160,4 +161,72 @@ it("distinguishes a decoded signal from an unknown sound review", async () => {
   expect(html).toContain("Sound</strong> · Present");
   expect(html).toContain("Audio evidence · Unknown");
   expect(html).not.toContain("local-decoded");
+});
+
+it("keeps brief visual events and the final reveal through planning, storage and expanded review", async () => {
+  const { render } = await local("en");
+  const insights = Array.from({ length: 35 }, (_, i) => ({
+    start: i / 4, end: (i + 1) / 4, visualEvidence: "Visible cue " + i,
+    audioEvidence: "Unselected sound",
+  }));
+  const built = buildReferenceEvidence(source, { insights }, ["Transitions and graphics"]);
+  expect(built.sampledFrom).toBeUndefined();
+  expect(built.observations.map(row => row.note)).toEqual(insights.map(row => row.visualEvidence));
+  expect(built.observations[3]).toMatchObject({ start: .75, end: 1 });
+  const value = referenceEvidenceBrief(built);
+  expect(value.length).toBeLessThanOrEqual(AUTO_EDIT_DETAIL_LIMIT);
+  expect(value).not.toContain("Unselected sound");
+  const restored = normalizeEditorChatState({ messages: [{
+    role: "user", id: "request", text: "Auto-edit", createdAt: "2026-12-15T12:00:00Z",
+    inputDetails: [{ label: "Reference", value }],
+  }] })!.messages[0].inputDetails![0].value;
+  expect(restored).toBe(value);
+  const html = render(restored);
+  expect(html.match(/<li>/g)).toHaveLength(35);
+  expect(html).toContain("Visible cue 34");
+  expect(html).not.toContain(source.assetId);
+  expect(render(restored, true)).not.toContain("Visible cue");
+  expect(buildReferenceEvidence(source, { insights }, ["Hook structure"], "script").observations).toHaveLength(20);
+  const retention = insights.map(({ start, end, visualEvidence: note }) => ({ start, end, note }));
+  expect(buildReferenceEvidence(source, { retention }, ["Cut pacing"]).observations).toHaveLength(20);
+});
+
+it("still samples whole escaped notes within the original edit budget, retaining both ends and audio", () => {
+  const insights = Array.from({ length: 120 }, (_, i) => ({
+    start: i / 10, end: (i + 1) / 10, visualEvidence: i + '🎧\n"\\'.repeat(25),
+  }));
+  const measured = { basis: "local-decoded-channels-v1" as const, duration: source.duration,
+    channels: 2, peakDbfs: -1, rmsDbfs: -19, quiet: [], accents: [] };
+  const localAudio = { assetId: source.assetId, sourceDuration: source.duration, measured };
+  const sampled = buildReferenceEvidence({ ...source, localAudio }, { insights }, EDIT_REFERENCE_ASPECTS);
+  expect(sampled.sampledFrom).toBe(120);
+  expect(sampled.audio.measured).toEqual(measured);
+  expect(sampled.observations.length).toBeGreaterThan(20);
+  expect(sampled.observations[0].note).toBe(insights[0].visualEvidence);
+  expect(sampled.observations.at(-1)?.note).toBe(insights.at(-1)?.visualEvidence);
+  expect(referenceEvidenceBrief(sampled).length).toBeLessThanOrEqual(AUTO_EDIT_DETAIL_LIMIT);
+});
+
+it("retains the original distributed sample and a late flash when only some additional rows fit", async () => {
+  const { render } = await local("en");
+  const insights = Array.from({ length: 60 }, (_, i) => ({
+    start: i === 57 ? 11.56 : i / 5,
+    end: i === 56 ? 11.56 : (i + 1) / 5,
+    visualEvidence: "Visible shot " + i + " " + "x".repeat(180),
+    audioEvidence: "Private unselected channel.",
+  }));
+  const built = buildReferenceEvidence(source, { insights: [...insights].reverse() }, ["Cut pacing"]);
+  const starts = built.observations.map(row => row.start);
+  expect(starts.length).toBeGreaterThan(20);
+  expect(starts.length).toBeLessThan(60);
+  expect(starts).toEqual([...starts].sort((a, b) => a - b));
+  for (let i = 0; i < 20; i++) expect(starts).toContain(insights[Math.round(i * 59 / 19)].start);
+  expect(starts).toContain(11.56);
+  const value = referenceEvidenceBrief(built);
+  expect(value.length).toBeLessThanOrEqual(AUTO_EDIT_DETAIL_LIMIT);
+  expect(value).not.toContain("Private unselected channel");
+  const html = render(value);
+  expect(html).toContain(starts.length + " / 60");
+  expect(html).toContain("Visible shot 57 ");
+  expect(html).not.toContain(source.assetId);
 });

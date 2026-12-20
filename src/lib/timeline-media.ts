@@ -563,7 +563,7 @@ export function timelineThumbnails(
   asset: Asset,
   sourceTimes: readonly number[],
   signal: AbortSignal,
-  mode?: "timed-frames",
+  mode?: "timed-frames" | "confirm-label",
   refine?: "state-change",
   localCopyOnly = false
 ) {
@@ -833,9 +833,9 @@ export function timelineThumbnails(
         }),
         planning
       );
-  // A single-use blob URL cannot serve another job. Release its pictures
-  // with this request, without leaving a project-independent cache entry.
-  if (localCopyOnly) return produce(signal);
+  // Single-use blobs and explicit label confirmations need fresh pictures.
+  // Cache policy is separate from permission to fetch the bounded original.
+  if (localCopyOnly || mode === "confirm-label") return produce(signal);
   return thumbnailCache.get(
     `${planning ? "timed-frames:" : ""}${refine ? "state:" : ""}${identity(asset)}:${JSON.stringify(times)}`,
     produce,

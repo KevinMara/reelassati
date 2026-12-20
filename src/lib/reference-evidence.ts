@@ -82,19 +82,49 @@ function observationNote(picture: unknown, sound: unknown) {
   return first + "\n" + second;
 }
 
+// A structured edit review can contain up to 120 source intervals.
+// Short cues between longer shots can disappear in a fixed sample.
+export function referenceMomentLimit(evidence: ReferenceEvidence) {
+  return evidence.observationSource === "insights" &&
+    EDIT_REFERENCE_ASPECTS.some(key => evidence.selectedAspects.includes(key))
+    ? 120 : 20;
+}
+
 /** Sample whole observations across the source when the generated analysis
  * exceeds the display or planning limit. Keep both ends and exact clocks.
  * User instructions and previously saved references are never rewritten. */
 function fitReference(evidence: ReferenceEvidence): ReferenceEvidence {
   const rows = evidence.observations;
-  if (rows.length <= 20 && encodeReferenceBrief(evidence).length <= AUTO_EDIT_DETAIL_LIMIT)
-    return evidence;
+  const limit = referenceMomentLimit(evidence);
   const timeline = [...rows].sort((a, b) => a.start - b.start || a.end - b.end);
+  if (rows.length <= limit && encodeReferenceBrief(evidence).length <= AUTO_EDIT_DETAIL_LIMIT)
+    return rows.length <= 20 ? evidence : { ...evidence, observations: timeline };
+  // Count escaped JSON once per row. The empty array already includes its
+  // brackets, so only the commas between complete rows cost extra.
+  const base = { ...evidence, sampledFrom: rows.length, observations: [] };
+  const available = AUTO_EDIT_DETAIL_LIMIT - encodeReferenceBrief(base).length;
+  const sizes = timeline.map(row => JSON.stringify(row).length);
+  // Keep the original distributed sample intact. Increasing its size and
+  // resampling can remove an observation that previously reached the edit.
   for (let count = Math.min(20, timeline.length); count >= 0; count--) {
-    const observations = Array.from({ length: count }, (_, i) =>
-      timeline[Math.round(i * (timeline.length - 1) / Math.max(1, count - 1))]);
-    const result = { ...evidence, sampledFrom: rows.length, observations };
-    if (encodeReferenceBrief(result).length <= AUTO_EDIT_DETAIL_LIMIT) return result;
+    const indexes = Array.from({ length: count }, (_, i) =>
+      Math.round(i * (timeline.length - 1) / Math.max(1, count - 1)));
+    const used = indexes.reduce((sum, i) => sum + sizes[i], Math.max(count - 1, 0));
+    if (used > available) continue;
+    const kept = new Set(indexes);
+    if (limit > 20) {
+      let room = available - used;
+      const byDuration = timeline.map((row, i) => ({ i, span: row.end - row.start }))
+        .sort((a, b) => a.span - b.span);
+      for (const { i } of byDuration) {
+        if (kept.size >= limit) break;
+        const cost = sizes[i] + (kept.size ? 1 : 0);
+        if (kept.has(i) || cost > room) continue;
+        kept.add(i);
+        room -= cost;
+      }
+    }
+    return { ...base, observations: timeline.filter((_, i) => kept.has(i)) };
   }
   throw new Error("Measure an owned reference video before building its evidence.");
 }
@@ -208,8 +238,8 @@ export function buildReferenceEvidence(
       measurementNote: "Local mixed audio, source seconds only. Quiet ranges are level drops. Accents are sharp rises after quiet and may be words. No track, sound identity, effect or target timing is inferred.",
     },
   };
-  // Keep every formerly usable observation in a borderline brief. If a
-  // sample is necessary anyway, include the measurements in its budget.
+  // Preserve the established audio decision. For more than 20 moments the
+  // measurement was already included in the sampling budget.
   if (observations.length <= 20 && encodeReferenceBrief(withAudio).length > AUTO_EDIT_DETAIL_LIMIT &&
       encodeReferenceBrief(evidence).length <= AUTO_EDIT_DETAIL_LIMIT) {
     // Dropping measurement detail cannot reinstate a contradicted claim.

@@ -1,3 +1,12 @@
+import { captionRuns } from "./caption-runs";
+import { captionMotionFrame } from "./caption-motion";
+import { getCaptionPreset } from "./editor-presets";
+import { numberRevealAt, withNumberReveals } from "./number-reveal";
+import { verifiedReplacementLinks } from "./replacement-cues";
+import { executeAutonomousPlan } from "./autonomous-execution";
+import { revealCorrection } from "../src/lib/reveal-correction";
+import { moveClipGroup, deleteClipGroup, splitClipGroup, replaceTimelineClip } from "../src/lib/editor-manual";
+
 import { expect, it } from "vitest";
 import type { Asset, EditOperation, EditProject } from "./workspace";
 import { captureEditBlueprint } from "./edit-template-blueprint";
@@ -201,4 +210,98 @@ it("declines the entire pair when one clock, word, layout or binding is unsafe",
   for (const reply of ["no de puerta 28","evita de puerta 28","sale de ruta 28","sale de puerta 14"]) {
     expect(fixture(["what gate do we need?","no de puerta 14",reply]).run()).toBeUndefined();
   }
+});
+
+it.each([
+  ["what gate do we need?", "no de puerta 14", "sale de puerta 28"],
+  ["quel quai est indiqué?", "non dal binario 2", "parte dal binario 4"],
+  ["quale uscita serve?", "no en salida 12", "es en salida 8"],
+])("withholds just the confirmed digits in a new automatic caption after %s", (...lines) => {
+  const {p,measures} = fixture(lines);
+  const old = structuredClone(p);
+  const result = revealCorrection(p,measures,"");
+  const row = result.transcript.at(-1)!;
+  const last = row.words!.at(-1)!;
+  expect(numberRevealAt(row)).toBe(last.start);
+  expect(result.transcript.slice(0,-1)).toEqual(p.transcript.slice(0,-1));
+  expect(row.words).toEqual(p.transcript.at(-1)!.words);
+  const phase = { ...row, numberReveal:{text:row.text,phase:.25} };
+  const at = numberRevealAt(phase)!;
+  expect(withNumberReveals(p.transcript,[phase]).at(-1)).toEqual(phase);
+  for (const animation of ["none","active-word","word-pulse","word-reveal","word-only","word-fade"] as const) {
+    const preset = getCaptionPreset("classic",{animation});
+    const shown = (t: number) => captionRuns(phase,preset,t).filter(r => !r.hidden).map(r => r.text).join("");
+    expect(shown(at-.01)).not.toContain(last.text);
+    expect(shown(at+.01)).toContain(last.text);
+    if (animation === "none" || animation === "active-word")
+      expect(shown(at-.01).trim()).toBe(lines[2].split(" ").slice(0,-1).join(" "));
+  }
+  for (const unit of ["line","word","letter"] as const) {
+    const preset = getCaptionPreset("motion-rise",{animation:"motion",motion:{unit}});
+    const show = (t:number) => captionMotionFrame(phase,preset,t)!.units
+      .filter(u => u.opacity > 0).map(u => u.text).join("");
+    expect(show(at-.01)).not.toContain(last.text);
+    expect(show(at+.14)).toContain(last.text);
+  }
+  expect(p).toEqual(old);
+});
+
+it("uses the speech clock absent a clear attack and declines stale and user-timed text", () => {
+  const {p,measures} = fixture();
+  const peaks = new Float32Array(558).fill(.15), periodicity = new Uint8Array(558).fill(91);
+  const wave = {duration:9.3,peaks,periodicity};
+  const row = p.transcript.at(-1)!;
+  const last = row.words!.at(-1)!;
+  const run = () => numberRevealAt(revealCorrection(p,measures,"",wave).transcript.at(-1)!);
+  expect(run()).toBe(last.start);
+  const edge = Math.ceil(60*last.start)+3;
+  periodicity.fill(28,edge,edge+5);
+  expect(run()).toBeCloseTo(edge/60,6);
+  peaks[edge] = .00001;
+  expect(run()).toBe(last.start);
+  expect(revealCorrection(p,measures,"preview the answer")).toBe(p);
+  expect(revealCorrection(p,[],"")).toBe(p);
+  for (const phase of [-.1,.41,Infinity,NaN]) {
+    const forged = {...row,numberReveal:{text:row.text,phase}};
+    expect(withNumberReveals(p.transcript,[forged]).at(-1)).toBe(row);
+  }
+  row.id = "manual";
+  expect(revealCorrection(p,measures,"")).toBe(p);
+  row.id = "chat-caption-2";
+  last.start += .05;
+  expect(revealCorrection(p,measures,"")).toBe(p);
+});
+
+it("follows only the unedited saved answer through source edits and preserves manual cards", () => {
+  const {p,run,assets} = fixture();
+  const ops = run()!;
+  const draft = executeAutonomousPlan({...p,proposedChanges:structuredClone(ops)},ops,assets);
+  const get = (q:EditProject,id:string) => q.clips.find(c => c.id === id)!;
+  const move = (q:EditProject,id:string,by:number) => moveClipGroup(q,[id],id,get(q,id).start+by,1);
+  const card = get(draft,ops[1].id);
+  expect(ops[0].parameters?.answerCue).toBeUndefined();
+  expect(card.answerPictureId).toBe("take");
+  const next = move(draft,"take",.4);
+  expect(get(next,ops[0].id)).toEqual(get(draft,ops[0].id));
+  expect(get(next,card.id).start).toBeCloseTo(card.start+.4);
+  expect(get(deleteClipGroup(draft,["take"]),card.id)).toBeUndefined();
+  expect(get(deleteClipGroup(draft,[card.id]),"take")).toBeTruthy();
+  const split = splitClipGroup(draft,["take"],7,()=>"child").project;
+  expect(get(move(split,"child",.4),card.id).start).toBeCloseTo(card.start+.4);
+  const manual = move(draft,card.id,.25);
+  expect(get(manual,card.id).answerPictureId).toBeUndefined();
+  expect(get(move(manual,"take",.4),card.id).start).toBeCloseTo(card.start+.25);
+  const retitled = replaceTimelineClip(draft,card.id,{...card,graphic:{...card.graphic!,text:"Another message"}});
+  expect(get(move(retitled,"take",.4),card.id).start).toBe(card.start);
+  const locked = structuredClone(draft);
+  get(locked,card.id).locked = true;
+  expect(() => move(locked,"take",.4)).toThrow(/Unlock/);
+  expect(() => deleteClipGroup(locked,["take"])).toThrow(/Unlock/);
+  const stale = structuredClone(draft);
+  stale.sourceReviews![0].reviewedAt = "later";
+  expect(get(move(stale,"take",.4),card.id).start).toBe(card.start);
+  expect(get(verifiedReplacementLinks(draft,assets),card.id).answerPictureId).toBeUndefined();
+  const linked = structuredClone(draft);
+  get(linked,ops[3].id).graphicCue = {graphicClipId:card.id,edge:"start"};
+  expect(get(move(linked,"take",.4),card.id).start).toBe(card.start);
 });

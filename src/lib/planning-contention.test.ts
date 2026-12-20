@@ -1,7 +1,10 @@
 import type { Asset, EditProject } from "@contracts/workspace";
 import { afterEach, expect, it, vi } from "vitest";
 import { planningStills } from "./planning-stills";
-import { timelineThumbnails } from "./timeline-media";
+import { timelineThumbnails, TIMELINE_MEDIA_LIMITS } from "./timeline-media";
+
+const download = vi.hoisted(() => vi.fn());
+vi.mock("./platform-api", () => ({ platformApi: { downloadAssetBlob: download } }));
 
 const url = "data:image/jpeg;base64,/9j/2Q==";
 const source = (id: string) => ({
@@ -70,10 +73,52 @@ function fixture(count: number, slow: number) {
   };
 }
 afterEach(() => {
+  download.mockReset();
   vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
+
+it("reads each confirmation afresh while retaining bounded owner recovery for an expired preview", async () => {
+  const x = fixture(1, 0);
+  vi.useRealTimers();
+  const asset = { ...x.assets[0], url: "https://preview.example.invalid/expired" }, signal = x.controller.signal;
+  const get = vi.fn(async () => new Response(null, { status: 403 }));
+  vi.stubGlobal("fetch", get);
+  download.mockResolvedValue(new Blob(["mocked"], { type: asset.contentType }));
+  const src = vi.spyOn(HTMLVideoElement.prototype, "src", "set");
+  const expire = () => src.mockImplementationOnce(function(this: HTMLVideoElement) {
+    this.dispatchEvent(new Event("error"));
+  });
+  const first = await timelineThumbnails(asset, [.2], signal);
+  for (let i = 1; i <= 2; i++) {
+    expire();
+    expect(await timelineThumbnails(asset, [.2], signal, "confirm-label")).toEqual(first);
+    expect(get).toHaveBeenCalledTimes(i);
+    expect(download).toHaveBeenCalledTimes(i);
+    expect(download).toHaveBeenLastCalledWith(asset.id, expect.any(AbortSignal), {
+      maxBytes: TIMELINE_MEDIA_LIMITS.audioBytes,
+    });
+  }
+  expect(await timelineThumbnails(asset, [.2], signal)).toBe(first);
+  expect(x.starts).toHaveLength(3);
+});
+
+it.each(["timed-frames", "confirm-label"] as const)(
+  "never retrieves an original for a local-only %s request", async mode => {
+    const x = fixture(1, 0);
+    vi.useRealTimers();
+    const get = vi.fn();
+    vi.stubGlobal("fetch", get);
+    vi.spyOn(HTMLVideoElement.prototype, "src", "set").mockImplementationOnce(function(this: HTMLVideoElement) {
+      this.dispatchEvent(new Event("error"));
+    });
+    await expect(timelineThumbnails(x.assets[0], [.2], x.controller.signal, mode, undefined, true))
+      .rejects.toThrow("could not load");
+    expect(get).not.toHaveBeenCalled();
+    expect(download).not.toHaveBeenCalled();
+  }
+);
 
 it("lets five sources complete in three waves without replacing, omitting or inventing samples", async () => {
   const x = fixture(5, 4000);

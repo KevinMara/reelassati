@@ -1,4 +1,5 @@
 import { mapTranscriptTime } from "./transcript-timing";
+import { followReplacementCues } from "./replacement-cues";
 import { bindPlannedGraphicSounds, followGraphicSoundEdges } from "./graphic-sound-cues";
 import { captionOwner, projectSplitCaptions } from "./caption-projection";
 import {
@@ -149,7 +150,7 @@ export function rippleRemove(
     project.duration - length,
     contentDuration(clips, 0.2)
   );
-  return {
+  return followReplacementCues(project, {
     ...project,
     clips: grouped.clips,
     transcript,
@@ -162,7 +163,7 @@ export function rippleRemove(
           ? project.playhead - length
           : start
     ),
-  };
+  }, splits);
 }
 
 /** Remove only the union of selected time spans, across every unlocked track. */
@@ -205,7 +206,7 @@ export function resizeTimeline(project: EditProject, end: number): EditProject {
     throw new Error(
       "Unlock clips beyond the new end before shortening the edit."
     );
-  return normalizeClipGroups({
+  return followReplacementCues(project, normalizeClipGroups({
     ...project,
     duration: end,
     playhead: Math.min(project.playhead, end),
@@ -223,7 +224,7 @@ export function resizeTimeline(project: EditProject, end: number): EditProject {
     transcript: project.transcript
       .filter(s => s.start < end)
       .map(s => mapTranscriptTime(s, t => t, { start: 0, end })),
-  });
+  }));
 }
 
 /** Execute supported decisions on actual media, never merely mark a suggestion accepted. */
@@ -724,6 +725,9 @@ export function applyEditOperation(
       return mapped.text.trim() ? [mapped] : [];
     });
   }
+  // Silence already projected the occurrence with its exact split map.
+  if (op.type !== "silence")
+    next = followReplacementCues(project, next, captionSplits);
   next.duration = ["style", "audio", "caption", "split", "graphic"].includes(
     op.type
   )

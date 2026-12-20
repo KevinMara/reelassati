@@ -1,3 +1,4 @@
+import { automaticCueSource, cueTranscript, reliableWordRuns } from "./planning-speech";
 import { delegatesEditChoices } from "./automatic-direction";
 import { automaticCardFits } from "./automatic-card-fit";
 import { hasCrossingPlates } from "./native-slide-paint";
@@ -619,7 +620,7 @@ function graphicCorrectionInput(operation: EditOperation | undefined) {
   };
 }
 
-function cueSceneEvidence(project: EditProject, assets: Asset[], operation?: EditOperation) {
+function cueSceneEvidence(project: EditProject, assets: Asset[], automatic: boolean, operation?: EditOperation) {
   if (!operation) return [];
   return effectiveTimelineClips(project).flatMap(clip => {
     if (!clip.assetId || clip.hidden || clip.graphic || clip.transitionHandle ||
@@ -634,8 +635,9 @@ function cueSceneEvidence(project: EditProject, assets: Asset[], operation?: Edi
       project.sourceReviews?.find(item => item.assetId === clip.assetId)?.visualProtection,
       assets.find(asset => asset.id === clip.assetId)?.duration
     );
-    const timedSpeech = clip.muted || (clip.volume ?? 1) <= 0 ? [] :
-      project.sourceSpeech?.find(item => item.assetId === clip.assetId)?.segments ?? [];
+    const source = project.sourceSpeech?.find(item => item.assetId === clip.assetId);
+    const guardWords = automatic && automaticCueSource(source);
+    const timedSpeech = clip.muted || (clip.volume ?? 1) <= 0 ? [] : source?.segments ?? [];
     const spoken = timedSpeech.flatMap(segment => {
       if (segment.start >= sourceEnd || segment.end <= sourceStart) return [];
       const words = normalizeTranscriptWords(segment.text, segment.words);
@@ -643,7 +645,8 @@ function cueSceneEvidence(project: EditProject, assets: Asset[], operation?: Edi
         ? [{ start: segment.start, end: segment.end, text: segment.text }] : [];
       const audible = words.filter(word => word.start < sourceEnd && word.end > sourceStart &&
         word.start >= clip.inPoint && word.end <= clip.outPoint);
-      return audible.length ? [{ start: audible[0].start, end: audible.at(-1)!.end, text: audible.map(word => word.text).join(" ") }] : [];
+      const runs = guardWords ? reliableWordRuns(audible) : audible.length ? [audible] : [];
+      return runs.map(run => ({ start: run[0].start, end: run.at(-1)!.end, text: run.map(w => w.text).join(" ") }));
     });
     return [{ assetId: clip.assetId, timeline: { start, end }, source: { start: sourceStart, end: sourceEnd },
       visibleSourceText: observedText.filter(item => item.start < sourceEnd && item.end > sourceStart)
@@ -666,14 +669,16 @@ export function editPlanGraphicFeedback(
   const { draft } = draftAutonomousPlan(project, changes, assets, checkpoint);
   const protectedRegions = projectedSourceRegions(draft, assets, checkpoint);
   const roles = assignedCueLabels(changes, savedSources, request);
+  const automatic = delegatesEditChoices(request);
+  const captions = automatic ? cueTranscript(draft) : draft.transcript;
   return {
     rejected: review.omitted.map(decision => {
       const operation = changes.find(item => item.id === decision.operationId);
       return {
         ...decision,
-        scene: cueSceneEvidence(draft, assets, operation),
+        scene: cueSceneEvidence(draft, assets, automatic, operation),
         requestedBeatLabel: roles.get(decision.operationId),
-        editableCaptions: operation ? draft.transcript.filter(segment => segment.start < operation.end && segment.end > operation.start)
+        editableCaptions: operation ? captions.filter(segment => segment.start < operation.end && segment.end > operation.start)
           .map(({ start, end, text }) => ({ start, end, text })) : [],
         operation: graphicCorrectionInput(operation),
         layoutCandidates: (() => {

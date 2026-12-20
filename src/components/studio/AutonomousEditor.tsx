@@ -28,6 +28,7 @@ import {
   normalizeEditorChatState,
   retainEditorChatMessages,
 } from "@contracts/editor-chat-state";
+import { revealCorrection } from "@/lib/reveal-correction";
 import { applyAutonomousCaptionTreatment } from "@contracts/editorial-captions";
 import { placeFreshAutomaticCaptions } from "@contracts/automatic-caption-placement";
 import { automaticCaptionProtection } from "@contracts/automatic-caption-protection";
@@ -118,6 +119,7 @@ import {
   checkpointAnalyzerReport,
   type SavedAnalyzerReport,
 } from "@contracts/analyzer-report";
+import { AnalyzerCorrection, type SaveCorrection } from "./AnalyzerCorrection";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { workspaceSaveError } from "@/lib/workspace-save-error";
 import { AlertCircle, Loader2, Sparkles, Square } from "lucide-react";
@@ -248,9 +250,11 @@ export function AutonomousEditor({
   onBusyChange,
   onReviewedTranscription,
   activityHost,
+  saveCorrection,
   retryActivityId,
 }: {
   activityHost: HTMLElement | null;
+  saveCorrection?: SaveCorrection;
   retryActivityId?: string;
   onBusyChange: (busy: boolean) => void;
   onReviewedTranscription?: (runKey: string, assetId: string) => void;
@@ -1153,7 +1157,8 @@ export function AutonomousEditor({
           automaticChoices ? measureLabelChanges(working, runWorkspace.assets, signal,
             automaticDuration && durationMode === "none" &&
             !reviewedDialogue && !chosenCaptions &&
-            referenceBrief === (working.referenceStyleBrief ?? "")) : [],
+            referenceBrief === (working.referenceStyleBrief ?? ""),
+            (id, wave) => { readyWaves.set(id, wave); }) : [],
           automaticChoices && !referenceBrief
             ? measureShotLight(working, runWorkspace.assets, signal, undefined, value => { titleSurfaces = value; })
             : "",
@@ -1202,9 +1207,7 @@ export function AutonomousEditor({
             captionStyling: captions,
             contentReview: true,
             transitionPlanning: !gradeOnly,
-            graphicRequest: style.startsWith("ANALYZER OPTIMIZATION BRIEF")
-              ? ""
-              : style.trim(),
+            graphicRequest: style.trim(),
             effort: "max",
             selectedClipIds: [],
             range: gradeOnly ?? { start: 0, end: working.duration },
@@ -1213,6 +1216,14 @@ export function AutonomousEditor({
         );
         activeSourceRequest = undefined;
         checkpoint();
+        if (captions && automaticChoices && automaticDuration && durationMode === "none" &&
+            !useFrames && !reviewedDialogue && !chosenCaptions && !project.transcript.length &&
+            !unverifiedPictures.length && !result.changes.some(op => op.type === "caption") &&
+            measuredLabelChanges.length && working.clips.length === 1) {
+          const asset = runWorkspace.assets.find(a => a.id === working.clips[0].assetId);
+          if (asset) working = revealCorrection(working, measuredLabelChanges, style.trim(),
+            readyWaves.get(asset.id) ?? cachedTimelineWaveform(asset));
+        }
         if (useFrames) savedSteps.push(ui("K3 planned from sampled frames."));
         else if (inputsStillCurrent()) planCache.write(cacheKey, working, result, verifiedRepeat);
       }
@@ -1291,11 +1302,9 @@ export function AutonomousEditor({
           result.stockMedia ?? []
         ),
         checkpoint,
-        // Analyzer optimization contains generated recommendations, not a
-        // verbatim human instruction to add or cover source text.
-        {
-          request: style.startsWith("ANALYZER OPTIMIZATION BRIEF") ? "" : style,
-        },
+        // Preserve the same direction as the server. Graphic authority is
+        // checked separately against the project in graphicRequestScope.
+        { request: style.trim() },
         preservedSourceScenes(result.editorialCoverage, currentPlanningContext, changesToApply),
         delegatesEditChoices(style)
       );
@@ -1823,6 +1832,11 @@ export function AutonomousEditor({
           <section className="space-y-4">
             <div className="grid gap-5">
               <div>
+                {open && saveCorrection && project.analyzerOptimization?.selection && (
+                  <AnalyzerCorrection key={runKey} runKey={runKey}
+                    project={project} workspace={workspace} save={saveCorrection}
+                    onFinished={onFinished} disabled={busy || matching || referencePending} />
+                )}
                 <details
                   open={matchMode === "style"}
                   className="auto-edit-template mb-3 rounded-xl border border-sky-400/25 bg-sky-400/5 p-3"

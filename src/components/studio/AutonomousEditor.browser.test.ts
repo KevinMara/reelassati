@@ -89,6 +89,9 @@ const runEditor =
           const project={id:"project",title:"Test",platform:"instagram",aspectRatio:"9:16",duration:8,playhead:0,
             clips:[clip],transcript:[],proposedChanges:[],revisions:[],qualitySignals:[],
             editorChat:{mode:"ask",messages:[input,failure],maxCredits:200}};
+          if(scenario==="grade-analyzer")project.analyzerOptimization={
+            version:1,assetId:asset.id,createdAt,sourceDuration:8,brief:"ANALYZER OPTIMIZATION BRIEF"
+          };
           if(scenario==="protected-picture")project.sourceReviews=[{
             assetId:asset.id,reviewedAt:createdAt,summary:"A brief confirmation.",moments:[],
             captions:"absent",captionNote:"",audio:"absent",audioNote:"",
@@ -348,7 +351,7 @@ const runEditor =
       await render("window.configure('grade-locked')");
       expect(await page.evaluate("[...document.querySelectorAll('button')].find(b=>b.textContent.includes('Build my edit')).disabled")).toBe(true);
       expect(await page.evaluate("window.sent.length")).toBe(0);
-      for (const scenario of ["grade-extra", "grade", "grade-sampled"]) {
+      for (const scenario of ["grade-extra", "grade", "grade-sampled", "grade-analyzer"]) {
         await render("window.configure('" + scenario + "')");
         if (scenario === "grade-sampled") await render("window.choice().click()");
         await page.evaluate("window.clickAction('Build my edit')");

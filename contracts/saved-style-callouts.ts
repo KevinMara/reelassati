@@ -56,7 +56,7 @@ function sameField(heading: string, answer: string) {
 /** Two quiet gaps around a measured correction. The copy must come from the
  * actual question and a repeated noun paired with the confirmed number.
  * Do not turn a rejected value or an unrelated number into a new claim. */
-function phrases(p: EditProject, pair: NonNullable<ReturnType<typeof measuredPair>>) {
+export function correctionPhrases(p: EditProject, pair: NonNullable<ReturnType<typeof measuredPair>>) {
   const { clip, before, after, offset } = pair;
   const rows = [...p.transcript].sort((a,b) => a.start-b.start);
   const speech = p.sourceSpeech?.filter(s => s.assetId === clip.assetId);
@@ -105,6 +105,7 @@ function phrases(p: EditProject, pair: NonNullable<ReturnType<typeof measuredPai
   const box = heading[0].rect;
   if (Math.abs(box.x - after.rect.x) > .1 || Math.abs(box.y + box.height - after.rect.y) > .08) return;
   return {
+    reply,
     question: head[0].text + " " + label + "?",
     answer: next.slice(-2).map(w => w.text).join(" "),
     opening: head[0].start, clear: question.at(-1)!.end, until: denial.start,
@@ -144,7 +145,7 @@ export function savedStyleCallouts(
   if (!pair) return;
   const { clip, offset, fps, after } = pair;
   const reveal = graphicFrameBoundary(pair.second.sourceTime + offset, fps) / fps;
-  const copy = phrases(p,pair);
+  const copy = correctionPhrases(p,pair);
   if (!copy || first.start > copy.opening || first.end < copy.clear - .05 ||
       first.end > copy.until || second.start > copy.answerStart || second.start < copy.until ||
       second.end > after.text.end + offset + .001 || second.end - reveal < 1.2 ||
@@ -214,7 +215,13 @@ export function savedStyleCallouts(
       exampleId:binding.exampleId,layerId:binding.layerId,palette:[g.color,g.accent],
     }},graphic,sources);
     if (!styleSource?.palette) return;
-    return {...op,label:text,reason:STYLE_CALLOUT_NOTE,end,parameters:{graphicMode:"create",graphic,styleSource}};
+    return {...op,label:text,reason:STYLE_CALLOUT_NOTE,end,parameters:{graphicMode:"create",graphic,styleSource,
+      ...(i && clip.assetId && clip.inPoint === 0 ? { answerCue: {
+        projectId:p.id, operationId:op.id, sourceClipId:clip.id, sourceAssetId:clip.assetId,
+        sourceTime:pair.second.sourceTime, delay:reveal - pair.second.sourceTime - offset,
+        reviewedAt:after.reviewedAt, textId:after.text.id,
+      }} : {}),
+    }};
   });
   const [opening,answer] = cards;
   if (!opening || !answer) return;

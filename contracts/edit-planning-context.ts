@@ -18,11 +18,10 @@ import {
   type SharedMediaCatalogItem,
 } from "./shared-media-catalog";
 import { buildEditorialSpeechEvidence } from "./editorial-evidence";
-import { planningSpeech } from "./planning-speech";
+import { planningCues, planningSpeech } from "./planning-speech";
 import { editPlanningMedia } from "./edit-planning-media";
 import { editStyleSourceAssetIds } from "./edit-style-template";
 import { editSourceAssetIds } from "./media-attribution";
-import { sourceReviewFacts } from "./source-review";
 import { effectiveTimelineClips } from "./timeline-mixer";
 import {
   graphicPlanningSpace,
@@ -71,12 +70,13 @@ export function buildEditPlanningContext(
     Record<string, CatalogSoundPlanningObservation>
   > = {},
   personalTransitions: TransitionPreset[] = [],
-  speechRestarts?: unknown
+  speechRestarts?: unknown,
+  automaticCues = false
 ) {
-  const speechEvidence = planningSpeech(
-    project, buildEditorialSpeechEvidence(project), speechRestarts
-  ).map(
-    (speech, index) => ({ ...speech, id: `speech:${index}` })
+  const { speechEvidence, reviewFacts, caution } = planningCues(
+    project,
+    planningSpeech(project, buildEditorialSpeechEvidence(project), speechRestarts),
+    automaticCues
   );
   const byAsset = new Map(assets.map(asset => [asset.id, asset]));
   const footage = effectiveTimelineClips(project).filter(
@@ -101,7 +101,7 @@ export function buildEditPlanningContext(
       .sort((a, b) => b.reviewedAt.localeCompare(a.reviewedAt))[0];
     const speed = clip.speed ?? 1;
     return (
-      review ? (sourceReviewFacts(review).observations ?? []) : []
+      review ? (reviewFacts(review).observations ?? []) : []
     ).flatMap(observation => {
       const sourceStart = Math.max(clip.inPoint, observation.start);
       const sourceEnd = Math.min(
@@ -184,6 +184,8 @@ export function buildEditPlanningContext(
     ],
     [...projects, project]
   );
+  if (caution) for (const media of libraryMedia)
+    if (media.evidence) media.evidence = reviewFacts(media.evidence);
   const mediaExcerpts = libraryMedia.flatMap(asset => {
     if (!["video", "export"].includes(asset.kind) || !finite(asset.duration))
       return [];
@@ -235,6 +237,7 @@ export function buildEditPlanningContext(
       })
     ),
     speechEvidence,
+    ...(caution ? { speechCaution: caution } : {}),
     scenes,
     graphicLayout: graphicPlanningSpace(project, assets, scenes),
     libraryMedia,
@@ -379,6 +382,11 @@ export function resolveEditPlanningReferences(
     );
     // Only the compiler may supply the measured graphic-sync point.
     delete parameters.syncGraphicSourceTime;
+    delete parameters.replacementCue;
+    delete parameters.replacementLink;
+    delete parameters.answerCue;
+    delete parameters.answerPictureId;
+    delete parameters.numberReveal;
     if (operation.type !== "transition" && operation.targetClipIds !== undefined) {
       const supplied = typeof operation.targetClipIds === "string"
         ? [operation.targetClipIds] : operation.targetClipIds;
@@ -615,7 +623,7 @@ export function resolveEditPlanningReferences(
       const scene = context.scenes.find(row => row.id === cue.sceneId);
       const word =
         speech && cue.wordIndex !== undefined && Number.isInteger(cue.wordIndex)
-          ? speech.words[Number(cue.wordIndex)]
+          ? (speech.cueWords ?? speech.words)[Number(cue.wordIndex)]
           : undefined;
       if (
         (!speech && !scene) ||

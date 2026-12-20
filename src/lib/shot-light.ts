@@ -7,6 +7,7 @@ import {
   type TitleSurfaces,
 } from "@contracts/title-surface";
 import { timelineThumbnails, TIMELINE_MEDIA_LIMITS } from "./timeline-media";
+import { readingPanel } from "./reading-panel";
 
 type Sample = {
   time: number;
@@ -275,6 +276,12 @@ export async function measureShotLight(
         frames: coarse.map(p => ({ time: p.time, levels: p.surface!.levels })),
         ...(travel ? { highlight: travel.points } : {}),
       });
+    }
+    // Don't infer exposure from an expanding page changing the distribution
+    // of bright pixels. No extra decode or audience assumption is needed.
+    if (project.aspectRatio === "9:16" && !project.transcript?.length) {
+      const panel = readingPanel(coarse, c.inPoint, c.duration);
+      if (panel) return panel;
     }
     const step = lightStep(coarse);
     if (!step) return "";

@@ -1924,3 +1924,73 @@ for (const [language, labels] of Object.entries(queueFeedback)) {
     analyzerUi[language][key] = labels[index];
   });
 }
+
+const directText: Record<InterfaceLanguage, readonly [string, string, string]> = {
+  en: ["New text", "Replace this text only · no AI credits", "The words share an area with other content. Place the graphic manually."],
+  it: ["Nuovo testo", "Sostituisci solo questo testo · senza crediti IA", "Il testo condivide lo spazio con altri contenuti. Posiziona la grafica manualmente."],
+  es: ["Texto nuevo", "Sustituir solo este texto · sin créditos de IA", "El texto comparte espacio con otros elementos. Coloca el gráfico manualmente."],
+  fr: ["Nouveau texte", "Remplacer uniquement ce texte · sans crédits IA", "Le texte partage sa zone avec d’autres éléments. Placez le visuel manuellement."],
+  de: ["Neuer Text", "Nur diesen Text ersetzen · keine KI-Credits", "Der Text teilt sich den Bereich mit anderen Inhalten. Platziere die Grafik manuell."],
+  pt: ["Novo texto", "Substituir apenas este texto · sem créditos de IA", "O texto divide o espaço com outros elementos. Posicione o gráfico manualmente."],
+  nl: ["Nieuwe tekst", "Alleen deze tekst vervangen · geen AI-credits", "De tekst deelt de ruimte met andere inhoud. Plaats de afbeelding handmatig."],
+  pl: ["Nowy tekst", "Zastąp tylko ten tekst · bez kredytów AI", "Tekst zajmuje ten sam obszar co inne elementy. Umieść grafikę ręcznie."],
+  ro: ["Text nou", "Înlocuiește doar acest text · fără credite IA", "Textul împarte spațiul cu alte elemente. Poziționează grafica manual."],
+  tr: ["Yeni metin", "Yalnızca bu metni değiştir · yapay zekâ kredisi gerekmez", "Metin diğer içeriklerle aynı alanı paylaşıyor. Grafiği elle yerleştirin."],
+  uk: ["Новий текст", "Замінити лише цей текст · без кредитів ШІ", "Текст займає одну ділянку з іншими елементами. Розмістіть графіку вручну."],
+  ru: ["Новый текст", "Заменить только этот текст · без кредитов ИИ", "Текст занимает одну область с другими элементами. Разместите графику вручную."],
+  ar: ["النص الجديد", "استبدال هذا النص فقط · دون رصيد ذكاء اصطناعي", "يتشارك النص المساحة مع عناصر أخرى. ضع الرسم يدوياً."],
+  hi: ["नया टेक्स्ट", "सिर्फ़ यह टेक्स्ट बदलें · कोई AI क्रेडिट नहीं", "टेक्स्ट और दूसरी सामग्री एक ही जगह पर हैं। ग्राफ़िक को मैन्युअल तौर पर रखें।"],
+  ja: ["新しいテキスト", "このテキストだけを置換 · AI クレジット不要", "同じ領域に他の要素があります。グラフィックを手動で配置してください。"],
+  ko: ["새 텍스트", "이 텍스트만 교체 · AI 크레딧 불필요", "텍스트가 다른 콘텐츠와 같은 공간에 있습니다. 그래픽을 직접 배치하세요."],
+  zh: ["新文本", "仅替换此文本 · 不消耗 AI 点数", "此文本与其他内容位于同一区域。请手动放置图形。"],
+  vi: ["Văn bản mới", "Chỉ thay văn bản này · không tốn tín dụng AI", "Văn bản nằm cùng vùng với nội dung khác. Hãy đặt đồ họa thủ công."],
+  da: ["Ny tekst", "Erstat kun denne tekst · ingen AI-kreditter", "Teksten deler plads med andet indhold. Placer grafikken manuelt."],
+  sv: ["Ny text", "Ersätt bara denna text · inga AI-krediter", "Texten delar utrymme med annat innehåll. Placera grafiken manuellt."],
+  no: ["Ny tekst", "Erstatt bare denne teksten · ingen KI-kreditter", "Teksten deler plass med annet innhold. Plasser grafikken manuelt."],
+  fi: ["Uusi teksti", "Korvaa vain tämä teksti · ei tekoälykrediittejä", "Teksti jakaa alueen muun sisällön kanssa. Aseta grafiikka käsin."],
+  cs: ["Nový text", "Nahradit pouze tento text · bez kreditů AI", "Text sdílí prostor s jiným obsahem. Umístěte grafiku ručně."],
+  hu: ["Új szöveg", "Csak a szöveg cseréje · AI-kredit nélkül", "A szöveg más tartalommal osztozik a területen. Helyezd el a grafikát kézzel."],
+  el: ["Νέο κείμενο", "Αντικατάσταση μόνο αυτού του κειμένου · χωρίς μονάδες AI", "Το κείμενο μοιράζεται τον χώρο με άλλο περιεχόμενο. Τοποθετήστε το γραφικό χειροκίνητα."],
+  he: ["טקסט חדש", "החלפת טקסט זה בלבד · ללא נקודות AI", "הטקסט חולק שטח עם תוכן אחר. מקמו את הגרפיקה ידנית."],
+  id: ["Teks baru", "Ganti teks ini saja · tanpa kredit AI", "Teks ini berada di area yang sama dengan konten lain. Posisikan grafis secara manual."],
+  th: ["ข้อความใหม่", "แทนที่เฉพาะข้อความนี้ · ไม่ใช้เครดิต AI", "ข้อความอยู่ในบริเวณเดียวกับเนื้อหาอื่น โปรดวางกราฟิกด้วยตนเอง"],
+};
+for (const [language, labels] of Object.entries(directText)) {
+  if (!analyzerUi[language]) continue;
+  directText.en.forEach((key, index) => {
+    analyzerUi[language][key] = labels[index];
+  });
+}
+const missingText: Record<InterfaceLanguage, string> = {
+  en: "Could not verify the text position and timing. Place the graphic manually.",
+  it: "Non è stato possibile verificare la posizione e la durata del testo. Posiziona la grafica manualmente.",
+  es: "No se pudo verificar la posición y duración del texto. Coloca el gráfico manualmente.",
+  fr: "Impossible de vérifier la position et la durée du texte. Placez le visuel manuellement.",
+  de: "Position und Dauer des Textes konnten nicht bestätigt werden. Platziere die Grafik manuell.",
+  pt: "Não foi possível verificar a posição e a duração do texto. Posicione o gráfico manualmente.",
+  nl: "De positie en timing van de tekst konden niet worden bevestigd. Plaats de afbeelding handmatig.",
+  pl: "Nie udało się potwierdzić pozycji i czasu wyświetlania tekstu. Umieść grafikę ręcznie.",
+  ro: "Nu s-au putut verifica poziția și durata textului. Poziționează grafica manual.",
+  tr: "Metnin konumu ve zamanlaması doğrulanamadı. Grafiği elle yerleştirin.",
+  uk: "Не вдалося перевірити позицію й час показу тексту. Розмістіть графіку вручну.",
+  ru: "Не удалось проверить положение и время показа текста. Разместите графику вручную.",
+  ar: "تعذّر التحقق من موضع النص وتوقيته. ضع الرسم يدوياً.",
+  hi: "टेक्स्ट की जगह और समय की पुष्टि नहीं हो सकी। ग्राफ़िक को मैन्युअल तौर पर रखें।",
+  ja: "テキストの位置と表示時間を確認できませんでした。グラフィックを手動で配置してください。",
+  ko: "텍스트 위치와 표시 시간을 확인할 수 없습니다. 그래픽을 직접 배치하세요.",
+  zh: "无法核实文字的位置和显示时间。请手动放置图形。",
+  vi: "Không thể xác minh vị trí và thời gian hiển thị văn bản. Hãy đặt đồ họa thủ công.",
+  da: "Tekstens placering og timing kunne ikke bekræftes. Placer grafikken manuelt.",
+  sv: "Det gick inte att verifiera textens position och visningstid. Placera grafiken manuellt.",
+  no: "Kunne ikke bekrefte tekstens plassering og visningstid. Plasser grafikken manuelt.",
+  fi: "Tekstin paikkaa ja ajoitusta ei voitu varmistaa. Aseta grafiikka käsin.",
+  cs: "Polohu a čas zobrazení textu se nepodařilo ověřit. Umístěte grafiku ručně.",
+  hu: "Nem sikerült ellenőrizni a szöveg helyét és időzítését. Helyezd el a grafikát kézzel.",
+  el: "Δεν ήταν δυνατή η επαλήθευση της θέσης και του χρόνου εμφάνισης του κειμένου. Τοποθετήστε το γραφικό χειροκίνητα.",
+  he: "לא ניתן לאמת את מיקום הטקסט ואת זמני הצגתו. מקמו את הגרפיקה ידנית.",
+  id: "Posisi dan waktu teks tidak dapat diverifikasi. Posisikan grafis secara manual.",
+  th: "ตรวจสอบตำแหน่งและเวลาของข้อความไม่ได้ โปรดวางกราฟิกด้วยตนเอง",
+};
+for (const [language, label] of Object.entries(missingText)) {
+  if (analyzerUi[language]) analyzerUi[language][missingText.en] = label;
+}

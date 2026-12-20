@@ -245,7 +245,8 @@ export async function measureLabelChanges(
   project: EditProject,
   assets: Asset[],
   signal: AbortSignal,
-  checkNumbers = false
+  checkNumbers = false,
+  onMeasuredWaveform?: (assetId: string, wave: Awaited<ReturnType<typeof timelineWaveform>>) => void
 ) {
   const out: MeasuredLabelChange[] = [];
   const grouped = new Map<string, Target[]>();
@@ -366,6 +367,7 @@ export async function measureLabelChanges(
             }
             const wave = await timelineWaveform(localAsset, local);
             if (!localAsset.duration || Math.abs(wave.duration-localAsset.duration) > .02) continue;
+            if (target.reviewedAt) onMeasuredWaveform?.(localAsset.id, wave);
             const quietUntil = quietWindow(wave, sourceTime, clip.outPoint);
             if (quietUntil != null) {
               if (target.reviewedAt) {

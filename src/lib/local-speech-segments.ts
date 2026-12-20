@@ -23,7 +23,9 @@ export function localSpeechSegments(
       "The local model returned an invalid transcript. No paid fallback was started."
     );
   }
-  const measured = (output.chunks ?? []).flatMap((chunk, index) => {
+  const chunks = output.chunks ?? [];
+  const joined = new Set<{ text: string; start: number; end: number }>();
+  const measured = chunks.flatMap((chunk, index) => {
     if (
       !chunk ||
       typeof chunk.text !== "string" ||
@@ -53,7 +55,12 @@ export function localSpeechSegments(
         `The local model returned speech without usable word timings (word ${index + 1}: start=${String(start)}, end=${String(rawEnd)}, source=${duration}s). No paid fallback was started.`
       );
     }
-    return [{ text, start, end }];
+    const word = { text, start, end };
+    // Keep an explicit boundary in either spelling. Never attach a loose
+    // symbol or a bullet just because the two clocks happen to touch.
+    if (index && !/^\s/u.test(chunk.text) && !/\s$/u.test(chunks[index - 1].text))
+      joined.add(word);
+    return [word];
   });
   if (output.text.trim() && !measured.length)
     throw new Error(
@@ -124,12 +131,19 @@ export function localSpeechSegments(
   // Count the original slots so an in-cue join cannot pull in the next phrase.
   const words: typeof timed = [];
   const slots = [0];
+  const faithfulSpacing = chunks.map(c => c.text).join("").trim() === output.text.trim();
+  const number = /^[+\-−\p{Sc}]?\p{Nd}+(?:[.,٫٬．，]\p{Nd}+)*$/u;
   for (const [i, word] of timed.entries()) {
     const previous = words.at(-1);
+    const attached = faithfulSpacing && joined.has(word);
     if (
       previous && previous.end === word.start && !starts.has(word.start) &&
-      /^(?:[.,٫٬．，]\p{Nd}+)+[%٪％\p{Sc}]?[.,;:!?…。！？،؟]?$/u.test(word.text) &&
-      /^[+\-−\p{Sc}]?\p{Nd}+(?:[.,٫٬．，]\p{Nd}+)*$/u.test(previous.text)
+      ((number.test(previous.text) &&
+        (/^(?:[.,٫٬．，]\p{Nd}+)+[%٪％\p{Sc}]?[.,;:!?…。！？،؟]?$/u.test(word.text) ||
+          (attached && /^[%٪％][.,;:!?…。！？،؟]?$/u.test(word.text)))) ||
+        (attached && previous.text.length + word.text.length <= 64 &&
+          /^\p{L}[\p{L}\p{M}]*(?:[-‐‑]\p{L}[\p{L}\p{M}]*)*$/u.test(previous.text) &&
+          /^[-‐‑]\p{L}[\p{L}\p{M}]*[.,;:!?…。！？،؟]?$/u.test(word.text)))
     ) {
       previous.text += word.text;
       previous.end = word.end;

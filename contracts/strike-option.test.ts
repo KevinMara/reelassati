@@ -1,8 +1,12 @@
+import { applyEditOperation, rippleRemove } from "./edit-timeline";
+import { readReplacementCue, verifiedReplacementLinks } from "./replacement-cues";
+import { moveClipGroup, deleteClipGroup, replaceTimelineClip, pasteClipGroup, splitClipGroup } from "../src/lib/editor-manual";
+import { appendEditorRevisions, restoreEditorRevision } from "../src/lib/editor-history";
 import { expect, it } from "vitest";
-import type { EditOperation, EditProject } from "./workspace";
+import type { Asset, EditOperation, EditProject, EditRevision, TimelineClip } from "./workspace";
 import { alignReplacementConfirmation, selectedStrike, strikeOption, strikeTargets } from "./strike-option";
 import { catalogSoundPeakSeconds, editorAudioCatalog } from "./editor-audio-catalog";
-import { preflightAutonomousPlan, draftAutonomousPlan } from "./autonomous-execution";
+import { preflightAutonomousPlan, draftAutonomousPlan, executeAutonomousPlan } from "./autonomous-execution";
 import { editPlanQualityAssets } from "./edit-plan-quality";
 import { buildEditPlanningContext, resolveEditPlanningReferences } from "./edit-planning-context";
 
@@ -207,7 +211,11 @@ it.each(["zen-complete","zen-checkpoint"])("keeps all of %s on a distinct quiet 
   const result = run();
   expect(result[0].start - .237).toBeCloseTo(145/30,6);
   expect(result[0].end-result[0].start).toBeCloseTo(ops[0].end-ops[0].start,6);
-  expect(result[0].parameters).toBe(ops[0].parameters);
+  expect(result[0].parameters).toEqual({ ...ops[0].parameters, replacementCue: {
+    projectId: "lesson", operationId: "op0", sourceClipId: "take",
+    sourceAssetId: "board", sourceTime: 6.04,
+    delay: result[0].start - 5.04, reviewedAt: "first", textId: "current",
+  } });
   expect(result.slice(1)).toEqual(ops.slice(1));
   expect(ops).toEqual(copy);
 });
@@ -270,4 +278,139 @@ it("requires both clocks and an intact quiet tail, with no second trim across th
     if (key === "swipe") ops[0].parameters!.assetId = "catalog:paint-swipe-01";
     expect(run(), key).toBe(ops);
   }
+});
+
+const at = (p: EditProject, id: string) => p.clips.find(c => c.id === id)!;
+const hit = (p: EditProject) => at(p, "op0");
+function linkedConfirmation(imported = false) {
+  const { project, run } = confirmation("zen-complete", .237);
+  const assets = editPlanQualityAssets([{
+    id: "board", kind: "video", status: "ready", duration: 9, width: 640, height: 360,
+  } as Asset], []);
+  const ops = run();
+  project.proposedChanges = structuredClone(ops);
+  project.revisions = [];
+  if (imported) {
+    assets.push({ ...assets.find(a => a.id === ops[0].parameters!.assetId)!,
+      id: "owned", variantGroupId: "builtin-audio:zen-complete" });
+    ops[0].parameters!.assetId = "owned";
+  }
+  const draft: EditProject = JSON.parse(JSON.stringify(executeAutonomousPlan(project, ops, assets)));
+  const parent = at(draft, hit(draft).replacementLink!.pictureId);
+  const move = (p: EditProject, c: TimelineClip = parent, delta = .4) =>
+    moveClipGroup(p, [c.id], c.id, c.start + delta, c.lane ?? 1);
+  return { draft, assets, parent, move, start: hit(draft).start };
+}
+
+it("tracks the measured occurrence after a non-frame ripple and undoes each edit once", () => {
+  const { draft, parent, move, start } = linkedConfirmation();
+  expect(parent.id).not.toBe("take");
+  expect(start).toBeCloseTo(145/30, 6);
+  const moved = move(draft);
+  expect(hit(moved).start).toBeCloseTo(start + .4, 6);
+  const removed = deleteClipGroup(draft, [parent.id]);
+  expect(hit(removed)).toBeUndefined();
+  expect(hit(deleteClipGroup(draft, ["take"]))).toEqual(hit(draft));
+  expect(at(deleteClipGroup(draft, ["op0"]), parent.id)).toEqual(parent);
+  const revision = (p: EditProject, id: string): EditRevision =>
+    ({ id, label: id, createdAt: "", clips: p.clips, transcript: p.transcript, duration: p.duration });
+  for (const change of [moved, removed]) {
+    const saved = { ...change, ...appendEditorRevisions(draft, [revision(change, "after")], revision(draft, "before")) };
+    const undone = restoreEditorRevision(saved, 0);
+    expect(undone.clips).toEqual(draft.clips);
+    expect(restoreEditorRevision(undone, 1).clips).toEqual(change.clips);
+  }
+  const fresh = rippleRemove(draft, 1.2, 1.35);
+  expect(hit(fresh).start).toBeCloseTo(start - .15, 6);
+  expect(hit(move(fresh, at(fresh, parent.id))).start).toBeCloseTo(start + .25, 6);
+  const through = rippleRemove(draft, start - .1, start + .1);
+  expect(through.clips.some(c => c.assetId === hit(draft).assetId)).toBe(false);
+  expect(hit(draft).start).toBe(start);
+});
+
+it("uses the retained half-open piece, the inspector and the shared operation path", () => {
+  const { draft, parent, move, start } = linkedConfirmation();
+  const event = parent.start + 6.04 - parent.inPoint;
+  const split = splitClipGroup(draft, [parent.id], event, () => "child").project;
+  expect(hit(split).replacementLink?.pictureId).toBe("child");
+  expect(hit(move(split, at(split, "child"))).start).toBeCloseTo(start + .4, 6);
+  const shifted = replaceTimelineClip(draft, parent.id, { ...parent, start: parent.start + 1 });
+  expect(hit(shifted).start).toBeCloseTo(start + 1, 6);
+  const trimmed = replaceTimelineClip(draft, parent.id, {
+    ...parent, inPoint: 6.15, duration: parent.outPoint - 6.15,
+  });
+  expect(hit(trimmed)).toBeUndefined();
+  const apply = (type: "move" | "delete") => applyEditOperation(draft, {
+    ...draft.proposedChanges[0], type, targetClipIds: [parent.id], id: "separate",
+    parameters: { destination: parent.start + .3 },
+  });
+  expect(hit(apply("move")).start).toBeCloseTo(start + .3, 6);
+  expect(hit(apply("delete"))).toBeUndefined();
+  const duplicate = pasteClipGroup(draft, [hit(draft)], .5, () => "pasted").project;
+  expect(at(duplicate, "pasted").replacementLink).toBeUndefined();
+  expect(at(deleteClipGroup(duplicate, [parent.id]), "pasted").start).toBeCloseTo(.5);
+});
+
+it("protects locks, independent retiming and manual trims without retroactive relinking", () => {
+  const { draft, parent, move, start } = linkedConfirmation();
+  const locked = structuredClone(draft);
+  hit(locked).locked = true;
+  expect(() => move(locked)).toThrow(/Unlock/);
+  expect(() => deleteClipGroup(locked, [parent.id])).toThrow(/Unlock/);
+  const sound = hit(draft);
+  const gain = replaceTimelineClip(draft, sound.id, { ...sound, volume: .07 });
+  expect(hit(move(gain)).volume).toBe(.07);
+  expect(hit(move(gain)).start).toBeCloseTo(start + .4);
+  const moved = move(draft, sound, .1);
+  const back = move(moved, hit(moved), -.1);
+  const trimmed = replaceTimelineClip(draft, sound.id, { ...sound, duration: .2, outPoint: .2 });
+  for (const q of [back, trimmed]) {
+    expect(hit(q).replacementLink).toBeUndefined();
+    expect(hit(move(q)).start).toBeCloseTo(start, 6);
+    expect(hit(deleteClipGroup(q, [parent.id]))).toEqual(hit(q));
+  }
+});
+
+it("will not infer a link from matching words, markers on another occurrence or stale state", () => {
+  const { draft, parent, move, start } = linkedConfirmation();
+  const changes = [
+    (q: EditProject) => { delete hit(q).replacementLink; },
+    (q: EditProject) => { q.id = "different"; },
+    (q: EditProject) => { hit(q).assetId = "substitute"; },
+    (q: EditProject) => { hit(q).graphicCue = { graphicClipId: "title", edge: "start" }; },
+    (q: EditProject) => { q.sourceReviews![0].reviewedAt = "later"; },
+    (q: EditProject) => { at(q, parent.id).assetId = "replacement"; },
+    (q: EditProject) => { q.clips.push({ ...parent, id: "ambiguous" }); },
+    (q: EditProject) => { q.proposedChanges[0].targetClipIds = ["another"]; },
+    (q: EditProject) => { q.proposedChanges[0].parameters!.replacementCue!.sourceTime += .1; },
+    (q: EditProject) => { q.proposedChanges = []; },
+  ];
+  for (const mutate of changes) {
+    const q = structuredClone(draft);
+    mutate(q);
+    expect(hit(move(q)).start).toBe(start);
+    expect(hit(deleteClipGroup(q, [parent.id])).start).toBe(start);
+  }
+});
+
+it("checks catalog identity and accepted operation provenance on state recovery", () => {
+  const { draft, assets } = linkedConfirmation(true);
+  const op = draft.proposedChanges[0];
+  expect(op.parameters?.assetId).toBe("catalog:zen-complete");
+  expect(hit(draft).assetId).toBe("owned");
+  const marker = op.parameters!.replacementCue!;
+  for (const value of [null, [], { ...marker, delay: NaN }, { ...marker, extra: true },
+    { ...marker, sourceTime: -1 }, { ...marker, projectId: "x".repeat(257) }])
+    expect(readReplacementCue(value)).toBeUndefined();
+  const context = buildEditPlanningContext(draft, assets);
+  const [untrusted] = resolveEditPlanningReferences([{
+    type: "sound", start: 0, end: .1, parameters: { assetId: "catalog:zen-complete", replacementCue: marker },
+  }], context, draft.duration) as EditOperation[];
+  expect(untrusted.parameters?.replacementCue).toBeUndefined();
+  expect(hit(verifiedReplacementLinks(draft, assets)).replacementLink).toBeUndefined();
+  op.provenance = { operation: "edit-planning", marking: { status: "verified" } } as EditOperation["provenance"];
+  expect(hit(verifiedReplacementLinks(draft, assets)).replacementLink).toEqual(hit(draft).replacementLink);
+  for (const list of [assets.filter(a => a.id !== "owned"), assets.filter(a => a.id !== "board"),
+    assets.map(a => a.id === "owned" ? { ...a, variantGroupId: "other" } : a)])
+    expect(hit(verifiedReplacementLinks(draft, list)).replacementLink).toBeUndefined();
 });

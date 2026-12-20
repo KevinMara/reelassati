@@ -13,7 +13,7 @@ import {
 import { encodeNativeFrameProgram } from "./native-frame-encoding";
 import { visualLayerSourceFilter } from "./visual-layer-rendering";
 import { visualRenderFilter } from "./visual-rendering";
-import type { RenderSourceMetadata } from "./render-source-probe";
+import { sourceClockArguments, type RenderSourceMetadata } from "./render-source-probe";
 
 type FrameSize = { width: number; height: number };
 
@@ -112,6 +112,7 @@ export async function renderNativeTransition(
       ];
       if (asset.catalog?.alpha === true) args.push("-c:v", "libvpx-vp9");
       args.push(
+        ...sourceClockArguments(options.sourceMetadata.get(asset.id)),
         "-i",
         path,
         "-an",
