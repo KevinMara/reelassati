@@ -337,3 +337,65 @@ it("keeps optional stills within the real UTF8 JSON limit", () => {
   expect(new TextEncoder().encode(body).length).toBeLessThan(2_000_000);
   expect(JSON.parse(body)).not.toHaveProperty("sourceStills");
 });
+
+// A synthetic, independently located action. The video is trimmed to source
+// 4–14 and runs at 2x from timeline second 3.
+function turnedPiece(text: string) {
+  const project = makeProject(text);
+  const review = project.sourceReviews![0];
+  review.observations![1].end = 8;
+  review.visualProtection = {
+    version: 1, sourceDuration: 16, coverage: "partial",
+    reviewedRanges: [{ start: 5, end: 9 }], observedText: [],
+    regions: [{
+      id: "piece", kind: "demonstration", start: 5, end: 9, confidence: 0.9,
+      rect: { x: 0.25, y: 0.3, width: 0.4, height: 0.5 },
+    }],
+  };
+  return project;
+}
+
+it("compares the changed view with the contact rhythm on the retained clock", () => {
+  const peaks = [
+    { clipId: "take", observation: 0, at: 3.2, until: 3.8, peakAt: 3.4 },
+    { clipId: "take", observation: 2, at: 5.2, until: 5.7, peakAt: 5.3 },
+  ];
+  const picture = "A hand rotates the bowl, exposing the underside.";
+  const options = (p: EditProject, contacts = peaks) =>
+    creativeDirection(p, undefined, [], contacts).options;
+  for (const text of [picture, "La mano gira la ciotola mostrando il lato smaltato."]) {
+    const result = options(turnedPiece(text));
+    const demo = result.find(o => o.form === "demonstration");
+    expect(demo?.anchors).toMatchObject([{ clipId: "take", at: 4, until: 5 }]);
+    expect(demo?.cut).toContain("full rhythm");
+    expect(result.map(o => o.form)).toEqual(["demonstration", "contact", "preserve"]);
+    expect(JSON.stringify(result)).not.toContain(text);
+  }
+  const hasChoice = (p: EditProject, c = peaks) =>
+    options(p, c).some(o => o.cut.includes("full rhythm"));
+  for (const text of [
+    "The bowl is motionless. The underside is visible.",
+    "A hand rotates the bowl.",
+    "The camera turns, showing the other side.",
+    "It is unclear if a hand rotates the bowl, exposing the underside.",
+    "The label reads: " + picture,
+    "La mano non gira la ciotola mostrando il lato smaltato.",
+  ]) expect(hasChoice(turnedPiece(text)), text).toBe(false);
+  const p = turnedPiece(picture);
+  expect(hasChoice(p, peaks.slice(1))).toBe(false);
+  expect(hasChoice(p, [peaks[0], { ...peaks[1], clipId: "other" }])).toBe(false);
+  expect(hasChoice(p, [...peaks, { ...peaks[1], at: 4, until: 5, peakAt: 4.5 }])).toBe(false);
+  for (const edit of [
+    (q: EditProject) => { q.clips[0].inPoint = 7; },
+    (q: EditProject) => { q.clips[0].hidden = true; },
+    (q: EditProject) => { q.referenceStyleBrief = "Keep the pace"; },
+    (q: EditProject) => { q.sourceReviews![0].observations![1].confidence = null; },
+    (q: EditProject) => { q.sourceReviews![0].visualProtection!.reviewedRanges = []; },
+    (q: EditProject) => { q.sourceReviews![0].visualProtection!.regions[0].end = 7; },
+    (q: EditProject) => { q.sourceReviews![0].visualProtection!.regions[0].kind = "face"; },
+  ]) {
+    const q = turnedPiece(picture);
+    edit(q);
+    expect(hasChoice(q)).toBe(false);
+  }
+});

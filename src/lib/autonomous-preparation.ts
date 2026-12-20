@@ -1,5 +1,5 @@
 import type { Asset, EditProject } from "@contracts/workspace";
-import { isAutonomousSpeechSource, reportSpeechRows, sourceSpeechEligibility, type SourceSpeech } from "@contracts/source-speech";
+import { isAutonomousSpeechSource, reportSpeechRows, sourceSpeechEligibility, withBoundedReview, type SourceSpeech } from "@contracts/source-speech";
 import { isMeasuredSourceSilence } from "@contracts/analyzer-speech";
 import { isPrimaryFootage } from "@contracts/timeline-layers";
 import { mayNeedItalianSpeech, refreshBorrowedSpeech, sourceSpeechCache } from "./local-speech-cache";
@@ -85,6 +85,7 @@ type Transcript = {
   transcript: string;
   segments: EditProject["transcript"];
   localRecognition?: SourceSpeech["localRecognition"];
+  multilingualReview?: true;
   range?: SourceSpeech["range"];
   parentSpeechRecordId?: string;
   waveform?: TimelineWaveform;
@@ -510,14 +511,15 @@ export async function prepareAutonomousSources(input: {
       input.checkpoint();
       if (!eligible(result)) throw new Error("The new speech timing could not be verified.");
       input.cache.transcripts.set(key, result);
-      const measured = {
+      const measured = withBoundedReview({
         assetId: asset.id,
         segments: result.segments,
         provenance: result.provenance,
         ...(result.localRecognition && { localRecognition: result.localRecognition }),
+        ...(result.multilingualReview === true && { multilingualReview: true as const }),
         ...(result.parentSpeechRecordId && { parentSpeechRecordId: result.parentSpeechRecordId }),
         ...(result.range ? { range: result.range } : {}),
-      };
+      }, input.workspaceProjects, reports);
       const silent = silenceForAsset(measured);
       if (
         !(savedSpeech && working.sourceSpeech?.includes(savedSpeech)) &&

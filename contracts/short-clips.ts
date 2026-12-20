@@ -13,6 +13,8 @@ export interface ShortClipCandidate {
   start: number;
   end: number;
   evidence: "speech" | "observation" | "time-range";
+  /** Editable suggestion that may depend on the preceding or following passage. */
+  needsContext?: true;
   /** A source quotation or supplied observation. Time-only ranges have no excerpt. */
   excerpt: string;
 }
@@ -54,6 +56,41 @@ const settings = {
   interview: { target: 42, maximum: 75, gap: 2.8 },
   general: { target: 26, maximum: 60, gap: 2.0 },
 };
+
+// An ellipsis can close a thought. Treat it as open only across a nearby
+// continuation by the same speaker, never into another interview question.
+function interrupted(a: Utterance, b: Utterance | undefined, gap: number) {
+  return !!b && b.start - a.end <= gap && a.speaker === b.speaker &&
+    /(?:…|\.{3})[”’»"'）)\]]*$/u.test(a.text) && !question.test(b.text);
+}
+
+// Keep doubtful ranges editable. A repeated farewell in several languages
+// can be a fine ending to a short without making a complete short by itself.
+const thanksOnly = /^(?:(?:and|y|et|e|και)\s+)?(thank(?: you(?: very much)?|s)|gracias|merci|grazie|ευχαριστώ(?: πολύ)?)$/iu;
+// Strong causal links can cross a reflective pause. A closing tag on a
+// statement is weaker evidence for Q&A than a separate interview question.
+const consequence = /^(?:(?:entonces[,\s]+)?por eso|(?:and\s+)?that['’]s why|as a result|(?:ed è )?per questo|c['’]est pourquoi|deshalb)(?![\p{L}\d])/iu;
+const tagQuestion = /,\s*(?:¿?no(?:\s+\p{L}+)?|¿?verdad|right|vero|oder|non|n['’]est-ce pas)\s*\?$/iu;
+function contextNeeded(units: Utterance[], start: number, end: number, gap: number) {
+  const i = units.findIndex(u => u.start === start);
+  if (i < 0) return false;
+  const j = units.findIndex(u => u.end === end);
+  if (j >= i && interrupted(units[j], units[j + 1], gap)) return true;
+  const first = units[i], prior = units[i - 1];
+  if (!prior || prior.speaker !== first.speaker || question.test(first.text)) return false;
+  if (start - prior.end <= settings.interview.gap && consequence.test(first.text) &&
+      (!question.test(prior.text) || tagQuestion.test(prior.text))) return true;
+  if (question.test(prior.text)) return false;
+  if (start - prior.end <= gap &&
+      (interrupted(prior, first, gap) || continuation.test(first.text)))
+    return true;
+  if (end !== units.at(-1)?.end || end - start > 6) return false;
+  const parts = units.slice(i).flatMap(u => u.text.normalize("NFC")
+    .split(/[,.!?…;。！？\n]+/u).map(s => s.trim()).filter(Boolean));
+  const phrases = parts.map(s => thanksOnly.exec(s)?.[1].toLowerCase()
+    .replace(/^thank.+$/u, "thank").replace(/^ευχαριστώ πολύ$/u, "ευχαριστώ"));
+  return phrases.every(Boolean) && new Set(phrases).size >= 2;
+}
 
 /** Split a multi-sentence segment only when the actual words establish the cuts. */
 function timedSentences(
@@ -184,7 +221,8 @@ function speechCandidates(
       if (question.test(current.text) && (preset==="interview" || nearby)) continue;
       // Avoid ending on the enticing lead-in when the very next sentence
       // contains the explanation. If it won't fit, try another complete beat.
-      if (nearby && (setup.test(current.text) || continuation.test(next.text))) continue;
+      if (nearby && (setup.test(current.text) || continuation.test(next.text) ||
+          (interrupted(current, next, gap) && next.end - first.start <= maximum))) continue;
       const answer = question.test(first.text) && j > i;
       const speakerChange =
         answer &&
@@ -250,9 +288,11 @@ function completeObservation(units: Utterance[],start:number,end:number,preset:S
   let last=lo;
   while(last+1<units.length&&units[last+1].start<end)last++;
   while(lo>0 && units[lo].start-units[lo-1].end<=gap &&
-   (question.test(units[lo-1].text)||setup.test(units[lo-1].text)||continuation.test(units[lo].text))) lo--;
+   (question.test(units[lo-1].text)||setup.test(units[lo-1].text)||continuation.test(units[lo].text)||
+     interrupted(units[lo-1], units[lo], gap))) lo--;
   while(last+1<units.length && units[last+1].start-units[last].end<=gap &&
-   (question.test(units[last].text)||setup.test(units[last].text)||continuation.test(units[last+1].text))) last++;
+   (question.test(units[last].text)||setup.test(units[last].text)||continuation.test(units[last+1].text)||
+     interrupted(units[last], units[last+1], gap))) last++;
   if(preset==="interview"&&question.test(units[last].text)) return;
   return {start:Math.min(start,units[lo].start),end:Math.max(end,units[last].end)};
 }
@@ -412,7 +452,10 @@ export function discoverShortClips(
       )
         continue;
       const { id, start, end, evidence, excerpt } = item;
-      chosen.push({ id, start, end, evidence, excerpt });
+      chosen.push({ id, start, end, evidence, excerpt,
+        ...(evidence === "speech" && contextNeeded(units, start, end, settings[preset].gap)
+          ? { needsContext: true as const } : {}),
+      });
       regions.add(region);
       if (chosen.length === limit) break;
     }

@@ -4,11 +4,11 @@ import type {
   TimelineClip,
   WorkspaceDocument,
 } from "@contracts/workspace";
-import { shortCaptions } from "./clipping-project";
+import { needsMultilingualReview, shortCaptions } from "./clipping-project";
 import { sampleOwnedCanvas } from "./short-canvas-sampling";
 import { shortCanvas } from "./short-canvas";
 import { encodeShortMedia } from "./clipping-media";
-import { savedSourceSpeech, sourceSpeechEligibility } from "@contracts/source-speech";
+import { reportSpeechRows, savedSourceSpeech, sourceSpeechEligibility, withBoundedReview } from "@contracts/source-speech";
 import {
   captureUploadRequestScope,
   platformApi,
@@ -89,12 +89,13 @@ function editSignature(short: EditProject) {
       short.storyBeats,
       short.referenceStyleBrief,
       short.editStyleTemplate,
-      short.sourceSpeech?.map(({ assetId, segments }) => ({
-        assetId,
-        segments: segments.filter(segment =>
+      short.sourceSpeech?.map(record => ({
+        assetId: record.assetId,
+        ...(needsMultilingualReview(record) && { multilingualReview: true }),
+        segments: record.segments.filter(segment =>
           short.clips.some(
             clip =>
-              clip.assetId === assetId &&
+              clip.assetId === record.assetId &&
               clip.inPoint < segment.end &&
               segment.start < clip.outPoint
           )
@@ -154,7 +155,10 @@ function boundedVersion(
       delete words.sourceClipId;
       return words;
     });
-    return { assetId: asset.id, segments };
+    return {
+      assetId: asset.id, segments,
+      ...(needsMultilingualReview(record) && { multilingualReview: true as const }),
+    };
   });
   const now = new Date().toISOString();
   return {
@@ -225,8 +229,12 @@ function currentShort(
         .every(
           clip => bounds.start <= clip.inPoint && bounds.end >= clip.outPoint
         ))
-  )
-    return short;
+  ) {
+    const projected = withBoundedReview(own, workspace.projects, reportSpeechRows(workspace.analyzerReports));
+    return projected === own ? short : {
+      ...short, sourceSpeech: short.sourceSpeech?.map(row => row === own ? projected : row),
+    };
+  }
   const others =
     short.sourceSpeech?.filter(record => record.assetId !== assetId) ?? [];
   const withoutPartial = { ...short, sourceSpeech: others };

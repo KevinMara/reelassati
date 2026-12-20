@@ -19,6 +19,60 @@ const interview = [
 ];
 
 describe("source-clock clip candidates", () => {
+  it.each(["interview", "general"] as const)("finishes a nearby interrupted thought in %s", preset => {
+    const segments = [
+      speech(10, 36, "Their next topic was…", "A"),
+      speech(37, 40, "The public garden.", "A"),
+    ];
+    for (const observations of [undefined, [{ start: 17, end: 27, text: "A model of the garden." }]]) {
+      const clips = discoverShortClips({ duration: 80, preset, segments, observations });
+      expect(clips.map(c => [c.start, c.end, !!c.needsContext])).toEqual([[10, 40, false]]);
+    }
+    const lone = discoverShortClips({ duration: 80, preset, segments: segments.slice(0, 1) });
+    expect(lone[0].needsContext).toBeUndefined();
+    const distant = discoverShortClips({ duration: 80, preset, segments: [
+      segments[0], speech(45, 54, "An independent thought.", "A"),
+    ] });
+    expect(distant.map(c => c.needsContext)).toEqual([undefined, undefined]);
+    const other = discoverShortClips({ duration: 80, preset: "general", segments: [
+      segments[0], speech(37, 59, "An independent thought.", "B"),
+    ] });
+    expect(other[0]).toMatchObject({ start: 10, end: 36 });
+    expect(other[0].needsContext).toBeUndefined();
+  });
+  it.each(["interview", "general"] as const)("keeps a standalone repeated sign-off selectable in %s", preset => {
+    const last = (text: string, before = "We made it home.") => discoverShortClips({
+      duration: 40, preset, segments: [speech(1, 22, before), speech(26, 29, text)],
+    }).at(-1)!;
+    expect(last("Merci, and thank you.")).toMatchObject({ start: 26, end: 29, needsContext: true });
+    for (const ending of ["Thank you.", "Thank you, thanks.", "Gracias, gracias.", "Merci, and thank you for the lift.", "Tack.", "До встречи."])
+      expect(last(ending).needsContext).toBeUndefined();
+    expect(last("Merci, and thank you.", "How did you say it?").needsContext).toBeUndefined();
+    const joined = discoverShortClips({ duration: 25, preset, segments: [
+      speech(1, 15, "I figured out the answer."), speech(15.1, 17, "Gracias, and thank you."),
+    ] });
+    expect(joined.map(c => [c.start, c.end, !!c.needsContext])).toEqual([[1, 17, false]]);
+  });
+  it("keeps oversized dependencies editable without marking them ready", () => {
+    const clips = discoverShortClips({ duration: 85, preset: "general", segments: [
+      speech(0, 40, "Se había roto el motor."), speech(41.5, 70, "Entonces, por eso paramos."),
+    ] });
+    expect(clips[1]).toMatchObject({ start: 41.5, end: 70, needsContext: true });
+    const overflow = discoverShortClips({ duration: 85, preset: "general", segments: [
+      speech(0, 48, "The winner was..."), speech(49, 74, "The second candidate."),
+    ] });
+    expect(overflow.map(c => [c.start, c.end, c.needsContext])).toEqual([[0, 48, true], [49, 74, true]]);
+  });
+  it("distinguishes a causal link after a tag from an interview answer or a distant scene", () => {
+    const resolve = (text: string, start = 25.2, speaker?: string) =>
+      discoverShortClips({ duration: 70, preset: "general", segments: [
+        speech(1, 23, text), speech(start, 53, "And that's why we turned the car around.", speaker),
+      ] }).at(-1);
+    expect(resolve("The road was closed, right?")).toMatchObject({ start: 25.2, needsContext: true });
+    expect(resolve("Was the road closed?")?.needsContext).toBeUndefined();
+    expect(resolve("The road was closed, right?", 25.2, "Guest")?.needsContext).toBeUndefined();
+    expect(resolve("The road was closed, right?", 30)?.needsContext).toBeUndefined();
+  });
   it("keeps the premise and evidence when a visual observation isolates an answer",()=>{
     const [clip]=discoverShortClips({duration:95,preset:"general",segments:[
      speech(11,14,"Qual è la differenza?","A"),speech(14.1,18,"Ecco il risultato.","B"),

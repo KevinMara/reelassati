@@ -39,6 +39,17 @@ export function sourceRecognitionStamp(
   return known ? { localRecognition: { language, revision } } : {};
 }
 
+/** Retain a caution on a bounded copy without transferring the original's
+ * signed identity. A reviewed take or explicit subtitle file stands on its own. */
+export function needsMultilingualReview(source: SourceSpeech | undefined) {
+  if (!source) return false;
+  const p = source.provenance;
+  if (!p) return source.multilingualReview === true;
+  return p.marking?.status === "verified" &&
+    (!p.humanReview || p.humanReview.status === "not-reviewed") &&
+    sourceRecognitionStamp(source).localRecognition?.language === "mul";
+}
+
 /** Only an all-channel measurement of the complete source establishes silence.
  * An empty recognition result can still contain music or other sound. */
 export function isMeasuredSourceSilence(

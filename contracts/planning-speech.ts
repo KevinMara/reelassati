@@ -1,4 +1,4 @@
-import { sourceRecognitionStamp } from "./analyzer-speech";
+import { needsMultilingualReview, sourceRecognitionStamp } from "./analyzer-speech";
 import type { EditorialSpeechEvidence } from "./editorial-evidence";
 import { LOCAL_SPEECH_MODEL } from "./local-speech-model";
 import { sourceReviewFacts, type SourceReview } from "./source-review";
@@ -96,9 +96,7 @@ export function planningCues(
     if (source.provenance?.humanReview?.status === "rejected" || seen.has(source.assetId)) continue;
     seen.add(source.assetId);
     if (automaticCueSource(source)) eligible.add(source.assetId);
-    if (source.provenance?.marking?.status === "verified" &&
-        (!source.provenance.humanReview || source.provenance.humanReview.status === "not-reviewed") &&
-        sourceRecognitionStamp(source).localRecognition?.language === "mul")
+    if (needsMultilingualReview(source))
       multilingual.add(source.assetId);
   }
   const speed = new Map(project.clips.map(c => [c.id, c.speed ?? 1]));

@@ -1,4 +1,5 @@
-import { sourceSpeechEligibility, type SourceSpeech } from "@contracts/source-speech";
+import { needsMultilingualReview } from "@contracts/analyzer-speech";
+import { reportSpeechRows, sourceSpeechEligibility, withBoundedReview, type SourceSpeech } from "@contracts/source-speech";
 import type { EditProject, WorkspaceDocument } from "@contracts/workspace";
 
 async function id(parts: unknown[]) {
@@ -26,6 +27,7 @@ type Sources = Pick<WorkspaceDocument, "projects" | "analyzerReports">;
 export function sameRecording(a: SourceSpeech, b: SourceSpeech) {
   if (
     a.assetId !== b.assetId || a.range || b.range ||
+    needsMultilingualReview(a) !== needsMultilingualReview(b) ||
     a.provenance?.recordId !== b.provenance?.recordId ||
     a.provenance?.humanReview?.status === "rejected" ||
     b.provenance?.humanReview?.status === "rejected"
@@ -58,6 +60,10 @@ export function reusableShort(
     if (!eligible(prior)) return false;
   }
   if (!speech || speech.assetId !== assetId) return true;
+  // Keep the user's existing short if the old warning can be restored.
+  // Equal words alone cannot substitute a warned take for an explicit import.
+  const comparable = prior && withBoundedReview(prior, workspace.projects, reportSpeechRows(workspace.analyzerReports));
+  if (needsMultilingualReview(comparable) !== needsMultilingualReview(speech)) return false;
   return JSON.stringify(selectedWords(speech, start, end)) ===
     JSON.stringify(prior ? selectedWords(prior, start, end) : []);
 }

@@ -24,6 +24,7 @@ export const STILL_PACKET = 900000;
 export function encodeEditRequest<T extends {
   sourceStills?: PlannerStill[];
   contactPeaks?: readonly unknown[];
+  recordedRhythm?: import("./source-rhythm").RecordedRhythm;
   speechRestarts?: readonly unknown[];
   answerHold?: readonly unknown[];
   stationaryHold?: import("./stationary-hold").StationaryHold;
@@ -31,7 +32,7 @@ export function encodeEditRequest<T extends {
   input: T,
   requestId: string
 ) {
-  const { sourceStills, contactPeaks, speechRestarts, answerHold, stationaryHold, ...rest } = input;
+  const { sourceStills, contactPeaks, speechRestarts, answerHold, stationaryHold, recordedRhythm, ...rest } = input;
   const body = JSON.stringify({ ...rest, requestId });
   const encoder = new TextEncoder();
   // Give the original request and actual sampled pictures first claim
@@ -45,7 +46,13 @@ export function encodeEditRequest<T extends {
     }
     return result;
   };
-  if (!sourceStills?.length) return withObservations(body);
+  // This optional comparison must never displace another measurement.
+  const withRhythm = (base: string) => {
+    if (!recordedRhythm) return base;
+    const extra = base.slice(0, -1) + ',"recordedRhythm":' + JSON.stringify(recordedRhythm) + '}';
+    return encoder.encode(extra).length <= 2_000_000 ? extra : base;
+  };
+  if (!sourceStills?.length) return withRhythm(withObservations(body));
   let remaining = 2_000_000 - encoder.encode(body).length - 20;
   const kept: PlannerStill[] = [];
   const plates = [];
@@ -80,10 +87,10 @@ export function encodeEditRequest<T extends {
     const edge = edgeWindow(sourceStills);
     if (edge) {
       const extra = encoded.slice(0, -1) + ',"edgePassage":' + JSON.stringify(edge) + '}';
-      if (encoder.encode(extra).length <= 2_000_000) return extra;
+      if (encoder.encode(extra).length <= 2_000_000) return withRhythm(extra);
     }
   }
-  return encoded;
+  return withRhythm(encoded);
 }
 
 export function planningFootage(

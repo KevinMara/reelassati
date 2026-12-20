@@ -1,6 +1,38 @@
+import { needsMultilingualReview } from "./analyzer-speech";
+import { parseLocalTranscriptSegments } from "./local-transcript";
 import type { Asset, EditProject, WorkspaceDocument } from "./workspace";
 
 export type SourceSpeech = NonNullable<EditProject["sourceSpeech"]>[number];
+
+/** Some older bounded shorts kept a parent link but no warning. Recover only
+ * the caution on the working copy. A link cannot verify, approve or supply
+ * words. All available parents must agree on the measured excerpt. */
+export function withBoundedReview(
+  row: SourceSpeech,
+  projects: readonly EditProject[] = [],
+  additional: readonly SourceSpeech[] = []
+): SourceSpeech {
+  const { range, parentSpeechRecordId: parent } = row;
+  if (!range || row.provenance || row.multilingualReview !== undefined ||
+      typeof parent !== "string" || !parent.trim() || !row.segments?.length ||
+      !Number.isFinite(range.start) || !Number.isFinite(range.end) ||
+      range.start < 0 || range.end <= range.start) return row;
+  const candidates = projects.flatMap(p => p.sourceSpeech ?? []).concat(additional)
+    .filter(r => r.assetId === row.assetId && r.provenance?.recordId === parent);
+  if (!candidates.length) return row;
+  try {
+    const expected = JSON.stringify(parseLocalTranscriptSegments(row.segments));
+    for (const full of candidates) {
+      if (full.range || full.parentSpeechRecordId || !needsMultilingualReview(full)) return row;
+      const source = parseLocalTranscriptSegments(full.segments)
+        .filter(s => s.start < range.end && s.end > range.start);
+      if (JSON.stringify(source) !== expected) return row;
+    }
+    return { ...row, multilingualReview: true };
+  } catch {
+    return row;
+  }
+}
 
 /** Sound-design assets are not dialogue, including vocal SFX such as a shout.
  * Use recorded origin, never duration or filenames, to make this decision. */
@@ -167,6 +199,7 @@ export function projectWithSavedSourceSpeech(
 ): EditProject {
   const owned = new Set(assets.map(asset => asset.id));
   const borrowed = new Map<string, SourceSpeech>();
+  const cautions = new Map<SourceSpeech, SourceSpeech>();
   const excluded = new Set<SourceSpeech>();
   const reports = reportSpeechRows(analyzerReports);
   for (const assetId of new Set(project.clips.map(clip => clip.assetId))) {
@@ -175,19 +208,23 @@ export function projectWithSavedSourceSpeech(
     if (speech && !project.sourceSpeech?.includes(speech))
       borrowed.set(assetId, speech);
     else {
+      if (speech) {
+        const checked = withBoundedReview(speech, workspaceProjects, reports);
+        if (checked !== speech) cautions.set(speech, checked);
+      }
       // The boundary reader consumes every row, even when no donor exists.
       const eligible = sourceSpeechEligibility(project, assetId, workspaceProjects, reports);
       for (const row of project.sourceSpeech ?? [])
         if (row.assetId === assetId && !eligible(row)) excluded.add(row);
     }
   }
-  if (!borrowed.size && !excluded.size) return project;
+  if (!borrowed.size && !excluded.size && !cautions.size) return project;
   return {
     ...project,
     sourceSpeech: [
       ...(project.sourceSpeech ?? []).filter(
         source => !borrowed.has(source.assetId) && !excluded.has(source)
-      ),
+      ).map(source => cautions.get(source) ?? source),
       ...borrowed.values(),
     ],
   };

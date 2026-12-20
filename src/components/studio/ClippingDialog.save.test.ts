@@ -111,6 +111,8 @@ function dialog(start = initial()) {
   }, { interval: 5, timeout: 2000 });
   return {
     state, writes, read, opened, buttons, ranges,
+    choices: () => rows().map(row => elements(row).find(n => n.props.type === "checkbox")!.props.checked),
+    notes: () => render().filter(n => n.props.role === "note").map(text),
     errors: () => render().filter(n => n.props.role === "alert").map(text),
     async load(srt: string) {
       const field = render().find(n => n.props.type === "file")!;
@@ -146,6 +148,45 @@ Which part should I play again?
 00:30:58,000 --> 00:31:04,084
 Play the complete ending and check the last word.`;
 const original = [question, answer, later].join("\n\n");
+
+it("keeps context-dependent passages available for explicit selection", async () => {
+  const ui = dialog();
+  await ui.load("1\n00:00:01,000 --> 00:00:22,000\nWe made it home.\n\n2\n00:00:26,000 --> 00:00:29,000\nMerci, and thank you.");
+  expect(ui.choices()).toEqual([true, false]);
+  expect(ui.notes()).toContain("Preview this passage to check that it makes sense on its own.");
+  await ui.save(26);
+  expect(ui.errors()).toEqual([]);
+  expect(ui.state.local.projects[0].clips[0]).toMatchObject({ inPoint: 26, outPoint: 29 });
+});
+
+it("asks to check unreviewed multilingual recognition without overriding an import or preventing manual selection", async () => {
+  const workspace = initial();
+  const provenance = {
+    operation: "transcription", origin: "ai-assisted", provider: "Local browser",
+    model: "onnx-community/whisper-base_timestamped", recordId: "test-local",
+    marking: {status: "verified"}, humanReview: {status: "not-reviewed"},
+  };
+  workspace.projects = [{ id: "original-project", sourceSpeech: [{
+    assetId: asset.id, localRecognition: { language: "mul", revision: "speech-passages-v1" },
+    segments: [{id: "one", start: 487, end: 493, text: "First in French, puis en anglais."}],
+    provenance,
+  }] }] as never;
+  const ui = dialog(structuredClone(workspace));
+  expect(ui.choices()).toEqual([true]);
+  expect(ui.notes()).toContain("Check names and language changes against the recording, then select the cuts to save.");
+  expect(ui.buttons("Create shorts")[0].props.disabled).toBe(false);
+  await ui.save();
+  expect(ui.errors()).toEqual([]);
+  expect(ui.state.local.projects).toHaveLength(2);
+  const imported = dialog(structuredClone(workspace));
+  await imported.load(original);
+  expect(imported.choices()).toEqual([true, true]);
+  expect(imported.notes()).toEqual([]);
+  provenance.humanReview.status = "approved";
+  const approved = dialog(workspace);
+  expect(approved.choices()).toEqual([true]);
+  expect(approved.notes()).toEqual([]);
+});
 const correction = question + `
 
 2

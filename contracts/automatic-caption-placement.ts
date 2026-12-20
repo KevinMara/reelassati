@@ -1,4 +1,6 @@
 import { delegatesEditChoices } from "./automatic-direction";
+import { captionOnFrameGrid } from "./caption-frame-grid";
+import { sideCaptionBounds, sideCaptionLayout, type CaptionSide } from "./caption-side";
 import {
   graphicPaintBounds,
   motionCaptionBounds,
@@ -41,7 +43,27 @@ function captionBoxes(
   return [{ x: (canvas.width - width) / 2, y: top + motion.y * unit, width, height, leading }];
 }
 
-/** A single editable margin for a newly prepared track. Evaluate the final
+type Path = { side: CaptionSide; rect: Box };
+type Passage = { end: number; ids: string[]; sides: CaptionSide[]; hit: boolean };
+
+function sidePaths(
+  cue: TranscriptSegment, preset: CaptionPreset,
+  canvas: { width: number; height: number }
+): Path[] {
+  // Called only for a non-overlapping track. The original, ungrouped row
+  // must fit with room for both the last line and the caption outline.
+  const layout = sideCaptionLayout(cue, preset, [], "left");
+  if (!layout) return [];
+  return (["left", "right"] as const).flatMap(side => {
+    const rect = sideCaptionBounds({ ...layout, side }, preset, canvas);
+    if (rect.y < canvas.height * 0.08 || rect.y + rect.height > canvas.height * 0.9 ||
+        rect.x < canvas.width * 0.05 || rect.x + rect.width > canvas.width * 0.95)
+      return [];
+    return [{ side, rect }];
+  });
+}
+
+/** Prefer a single editable margin for a newly prepared track. Evaluate the final
  * composition, including the actual trims, speed, camera moves and titles.
  * Never reinterpret saved projects on load, preview or export. */
 export function placeFreshAutomaticCaptions(
@@ -76,7 +98,19 @@ export function placeFreshAutomaticCaptions(
         ? { width: asset.width, height: asset.height } : undefined;
       return { clip, size, evidence, reviewed: review?.captions === "absent" };
     });
-  const cues = projectDisplayCaptions(project).filter(c => c.text.trim()).sort((a, b) => a.start - b.start);
+  const visible = projectDisplayCaptions(project).filter(c => c.text.trim());
+  const cues = visible.map(c => captionOnFrameGrid(c, fps)).sort((a, b) => a.start - b.start);
+  // A regenerated or combined phrase can have a different identity and
+  // wrapping. Never attach a position hint to only part of that phrase.
+  const sideEligible = preset.animation === "none" && !project.referenceStyleBrief &&
+    !original.referenceStyleBrief && !project.transcript.some(row => row.numberReveal) &&
+    new Set(project.transcript.map(row => row.id)).size === project.transcript.length &&
+    visible.length === project.transcript.length && visible.every((cue, i) => {
+      const source = project.transcript[i];
+      return cue.id === source.id && cue.text === source.text &&
+        cue.start === source.start && cue.end === source.end;
+    });
+  const passages: Passage[] = [];
   // One margin moves every cue. Reject a candidate if even one frame would
   // conflict elsewhere. Prefer the least displacement on the same side.
   // Stay within the same 8% inset as the caption sides and the 40% control limit.
@@ -89,6 +123,16 @@ export function placeFreshAutomaticCaptions(
   for (const [i, cue] of cues.entries()) {
     // Concurrent text may stack differently in preview and libass.
     if (i && cues[i - 1].end > cue.start) return project;
+    // Keep consecutive lines on the same side. Only a pause of at least
+    // 200 ms separates reading groups. This is a layout heuristic.
+    let passage = passages.at(-1);
+    if (!passage || cue.start - passage.end >= 0.2) {
+      passage = { ids: [], end: cue.end, hit: false, sides: ["left", "right"] };
+      passages.push(passage);
+    }
+    passage.end = cue.end;
+    passage.ids.push(cue.id);
+    let paths = sideEligible && passage.sides.length ? sidePaths(cue, preset, canvas) : [];
     const end = Math.min(cue.end, project.duration);
     for (let n = Math.floor(Math.max(0, cue.start) * fps); n / fps < end; n++) {
       const t = n / fps;
@@ -114,6 +158,10 @@ export function placeFreshAutomaticCaptions(
           if (box) obstacles.push(box);
         }
       }
+      if (paths.length) paths = paths.filter(({ rect }) => !obstacles.some(other =>
+        rect.x < other.x + other.width && rect.x + rect.width > other.x &&
+        rect.y < other.y + other.height && rect.y + rect.height > other.y
+      ));
       for (const box of boxes) {
         const peers = obstacles.filter(other =>
           box.x < other.x + other.width + gap && box.x + box.width + gap > other.x
@@ -122,16 +170,32 @@ export function placeFreshAutomaticCaptions(
           box.x < other.x + other.width + pad && box.x + box.width + pad > other.x &&
           y < other.y + other.height + pad && y + height + pad > other.y
         );
-        if (conflicts(box.y, box.height, 0)) blocked = true;
+        if (conflicts(box.y, box.height, 0)) {
+          blocked = true;
+          passage.hit = true;
+        }
         const height = box.height + (box.leading ?? 0);
         candidates = candidates.filter(({ dy }) => {
           const y = box.y + dy - (edge === "bottom" ? box.leading ?? 0 : 0);
           return y >= gap && y + height <= canvas.height - gap && !conflicts(y, height, gap);
         });
-        if (!candidates.length) return project;
+        if (!candidates.length && !sideEligible) return project;
       }
     }
+    passage.sides = passage.sides.filter(side => paths.some(path => path.side === side));
   }
   if (!blocked) return project;
+  if (!candidates.length) {
+    // No shared vertical position is safe. Use an editable side only for a
+    // passage with a measured collision, and only if every frame clears.
+    const sides = new Map<string, CaptionSide>();
+    for (const passage of passages) {
+      if (!passage.hit || !passage.sides.length) continue;
+      for (const id of passage.ids) sides.set(id, passage.sides[0]);
+    }
+    if (!sides.size) return project;
+    return { ...project, transcript: project.transcript.map(row =>
+      sides.has(row.id) ? { ...row, captionSide: sides.get(row.id) } : row) };
+  }
   return { ...project, captionAppearance: { ...project.captionAppearance, margin: candidates[0].margin } };
 }

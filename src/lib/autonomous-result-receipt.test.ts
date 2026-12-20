@@ -10,8 +10,10 @@ import {
 import { INTERFACE_LANGUAGE_CODES } from "@contracts/interface-language";
 import {
   CAMERA_CONTINUITY_NOTE,
+  ORIGINAL_FRAME_NOTE,
   EDGE_NOTE,
   TRAVEL_NOTE,
+  SCORE_ROOM_NOTE,
   FOCUS_NOTE,
   STYLE_CALLOUT_NOTE,
 } from "@contracts/editorial-repair-notes";
@@ -56,8 +58,10 @@ describe("stopped Auto-edit receipts", () => {
     const ui = (key: string) => catalog[key] || key;
     for (const suffix of [
       CAMERA_CONTINUITY_NOTE,
+      ORIGINAL_FRAME_NOTE,
       EDGE_NOTE,
       TRAVEL_NOTE,
+      SCORE_ROOM_NOTE,
       FOCUS_NOTE,
       STYLE_CALLOUT_NOTE,
     ]) {

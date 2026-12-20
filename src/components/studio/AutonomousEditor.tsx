@@ -1,6 +1,7 @@
 import { delegatesEditChoices } from "@contracts/automatic-direction";
 import { beginGradeRun } from "@/lib/grade-correction";
 import { savedGradeCorrection } from "@contracts/grade-correction";
+import { measureRecordedRhythm } from "@contracts/source-rhythm";
 import { measureSourceContacts } from "@contracts/source-contact";
 import { cachedTimelineWaveform, TIMELINE_MEDIA_LIMITS, type TimelineWaveform } from "@/lib/timeline-media";
 import { confirmedEndingNotes } from "@contracts/ending-offer";
@@ -31,6 +32,7 @@ import {
 import { revealCorrection } from "@/lib/reveal-correction";
 import { applyAutonomousCaptionTreatment } from "@contracts/editorial-captions";
 import { placeFreshAutomaticCaptions } from "@contracts/automatic-caption-placement";
+import { withCaptionSides } from "@contracts/caption-side";
 import { automaticCaptionProtection } from "@contracts/automatic-caption-protection";
 import { measureLabelChanges } from "@/lib/measure-label-changes";
 import { ReviewedDialogueFile, useReviewedDialogue } from "./ReviewedDialogueFile";
@@ -1179,6 +1181,10 @@ export function AutonomousEditor({
           ? await measureStationaryHold(working, runWorkspace.assets, sourceStills, signal)
           : undefined;
         checkpoint();
+        const recordedRhythm = automaticChoices && !referenceBrief && !reviewedDialogue && !useFrames
+          ? measureRecordedRhythm(working, runWorkspace.assets, style, a =>
+              readyWaves.get(a.id) ?? cachedTimelineWaveform(a))
+          : undefined;
         const contactPeaks = automaticChoices && !referenceBrief && !reviewedDialogue
           ? measureSourceContacts(working, runWorkspace.assets, style, a =>
               readyWaves.get(a.id) ?? cachedTimelineWaveform(a))
@@ -1191,6 +1197,7 @@ export function AutonomousEditor({
             ...(useFrames ? { sourceMode: "timed-frames" as const } : {}),
             ...(measuredLabelChanges.length ? { measuredLabelChanges } : {}),
             ...(contactPeaks.length ? { contactPeaks } : {}),
+            ...(recordedRhythm ? { recordedRhythm } : {}),
             ...(answerHold.length ? { answerHold } : {}),
             ...(stationaryHold ? { stationaryHold } : {}),
             ...(!reviewedDialogue && prepared.speechRestarts?.length
@@ -1644,8 +1651,15 @@ export function AutonomousEditor({
           working = placed;
           // Publication can be interrupted between steps. Keep the final
           // automatic placement on every saved snapshot of this track.
+          const sided = placed.transcript.some(row => row.captionSide);
           for (const step of steps)
-            step.project = { ...step.project, captionAppearance: working.captionAppearance };
+            step.project = {
+              ...step.project,
+              captionAppearance: working.captionAppearance,
+              ...(sided && {
+                transcript: withCaptionSides(step.project.transcript, placed.transcript),
+              }),
+            };
         }
       }
       const problems = auditAutomatedEdit(auditBase, working, allAssets, undefined, graphicReview.preservedRoleBadges, delegatesEditChoices(style));

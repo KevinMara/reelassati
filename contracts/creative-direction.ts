@@ -3,9 +3,10 @@ import type { BrandKit, EditProject } from "./workspace";
 import { effectiveTimelineClips, timelineTrackGain } from "./timeline-mixer";
 import { buildEditorialSpeechEvidence } from "./editorial-evidence";
 import { isPrimaryFootage } from "./timeline-layers";
-import { sourceReviewFacts } from "./source-review";
+import { sourceReviewFacts, type SourceObservation } from "./source-review";
 import { endingOfferCheck } from "./ending-offer";
 import type { SourceContact } from "./source-contact";
+import type { SourceVisualEvidence } from "./source-visual-evidence";
 import { pairedLabelChanges, type PairedLabelInput } from "./paired-label-changes";
 
 /** These are competing ways to cut a particular moment, never a classification
@@ -109,6 +110,25 @@ type Moment = {
   weight: number;
 };
 const round = (n: number) => Math.round(n * 1000) / 1000;
+
+const inspection = "observed change of view between recorded contacts";
+
+// A demonstration box alone can be a stationary prop. Look for an observed
+// manipulation and a newly visible detail in the same short, located event.
+// Neither the contacts on either side nor the description certifies silence.
+function showsAnotherSide(o: SourceObservation, picture?: SourceVisualEvidence) {
+  if (
+    (o.confidence ?? 0) < 0.8 || o.end - o.start > 4 ||
+    !picture || picture.coverage === "unknown" ||
+    !picture.reviewedRanges.some(t => t.start <= o.start && t.end >= o.end) ||
+    !picture.regions.some(r => r.kind === "demonstration" && r.confidence >= 0.8 &&
+      r.start <= o.start && r.end >= o.end)
+  ) return false;
+  const text = o.visualEvidence.normalize("NFC").toLowerCase();
+  if (/["'“”‘’«»]|\b(?:camera|shot|caption|screen|label|says?|reads?|text|ocr|static|still|motionless|may|might|possibly|could|seems?|appears?|unclear|unknown|no|not|without|inquadra\w*|telecamera|scritta|testo|ferma|immobile|forse|sembra|non|senza)\b/u.test(text)) return false;
+  return /\b(?:hands?|fingers?|worker|maker|operator|person)\s+(?:turns?|rotates?|flips?|tilts?)\s+(?:the|an?|this)\b[^.;!?]{1,100}\b(?:show(?:s|ing)|reveal(?:s|ing)|expos(?:es|ing))\b[^.;!?]{0,60}\b(?:profile|side|underside|back|reverse|inside|edge|detail)\b/u.test(text) ||
+    /\b(?:mano|mani|persona|operatore|operatrice)\s+(?:gira|girano|ruota|ruotano|inclina|inclinano)\b[^.;!?]{1,100}\b(?:mostra|mostrano|mostrando|svela|rivelando)\b[^.;!?]{0,60}\b(?:profilo|lato|retro|interno|bordo|dettaglio)\b/u.test(text);
+}
 
 // Sparse semantic hints supply possible alternatives. Unknown language and
 // ambiguous labels fall through to direct visual judgment, never a default style.
@@ -377,7 +397,22 @@ export function creativeDirection(
       )
         continue;
       seen = true;
-      for (const key of signals(o.visualEvidence.replace(labelledProp, "$1")))
+      const observed = signals(o.visualEvidence.replace(labelledProp, "$1"));
+      const inspectionTurn =
+        !project.editStyleTemplate && !project.referenceStyleBrief?.trim() &&
+        !project.analyzerOptimization && until - at >= 0.4 &&
+        contacts.some(c => c.clipId === clip.id && c.until <= at) &&
+        contacts.some(c => c.clipId === clip.id && c.at >= until) &&
+        !contacts.some(c => c.clipId === clip.id && c.at < until && c.until > at) &&
+        showsAnotherSide(o, review.visualProtection);
+      if (inspectionTurn) {
+        put("demonstration", {
+          clipId: clip.id, at, until, basis: inspection, weight: o.confidence ?? 0,
+        });
+      }
+      for (const key of observed) {
+        // Keep independent cues without listing the same gesture again.
+        if (inspectionTurn && (key === "movement" || key === "reveal" || key === "demonstration")) continue;
         put(key, {
           clipId: clip.id,
           at,
@@ -385,6 +420,7 @@ export function creativeDirection(
           basis: "picture",
           weight: o.confidence ?? 0.65,
         });
+      }
     }
     for (const r of review.visualProtection?.regions ?? []) {
       const at = projectTime(r.start),
@@ -548,6 +584,10 @@ export function creativeDirection(
   const options = shortlist
     .sort((a, b) => b.score - a.score)
     .map(({ form, anchors }) => ({ form, anchors, ...treatments[form] }));
+  const demo = options.find(o => o.form === "demonstration");
+  if (demo?.anchors.some(a => a.basis === inspection)) {
+    demo.cut = "Keep prerequisites, contact and result together. If a repeat costs the clearest view of the turn, favor that view even when quieter. Compare the full rhythm if the result is already clear. Check each contact and its decay.";
+  }
   const explanation = options[0];
   if (hold && explanation?.form === "explanation" && !project.editStyleTemplate &&
       !project.referenceStyleBrief?.trim() && !project.transcript.length &&

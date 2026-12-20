@@ -1,3 +1,5 @@
+import { captionOnFrameGrid } from "@contracts/caption-frame-grid";
+export { captionOnFrameGrid, captionFrameTime } from "@contracts/caption-frame-grid";
 import {
   getCaptionPreset,
   type CaptionPreset,
@@ -70,31 +72,6 @@ export function captionAssStyle(
   const fields = `${face?.family ?? "DejaVu Sans"},${((width * p.size * fontHeight) / 100).toFixed(2)},${assColor(p.color)},${assColor(p.color)},${assColor(border)},${assColor(border)},${face ? (face.bold ? -1 : 0) : p.bold ? -1 : 0},${face?.italic ? -1 : 0},0,0,100,100,0,0,${p.background ? 3 : 1},${((width * p.outline) / 100).toFixed(2)},0,${alignment},${Math.round(width * 0.08)},${Math.round(width * 0.08)},${Math.round((height * p.margin) / 100)}`;
   // Encoding -1 enables automatic paragraph direction and whole-text shaping in libass.
   return `Style: Caption,${fields},1\nStyle: CaptionBidi,${fields},-1`;
-}
-
-/** Arithmetic on a moved cue can put an exact edge a few floating-point
- * increments past the frame. Only project those near-equalities for display.
- * Retain measured sub-frame times and the original transcript for editing. */
-export function captionFrameTime(time: number, fps: number) {
-  const edge = Math.round(time * fps) / fps;
-  return Math.abs(time - edge) <= Number.EPSILON * 4 * Math.max(1, Math.abs(time))
-    ? edge
-    : time;
-}
-
-export function captionOnFrameGrid(segment: TranscriptSegment, fps: number) {
-  const start = captionFrameTime(segment.start, fps);
-  const end = captionFrameTime(segment.end, fps);
-  const words = normalizeTranscriptWords(segment.text, segment.words);
-  if (!words) return { ...segment, start, end };
-  return {
-    ...segment, start, end,
-    words: words.map(w => ({
-      ...w,
-      start: captionFrameTime(w.start, fps),
-      end: captionFrameTime(w.end, fps),
-    })),
-  };
 }
 
 export function captionAssEvents(

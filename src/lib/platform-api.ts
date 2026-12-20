@@ -1395,6 +1395,7 @@ export const platformApi = {
       sourceMode?: "timed-frames";
       measuredLabelChanges?: import("@contracts/picture-beats").MeasuredLabelChange[];
       contactPeaks?: import("@contracts/source-contact").ContactPeak[];
+      recordedRhythm?: import("@contracts/source-rhythm").RecordedRhythm;
       speechRestarts?: import("@contracts/planning-speech").SpeechRestart[];
       answerHold?: import("@contracts/answer-hold").AnswerHold[];
       stationaryHold?: import("@contracts/stationary-hold").StationaryHold;

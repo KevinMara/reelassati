@@ -17,7 +17,7 @@ import { useUiText } from "@/lib/i18n/ui";
 import { readShortEnd, shortReleaseTarget } from "@/lib/short-speech-release";
 import { shortSpeechWarning } from "@/lib/speech-cut-safety";
 import {
-  clippingCaptionReview, clippingSpeech, createClippingProject, protectedShortReview,
+  clippingCaptionReview, clippingSpeech, createClippingProject, needsMultilingualReview, protectedShortReview,
 } from "@/lib/clipping-project";
 import { observeShortPreview, sampleShortCanvas, type CanvasSample, type ShortUpload } from "@/lib/short-canvas-sampling";
 import { shortSource } from "@/lib/short-canvas";
@@ -457,6 +457,7 @@ function ClipReview({
     () => clippingSpeech(workspace, asset.id, customSpeech),
     [workspace, asset.id, customSpeech]
   );
+  const checkLanguages = needsMultilingualReview(speech);
   const nearSpeech = useMemo(
     () => shortSpeechWarning(speech, asset.id),
     [speech, asset.id]
@@ -541,7 +542,7 @@ function ClipReview({
       title: (
         c.excerpt || asset.name.replace(/\.[^.]+$/, "") + " · " + (i + 1)
       ).slice(0, 100),
-      selected: true,
+      selected: !c.needsContext,
       ...edit,
     };
   });
@@ -881,6 +882,11 @@ function ClipReview({
         )}
         {progress && <span role="status">{progress}</span>}
       </div>
+      {checkLanguages && (
+        <p role="note" className="text-xs text-foreground/80">
+          {ui("Check names and language changes against the recording, then select the cuts to save.")}
+        </p>
+      )}
       <div className="space-y-3">
         {drafts.map((d, i) => (
           <fieldset
@@ -913,6 +919,11 @@ function ClipReview({
                 onChange={e => change(d.id, { title: e.target.value })}
               />
             </div>
+            {suggestions[i].needsContext && (
+              <p role="note" className="text-xs text-foreground/80">
+                {ui("Preview this passage to check that it makes sense on its own.")}
+              </p>
+            )}
             {suggestions[i].excerpt && (
               <p className="text-xs text-muted-foreground">
                 {suggestions[i].excerpt}

@@ -1,4 +1,5 @@
 import { projectFromEditBlueprint } from "@contracts/edit-template-blueprint";
+import { needsMultilingualReview } from "@contracts/analyzer-speech";
 import { freshShortCaptionLayout } from "./short-caption-layout";
 import { preferredRecordingSpeech, type SourceSpeech } from "@contracts/source-speech";
 import { mapTranscriptTime } from "@contracts/transcript-timing";
@@ -16,6 +17,8 @@ import type {
   TranscriptSegment,
   WorkspaceDocument,
 } from "@contracts/workspace";
+
+export { needsMultilingualReview };
 
 /** Selection belongs to this editor session. Never silently switch out
  * imported subtitles. A rejected machine receipt also excludes older copies. */
@@ -192,6 +195,7 @@ export function createClippingProject({
       : {
           assetId: asset.id,
           range: { start, end },
+          ...(needsMultilingualReview(speech) && { multilingualReview: true as const }),
           ...(speech.provenance?.recordId?.trim() && {
             parentSpeechRecordId: speech.provenance.recordId.trim(),
           }),

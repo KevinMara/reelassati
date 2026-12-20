@@ -12,6 +12,18 @@ const previous = (id: string, value: SourceSpeech = speech) =>
   ({ id, sourceSpeech: [value] }) as EditProject;
 
 describe("same short with explicit dialogue changes", () => {
+  it("keeps equal wording with different speech warnings in separate variants", async () => {
+    const base = await key([], speech);
+    const warned = { ...speech, multilingualReview: true as const };
+    const prior = previous(base, warned);
+    expect(sameRecording(speech, warned)).toBe(false);
+    expect(await key([prior], warned)).toBe(base);
+    const manual = await key([prior], speech);
+    expect(manual).not.toBe(base);
+    expect(await key([prior, previous(manual)], speech)).toBe(manual);
+    expect(await key([previous(base)], warned)).not.toBe(base);
+    expect(reusableShort(prior, { projects: [prior] }, "source", 4, 10, speech)).toBe(false);
+  });
   it("keeps a short with existing source captions separate from a previous double-caption edit", async () => {
     const old = await key([], speech);
     const protectedKey = (projects: EditProject[]) =>

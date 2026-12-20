@@ -315,6 +315,8 @@ export interface EditProject {
     range?: { start: number; end: number };
     /** A clipped copy can be invalidated with its parent. Never proof of approval. */
     parentSpeechRecordId?: string;
+    /** Caution only on copies. Never a source receipt, approval or recognition cache key. */
+    multilingualReview?: true;
     /** Client cache key for local decoding. Separate from signed model provenance. */
     localRecognition?: { revision: string; language: string };
     provenance?: import("./compliance").ContentProvenance;

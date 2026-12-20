@@ -7,6 +7,7 @@ import { alignPictureBeats, pictureBeats } from "../contracts/picture-beats";
 import { sampledPlate, matchPlateSound, alignPlateSound, PLATE_DIRECTION } from "./sampled-plate";
 import { creativeDirection, DIRECTION_GUIDANCE } from "../contracts/creative-direction";
 import { plannerSourceContacts } from "../contracts/source-contact";
+import { cameraCues, CAMERA_COMPARISON, compareAutomaticCamera } from "./automatic-camera";
 import { guardEndingOffer } from "./ending-offer";
 import { reviewedDialogueForPlan, REVIEWED_DIALOGUE_GUIDANCE } from "../contracts/reviewed-dialogue";
 import { automaticCatalogQuery, canAuthorizeGraphics, delegatesEditChoices, DETECT_ENDING, OPEN_DURATION } from "../contracts/automatic-direction";
@@ -116,6 +117,7 @@ import {
 } from "../contracts/editor-preset-catalog";
 import { plannerPresetPayload } from "./planner-preset-payload";
 import { plannerReviewPayload } from "./planner-review-payload";
+import { compareScoreOptions, leaveRoomForRecording, SCORE_COMPARISON, SCORE_COUNTERPOINT } from "./score-comparison";
 import { plannerSourceSilence, SOURCE_SILENCE_DIRECTION } from "./planner-source-silence";
 import { PresetContentError } from "../contracts/graphic-design-evidence";
 import { normalizeTransitionPresets } from "../contracts/transition-presets";
@@ -7095,6 +7097,7 @@ async function handleAi(
       sampledPlate?: unknown;
       edgePassage?: unknown;
       contactPeaks?: unknown;
+      recordedRhythm?: unknown;
       speechRestarts?: unknown;
       answerHold?: unknown;
       stationaryHold?: unknown;
@@ -7501,8 +7504,13 @@ async function handleAi(
             stringValue(input.command).includes(OPEN_DURATION + " " + DETECT_ENDING)
           ? highlightTravel(project, presetWorkspace.assets, sourceEvidence, input.graphicRequest, input.titleSurfaces)
           : undefined;
+        const scoreComparison = automaticTreatment && !grade && !reviewedDialogue && !frameRetry
+          ? compareScoreOptions(graphicProject, presetWorkspace.assets, input.graphicRequest, sourceEvidence,
+              planningContext, automaticTreatment, sourceSilence?.scope === "solo-score-option", input.recordedRhythm)
+          : undefined;
         const projectContext = {
           ...baseProjectContext,
+          ...(scoreComparison ? { scoreComparison } : {}),
           ...(travel ? { highlightTravel: { clipId: travel.clipId, samples: travel.points.map(p =>
             [p.time, p.x, p.y].map(n => Number(n.toFixed(4))) ), units: "timeline seconds, x and y fractions" } } : {}),
           ...(measuredStrike ? { measuredStrike } : {}),
@@ -7512,9 +7520,14 @@ async function handleAi(
           ...(automaticTreatment ? { creativeDirection: automaticTreatment } : {}),
           ...(sourceSilence ? { sourceSilence } : {}),
         };
+        const compareCamera = automaticTreatment && automaticPictureChoices && !grade && !reviewedDialogue &&
+          !frameRetry && cameraCues(graphicProject, input.graphicRequest, planningContext).length > 0;
         const captionDirection = [
           baseCaptionDirection,
+          compareCamera ? CAMERA_COMPARISON : "",
           sourceSilence ? SOURCE_SILENCE_DIRECTION : "",
+          scoreComparison ? SCORE_COMPARISON : "",
+          scoreComparison?.rhythm ? SCORE_COUNTERPOINT : "",
           plate ? PLATE_DIRECTION : "",
           measuredStrike ? STRIKE_DIRECTION : "",
           travel ? TRAVEL_DIRECTION : "",
@@ -8800,10 +8813,18 @@ async function handleAi(
             }, changes);
           }
         }
-        const final = guardEndingOffer(automaticTreatment?.continuity.offerCheck, input.graphicRequest, {
-          summary, changes, editorialCoverage, editorialNotes, qualityReview,
-        }, automaticTreatment ? project : undefined);
-        return publishPlan(final.summary, final.changes, final.editorialCoverage, final.editorialNotes, captionTreatment, final.qualityReview);
+        const prepared = { summary, changes, editorialCoverage, editorialNotes, qualityReview };
+        const compared = compareCamera && !stockReview.omitted.length
+          ? compareAutomaticCamera(qualityProject, qualityAssets, planningContext, graphicRequest,
+              output.cameraChoice, prepared, checkpoint)
+          : prepared;
+        const final = guardEndingOffer(automaticTreatment?.continuity.offerCheck, input.graphicRequest,
+          compared, automaticTreatment ? project : undefined);
+        const mixed = scoreComparison?.rhythm && !stockReview.omitted.length && final === prepared
+          ? leaveRoomForRecording(qualityProject, qualityAssets, graphicRequest, scoreComparison.rhythm,
+              output.scoreChoice, final, checkpoint)
+          : final;
+        return publishPlan(mixed.summary, mixed.changes, mixed.editorialCoverage, mixed.editorialNotes, captionTreatment, mixed.qualityReview);
       }
     );
   }

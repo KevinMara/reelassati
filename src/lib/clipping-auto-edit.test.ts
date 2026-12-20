@@ -10,6 +10,8 @@ import { sampleShortCanvas } from "./short-canvas-sampling";
 import { isEditableShort, prepareShortAutoEdit } from "./clipping-auto-edit";
 import { platformApi, verifyUploadRequestScope } from "./platform-api";
 import { encodeShortMedia } from "./clipping-media";
+import { planningCues } from "@contracts/planning-speech";
+import { buildEditorialSpeechEvidence } from "@contracts/editorial-evidence";
 
 vi.mock("./workspace-scope", () => ({ selectedBrand: () => "default" }));
 vi.mock("./platform-api", () => ({
@@ -125,6 +127,66 @@ function harness(initial = make()) {
 beforeEach(() => vi.resetAllMocks());
 
 describe("optional bounded Auto-edit", () => {
+  it("restores only the warning for an older bounded copy with an exact unreviewed source", async () => {
+    const parent = make();
+    parent.id = "saved-full";
+    const own = parent.sourceSpeech![0];
+    own.segments = [{id: "spoken", start: 11, end: 13, text: "Bonjour.",
+      words: [{text: "Bonjour.", start: 11, end: 13}]}];
+    own.provenance = {
+      operation: "transcription", origin: "ai-assisted", provider: "Local browser",
+      model: "onnx-community/whisper-base_timestamped", recordId: "test-local",
+      marking: {status: "verified"},
+    } as never;
+    own.localRecognition = { language: "mul", revision: "speech-passages-v1" };
+    const short = createClippingProject({
+      asset: source, projectId: shortId, title: "Keep my title", start: 10, end: 20,
+      sourceSpeech: own, keepFullSourceSpeech: false,
+    });
+    delete short.sourceSpeech![0].multilingualReview;
+    const before = structuredClone(short);
+    const app = harness(short);
+    app.local().projects.push(parent);
+    app.server().projects.push(structuredClone(parent));
+    const first = await app.run();
+    const second = await app.run();
+    expect(first.id).toBe(second.id);
+    expect(encodeShortMedia).toHaveBeenCalledOnce();
+    expect(short).toEqual(before);
+    expect(first.sourceSpeech![0]).toEqual({
+      assetId: "bounded", segments: expect.any(Array), multilingualReview: true,
+    });
+  });
+  it.each([true, false])("preserves only the review caution on the new media (full take %s)", async full => {
+    for (const status of ["not-reviewed", "approved"]) {
+      const short = createClippingProject({
+        asset: source, projectId: shortId, title: "Mixed", start: 3600, end: 3610,
+        keepFullSourceSpeech: full,
+        sourceSpeech: {
+          ...make().sourceSpeech![0],
+          localRecognition: { language: "mul", revision: "speech-passages-v1" },
+          provenance: {
+            operation: "transcription", origin: "ai-assisted", provider: "Local browser",
+            model: "onnx-community/whisper-base_timestamped", recordId: "original-only",
+            marking: {status: "verified"}, humanReview: {status},
+          } as never,
+        },
+      });
+      const original = structuredClone(short);
+      const next = await harness(short).run();
+      expect(short).toEqual(original);
+      const caution = status === "not-reviewed";
+      for (const project of [short, next]) {
+        const rows = buildEditorialSpeechEvidence(project);
+        expect(planningCues(project, rows, true).reviewClips).toEqual(caution ? ["clip-" + shortId] : []);
+        expect(planningCues(project, rows, false).reviewClips).toEqual([]);
+      }
+      const bounded = next.sourceSpeech![0];
+      expect(bounded).toEqual({assetId: "bounded", segments: expect.any(Array),
+        ...(caution && { multilingualReview: true })});
+      expect(bounded.segments).toMatchObject([{ start: 1, end: 3, text: "Keep this." }]);
+    }
+  });
   it.each(["local", "remote", "report"])("refuses a clipped copy after a %s rejection before encoding", async where => {
     const original = make();
     const short = createClippingProject({

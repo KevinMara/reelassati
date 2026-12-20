@@ -4,8 +4,9 @@ import type {
   WorkspaceDocument,
 } from "@contracts/workspace";
 import { shortCanvas } from "./short-canvas";
+import { needsMultilingualReview } from "@contracts/analyzer-speech";
 import { selectedBrand } from "./workspace-scope";
-import { reportSpeechRows, sourceSpeechEligibility } from "@contracts/source-speech";
+import { reportSpeechRows, sourceSpeechEligibility, withBoundedReview } from "@contracts/source-speech";
 
 export class ProjectCopyError extends Error {}
 
@@ -100,7 +101,10 @@ export async function duplicateSavedProject({
         // recording donor or claim an independent verification.
         const parent = row.parentSpeechRecordId?.trim() ||
           (provenance?.operation === "transcription" ? provenance.recordId?.trim() : undefined);
-        const record = { assetId, segments, range, localRecognition };
+        const record = { assetId, segments, range, localRecognition,
+          ...(needsMultilingualReview(withBoundedReview(row, current.projects, reports)) &&
+            { multilingualReview: true as const }),
+        };
         if (!parent) return provenance && (!range || provenance.operation === "transcription") ? [] : [record];
         const duration = current.assets.find(a => a.id === assetId)?.duration;
         const end = duration ?? source.clips.reduce((last, clip) =>

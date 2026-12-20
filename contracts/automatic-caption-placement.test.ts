@@ -156,3 +156,71 @@ describe("source-aware automatic caption placement", () => {
     expect(draft.captionAppearance?.margin).toBe(22);
   });
 });
+
+describe("local side fallback when no shared margin can clear the subject", () => {
+  function exampleSides() {
+    const e = example();
+    e.draft.aspectRatio = "9:16";
+    e.draft.captionAppearance = undefined;
+    e.draft.captionStyle = "classic";
+    e.region.rect = { x: 0.44, width: 0.12, y: 0.35, height: 0.6 };
+    e.region.end = 1;
+    return e;
+  }
+  it("only relocates the affected group and preserves all time and word information", () => {
+    const { apply, draft, original } = exampleSides();
+    draft.transcript.push({ id: "b", text: "Now", start: 1.1, end: 2 },
+      { id: "c", text: "See?", start: 2.4, end: 4 });
+    const moved = apply();
+    expect(moved.transcript).toEqual(draft.transcript.map((row, i) =>
+      i === 2 ? row : { ...row, captionSide: "left" }));
+    expect(moved.captionAppearance).toBeUndefined();
+    expect(draft.transcript[0].captionSide).toBeUndefined();
+    expect(placeFreshAutomaticCaptions(original, moved, [media], "")).toBe(moved);
+  });
+  it("checks a late obstacle through the very last visible frame, even on a following line", () => {
+    const { apply, draft, evidence, region } = exampleSides();
+    draft.transcript.push({ id: "b", text: "Here", start: 1, end: 2 });
+    const obstacle = { ...region, id: "left", start: 59/30, end: 2,
+      rect: { x: 0, width: 0.4, y: 0.4, height: 0.4 } };
+    evidence.regions.push(obstacle);
+    expect(apply().transcript.map(s => s.captionSide)).toEqual(["right", "right"]);
+    evidence.regions.push({ ...obstacle, id: "right", rect: { ...obstacle.rect, x: 0.6 } });
+    expect(apply()).toBe(draft);
+    obstacle.start = 2;
+    obstacle.end = 3;
+    expect(apply().transcript.map(s => s.captionSide)).toEqual(["left", "left"]);
+  });
+  it("protects the first frame when a clip move introduces rounding noise", () => {
+    const { apply, draft, region } = exampleSides();
+    draft.transcript = [{ id: "a", start: 0.1 + 0.2, end: 1, text: "Pin" }];
+    region.start = 0.3;
+    region.end = 10 / 30;
+    expect(apply().transcript[0].captionSide).toBe("left");
+    draft.transcript[0].start = 0.30001;
+    expect(apply()).toBe(draft);
+  });
+  it("preserves directed work, supplied styles, incomplete evidence and ambiguous identities", () => {
+    const { apply, draft, evidence } = exampleSides();
+    expect(apply("Use centered subtitles")).toBe(draft);
+    draft.referenceStyleBrief = "Match the placement of these examples";
+    expect(apply()).toBe(draft);
+    delete draft.referenceStyleBrief;
+    evidence.coverage = "partial";
+    expect(apply()).toBe(draft);
+    evidence.coverage = "complete";
+    draft.transcript.push({ ...draft.transcript[0], start: 2, end: 3 });
+    expect(apply()).toBe(draft);
+  });
+  it("never moves an unsupported caption, a user-selected side or an animated line", () => {
+    const { apply, draft } = exampleSides();
+    draft.transcript[0].captionSide = "right";
+    expect(apply()).toBe(draft);
+    delete draft.transcript[0].captionSide;
+    draft.captionAppearance = { animation: "active-word" };
+    expect(apply()).toBe(draft);
+    draft.captionAppearance = undefined;
+    draft.transcript[0].text = "a".repeat(90);
+    expect(apply()).toBe(draft);
+  });
+});

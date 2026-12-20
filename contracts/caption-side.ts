@@ -48,6 +48,23 @@ export function sideCaptionLayout(
   }
 }
 
+/** Reserve the entire reflowed block, outline and one percent of the
+ * picture width for font differences between preview and the movie. */
+export function sideCaptionBounds(
+  layout: NonNullable<ReturnType<typeof sideCaptionLayout>>,
+  preset: CaptionPreset,
+  canvas: { width: number; height: number }
+) {
+  const unit = canvas.width / 100;
+  const pad = (preset.outline + 1) * unit;
+  const width = layout.width * unit;
+  const height = layout.height * unit;
+  const x = layout.side === "left" ? layout.inset * unit
+    : canvas.width - layout.inset * unit - width;
+  const y = canvas.height * layout.center / 100 - height / 2;
+  return { x: x - pad, y: y - pad, width: width + 2 * pad, height: height + 2 * pad };
+}
+
 /** Restore presentation only on an unambiguous canonical match. Omitted
  * values reset the row. This field is outside speech provenance hashes. */
 export function withCaptionSides(rows: TranscriptSegment[], supplied: unknown) {
