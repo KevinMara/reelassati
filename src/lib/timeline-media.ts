@@ -532,7 +532,11 @@ export function waitMedia(
 
 // Chrome can finish a seek before WebCodecs has a decoded surface.
 // Retry only this transient read. Keep the same seek, deadline and PTS checks.
-export async function pausedPicture(video: HTMLVideoElement, signal: AbortSignal) {
+export async function pausedPicture(
+  video: HTMLVideoElement,
+  signal: AbortSignal,
+  previousLabelTime?: number
+) {
   for (const delay of [0, 20, 60, 160, 320]) {
     signal.throwIfAborted();
     if (delay) {
@@ -550,7 +554,12 @@ export async function pausedPicture(video: HTMLVideoElement, signal: AbortSignal
     }
     signal.throwIfAborted();
     try {
-      return new VideoFrame(video);
+      const frame = new VideoFrame(video);
+      // A label needs distinct, increasing PTS. A seek can expose the
+      // previous surface before the requested frame becomes available.
+      if (previousLabelTime === undefined || frame.timestamp / 1e6 !== previousLabelTime)
+        return frame;
+      frame.close();
     } catch (error) {
       if (!(error instanceof DOMException) || error.name !== "InvalidStateError")
         throw error;
@@ -704,7 +713,9 @@ export function timelineThumbnails(
                   video.currentTime = time;
                 }, eventLimit);
                 signal.throwIfAborted();
-                const frame = await pausedPicture(video, signal);
+                const frame = await pausedPicture(
+                  video, signal, mode === "confirm-label" ? frames.at(-1)?.sourceTime : undefined
+                );
                 try {
                   signal.throwIfAborted();
                   sourceTime = frame.timestamp / 1e6;

@@ -14,7 +14,7 @@ import { sourceRecognitionStamp } from "@contracts/analyzer-speech";
 import { AI_CREDIT_COSTS, timedCreditCost } from "@contracts/billing";
 import { useWorkspace } from "@/providers/workspace";
 import { useUiText } from "@/lib/i18n/ui";
-import { checkShortEnds, readShortEnds, shortReleaseTargets } from "@/lib/short-speech-release";
+import { checkShortEnds, isClippingVideo, readShortEnds, shortReleaseTargets } from "@/lib/short-speech-release";
 import { shortSpeechWarning } from "@/lib/speech-cut-safety";
 import {
   clippingCaptionReview, clippingSpeech, createClippingProject, needsMultilingualReview, protectedShortReview,
@@ -120,12 +120,7 @@ function SourcePicker({ onOpenShort }: { onOpenShort: OpenShort }) {
   const uploadRef = useRef<HTMLInputElement>(null);
   const uploadJob = useRef<AbortController | null>(null);
   useEffect(() => () => uploadJob.current?.abort(), []);
-  const videos = workspace.assets.filter(
-    a =>
-      a.status === "ready" &&
-      (a.kind === "video" ||
-        (a.kind === "export" && a.contentType.startsWith("video/")))
-  );
+  const videos = workspace.assets.filter(a => a.status === "ready" && isClippingVideo(a));
   const source = videos.find(a => a.id === sourceId);
   // Read the latest row when a media field changes. Unrelated workspace
   // saves can replace the object without changing the preview or its timing.
@@ -493,7 +488,7 @@ function ClipReview({
   const targets = useMemo(() => shortReleaseTargets(asset, speech, suggestions, preset),
     [asset, speech, suggestions, preset]);
   const releaseKey = targets.length ? JSON.stringify([
-    asset.id, asset.createdAt, asset.url, asset.size, duration, targets,
+    asset.id, asset.createdAt, asset.url, asset.kind, asset.contentType, asset.size, duration, targets,
   ]) : undefined;
   const [measuredEnd, setMeasuredEnd] = useState<{ key: string; ends?: Map<string, number>; retry?: true }>();
   const measure = useEffectEvent((signal: AbortSignal) =>
@@ -501,9 +496,9 @@ function ClipReview({
   );
   useEffect(() => {
     if (!releaseKey || releaseKey === measuredEnd?.key) return;
-    return checkShortEnds({ kind: asset.kind, size: asset.size },
+    return checkShortEnds({ kind: asset.kind, contentType: asset.contentType, size: asset.size },
       signal => measure(signal), result => setMeasuredEnd({ key: releaseKey, ...result }));
-  }, [releaseKey, measuredEnd?.key, asset.kind, asset.size]);
+  }, [releaseKey, measuredEnd?.key, asset.kind, asset.contentType, asset.size]);
   const release = measuredEnd?.key === releaseKey ? measuredEnd : undefined;
   const last = suggestions.at(-1);
   const sameDuration = (n: number) => Math.abs(n - duration) <= .001;

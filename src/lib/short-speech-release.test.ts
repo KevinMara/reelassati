@@ -25,6 +25,17 @@ const clip: ShortClipCandidate = {
 const target = (s = speech, c = [clip]) => shortReleaseTarget(asset, s, c, "general");
 
 describe("automatic short endings", () => {
+  it("grants the video size limit only to video exports and retains the audio limit", () => {
+    const source = { ...asset, kind: "export" as const, contentType: "video/mp4", size: 64 * 1024 * 1024 };
+    const eligible = (a: Asset) => shortReleaseTargets(a, speech, [clip], "general");
+    expect(eligible(source)).toHaveLength(1);
+    expect(eligible({ ...source, size: source.size + 1 })).toEqual([]);
+    expect(eligible({ ...source, size: 1024, contentType: "audio/mp4" })).toEqual([]);
+    expect(eligible({ ...source, size: 1024, contentType: "" })).toEqual([]);
+    const audio = { ...source, kind: "audio" as const, contentType: "audio/mp4", size: 16 * 1024 * 1024 };
+    expect(eligible(audio)).toHaveLength(1);
+    expect(eligible({ ...audio, size: audio.size + 1 })).toEqual([]);
+  });
   it("finds the release before the next breath and the final sound before EOF", () => {
     const second = { id: "last", text: "Two", start: 6.4, end: 9.75 };
     const source = { ...speech, segments: [...speech.segments, {

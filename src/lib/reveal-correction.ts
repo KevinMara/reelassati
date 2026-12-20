@@ -47,7 +47,10 @@ export function revealCorrection(
       word.start < pair.first.sourceTime + pair.offset ||
       word.end > pair.second.sourceTime + pair.offset) return project;
   const phase = attackPhase(wave,source.start,source.end);
-  const updated = { ...reply, numberReveal: { text: reply.text, phase } };
+  const updated = {
+    ...reply,
+    numberReveal: { text: reply.text, phase, confirmationAt: pair.second.sourceTime },
+  };
   if (numberRevealAt(updated) == null) return project;
   return { ...project, transcript: project.transcript.map(r => r === reply ? updated : r) };
 }

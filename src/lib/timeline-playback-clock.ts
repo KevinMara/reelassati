@@ -7,8 +7,42 @@ interface PlaybackScheduler {
 }
 
 type ClockMedia = Pick<HTMLMediaElement,
-  "currentTime" | "readyState" | "paused" | "seeking" | "ended" | "pause">;
-export type AttachTimelineMedia = (media: ClockMedia, inPoint: number) => () => void;
+  "currentTime" | "readyState" | "paused" | "seeking" | "ended" | "pause"> &
+  Partial<Pick<HTMLMediaElement, "addEventListener" | "removeEventListener">>;
+export type AttachTimelineMedia = (media: ClockMedia, inPoint: number, gate?: GainNode) => () => void;
+
+// Animation frames can arrive a syllable late. Schedule the listening
+// boundary in the audio graph, separate from the clip's mix automation.
+// Only an advancing, buffered source establishes a usable clock.
+function listeningGate(media: ClockMedia, gate: GainNode, end: number) {
+  const { gain, context } = gate;
+  const clear = () => {
+    const now = context.currentTime;
+    gain.cancelScheduledValues(now);
+    gain.setValueAtTime(1, now);
+  };
+  const sync = () => {
+    if (media.paused || media.seeking || media.ended || media.readyState < 3 ||
+      !Number.isFinite(media.currentTime)) return;
+    const now = context.currentTime;
+    const left = Math.max(0, end - media.currentTime);
+    gain.cancelScheduledValues(now);
+    if (left <= .004) {
+      gain.setValueAtTime(0, now);
+      return;
+    }
+    gain.setValueAtTime(1, now);
+    gain.setValueAtTime(1, now + left - .004);
+    gain.linearRampToValueAtTime(0, now + left);
+  };
+  const events = ["playing", "seeked", "timeupdate"];
+  for (const name of events) media.addEventListener?.(name, sync);
+  sync();
+  return () => {
+    for (const name of events) media.removeEventListener?.(name, sync);
+    clear();
+  };
+}
 
 /** Multiple sources share elapsed time. One continuous take can supply
  * its own clock, including when playback starts before React finishes. */
@@ -30,7 +64,11 @@ export function createTimelinePlaybackClock(
   let generation = 0;
   let pending: number | undefined;
   const endTime = () => Math.min(duration, listenUntil ?? duration);
-  let source: { media: ClockMedia; inPoint: number } | undefined;
+  let source: { media: ClockMedia; inPoint: number; release?: () => void } | undefined;
+  const detach = () => {
+    source?.release?.();
+    source = undefined;
+  };
   const sample = (now: number) => {
     if (source) {
       const { media, inPoint } = source;
@@ -62,10 +100,12 @@ export function createTimelinePlaybackClock(
       pending = scheduler.requestFrame(now => frame(now, token));
   };
   return {
-    attachMedia(media: ClockMedia, inPoint: number) {
-      const active = { media, inPoint };
+    attachMedia(media: ClockMedia, inPoint: number, gate?: GainNode) {
+      detach();
+      const active = { media, inPoint, release: gate && listenUntil !== undefined
+        ? listeningGate(media, gate, inPoint + endTime()) : undefined };
       source = active;
-      return () => { if (source === active) source = undefined; };
+      return () => { if (source === active) detach(); };
     },
     start() {
       if (running) return;
@@ -77,6 +117,7 @@ export function createTimelinePlaybackClock(
     },
     stop() {
       if (running && !blocked) time = sample(scheduler.now());
+      detach();
       listenUntil = undefined;
       running = false;
       generation++;
@@ -97,7 +138,7 @@ export function createTimelinePlaybackClock(
     },
     seek(nextTime: number, until?: number) {
       // The layer reattaches after it has acted on the new seek version.
-      source = undefined;
+      detach();
       time = bounded(nextTime);
       listenUntil = until !== undefined && Number.isFinite(until) && until > time
         ? bounded(until) : undefined;

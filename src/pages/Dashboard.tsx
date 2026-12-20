@@ -1,5 +1,5 @@
 import { resolveSavedProject } from "@/lib/auth-next";
-import { recoverSavedEditorEntry } from "@/lib/editor-entry";
+import { loadEditorModule, recoverSavedEditorEntry, savedEditorTab } from "@/lib/editor-entry";
 import { pairedRoutes } from "@/lib/paired-routes";
 import { getUiLocale, translateUi, useUiText } from "@/lib/i18n/ui";
 import { RouteLoadBoundary } from "@/components/RouteLoadBoundary";
@@ -89,7 +89,7 @@ function formatActivityTime(timestamp: string, now: number): string {
 
 const ScriptGenerator = lazy(() => import("./dashboard/ScriptGenerator"));
 const VideoAnalyzer = lazy(() => import("./dashboard/VideoAnalyzer"));
-const EditorPage = lazy(() => import("./dashboard/EditorPage"));
+const EditorPage = lazy(() => loadEditorModule(() => import("./dashboard/EditorPage")));
 const PublisherPage = lazy(() => import("./dashboard/PublisherPage"));
 const reports = pairedRoutes(
   () => import("./dashboard/AnalyticsPage"),
@@ -855,6 +855,11 @@ export default function Dashboard() {
           <Suspense fallback={<StudioPageFallback />}>
             <RouteLoadBoundary
               route={path + location.search}
+              savedEditorRetry={
+                path === "/dashboard/edit" && !workspaceLoading
+                  ? () => savedEditorTab(path + location.search, user.email, getUntouchedWorkspace())
+                  : undefined
+              }
               onModuleError={
                 path === "/dashboard/edit" && location.key === "default" && !workspaceLoading
                   ? error => recoverSavedEditorEntry(

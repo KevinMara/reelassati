@@ -34,6 +34,52 @@ function setup(time = 0, duration = 20) {
 }
 
 describe("timeline playback clock", () => {
+  it("schedules a review end in audio time even if no animation frame runs", () => {
+    const { clock } = setup(0, 38.32);
+    const media = Object.assign(new EventTarget(), {
+      currentTime: 24.07 + 4.52, readyState: 2, paused: true, seeking: true, ended: false, pause: vi.fn(),
+    });
+    const gain = { cancelScheduledValues: vi.fn(), setValueAtTime: vi.fn(), linearRampToValueAtTime: vi.fn() };
+    const context = { currentTime: 5 };
+    const gate = { gain, context } as unknown as GainNode;
+    clock.seek(4.52, 9.87);
+    const detach = clock.attachMedia(media, 24.07, gate);
+    clock.start();
+    expect(gain.linearRampToValueAtTime).not.toHaveBeenCalled();
+    context.currentTime = 27;
+    Object.assign(media, { paused: false, readyState: 4, seeking: false });
+    media.dispatchEvent(new Event("playing"));
+    expect(gain.linearRampToValueAtTime.mock.lastCall?.[1]).toBeCloseTo(32.35, 6);
+    context.currentTime = 29;
+    media.currentTime = 24.07 + 5.52;
+    media.dispatchEvent(new Event("playing"));
+    expect(gain.linearRampToValueAtTime.mock.lastCall?.[1]).toBeCloseTo(33.35, 6);
+    context.currentTime = 34;
+    media.currentTime = 24.07 + 10.37;
+    media.dispatchEvent(new Event("timeupdate"));
+    expect(gain.setValueAtTime).toHaveBeenLastCalledWith(0, 34);
+    clock.seek(12.56, 17.91);
+    expect(gain.setValueAtTime).toHaveBeenLastCalledWith(1, 34);
+    media.dispatchEvent(new Event("timeupdate"));
+    expect(gain.setValueAtTime).toHaveBeenLastCalledWith(1, 34);
+    media.currentTime = 24.07 + 12.56;
+    clock.attachMedia(media, 24.07, gate);
+    detach();
+    expect(gain.linearRampToValueAtTime.mock.lastCall?.[1]).toBeCloseTo(39.35, 6);
+    clock.stop();
+    media.dispatchEvent(new Event("timeupdate"));
+    expect(gain.linearRampToValueAtTime).toHaveBeenCalledTimes(3);
+    expect(gain.setValueAtTime).toHaveBeenLastCalledWith(1, 34);
+  });
+  it("does not schedule an audition cutoff on ordinary playback", () => {
+    const { clock } = setup();
+    const gain = { cancelScheduledValues: vi.fn() };
+    const media = { currentTime: .5, readyState: 4, paused: false, seeking: false, ended: false, pause: vi.fn() };
+    const detach = clock.attachMedia(media, 0, { gain } as unknown as GainNode);
+    clock.start();
+    detach();
+    expect(gain.cancelScheduledValues).not.toHaveBeenCalled();
+  });
   it("plays only the requested line through buffering, then resumes normally", () => {
     const { clock, advance, onTime, onEnd, frames } = setup();
     clock.seek(18, 19.2);

@@ -96,6 +96,7 @@ function MediaLayer({
     | {
         source: MediaElementAudioSourceNode;
         gain: GainNode;
+        gate: GainNode;
         pan: StereoPannerNode;
       }
     | undefined
@@ -108,7 +109,8 @@ function MediaLayer({
     if (nodes && previewAudioContext) {
       nodes.source.connect(nodes.gain);
       nodes.gain.connect(nodes.pan);
-      nodes.pan.connect(previewAudioContext.destination);
+      nodes.pan.connect(nodes.gate);
+      nodes.gate.connect(previewAudioContext.destination);
     }
     return () => {
       transportRef.current?.dispose();
@@ -116,6 +118,7 @@ function MediaLayer({
       gainRef.current?.source.disconnect();
       gainRef.current?.gain.disconnect();
       gainRef.current?.pan.disconnect();
+      gainRef.current?.gate.disconnect();
     };
   }, []);
   const elapsed = time - clip.start;
@@ -132,11 +135,13 @@ function MediaLayer({
           previewAudioContext ??= new AudioContext();
           const pan = previewAudioContext.createStereoPanner();
           const gain = previewAudioContext.createGain();
+          const gate = previewAudioContext.createGain();
           const source = previewAudioContext.createMediaElementSource(media);
           source.connect(gain);
           gain.connect(pan);
-          pan.connect(previewAudioContext.destination);
-          gainRef.current = { source, gain, pan };
+          pan.connect(gate);
+          gate.connect(previewAudioContext.destination);
+          gainRef.current = { source, gain, pan, gate };
         } catch {
           /* Keep native playback when Web Audio is unavailable. */
         }
@@ -181,7 +186,7 @@ function MediaLayer({
   ]);
   useLayoutEffect(() => {
     if (playing && active && ref.current && attachMedia)
-      return attachMedia(ref.current, clip.inPoint);
+      return attachMedia(ref.current, clip.inPoint, gainRef.current?.gate);
   }, [playing, active, attachMedia, clip.inPoint, seekVersion, asset.url]);
   const opacity = Math.min(
     1,

@@ -2,6 +2,7 @@ import { ModelJsonError, parseModelObject } from "./model-json";
 import { narrowGradePlan, savedGradeCorrection } from "../contracts/grade-correction";
 import { gradeOnlyTargets, type GradeOnlyRange } from "../contracts/grade-only";
 import { plannerAnswerHold } from "../contracts/answer-hold";
+import { plannerListeningPair } from "../contracts/speech-listening";
 import { plannerStationaryHold } from "../contracts/stationary-hold";
 import { alignPictureBeats, pictureBeats } from "../contracts/picture-beats";
 import { sampledPlate, matchPlateSound, alignPlateSound, PLATE_DIRECTION } from "./sampled-plate";
@@ -7101,6 +7102,7 @@ async function handleAi(
       recordedDetails?: unknown;
       speechRestarts?: unknown;
       answerHold?: unknown;
+      listeningPair?: unknown;
       stationaryHold?: unknown;
       titleSurfaces?: unknown;
       sourceStills?: unknown;
@@ -7512,10 +7514,16 @@ async function handleAi(
           ? compareScoreOptions(graphicProject, presetWorkspace.assets, input.graphicRequest, sourceEvidence,
               planningContext, automaticTreatment, sourceSilence?.scope === "solo-score-option", input.recordedRhythm, input.recordedDetails)
           : undefined;
+        const listeningPair = automaticTreatment && !grade && !reviewedDialogue && !caution &&
+          !frameRetry && input.graphicRequest === "" && !graphicProject.analyzerOptimization &&
+          stringValue(input.command).includes(OPEN_DURATION + " " + DETECT_ENDING)
+          ? plannerListeningPair(project, planningContext.speechEvidence, sourceEvidence, input.listeningPair)
+          : undefined;
         const measuredMix = scoreComparison?.rhythm ?? scoreComparison?.details;
         const projectContext = {
           ...baseProjectContext,
           ...(scoreComparison ? { scoreComparison } : {}),
+          ...(listeningPair ? { listeningPair } : {}),
           ...(travel ? { highlightTravel: { clipId: travel.clipId, samples: travel.points.map(p =>
             [p.time, p.x, p.y].map(n => Number(n.toFixed(4))) ), units: "timeline seconds, x and y fractions" } } : {}),
           ...(measuredStrike ? { measuredStrike } : {}),

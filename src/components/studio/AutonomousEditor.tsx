@@ -50,6 +50,7 @@ import { prepareVerifiedRepeat, verifiedTakeAuditBase } from "@/lib/verified-rep
 import { createVerifiedTakeScope } from "@/lib/verified-take-scope";
 import { retainPreparedSpeech } from "@contracts/source-speech";
 import { measureAnswerHold } from "@/lib/answer-hold";
+import { measureListeningPair } from "@contracts/speech-listening";
 import { measureStationaryHold } from "@/lib/stationary-hold";
 import { preflightAutonomousCatalogMedia } from "@/lib/autonomous-catalog-preflight";
 import {
@@ -1189,6 +1190,25 @@ export function AutonomousEditor({
           ? measureRecordedDetails(working, runWorkspace.assets, style, a =>
               readyWaves.get(a.id) ?? cachedTimelineWaveform(a))
           : undefined;
+        const listeningPair = automaticChoices && !style.trim() && !useFrames && !referenceBrief &&
+          automaticDuration && durationMode === "none" && !reviewedDialogue
+          ? await measureListeningPair(working, runWorkspace.assets, async a => {
+              const prior = readyWaves.get(a.id) ?? cachedTimelineWaveform(a);
+              if (prior) return prior;
+              if (a.status !== "ready" || !a.size || a.size > TIMELINE_MEDIA_LIMITS.audioBytes ||
+                !a.duration || a.duration > TIMELINE_MEDIA_LIMITS.audioSeconds) return;
+              try {
+                const { timelineWaveform } = await import("@/lib/timeline-media");
+                const wave = await timelineWaveform(a, signal);
+                readyWaves.set(a.id, wave);
+                return wave;
+              } catch {
+                signal.throwIfAborted();
+                return undefined;
+              }
+            })
+          : undefined;
+        checkpoint();
         const contactPeaks = automaticChoices && !referenceBrief && !reviewedDialogue
           ? measureSourceContacts(working, runWorkspace.assets, style, a =>
               readyWaves.get(a.id) ?? cachedTimelineWaveform(a))
@@ -1204,6 +1224,7 @@ export function AutonomousEditor({
             ...(recordedRhythm ? { recordedRhythm } : {}),
             ...(recordedDetails ? { recordedDetails } : {}),
             ...(answerHold.length ? { answerHold } : {}),
+            ...(listeningPair ? { listeningPair } : {}),
             ...(stationaryHold ? { stationaryHold } : {}),
             ...(!reviewedDialogue && prepared.speechRestarts?.length
               ? { speechRestarts: prepared.speechRestarts } : {}),

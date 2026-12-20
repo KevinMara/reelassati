@@ -23,8 +23,12 @@ export function withNumberReveals(rows: TranscriptSegment[], supplied: unknown) 
   const marked = new Map<string, TranscriptSegment["numberReveal"]>();
   for (const row of supplied) {
     if (typeof row?.id !== "string" || !row.numberReveal) continue;
-    const { text, phase } = row.numberReveal;
-    marked.set(row.id, marked.has(row.id) ? undefined : { text, phase });
+    const { text, phase, confirmationAt } = row.numberReveal;
+    marked.set(row.id, marked.has(row.id) ? undefined : {
+      text, phase,
+      ...(Number.isFinite(confirmationAt) && confirmationAt > 0 && confirmationAt <= 86400
+        ? { confirmationAt } : {}),
+    });
   }
   if (!marked.size) return rows;
   return rows.map(row => {

@@ -1399,6 +1399,7 @@ export const platformApi = {
       recordedDetails?: import("@contracts/source-rhythm").RecordedDetails;
       speechRestarts?: import("@contracts/planning-speech").SpeechRestart[];
       answerHold?: import("@contracts/answer-hold").AnswerHold[];
+      listeningPair?: import("@contracts/speech-listening").ListeningPair;
       stationaryHold?: import("@contracts/stationary-hold").StationaryHold;
       reviewedDialogue?: import("@contracts/reviewed-dialogue").ReviewedDialogue;
       transitionPlanning?: boolean;

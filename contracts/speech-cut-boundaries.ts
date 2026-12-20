@@ -1,3 +1,5 @@
+import { getCaptionPreset } from "./editor-presets";
+import { numberRevealAt } from "./number-reveal";
 import { normalizeTranscriptWords, spokenText } from "./transcript-timing";
 import type { EditProject, TranscriptSegment, TranscriptWord } from "./workspace";
 
@@ -340,6 +342,57 @@ function groupMeasuredPhrases(
   return result;
 }
 
+/** Let a newly revealed, sentence-final digit settle after its highlight.
+ * Display only. The voice, source words and later recorded change stay put. */
+function settleCorrection(project: EditProject, rows: TranscriptSegment[]) {
+  const row = rows.at(-1);
+  const proof = row?.numberReveal?.confirmationAt;
+  if (!row || proof == null || !Number.isFinite(proof) || row.captionSide) return rows;
+  const at = numberRevealAt(row);
+  const words = row.words;
+  const last = words?.at(-1);
+  const fps = project.frameRate ?? 30;
+  if (at == null || !last || words?.[0]?.start !== row.start || last.end !== row.end ||
+      !(fps >= 20 && fps <= 60) || (project.transcriptProvenance?.humanReview?.status ?? "not-reviewed") !== "not-reviewed" ||
+      project.trackSettings?.some(t => t.soloPicture || t.soloSound) ||
+      rows.some(other => other !== row && other.end > row.start)) return rows;
+  const preset = getCaptionPreset(project.captionStyle, project.captionAppearance);
+  if (preset.animation !== "none" && preset.animation !== "active-word") return rows;
+
+  // Aim for about half a second on the digit. Never borrow more than 300 ms
+  // or run into a new shot, caption or the separate confirmation beat.
+  const goal = (Math.ceil(at * fps) + Math.round(16 * fps / 30)) / fps;
+  if (goal - row.end < 1 / fps - 1e-6 || goal - row.end > .300001 || goal > project.duration) return rows;
+  const clip = project.clips.find(c => c.id === row.sourceClipId);
+  if (!clip?.assetId || clip.track !== "video" || clip.hidden || clip.locked || clip.muted ||
+      clip.graphic || clip.transitionHandle || (clip.speed ?? 1) !== 1 ||
+      row.start < clip.start || goal > clip.start + clip.duration + 1e-6) return rows;
+
+  const sources = project.sourceSpeech?.filter(s => s.assetId === clip.assetId);
+  const original = sources?.[0]?.segments.at(-1);
+  const digit = original?.words?.at(-1);
+  if (sources?.length !== 1 || (sources[0].provenance?.humanReview?.status ?? "not-reviewed") !== "not-reviewed" ||
+      !digit || original?.text !== row.text || digit.text !== last.text ||
+      Math.abs(last.start - clip.start + clip.inPoint - digit.start) > .001 ||
+      Math.abs(last.end - clip.start + clip.inPoint - digit.end) > .001) return rows;
+  const review = project.sourceReviews?.filter(r => r.assetId === clip.assetId);
+  const observed = review?.[0]?.visualProtection?.observedText;
+  if (review?.length !== 1 || review[0].captions !== "absent" ||
+      !observed?.some(t => Math.abs(t.start - proof) <= .5 && /^\d{1,3}$/.test(t.text) &&
+        Number(t.text) === Number(last.text))) return rows;
+  const targets = project.clips.filter(c => c.track === "video" && c.assetId === clip.assetId &&
+    c.inPoint <= proof && proof < c.outPoint);
+  const target = targets[0];
+  if (targets.length !== 1 || target.hidden || target.locked || target.graphic ||
+      target.transitionHandle || (target.speed ?? 1) !== 1) return rows;
+  const event = target.start + proof - target.inPoint;
+  if (event < goal + .2 - 1e-6 || event >= project.duration ||
+      project.clips.some(c => c !== clip && c.track !== "audio" &&
+        c.start < goal - 1e-6 && c.start + c.duration > row.end &&
+        !(c.answerPictureId === target.id && c.graphic?.kind === "callout"))) return rows;
+  return [...rows.slice(0, -1), { ...row, end: goal }];
+}
+
 /** Present legacy, machine-generated retakes consistently in preview and export.
  * A saved row must still match its original source words and mapped interior
  * clocks. Manual edits, missing source evidence and independent timings win. */
@@ -376,10 +429,10 @@ export function projectDisplayCaptions(project: EditProject) {
       });
     });
   };
-  return groupMeasuredPhrases(
+  return settleCorrection(project, groupMeasuredPhrases(
     groupRetakeCaptions(project.transcript, matchesSource),
     matchesSource
-  );
+  ));
 }
 
 /** Only newly generated display captions use these corroborated edges. Keep the

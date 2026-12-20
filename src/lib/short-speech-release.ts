@@ -8,17 +8,29 @@ import { boundedSource, TIMELINE_MEDIA_LIMITS } from "./timeline-media";
 
 type Ends = Map<string, number>;
 type EndCheck = { ends?: Ends; retry?: true };
+type ShortMedia = Pick<Asset, "kind"> & { contentType?: string };
+
+// The picker, deadline and both size checks must agree on video exports.
+export function isClippingVideo(asset: ShortMedia) {
+  return asset.kind === "video" ||
+    (asset.kind === "export" && asset.contentType?.startsWith("video/") === true);
+}
+
+function sourceByteLimit(asset: ShortMedia) {
+  if (isClippingVideo(asset)) return TIMELINE_MEDIA_LIMITS.videoBytes;
+  return asset.kind === "export" ? 0 : TIMELINE_MEDIA_LIMITS.audioBytes;
+}
 
 // This reads a selected source, not a local audio buffer. A small signed
 // video can take several seconds just to start streaming. Bound the total
 // wait and allow manual edits at any point, including during a retry.
 export function checkShortEnds(
-  asset: Pick<Asset, "kind" | "size">,
+  asset: ShortMedia & Pick<Asset, "size">,
   measure: (signal: AbortSignal) => Promise<Ends | undefined>,
   publish: (result: EndCheck) => void
 ) {
   const job = new AbortController();
-  const wait = asset.kind === "video"
+  const wait = isClippingVideo(asset)
     ? Math.min(45000, 15000 + Math.ceil(asset.size / 1048576) * 1000)
     : 6000;
   const stop = () => {
@@ -42,7 +54,7 @@ function localSource(asset: Asset, speech: SourceSpeech | undefined) {
   if (
     !duration || duration > TIMELINE_MEDIA_LIMITS.audioSeconds ||
     asset.status !== "ready" || !Number.isSafeInteger(asset.size) || asset.size <= 0 ||
-    asset.size > (asset.kind === "video" ? TIMELINE_MEDIA_LIMITS.videoBytes : TIMELINE_MEDIA_LIMITS.audioBytes) ||
+    asset.size > sourceByteLimit(asset) ||
     !speech || speech.assetId !== asset.id || speech.range ||
     !p?.recordId || p.origin !== "ai-assisted" || p.operation !== "transcription" ||
     p.provider !== "Local browser" || p.model !== LOCAL_SPEECH_MODEL.id ||
@@ -338,10 +350,10 @@ export async function readShortEnds(
   if (typeof AudioContext === "undefined" || !targets.length) return;
   // Only for the selected, already transcribed clip. No larger waveform
   // cache entry is created for the editor or supplied to the planner.
-  const maximum = asset.kind === "video" ? TIMELINE_MEDIA_LIMITS.videoBytes : TIMELINE_MEDIA_LIMITS.audioBytes;
-  const blob = await boundedSource(asset, signal, Math.min(asset.size, maximum));
+  const blob = await boundedSource(asset, signal, Math.min(asset.size, sourceByteLimit(asset)));
   signal.throwIfAborted();
-  if (blob.size !== asset.size) return;
+  // An incomplete transfer can be retried. Never decode a partial recording.
+  if (blob.size !== asset.size) throw new Error("Incomplete source download.");
   const context = new AudioContext({ sampleRate: 8000 });
   try {
     if (context.sampleRate !== 8000) return;

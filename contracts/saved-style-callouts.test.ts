@@ -1,3 +1,4 @@
+import { projectDisplayCaptions } from "./speech-cut-boundaries";
 import { captionRuns } from "./caption-runs";
 import { captionMotionFrame } from "./caption-motion";
 import { getCaptionPreset } from "./editor-presets";
@@ -304,4 +305,60 @@ it("follows only the unedited saved answer through source edits and preserves ma
   const linked = structuredClone(draft);
   get(linked,ops[3].id).graphicCue = {graphicClipId:card.id,edge:"start"};
   expect(get(move(linked,"take",.4),card.id).start).toBe(card.start);
+});
+
+it.each(["none", "active-word"] as const)("keeps a corrected digit readable after the %s emphasis ends", animation => {
+  const { p, measures } = fixture();
+  p.captionAppearance = { animation };
+  const draft = revealCorrection(p, measures, "");
+  const rows = withNumberReveals(p.transcript, JSON.parse(JSON.stringify(draft.transcript)));
+  const last = rows.at(-1)!;
+  const frozen = structuredClone(rows);
+  const visible = projectDisplayCaptions({ ...p, transcript: rows });
+  const held = visible.at(-1)!;
+  const start = numberRevealAt(last)!;
+  expect(last.numberReveal?.confirmationAt).toBe(7.2);
+  expect(held.end).toBe((Math.ceil(start * 30) + 16) / 30);
+  expect(held.end).toBeGreaterThan(last.end);
+  expect(held.end).toBeLessThanOrEqual(7);
+  expect(visible.slice(0, -1)).toEqual(rows.slice(0, -1));
+  expect(held.words).toEqual(last.words);
+  const preset = getCaptionPreset("classic", { animation });
+  const runs = captionRuns(held, preset, held.end - .01);
+  expect(runs.map(r => r.text).join("")).toBe(last.text);
+  expect(runs.some(r => r.active)).toBe(false);
+  expect(rows).toEqual(frozen);
+});
+
+it("leaves a short corrected answer alone if reading time could change another beat", () => {
+  const { p, measures } = fixture();
+  p.captionAppearance = { animation: "none" };
+  const draft = revealCorrection(p, measures, "");
+  const cases: ((q: EditProject) => void)[] = [
+    q => { delete q.transcript.at(-1)!.numberReveal!.confirmationAt; },
+    q => { q.transcript.at(-1)!.numberReveal!.confirmationAt = 6.7; },
+    q => { q.transcript.at(-1)!.text = "different 28"; },
+    q => { q.transcript.at(-1)!.end += .01; },
+    q => { q.transcript.at(-1)!.words!.at(-1)!.start += .02; },
+    q => { q.transcript.unshift({ id: "next", start: 6.41, end: 7.3, text: "Next stop" }); },
+    q => { q.sourceReviews = []; },
+    q => { q.sourceSpeech![0].segments.at(-1)!.text = "other 28"; },
+    q => { q.clips[0].locked = true; },
+    q => { q.clips[0].speed = 2; },
+    q => { q.clips[0].hidden = true; },
+    q => { q.clips[0].duration = q.clips[0].outPoint = 6.5; },
+    q => { q.clips.push({ ...q.clips[0], id: "copy", start: 8 }); },
+    q => { q.clips.push({ ...q.clips[0], id: "title", track: "overlay", start: 6.5 }); },
+    q => { q.captionAppearance = { animation: "word-only" }; },
+  ];
+  for (const change of cases) {
+    const q = structuredClone(draft);
+    change(q);
+    expect(projectDisplayCaptions(q), String(change)).toBe(q.transcript);
+  }
+  for (const confirmationAt of [NaN, Infinity, -1, 0, "7.2"]) {
+    const last = draft.transcript.at(-1)!;
+    const forged = { ...last, numberReveal: { ...last.numberReveal, confirmationAt } };
+    expect(withNumberReveals(p.transcript, [forged]).at(-1)!.numberReveal?.confirmationAt).toBeUndefined();
+  }
 });

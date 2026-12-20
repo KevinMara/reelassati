@@ -226,6 +226,47 @@ describe.skipIf(!chrome)("Analyzer to Auto-edit, local correction only", () => {
     expect(await page.evaluate("window.log.confirmed")).toBe(0);
   },30000);
 
+  it.each(["once", "stuck"])("handles a previous picture after a label seek (%s)", async mode => {
+    await start("ok");
+    // Simulate seeked firing before Chrome replaces the decoder surface.
+    // Return the previous real picture with its original timestamp and pixels.
+    await page.evaluate(stuck => {
+      const Native = VideoFrame;
+      let previous: VideoFrame | undefined;
+      const test = { reads: 0, restore: () => { window.VideoFrame = Native; previous?.close(); } };
+      Object.assign(window, { staleLabel: test });
+      window.VideoFrame = new Proxy(Native, {
+        construct(target, args) {
+          const video = args[0];
+          if (video instanceof HTMLVideoElement && previous && video.currentTime === 2 &&
+              (stuck || !test.reads)) {
+            test.reads++;
+            return previous.clone();
+          }
+          const frame = Reflect.construct(target, args) as VideoFrame;
+          if (video instanceof HTMLVideoElement && video.currentTime === 1.05) {
+            previous?.close();
+            previous = frame.clone();
+          }
+          return frame;
+        },
+      });
+    }, mode === "stuck");
+    try {
+      await expand();
+      if (mode === "stuck") {
+        expect(await page.evaluate("document.body.innerText")).toContain(unverified);
+        expect(await page.$("fieldset")).toBeNull();
+      } else {
+        expect(await page.$(input)).not.toBeNull();
+      }
+      expect(await page.evaluate("window.staleLabel.reads")).toBe(mode === "stuck" ? 5 : 1);
+      expect(await page.evaluate("window.log.saves")).toBe(0);
+    } finally {
+      await page.evaluate("window.staleLabel.restore()");
+    }
+  }, 30000);
+
   it("rechecks the same source after a transient decode failure on an explicit reopen", async()=>{
     await start("ok");
     await render("window.actualFrame=window.VideoFrame; window.VideoFrame=class {constructor(){throw Error('decode unavailable')}}");

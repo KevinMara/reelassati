@@ -198,7 +198,12 @@ export interface TranscriptSegment {
   speaker?: string;
   emphasis?: boolean;
   /** Display-only hold on a corroborated, automatically captioned correction. */
-  numberReveal?: { text: string; phase: number };
+  numberReveal?: {
+    text: string;
+    phase: number;
+    /** Source time of the separately measured, later visual confirmation. */
+    confirmationAt?: number;
+  };
   /** Optional per-line placement, independent of transcript content. */
   captionSide?: "left" | "right";
 }

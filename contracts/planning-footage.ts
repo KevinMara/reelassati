@@ -28,12 +28,13 @@ export function encodeEditRequest<T extends {
   recordedDetails?: import("./source-rhythm").RecordedDetails;
   speechRestarts?: readonly unknown[];
   answerHold?: readonly unknown[];
+  listeningPair?: import("./speech-listening").ListeningPair;
   stationaryHold?: import("./stationary-hold").StationaryHold;
 }>(
   input: T,
   requestId: string
 ) {
-  const { sourceStills, contactPeaks, speechRestarts, answerHold, stationaryHold, recordedRhythm, recordedDetails, ...rest } = input;
+  const { sourceStills, contactPeaks, speechRestarts, answerHold, stationaryHold, recordedRhythm, recordedDetails, listeningPair, ...rest } = input;
   const body = JSON.stringify({ ...rest, requestId });
   const encoder = new TextEncoder();
   // Give the original request and actual sampled pictures first claim
@@ -49,10 +50,14 @@ export function encodeEditRequest<T extends {
   };
   // This optional comparison must never displace another measurement.
   const withRecording = (base: string) => {
-    if (!recordedRhythm && !recordedDetails) return base;
-    const field = recordedRhythm ? "recordedRhythm" : "recordedDetails";
-    const extra = base.slice(0, -1) + ',"' + field + '":' + JSON.stringify(recordedRhythm ?? recordedDetails) + '}';
-    return encoder.encode(extra).length <= 2_000_000 ? extra : base;
+    let result = base;
+    const sound = recordedRhythm ? "recordedRhythm" : "recordedDetails";
+    for (const [field, value] of [[sound, recordedRhythm ?? recordedDetails], ["listeningPair", listeningPair]] as const) {
+      if (!value) continue;
+      const extra = result.slice(0, -1) + ',"' + field + '":' + JSON.stringify(value) + '}';
+      if (encoder.encode(extra).length <= 2_000_000) result = extra;
+    }
+    return result;
   };
   if (!sourceStills?.length) return withRecording(withObservations(body));
   let remaining = 2_000_000 - encoder.encode(body).length - 20;

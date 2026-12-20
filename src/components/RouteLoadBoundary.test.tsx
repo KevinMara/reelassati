@@ -3,7 +3,10 @@ import { afterEach, expect, it, vi } from "vitest";
 import { pairedRoutes } from "@/lib/paired-routes";
 import { exportRecoveryUi } from "@/lib/i18n/locales/ui-export-recovery";
 import { RouteLoadBoundary } from "./RouteLoadBoundary";
-import { recoverSavedEditorEntry, watchSavedEditorEntry } from "@/lib/editor-entry";
+import {
+  loadEditorModule, recoverSavedEditorEntry, savedEditorTab, watchSavedEditorEntry,
+} from "@/lib/editor-entry";
+import { resolveSavedProject } from "@/lib/auth-next";
 
 vi.mock("@/lib/i18n/ui", () => ({
   useUiText: () => (key: string) => exportRecoveryUi.it[key] ?? key,
@@ -245,4 +248,86 @@ it("requires the same Vite failure for the entry asset and retains a blocked rel
   blocked.fail(error);
   blocked.fail(error);
   expect(blocked.reload).toHaveBeenCalledOnce();
+});
+
+const analyzer = "/dashboard/analyze";
+const workspace = { profile: { email: owner }, projects: [{ id }] };
+
+it("offers one inert, freshly checked project link after a failed Analyzer to editor navigation", async () => {
+  const { tab, preload, reload } = freshEntry(analyzer);
+  vi.stubGlobal("sessionStorage", { getItem: () => null });
+  tab.location.hash = route;
+  tab.dispatchEvent(new Event("hashchange"));
+  const error = moduleError();
+  await expect(loadEditorModule(async () => {
+    preload(error);
+    throw error;
+  })).rejects.toBe(error);
+  const render = (previous: string, reason: Error, current = route) => {
+    const props = {
+      route: current, children: "Editor",
+      onModuleError: (cause: unknown) => recoverSavedEditorEntry(cause, current, owner, workspace),
+      savedEditorRetry: () => savedEditorTab(current, owner, workspace),
+    };
+    const shell = new RouteLoadBoundary(props);
+    shell.state = {
+      ...shell.state,
+      ...RouteLoadBoundary.getDerivedStateFromProps(props, { route: previous }),
+      ...RouteLoadBoundary.getDerivedStateFromError(reason),
+    };
+    shell.componentDidCatch(reason);
+    return renderToStaticMarkup(<>{shell.render()}</>);
+  };
+  const html = render(analyzer + "?experiment=opening", error);
+  const reopen = "/dashboard/reopen-project";
+  expect(html).toContain('href="' + origin + "/#" + reopen + "?project=" + id + '"');
+  expect(html).toContain('target="_blank" rel="noopener noreferrer"');
+  expect(html).toContain("Riprova in una nuova scheda");
+  expect(html).not.toMatch(/<button|experiment|owner@|EditorPage-/);
+  expect(resolveSavedProject(reopen, "?project=" + id, owner, workspace)).toBe(route);
+  expect(resolveSavedProject(reopen, "?project=" + id, owner, { ...workspace, projects: [] })).toBe("/dashboard");
+  for (const previous of [route, reopen, "/dashboard/edit", "/dashboard/billing", "/auth/login"])
+    expect(render(previous, error)).toContain("<button");
+  for (const reason of [moduleError(), missing, moduleError(asset + "?v=1"), new Error("Render error")]) {
+    await expect(loadEditorModule(async () => {
+      preload(reason.message === error.message ? error : reason);
+      throw reason;
+    })).rejects.toBe(reason);
+    expect(render(analyzer, reason)).toContain("<button");
+  }
+  const late = moduleError();
+  await expect(loadEditorModule(async () => {
+    tab.location.hash = route + "2";
+    preload(late);
+    throw late;
+  })).rejects.toBe(late);
+  tab.location.hash = route;
+  expect(render(analyzer, late)).toContain("<button");
+  expect(reload).not.toHaveBeenCalled();
+});
+
+it("does not copy actions, uncertain ownership, another tab's scope or stale locations into a retry", () => {
+  const { tab } = freshEntry(analyzer);
+  vi.stubGlobal("sessionStorage", { getItem: () => null });
+  for (const current of [route + "&asset=a", route + "&optimize=1", route + "&panel=styles",
+    route + "&project=" + id, route + "#section", route + "%26job%3D1", route.replace("-", "%2D"),
+    "/dashboard/edit", "/auth/oauth-success", "/dashboard/reopen-project?project=" + id]) {
+    tab.location.hash = current;
+    expect(savedEditorTab(current, owner, workspace), current).toBeUndefined();
+  }
+  expect(savedEditorTab(route, owner, workspace)).toBeUndefined();
+  tab.location.hash = route;
+  expect(savedEditorTab(route, owner)).toBeUndefined();
+  expect(savedEditorTab(route, "other@example.test", workspace)).toBeUndefined();
+  expect(savedEditorTab(route, owner, { ...workspace, projects: [] })).toBeUndefined();
+  tab.location.search = "?checkout=1";
+  expect(savedEditorTab(route, owner, workspace)).toBeUndefined();
+  tab.location.search = "";
+  tab.navigator.onLine = false;
+  expect(savedEditorTab(route, owner, workspace)).toBeUndefined();
+  tab.navigator.onLine = true;
+  vi.stubGlobal("sessionStorage", { getItem: () => "another-brand" });
+  expect(savedEditorTab(route, owner, workspace)).toBeUndefined();
+  vi.stubGlobal("sessionStorage", { getItem: () => { throw new Error("blocked"); } });
+  expect(savedEditorTab(route, owner, workspace)).toBeUndefined();
 });
