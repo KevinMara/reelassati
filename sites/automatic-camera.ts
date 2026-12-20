@@ -12,6 +12,7 @@ import { MARGIN_NOTE, ORIGINAL_FRAME_NOTE, TRAVEL_NOTE } from "../contracts/edit
 import { preserveGroundedHighlightTravel } from "../contracts/preserve-highlight-travel";
 import { normalizeSourceVisualEvidence } from "../contracts/source-visual-evidence";
 import { normalizeVisual, visualPose } from "../contracts/clip-visual";
+import { sourcePointToCanvas } from "../contracts/source-canvas-point";
 
 export const CAMERA_COMPARISON = [
   "Before combining a full-shot push-in, color treatment and music bed, compare the moving crop with the original framing.",
@@ -125,8 +126,12 @@ function crowdsEdge(project: EditProject, assets: Asset[], push: EditOperation) 
       Math.abs(asset.duration - clip.duration) > .001) return false;
   const ratio = project.aspectRatio === "9:16" ? 9 / 16 :
     project.aspectRatio === "16:9" ? 16 / 9 : project.aspectRatio === "1:1" ? 1 : 0;
-  // Avoid projecting into a different framing or an inferred fit.
-  if (!ratio || Math.abs(asset.width / asset.height / ratio - 1) > .001) return false;
+  if (!ratio || !Number.isFinite(asset.width) || asset.width < 1 ||
+      !Number.isFinite(asset.height) || asset.height < 1) return false;
+  // cameraCues admits only an untouched clip. Both preview and export fit
+  // that picture inside the canvas. A bar protects one axis but not the other.
+  const size = { width: asset.width, height: asset.height };
+  const canvas = { width: ratio, height: 1 };
   const view = normalizeSourceVisualEvidence(reviews[0].visualProtection, asset.duration);
   if (view.coverage === "unknown") return false;
   const v = normalizeVisual(push.parameters?.visual);
@@ -140,8 +145,10 @@ function crowdsEdge(project: EditProject, assets: Asset[], push: EditOperation) 
       const after = .5 + (margin - .5) * pose.scale + shift / 100;
       return margin - after >= .015 && after <= .03;
     };
-    return cramped(r.x, pose.x) || cramped(1 - r.x - r.width, -pose.x) ||
-      cramped(r.y, pose.y) || cramped(1 - r.y - r.height, -pose.y);
+    const first = sourcePointToCanvas(clip, start, r, size, canvas);
+    const last = sourcePointToCanvas(clip, start, { x: r.x + r.width, y: r.y + r.height }, size, canvas);
+    return cramped(first.x / 100, pose.x) || cramped(1 - last.x / 100, -pose.x) ||
+      cramped(first.y / 100, pose.y) || cramped(1 - last.y / 100, -pose.y);
   });
 }
 

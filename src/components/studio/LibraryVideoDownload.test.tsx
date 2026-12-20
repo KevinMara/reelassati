@@ -17,8 +17,8 @@ const { fetchBlob, user } = vi.hoisted(() => ({
   fetchBlob: vi.fn(),
   user: vi.fn(),
 }));
-vi.mock("@/lib/platform-api", () => ({
-  platformApi: { downloadAssetBlob: fetchBlob },
+vi.mock("@/lib/library-video-transfer", () => ({
+  downloadLibraryVideo: fetchBlob,
 }));
 vi.mock("@/lib/i18n/ui", () => ({ useUiText: () => (text: string) => text }));
 vi.mock("@/hooks/useAuth", () => ({ useAuth: () => ({ user: user() }) }));
@@ -105,9 +105,10 @@ describe("saved Library videos", () => {
       );
       try {
         expect(fetchBlob).toHaveBeenCalledExactlyOnceWith(
-          asset.id,
+          expect.objectContaining({ id: asset.id, size: blob.size }),
           controller.signal,
-          { scope }
+          scope,
+          expect.any(Function)
         );
         expect(link.name).toBe(filename);
         expect(await resolveObjectURL(link.url)?.arrayBuffer()).toEqual(

@@ -8,7 +8,9 @@ import {
   STILL_PACKET,
   type PlannerStill,
 } from "@contracts/planning-footage";
-import { timelineThumbnails, TIMELINE_MEDIA_LIMITS } from "./timeline-media";
+import {
+  cachedTimelineThumbnails, timelineThumbnails, TIMELINE_MEDIA_LIMITS,
+} from "./timeline-media";
 import type { PlanningCopy } from "./planning-copies";
 
 interface Placement {
@@ -416,21 +418,26 @@ export async function planningStills(
           (_, i) =>
             queue[Math.round((i * (queue.length - 1)) / (STILL_COUNT - 1))]
         );
+  const firstPass = work.length;
+  let readyReturn: ReturnType<typeof cachedTimelineThumbnails>;
+  const timesFor = (clip: TimelineClip, a: Asset) => {
+    if (a.kind === "image") return [0];
+    const span = sourceEnd(clip, a) - clip.inPoint;
+    if (!(Number.isFinite(span) && span > 0)) return [];
+    return span < 0.6
+      ? [clip.inPoint + span / 2]
+      : [0.16, 0.5, 0.84].map(f => clip.inPoint + span * f);
+  };
   let next = 0;
   const worker = async () => {
     while (!abort.aborted && next < work.length) {
       const index = next++,
         { clip, a } = work[index],
-        span = sourceEnd(clip, a) - clip.inPoint;
-      if (a.kind !== "image" && !(Number.isFinite(span) && span > 0)) continue;
-      const times =
-        a.kind === "image"
-          ? [0]
-          : span < 0.6
-            ? [clip.inPoint + span / 2]
-            : [0.16, 0.5, 0.84].map(f => clip.inPoint + span * f);
+        times = timesFor(clip, a);
+      if (!times.length) continue;
       try {
-        const frames = await decode(a, times, abort);
+        const frames = (index === firstPass ? readyReturn : undefined) ??
+          await decode(a, times, abort);
         slots[index] = frames
           .filter(
             f =>
@@ -448,18 +455,45 @@ export async function planningStills(
           }));
       } catch {
         signal.throwIfAborted();
+        continue;
       }
+      // When both first reads have started and there is exactly one return,
+      // the freed worker can read it without waiting for the slower source.
+      // Reserve the worst-case space for both outstanding strips first.
+      if (
+        firstPass !== 2 || next !== firstPass || work.length !== firstPass ||
+        clips.length !== ordered.length + 1 || !slots[index].length ||
+        a.kind === "image" || abort.aborted
+      ) continue;
+      const visit = clips.find(c => c.assetId === a.id && c !== clip);
+      if (!visit || (visit.inPoint === clip.inPoint && sourceEnd(visit, a) === sourceEnd(clip, a)))
+        continue;
+      const other = work[1 - index];
+      const returnTimes = timesFor(visit, a);
+      if (!returnTimes.length) continue;
+      const remaining = timesFor(other.clip, other.a).length + returnTimes.length;
+      const used = slots[index].reduce((n, f) => n + f.url.length, 0);
+      if (slots[index].length + remaining > STILL_COUNT || used + remaining * STILL_MAX > STILL_PACKET)
+        continue;
+      // Avoid competing with the remaining transfer. A large local copy
+      // cannot fall back to a remote read. Neither can a blob above the
+      // bounded fallback limit. Otherwise only use a completed cache hit.
+      const local = a.kind === "video" && (
+        a.size > TIMELINE_MEDIA_LIMITS.videoBytes ||
+        (a.size > TIMELINE_MEDIA_LIMITS.audioBytes && /^(?:blob|data):/.test(a.url))
+      );
+      if (!local && read === timelineThumbnails)
+        readyReturn = cachedTimelineThumbnails(a, returnTimes);
+      if (local || readyReturn) work.push({ clip: visit, a });
     }
   };
   const out: PlannerStill[] = [];
   let total = 0;
   const sampled = new Map<string, Set<number>>();
-  const collect = async () => {
-    const from = next;
-    await Promise.all([worker(), worker()]);
+  const collect = (from: number, to: number) => {
     signal.throwIfAborted();
     for (const index of [0, 1, 2])
-      for (let i = from; i < slots.length; i++) {
+      for (let i = from; i < to; i++) {
         const frame = slots[i]?.[index];
         if (!frame || out.length >= STILL_COUNT || total + frame.url.length > STILL_PACKET)
           continue;
@@ -472,11 +506,15 @@ export async function planningStills(
         total += frame.url.length;
       }
   };
-  await collect();
+  await Promise.all([worker(), worker()]);
+  collect(0, firstPass);
   // Originals cover every visit. A strip only covers its own source times.
   // Preserve the first pass under all packet limits, then spend spare slots
   // on distinct returning windows, starting with the ending.
-  if (!abort.aborted && work.length < STILL_COUNT && out.length < STILL_COUNT && total < STILL_PACKET) {
+  if (
+    !abort.aborted && work.length === firstPass && work.length < STILL_COUNT &&
+    out.length < STILL_COUNT && total < STILL_PACKET
+  ) {
     const windows = new Set<string>();
     const key = (clip: TimelineClip, a: Asset) =>
       JSON.stringify([a.id, clip.inPoint, sourceEnd(clip, a)]);
@@ -491,7 +529,8 @@ export async function planningStills(
       windows.add(key(clip, a));
       work.push({ clip, a });
     }
-    if (next < work.length) await collect();
+    if (next < work.length) await Promise.all([worker(), worker()]);
   }
+  if (work.length > firstPass) collect(firstPass, work.length);
   return out;
 }

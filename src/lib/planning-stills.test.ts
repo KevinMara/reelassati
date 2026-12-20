@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { canSampleTimeline, planningStills } from "./planning-stills";
-import { timelineThumbnails } from "./timeline-media";
+import { cachedTimelineThumbnails, timelineThumbnails } from "./timeline-media";
 import type { EditProject, Asset } from "@contracts/workspace";
 const project = {
   clips: Array.from({ length: 7 }, (_, i) => ({
@@ -80,6 +80,83 @@ describe("ordinary planning with returning shots", () => {
   const large = { ...movie, duration: 20, size: 25 * 1024 * 1024 };
   const signal = new AbortController().signal;
   const split = { ...single, duration: 7, clips: [first, last] };
+  const second = {
+    ...first, id: "middle", assetId: "middle", start: 4, duration: 0.52, outPoint: 0.52,
+  };
+  const pair = { ...split, duration: 7.52, clips: [first, second, { ...last, start: 4.52 }] };
+  const pairAssets = [
+    { ...large, size: 26 * 1024 * 1024, url: "blob:local" },
+    { ...large, id: second.assetId, url: "/api/other" },
+  ];
+
+  it("uses the idle worker for one return while keeping the first pictures in front", async () => {
+    const calls: string[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const pending = planningStills(pair, pairAssets, signal, async (a, times) => {
+      calls.push(times[0] > 4 ? last.id : a.id);
+      if (a.id === second.assetId) await gate;
+      return reader(a, times);
+    });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const before = [...calls];
+    release();
+    const frames = await pending;
+    expect(before).toEqual([large.id, second.assetId, last.id]);
+    expect(calls).toEqual(before);
+    expect(frames.map(f => f.clipId)).toEqual([
+      first.id, second.id, first.id, first.id, last.id, last.id, last.id,
+    ]);
+  });
+
+  it("retains completed returns at the ordinary deadline and propagates owner cancellation", async () => {
+    for (const ownerCancels of [false, true]) {
+      const owner = new AbortController(), timer = new AbortController();
+      const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(timer.signal);
+      try {
+        const pending = planningStills(pair, pairAssets, owner.signal, async (a, times, abort) => {
+          if (a.id === second.assetId)
+            return new Promise<never>((_, reject) =>
+              abort.addEventListener("abort", () => reject(abort.reason), { once: true })
+            );
+          return reader(a, times);
+        });
+        await new Promise(resolve => setTimeout(resolve, 0));
+        (ownerCancels ? owner : timer).abort();
+        if (ownerCancels) await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+        else expect((await pending).map(f => f.clipId)).toEqual([
+          first.id, first.id, first.id, last.id, last.id, last.id,
+        ]);
+        expect(timeout).toHaveBeenCalledExactlyOnceWith(8500);
+      } finally {
+        timeout.mockRestore();
+      }
+    }
+  });
+
+  it("does not anticipate a repeat or spend unreserved space while another strip is pending", async () => {
+    for (const scenario of ["repeat", "oversize", "remote"]) {
+      const repeat = scenario === "repeat";
+      const calls: string[] = [];
+      let release!: () => void;
+      const gate = new Promise<void>(resolve => { release = resolve; });
+      const run = repeat ? { ...pair, clips: [first, second, { ...first, id: last.id, start: 4.52 }] } : pair;
+      const sources = scenario === "remote"
+        ? [{ ...pairAssets[0], url: "/api/remote" }, pairAssets[1]] : pairAssets;
+      const pending = planningStills(run, sources, signal, async (a, times) => {
+        calls.push(a.id);
+        if (a.id === second.assetId) await gate;
+        return times.map(sourceTime => ({ sourceTime, url: scenario === "oversize" ? "a".repeat(100000) : jpeg }));
+      });
+      await new Promise(resolve => setTimeout(resolve, 0));
+      const before = [...calls];
+      release();
+      const frames = await pending;
+      expect(before).toEqual([large.id, second.assetId]);
+      expect(calls).toHaveLength(repeat ? 2 : 3);
+      expect(frames).toHaveLength(repeat ? 4 : 7);
+    }
+  });
 
   it("keeps the first strip and samples the returned source on its own clock", async () => {
     const read = vi.fn(reader);
@@ -584,8 +661,12 @@ describe("explicit timed-frame recovery", () => {
     expect(canvas.toDataURL).toHaveBeenNthCalledWith(2, "image/jpeg", 0.8);
     expect(sampled.every(f => f.url === jpeg)).toBe(true);
     const times = sampled.map(f => f.sourceTime - 0.002);
+    expect(cachedTimelineThumbnails(asset, times)).toBeUndefined();
     const normal = await timelineThumbnails(asset, times, signal);
     expect(normal).toHaveLength(12);
+    expect(cachedTimelineThumbnails(asset, times)).toBe(normal);
+    expect(cachedTimelineThumbnails({ ...asset, url: "/api/new" }, times)).toBeUndefined();
+    expect(cachedTimelineThumbnails(asset, times.slice(1))).toBeUndefined();
     expect(canvas.toDataURL).toHaveBeenLastCalledWith("image/jpeg", 0.6);
     await timelineThumbnails(asset, times.slice(0, 12), signal, "timed-frames");
     expect(canvas.toDataURL).toHaveBeenLastCalledWith("image/jpeg", 0.8);

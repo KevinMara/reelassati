@@ -141,8 +141,16 @@ export function RenderExportPanel({
     }
   }
 
+  const renderBlocked = busy || readingBrief || workspaceChanged ||
+    (!hasRender && (saving || !!workspaceError || !!briefHold));
   async function create() {
-    if (busy || workspaceChanged) return;
+    if (renderBlocked) return;
+    // Reset before the asynchronous account check. A delivery retry still
+    // owns the finished render, so keep its progress while saving it again.
+    if (!pending.current) {
+      setProgress(0);
+      setStage("");
+    }
     setBusy(true);
     setError(null);
     abort.current = new AbortController();
@@ -471,7 +479,7 @@ export function RenderExportPanel({
         ) : (
           <button
             type="button"
-            disabled={busy || readingBrief}
+            disabled={needsRefresh ? busy || readingBrief : renderBlocked}
             onClick={() => void (needsRefresh ? refreshExport() : create())}
             className="flex items-center justify-center gap-2 rounded-lg bg-primary p-3 font-medium text-primary-foreground disabled:opacity-60"
           >

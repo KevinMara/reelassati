@@ -109,7 +109,8 @@ describe("a full-shot camera choice on a fresh automatic edit", () => {
       guarded({ ...region, start: 0, end: 1 }),
       guarded({ ...region, start: 9.9 }),
       guarded(region, duration + 1), guarded(region, duration, 7),
-      { ...base, aspectRatio: "9:16" as const },
+      // The top and bottom have space when this wide take is fitted into portrait.
+      { ...guarded({ ...region, rect: { x: .25, y: .01, width: .3, height: .2 } }), aspectRatio: "9:16" as const },
     ]) expect(compare(choice, plan.changes, other).changes).toBe(plan.changes);
     expect(compare(choice, plan.changes, base, "Zoom in on the dial.").changes).toBe(plan.changes);
     const endKeys = push.parameters!.visual!.keyframes!;
@@ -119,6 +120,42 @@ describe("a full-shot camera choice on a fresh automatic edit", () => {
     expect(compare(choice, [offset(1), grade, bed], base).summary).toContain(MARGIN_NOTE);
     const away = [offset(-1), grade, bed];
     expect(compare(choice, away, base).changes).toBe(away);
+  });
+
+  it("protects the exposed edge of a fitted shot without treating a padded edge as cropped", () => {
+    const run = (aspectRatio: EditProject["aspectRatio"], width: number, height: number,
+      x: number, y: number, fit?: "contain" | "cover", request = "",
+      rect = { x, y, width: .2, height: .2 }) => {
+      const p: EditProject = { ...project, aspectRatio, clips: [{ ...project.clips[0], fit }],
+        sourceReviews: [{ ...project.sourceReviews![0], visualProtection: {
+          version: 1, coverage: "partial", sourceDuration: duration, reviewedRanges: [{ start: 5, end: 10 }],
+          regions: [{ id: "late", kind: "demonstration", confidence: .9, start: 8, end: 10,
+            rect }], observedText: [],
+        } }],
+      };
+      const incoming = [{ ...assets[0], width, height }];
+      return compareAutomaticCamera(p, editPlanQualityAssets(incoming, []), buildEditPlanningContext(p, incoming),
+        request, choice, plan, () => {}).changes;
+    };
+    for (const x of [.01, .79]) {
+      expect(run("9:16", 854, 480, x, .4)).toEqual([grade, bed]);
+      expect(run("1:1", 854, 480, x, .4)).toEqual([grade, bed]);
+      expect(run("16:9", 480, 854, x, .4)).toBe(plan.changes);
+      expect(run("1:1", 480, 854, x, .4)).toBe(plan.changes);
+      expect(run("16:9", 480, 854, .4, x)).toEqual([grade, bed]);
+      expect(run("1:1", 480, 854, .4, x)).toEqual([grade, bed]);
+      expect(run("9:16", 854, 480, .4, x)).toBe(plan.changes);
+      expect(run("1:1", 854, 480, .4, x)).toBe(plan.changes);
+    }
+    // Geometry from a real camera label. Its top edge has a bar, the left edge does not.
+    const label = { x: 40 / 1280, y: 41 / 720, width: 96 / 1280, height: 24 / 720 };
+    expect(run("9:16", 1280, 720, 0, 0, undefined, "", label)).toEqual([grade, bed]);
+    expect(run("9:16", 1280, 720, 0, 0, undefined, "", { ...label, x: .45 })).toBe(plan.changes);
+    // Existing framing, missing geometry and directed moves remain outside this comparison.
+    for (const fit of ["contain", "cover"] as const)
+      expect(run("9:16", 854, 480, .01, .4, fit)).toBe(plan.changes);
+    expect(run("9:16", 0, 480, .01, .4)).toBe(plan.changes);
+    expect(run("9:16", 854, 480, .01, .4, undefined, "Zoom in on the dial.")).toBe(plan.changes);
   });
 
   it("rejects stale scene, conflicting citation types, unrelated reasons and quote-only explanations", () => {

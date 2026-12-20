@@ -1,6 +1,7 @@
 import type { Asset } from "@contracts/workspace";
 import { verifyExportContainer } from "./export-verification";
-import { platformApi, type UploadRequestScope } from "./platform-api";
+import type { UploadRequestScope } from "./platform-api";
+import { downloadLibraryVideo } from "./library-video-transfer";
 
 const mime = (type: string) => type.split(";")[0].trim().toLowerCase();
 
@@ -44,7 +45,7 @@ export async function prepareLibraryVideoDownload(
   const format = libraryVideoFormat(asset);
   signal.throwIfAborted();
   if (!format || !current()) throw new Error("Unavailable");
-  const blob = await platformApi.downloadAssetBlob(asset.id, signal, { scope });
+  const blob = await downloadLibraryVideo(asset, signal, scope, current);
   signal.throwIfAborted();
   if (blob.size !== asset.size || mime(blob.type) !== mime(asset.contentType))
     throw new Error("Unavailable");

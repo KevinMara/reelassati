@@ -1,5 +1,5 @@
 import { useUiText } from "@/lib/i18n/ui";
-import { useState } from "react";
+import { useState, type Dispatch, type SetStateAction } from "react";
 import {
   getCaptionPreset,
   type CaptionAppearance,
@@ -14,17 +14,18 @@ import { EDITOR_FONTS } from "@contracts/editor-fonts";
 
 export function CaptionAppearanceEditor({
   presetId,
-  appearance,
+  appearance: draft,
+  setDraft,
   sample,
   onApply,
 }: {
   presetId?: string;
-  appearance?: CaptionAppearance;
+  appearance: CaptionAppearance;
+  setDraft: Dispatch<SetStateAction<CaptionAppearance>>;
   sample: string;
   onApply: (appearance: CaptionAppearance) => Promise<void>;
 }) {
   const ui = useUiText();
-  const [draft, setDraft] = useState<CaptionAppearance>(appearance ?? {});
   const [busy, setBusy] = useState(false);
   const [previewPlaying, setPreviewPlaying] = useState(false);
   const p = getCaptionPreset(presetId, draft);

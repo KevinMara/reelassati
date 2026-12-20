@@ -39,6 +39,8 @@ import {
 import { CompactSelect } from "@/components/ui/compact-select";
 import { getCaptionPreset } from "@contracts/editor-presets";
 import { CaptionPosition } from "@/components/studio/CaptionPosition";
+import { AdjustmentReview } from "@/components/studio/AdjustmentDrafts";
+import { matchesAdjustment, prepareTranscriptRevision, sameCaptionContent, useAdjustmentDrafts } from "@/lib/adjustment-drafts";
 import { CaptionAppearanceEditor } from "@/components/studio/CaptionAppearanceEditor";
 import {
   captionIssues,
@@ -54,7 +56,7 @@ import {
   speechCaptionStatus,
   type SpeechCaptionDraft,
 } from "@/lib/speech-caption-draft";
-import { CaptionFileTools } from "@/components/studio/CaptionFileTools";
+import { CaptionDownload, CaptionFileTools } from "@/components/studio/CaptionFileTools";
 import { ClipInspector } from "@/components/studio/ClipInspector";
 import { saveInspectorGraphic } from "@/lib/save-inspector-graphic";
 import { ObjectTrackingPanel } from "@/components/studio/ObjectTrackingPanel";
@@ -233,7 +235,6 @@ import { stageLibraryProject } from "@/lib/library-project-append";
 import { currentEditBrief, editBriefHold } from "@/lib/current-edit-brief";
 import { useWorkspace } from "@/providers/workspace";
 import { useFileDropZone } from "@/hooks/useFileDropZone";
-import type { ContentProvenance } from "@contracts/compliance";
 import { AiProvenanceBadge } from "@/components/compliance/AiProvenanceBadge";
 import { validateFileSelection } from "@/lib/file-validation";
 
@@ -454,22 +455,11 @@ export default function EditorPage() {
     ranges?: { start: number; end: number }[];
     sections?: import("@contracts/story-beats").StoryBeat[];
   }>();
-  const [clipDraft, setClipDraft] = useState<TimelineClip | null>(null);
-  const [transcriptDraft, setTranscriptDraft] = useState<TranscriptSegment[]>(
-    requestedProject?.transcript.map(segment => ({ ...segment })) ?? []
-  );
+  const [reviewScope, setReviewScope] = useState<string>();
   const [speechDraft, setSpeechDraft] = useState<SpeechCaptionDraft>();
   const captionCursors = useRef<Record<string, number>>({});
-  const transcriptBase = useRef<{ projectId: string; value: string } | null>(
-    null
-  );
-  const [transcriptConflict, setTranscriptConflict] = useState(false);
   const [pendingTitle, setPendingTitle] = useState<{ projectId: string; value: string } | null>(null);
   const titleDraft = pendingTitle && pendingTitle.projectId === selectedProjectId ? pendingTitle.value : null;
-  const [transcriptionProvenance, setTranscriptionProvenance] =
-    useState<ContentProvenance | null>(
-      requestedProject?.transcriptProvenance ?? null
-    );
   const [rawPlayhead, setPlayhead] = useState(requestedProject?.playhead ?? 0);
   const [playing, setPlaying] = useState(false);
   const [previewSeekVersion, setPreviewSeekVersion] = useState(0);
@@ -498,11 +488,31 @@ export default function EditorPage() {
     () => workspace.projects.find(item => item.id === selectedProjectId),
     [selectedProjectId, workspace.projects]
   );
+  const sectionsOwner = workspace.profile.email.toLowerCase();
+  const sectionsBrand = selectedBrand(sectionsOwner);
+  const sectionsRunKey = project
+    ? editorRunKey(sectionsOwner, sectionsBrand, project.id)
+    : "";
+  const selectedClip = useMemo(
+    () => project?.clips.find(clip => clip.id === selectedClipId),
+    [project?.clips, selectedClipId]
+  );
+  const adjustments = useAdjustmentDrafts(sectionsRunKey, project, selectedClip);
+  const { lines, setTranscriptDraft } = adjustments;
+  const transcriptDraft = useMemo(
+    () => lines?.draft ?? project?.transcript ?? [],
+    [lines, project?.transcript]
+  );
+  const transcriptConflict = !!lines && !!project && !matchesAdjustment(lines, project);
+  const transcriptionProvenance = project?.transcriptProvenance &&
+    (!lines || (!lines.submitted && !transcriptConflict && sameCaptionContent(lines.draft, lines.base)))
+    ? project.transcriptProvenance
+    : undefined;
   const availableSpeech = useMemo(
-    () => project && leftTool === "captions" && !transcriptDraft.length && !transcriptConflict
+    () => project && leftTool === "captions" && !transcriptDraft.length && !lines
       ? speechCaptionDraft(project, workspace)
       : undefined,
-    [project, leftTool, transcriptDraft.length, transcriptConflict, workspace]
+    [project, leftTool, transcriptDraft.length, lines, workspace]
   );
   const [playbackClock] = useState(() =>
     createTimelinePlaybackClock(rawPlayhead, project?.duration ?? 0, {
@@ -541,16 +551,11 @@ export default function EditorPage() {
       clockProjectId.current = project?.id;
     }
   }, [playbackClock, project?.id, project?.duration, project?.playhead]);
-  const sectionsOwner = workspace.profile.email.toLowerCase();
-  const sectionsBrand = selectedBrand(sectionsOwner);
   const styleSave = useStyleSaveProgress(
     styleSaveKey(sectionsOwner, sectionsBrand, project?.id)
   );
   const styleSaveBusy =
     styleSave?.phase === "saving" || styleSave?.phase === "preview";
-  const sectionsRunKey = project
-    ? editorRunKey(sectionsOwner, sectionsBrand, project.id)
-    : "";
   const [editorStateScope, setEditorStateScope] = useState(sectionsRunKey);
   useEffect(
     () => () => {
@@ -573,30 +578,8 @@ export default function EditorPage() {
       sectionsLock.current = false;
     };
   }, [sectionsRunKey]);
-  useEffect(() => {
-    if (!project) return;
-    const next = JSON.stringify(project.transcript);
-    const previous = transcriptBase.current;
-    if (
-      !previous ||
-      previous.projectId !== project.id ||
-      previous.value === JSON.stringify(transcriptDraft) ||
-      next === JSON.stringify(transcriptDraft)
-    ) {
-      setTranscriptDraft(project.transcript.map(segment => ({ ...segment })));
-      setTranscriptionProvenance(project.transcriptProvenance ?? null);
-      transcriptBase.current = { projectId: project.id, value: next };
-      setTranscriptConflict(false);
-    } else if (previous.value !== next) setTranscriptConflict(true);
-    // Draft keystrokes should not trigger synchronization from the saved transcript.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [project?.id, project?.transcript, project?.transcriptProvenance]);
   const revisionCursor = currentRevisionIndex(project);
   const playhead = Math.min(rawPlayhead, project?.duration ?? rawPlayhead);
-  const selectedClip = useMemo(
-    () => project?.clips.find(clip => clip.id === selectedClipId),
-    [project?.clips, selectedClipId]
-  );
   const selectedIds =
     project && selectedClipId
       ? expandLinkedSelection(project, [selectedClipId, ...extraSelection], {
@@ -608,13 +591,9 @@ export default function EditorPage() {
     selectedIds.includes(c.id)
   );
   const selectionLocked = selectedClips.some(c => c.locked);
-  const [draftSource, setDraftSource] = useState<TimelineClip | undefined>(
-    undefined
-  );
-  if (draftSource !== selectedClip) {
-    setDraftSource(selectedClip);
-    setClipDraft(selectedClip ? { ...selectedClip } : null);
-  }
+  const { clipDraft, setClipDraft } = adjustments;
+  const hasAdjustments = adjustments.rows.length > 0;
+  const reviewDrafts = () => setReviewScope(sectionsRunKey);
   const previewAsset = useMemo(() => {
     const assetId = selectedClip?.assetId ?? project?.activeAssetId;
     return workspace.assets.find(asset => asset.id === assetId);
@@ -645,17 +624,13 @@ export default function EditorPage() {
 
   const selectProject = (item: EditProject) => {
     setPlaying(false);
-    setTranscriptConflict(false);
     setSelectedProjectId(item.id);
     if (!autoEditing) setAutoEditProjectId(item.id);
     setDurationDraft(null);
     setPendingTitle(null);
     setPlayhead(item.playhead);
-    setTranscriptDraft(item.transcript.map(segment => ({ ...segment })));
-    setTranscriptionProvenance(item.transcriptProvenance ?? null);
     setSelectedClipId(null);
     setExtraSelection([]);
-    setClipDraft(null);
   };
 
   const openProject = (item: EditProject) => {
@@ -663,10 +638,6 @@ export default function EditorPage() {
     playbackClock.setDuration(item.duration);
     playbackClock.seek(item.playhead);
     stopLocalSpeech();
-    transcriptBase.current = {
-      projectId: item.id,
-      value: JSON.stringify(item.transcript),
-    };
     selectProject(item);
   };
 
@@ -975,7 +946,8 @@ export default function EditorPage() {
 
   const commitProject = async (
     label: string,
-    transform: (currentProject: EditProject, currentWorkspace: WorkspaceDocument) => EditProject
+    transform: (currentProject: EditProject, currentWorkspace: WorkspaceDocument) => EditProject,
+    onSubmitted?: (revision: EditRevision) => void
   ) => {
     if (!project) return;
     const owner = workspace.profile.email.toLowerCase();
@@ -1056,11 +1028,13 @@ export default function EditorPage() {
               transcriptProvenance: next.transcriptProvenance,
             });
           if (unchanged) return item;
+          const revision = snapshotProject(next, label);
+          onSubmitted?.(revision);
           return {
             ...next,
             ...appendEditorRevisions(
               item,
-              [snapshotProject(next, label)],
+              [revision],
               snapshotProject(item, "Project opened")
             ),
           };
@@ -1301,7 +1275,6 @@ export default function EditorPage() {
       );
       setSelectedClipId(null);
       setExtraSelection([]);
-      setClipDraft(null);
 
       return {
         ...current,
@@ -1613,16 +1586,21 @@ export default function EditorPage() {
   });
 
   const applyClipDraft = async () => {
-    if (!clipDraft || !selectedClip || selectedClip.locked) return;
+    const row = adjustments.selected;
+    if (!row || !clipDraft || !selectedClip || selectedClip.locked) return;
     await saveProjectChange(
       () =>
-        commitProject("Clip adjusted", current =>
-          replaceTimelineClip(
+        commitProject("Clip adjusted", current => {
+          const live = current.clips.find(clip => clip.id === clipDraft.id);
+          if (!live || live.locked || !matchesAdjustment(row, current))
+            throw new Error(ui("Your edit changed. Please try again with the current timeline."));
+          return replaceTimelineClip(
             current,
             clipDraft.id,
             normalizeClipTiming(
               {
                 ...clipDraft,
+                muted: live.muted,
                 ...(selectedClip.graphic
                   ? {
                       graphicDuration:
@@ -1634,8 +1612,8 @@ export default function EditorPage() {
               current.duration
             ),
             workspace.assets
-          )
-        ),
+          );
+        }, revision => adjustments.submit(row, revision)),
       "Clip timing could not be saved."
     );
   };
@@ -1701,7 +1679,6 @@ export default function EditorPage() {
     if (!saved) return;
     setSelectedClipId(null);
     setExtraSelection([]);
-    setClipDraft(null);
   };
 
   const rippleDeleteSelected = async () => {
@@ -1716,7 +1693,6 @@ export default function EditorPage() {
     if (saved) {
       setSelectedClipId(null);
       setExtraSelection([]);
-      setClipDraft(null);
     }
   };
   const nudgeSelection = async (delta: number) => {
@@ -1739,7 +1715,7 @@ export default function EditorPage() {
   };
   const toggleClipProperty = async (property: "locked" | "muted") => {
     if (!selectedClip || (property === "muted" && selectedClip.locked)) return;
-    const saved = await saveProjectChange(
+    await saveProjectChange(
       () =>
         commitProject(
           property === "locked"
@@ -1760,10 +1736,6 @@ export default function EditorPage() {
         ),
       "The clip setting could not be saved."
     );
-    if (!saved) return;
-    setClipDraft(current =>
-      current ? { ...current, [property]: !current[property] } : current
-    );
   };
 
   const undo = async () => {
@@ -1776,14 +1748,11 @@ export default function EditorPage() {
       "Undo could not be saved."
     );
     if (!saved) return;
-    setTranscriptDraft(revision.transcript.map(segment => ({ ...segment })));
-    setTranscriptionProvenance(revision.transcriptProvenance ?? null);
     const restoredClip =
       revision.clips.find(clip => clip.id === selectedClipId) ??
       revision.clips[0];
     setSelectedClipId(restoredClip?.id ?? null);
     setExtraSelection([]);
-    setClipDraft(restoredClip ? { ...restoredClip } : null);
   };
 
   const redo = async () => {
@@ -1796,14 +1765,11 @@ export default function EditorPage() {
       "Redo could not be saved."
     );
     if (!saved) return;
-    setTranscriptDraft(revision.transcript.map(segment => ({ ...segment })));
-    setTranscriptionProvenance(revision.transcriptProvenance ?? null);
     const restoredClip =
       revision.clips.find(clip => clip.id === selectedClipId) ??
       revision.clips[0];
     setSelectedClipId(restoredClip?.id ?? null);
     setExtraSelection([]);
-    setClipDraft(restoredClip ? { ...restoredClip } : null);
   };
 
   const pasteClip = async () => {
@@ -2063,7 +2029,6 @@ export default function EditorPage() {
         deselect: () => {
           setSelectedClipId(null);
           setExtraSelection([]);
-          setClipDraft(null);
         },
         library: openLibrary,
         inspector: () => {
@@ -2125,56 +2090,34 @@ export default function EditorPage() {
   });
 
   const saveTranscript = async () => {
-    if (
-      project &&
-      transcriptDraft.some(
-        s =>
-          !Number.isFinite(s.start) ||
-          !Number.isFinite(s.end) ||
-          s.start < 0 ||
-          s.end <= s.start ||
-          s.end > project.duration
-      )
-    ) {
+    if (!project || !lines || lines.submitted) return;
+    const transcript = prepareTranscriptRevision(lines.draft, project.duration);
+    if (!transcript) {
       setLocalError(ui("Correct the caption time ranges before saving."));
       return;
     }
-
-    if (
-      project &&
-      transcriptBase.current?.projectId === project.id &&
-      transcriptBase.current.value !== JSON.stringify(project.transcript)
-    ) {
-      setTranscriptConflict(true);
-      setLocalError(
-        ui(
-          "Captions changed while you were editing. Load the saved captions before applying another revision."
-        )
-      );
+    const conflict = ui(
+      "Captions changed while you were editing. Load the saved captions before applying another revision."
+    );
+    if (!matchesAdjustment(lines, project)) {
+      setLocalError(conflict);
       return;
     }
-    const saved = await saveProjectChange(
-      () =>
-        commitProject("Transcript updated", current => ({
-          ...current,
-          transcript: transcriptDraft
-            .filter(segment => segment.text.trim())
-            .map(segment => ({
-              ...segment,
-              start: Math.max(0, segment.start),
-              end: Math.max(segment.start + 0.1, segment.end),
-              text: segment.text.trim(),
-            })),
-        })),
+    // Trimming whitespace and dropping blank rows can yield the original.
+    if (matchesAdjustment(lines, { ...project, transcript })) {
+      adjustments.finish(lines);
+      return;
+    }
+    await saveProjectChange(
+      () => commitProject("Transcript updated", current => {
+        if (!matchesAdjustment(lines, current)) throw new Error(conflict);
+        if (transcript.some(segment => segment.end > current.duration))
+          throw new Error(ui("Correct the caption time ranges before saving."));
+        // Keep the current parent record for server-side verification of edits.
+        return { ...current, transcript };
+      }, revision => adjustments.submit(lines, revision)),
       "The transcript revision could not be saved."
     );
-    const canonical = saved?.projects.find(
-      candidate => candidate.id === project?.id
-    );
-    if (canonical) {
-      setTranscriptDraft(canonical.transcript.map(segment => ({ ...segment })));
-      setTranscriptionProvenance(canonical.transcriptProvenance ?? null);
-    }
   };
 
   const mutateTranscript = (
@@ -2186,12 +2129,12 @@ export default function EditorPage() {
       });
       return;
     }
-    setTranscriptionProvenance(null);
     setTranscriptDraft(updater);
   };
 
   const transcribeActiveAsset = async () => {
     if (!previewAsset || !project || localSpeechController.current) return;
+    if (lines) return reviewDrafts();
     const controller = new AbortController();
     localSpeechController.current = controller;
     setBusyAction("transcribe");
@@ -2224,9 +2167,7 @@ export default function EditorPage() {
         previewAsset.id,
         result.segments
       );
-      setTranscriptDraft(mapped);
-      setTranscriptionProvenance(result.provenance ?? null);
-      const saved = await commitProject("Media transcribed", current => ({
+      await commitProject("Media transcribed", current => ({
         ...current,
         transcript: mapped,
         transcriptProvenance: result.provenance,
@@ -2243,15 +2184,6 @@ export default function EditorPage() {
           },
         ],
       }));
-      const canonical = saved?.projects.find(
-        candidate => candidate.id === project.id
-      );
-      if (canonical) {
-        setTranscriptDraft(
-          canonical.transcript.map(segment => ({ ...segment }))
-        );
-        setTranscriptionProvenance(canonical.transcriptProvenance ?? null);
-      }
     } catch (cause) {
       if (!controller.signal.aborted)
         setLocalError(
@@ -2934,7 +2866,9 @@ export default function EditorPage() {
                 mode="captions"
                 selectedCaptionId={project.captionStyle}
                 onCaptionPreset={(id, appearance) =>
-                  void saveProjectChange(
+                  adjustments.appearance && !adjustments.appearance.submitted
+                    ? reviewDrafts()
+                    : void saveProjectChange(
                     () =>
                       commitProject("Caption style changed", current => ({
                         ...current,
@@ -2951,7 +2885,10 @@ export default function EditorPage() {
             <CaptionAppearanceEditor
               key={`${project.captionStyle}:${JSON.stringify(project.captionAppearance)}`}
               presetId={project.captionStyle}
-              appearance={project.captionAppearance}
+              appearance={adjustments.appearance?.submitted
+                ? project.captionAppearance ?? {}
+                : adjustments.appearance?.draft ?? project.captionAppearance ?? {}}
+              setDraft={adjustments.setAppearance}
               sample={
                 transcriptDraft.find(
                   s => s.start <= playhead && s.end > playhead
@@ -2960,12 +2897,15 @@ export default function EditorPage() {
                 ""
               }
               onApply={async captionAppearance => {
+                const row = adjustments.appearance;
+                if (!row) return;
                 await saveProjectChange(
                   () =>
-                    commitProject("Caption appearance changed", p => ({
-                      ...p,
-                      captionAppearance,
-                    })),
+                    commitProject("Caption appearance changed", p => {
+                      if (!matchesAdjustment(row, p))
+                        throw new Error(ui("Your edit changed. Please try again with the current timeline."));
+                      return { ...p, captionAppearance };
+                    }, revision => adjustments.submit(row, revision)),
                   "Could not save caption style."
                 );
               }}
@@ -3002,17 +2942,8 @@ export default function EditorPage() {
                 type="button"
                 className="mt-2 block font-medium underline"
                 onClick={() => {
-                  setTranscriptDraft(
-                    project.transcript.map(segment => ({ ...segment }))
-                  );
-                  setTranscriptionProvenance(
-                    project.transcriptProvenance ?? null
-                  );
-                  transcriptBase.current = {
-                    projectId: project.id,
-                    value: JSON.stringify(project.transcript),
-                  };
-                  setTranscriptConflict(false);
+                  if (lines) adjustments.finish(lines);
+                  setLocalError(null);
                 }}
               >
                 {ui("Load saved captions")}
@@ -3020,12 +2951,19 @@ export default function EditorPage() {
             </div>
           )}
           <div className="mb-4">
-            <CaptionFileTools
+            {lines ? (
+              <div className="flex flex-wrap gap-2">
+                <button type="button" className="rounded-lg border border-border px-3 py-2 text-xs"
+                  onClick={reviewDrafts}>
+                  {ui("Import SRT / VTT")} · {ui("Review")} · {ui("Draft")}
+                </button>
+                <CaptionDownload segments={transcriptDraft} duration={project.duration} />
+              </div>
+            ) : <CaptionFileTools
+              key={sectionsRunKey}
               segments={transcriptDraft}
               duration={project.duration}
               onImport={segments => {
-                setTranscriptDraft(segments);
-                setTranscriptionProvenance(null);
                 void saveProjectChange(
                   () =>
                     commitProject("Captions imported", current => ({
@@ -3036,7 +2974,7 @@ export default function EditorPage() {
                   "Imported captions could not be saved."
                 );
               }}
-            />
+            />}
           </div>
 
           {previewAsset && (
@@ -3098,18 +3036,19 @@ export default function EditorPage() {
                     min={0}
                     step="any"
                     value={segment.start}
-                    onChange={event =>
+                    onChange={event => {
+                      const value = event.target.value;
                       mutateTranscript(current =>
                         current.map((item, itemIndex) =>
                           itemIndex === index
                             ? {
                                 ...item,
-                                start: Number(event.target.value),
+                                start: Number(value),
                               }
                             : item
                         )
-                      )
-                    }
+                      );
+                    }}
                     className="w-16 rounded border border-border bg-surface px-1.5 py-1 font-mono text-xs"
                     aria-label={ui("Line {{number}} start", {
                       number: index + 1,
@@ -3121,15 +3060,16 @@ export default function EditorPage() {
                     min={0}
                     step="any"
                     value={segment.end}
-                    onChange={event =>
+                    onChange={event => {
+                      const value = event.target.value;
                       mutateTranscript(current =>
                         current.map((item, itemIndex) =>
                           itemIndex === index
-                            ? { ...item, end: Number(event.target.value) }
+                            ? { ...item, end: Number(value) }
                             : item
                         )
-                      )
-                    }
+                      );
+                    }}
                     className="w-16 rounded border border-border bg-surface px-1.5 py-1 font-mono text-xs"
                     aria-label={ui("Line {{number}} end", {
                       number: index + 1,
@@ -3172,22 +3112,23 @@ export default function EditorPage() {
                   }}
                   rows={2}
                   placeholder={ui("Type the spoken line")}
-                  onChange={event =>
+                  onChange={event => {
+                    const value = event.target.value;
                     mutateTranscript(current =>
                       current.map((item, itemIndex) =>
                         itemIndex === index
                           ? {
                               ...item,
-                              text: event.target.value,
+                              text: value,
                               words: normalizeTranscriptWords(
-                                event.target.value,
+                                value,
                                 item.words
                               ),
                             }
                           : item
                       )
-                    )
-                  }
+                    );
+                  }}
                   className="w-full resize-none bg-transparent text-sm leading-5 outline-none placeholder:text-foreground/70"
                 />
                 <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
@@ -3323,6 +3264,7 @@ export default function EditorPage() {
           )}
           <button
             type="button"
+            disabled={!lines || !!lines.submitted || transcriptConflict}
             onClick={() => void saveTranscript()}
             className="mt-4 w-full rounded-lg bg-primary px-3 py-2.5 text-sm font-medium text-primary-foreground hover:bg-primary-hover"
           >
@@ -3403,7 +3345,7 @@ export default function EditorPage() {
               styleSaveBusy ||
               Boolean(busyAction)
             }
-            onClick={() => setSaveTemplateOpen(true)}
+            onClick={hasAdjustments ? reviewDrafts : () => setSaveTemplateOpen(true)}
             title={
               styleSave?.error ||
               ui(styleSave?.phase === "preview" ? "Style saved" : "Save style")
@@ -3434,7 +3376,7 @@ export default function EditorPage() {
           </button>
           <button
             type="button"
-            onClick={() => setExportOpen(true)}
+            onClick={hasAdjustments ? reviewDrafts : () => setExportOpen(true)}
             className="editor-export flex h-9 items-center gap-2 rounded-lg bg-primary px-3.5 text-sm font-medium text-primary-foreground hover:bg-primary-hover"
           >
             <FileOutput className="h-3.5 w-3.5" />
@@ -3606,7 +3548,7 @@ export default function EditorPage() {
               <div className="mb-4">
                 <EditStyleTemplates
                   project={project}
-                  disabled={Boolean(busyAction)}
+                  disabled={hasAdjustments || Boolean(busyAction)}
                 />
               </div>
               <SavedEditorStyles
@@ -3615,7 +3557,7 @@ export default function EditorPage() {
                 selectedClip={selectedClip}
                 project={project}
                 time={playhead}
-                disabled={Boolean(busyAction)}
+                disabled={hasAdjustments || Boolean(busyAction)}
                 onSave={async draft => {
                   await updateWorkspace(w => ({
                     ...w,
@@ -3668,12 +3610,13 @@ export default function EditorPage() {
               </button>
               <button
                 type="button"
-                disabled={!canRetrySave}
+                disabled={!canRetrySave && !hasAdjustments}
                 onClick={() => {
+                  if (!canRetrySave) return reviewDrafts();
                   setLocalError(null);
                   void retrySave();
                 }}
-                title={workspaceError ? workspaceError : undefined}
+                title={workspaceError || (hasAdjustments ? ui("Review") : undefined)}
                 style={canvasFit ? {
                   ...previewCornerPosition,
                   right: `clamp(8px, calc(50% - ${canvasFit.width * previewZoom / 200 + previewPan.x}px), calc(100% - 120px))`,
@@ -3688,7 +3631,7 @@ export default function EditorPage() {
                   <Loader2 className="h-3 w-3 animate-spin" />
                 ) : workspaceError ? (
                   <AlertCircle className="h-3 w-3" />
-                ) : titleDraft !== null ? (
+                ) : hasAdjustments || titleDraft !== null ? (
                   <Keyboard className="h-3 w-3" />
                 ) : (
                   <Check className="h-3 w-3 text-success" />
@@ -3697,8 +3640,8 @@ export default function EditorPage() {
                   ? ui("Saving")
                   : workspaceError
                     ? ui(canRetrySave ? "Retry save" : "Save failed")
-                    : titleDraft !== null
-                      ? ui("Draft")
+                    : hasAdjustments || titleDraft !== null
+                      ? ui("Draft") + (hasAdjustments ? " (" + adjustments.rows.length + ")" : "")
                       : ui("Saved")}
               </button>
             </div>
@@ -4311,7 +4254,6 @@ export default function EditorPage() {
                         )
                       : related.filter(id => id !== clip.id)
                   );
-                  setClipDraft({ ...clip });
                   setLeftTool("adjust");
                   setMediaHidden(false);
                 }
@@ -4346,7 +4288,6 @@ export default function EditorPage() {
                     ),
                   "The clip could not be trimmed."
                 );
-                setClipDraft(clip);
               }}
               onCaptionSelect={time => {
                 setLeftTool("captions");
@@ -4394,6 +4335,28 @@ export default function EditorPage() {
         </aside>
       </ResizableWorkspace>
 
+      {hasAdjustments && reviewScope === sectionsRunKey && (
+        <AdjustmentReview
+          rows={adjustments.rows}
+          project={project}
+          close={() => setReviewScope(undefined)}
+          review={row => {
+            setReviewScope(undefined);
+            setMediaHidden(false);
+            if (row.kind !== "clip") return setLeftTool("captions");
+            setSelectedClipId(row.base.id);
+            setExtraSelection([]);
+            seekTimeline(row.base.start);
+            setLeftTool("adjust");
+            setInspectorScope("clip");
+            setInspectorOpen(true);
+          }}
+          discard={row => {
+            if (adjustments.rows.length === 1) setReviewScope(undefined);
+            adjustments.finish(row);
+          }}
+        />
+      )}
       <Dialog open={saveTemplateOpen} onOpenChange={setSaveTemplateOpen}>
         <DialogContent className="sm:max-w-md">
           <DialogTitle>{ui("Save style")}</DialogTitle>
@@ -4529,7 +4492,7 @@ export default function EditorPage() {
           project={project}
           onClose={() => setExportOpen(false)}
           onBrief={downloadEditBrief}
-          briefHold={editBriefHold(busyAction, titleDraft, ui)}
+          briefHold={hasAdjustments ? ui("Draft") : editBriefHold(busyAction, titleDraft, ui)}
         />
       )}
     </div>

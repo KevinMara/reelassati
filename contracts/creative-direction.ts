@@ -138,6 +138,40 @@ function delayedView(rows: SourceObservation[], picture?: SourceVisualEvidence) 
 
 type DetailSource = { assets: readonly Asset[]; packet: readonly SourceEvidence[] };
 
+// Measure only the fitted picture. An original can still be sampled by the
+// provider, and spoken words cannot locate a face or establish edge clearance.
+function phoneFramingChoice(project: EditProject, source: DetailSource, speech: EditProject["transcript"]) {
+  const [clip] = project.clips;
+  if (project.aspectRatio !== "9:16" || project.clips.length !== 1 ||
+      project.editStyleTemplate || project.referenceStyleBrief?.trim() || project.analyzerOptimization ||
+      project.storyBeats?.length || project.trackSettings?.length || project.proposedChanges?.length ||
+      project.lastCommand?.trim() || !clip.assetId || clip.track !== "video" || !isPrimaryFootage(clip) ||
+      clip.hidden || clip.locked || clip.muted || clip.graphic || clip.groupId || clip.linkId ||
+      clip.shotTransition || clip.transitionHandle || clip.canvasMatch ||
+      // Ordinary imports omit fit. Fresh shorts set contain. Once edited,
+      // an explicit Fit can be the user's choice. Preserve it in doubt.
+      (clip.fit != null && (clip.fit !== "contain" || project.revisions?.length !== 0)) ||
+      clip.visual || clip.visualStart != null || clip.visualDuration != null || clip.fadeIn || clip.fadeOut ||
+      clip.colorLut || [clip.exposure, clip.temperature, clip.tint, clip.highlights, clip.shadows,
+        clip.whites, clip.blacks, clip.brightness, clip.contrast, clip.saturation].some(v => v != null) ||
+      clip.start !== 0 || (clip.speed ?? 1) !== 1 || clip.duration !== project.duration ||
+      !(clip.inPoint >= 0 && clip.duration > 0 && Math.abs(clip.outPoint - clip.inPoint - clip.duration) < .001) ||
+      !speech.some(t => t.sourceClipId === clip.id && t.text.trim() && t.start >= 0 &&
+        t.end > t.start && t.end <= clip.duration) ||
+      source.packet.length !== 1 || source.packet[0].input !== "original" ||
+      source.packet[0].assetId !== clip.assetId) return;
+  const asset = source.assets.find(a => a.id === clip.assetId);
+  if (asset?.kind !== "video" || asset.status !== "ready" || asset.parentAssetId ||
+      !asset.width || !asset.height || !Number.isSafeInteger(asset.width) ||
+      !Number.isSafeInteger(asset.height) || asset.height <= 0 || asset.width <= asset.height ||
+      !asset.duration || !Number.isFinite(asset.duration) || asset.duration < clip.outPoint) return;
+  return {
+    clipId: clip.id,
+    fittedHeightPercent: Math.round(1000 * (9 / 16) * asset.height / asset.width) / 10,
+    compare: "If one visible speaker carries the story, compare full width with one steady, possibly off-center phone view. Move closer only if expression reads better and the full face, hands, labels and proof stay clear through every lean, gesture and join. Check the tallest wrapped caption against both framings. If it crowds the face, compare the opposite band only when caption changes are allowed. Otherwise preserve the captions and widen the view. Keep full width if uncertain. Sparse frames cannot establish clearance. Use a fixed style on the original clock with fit=contain and static visual {x,y,scale}, without keyframes or scaleMove.",
+  };
+}
+
 // A broad tool box cannot locate the result. Compare magnification only
 // when the existing review also locates the smaller opening through the
 // wait and a new detail inside it for the entire appearance.
@@ -726,6 +760,8 @@ export function creativeDirection(
         duckingPreference: brand.audioDucking,
       }
     : undefined;
+  const phoneFraming = detailSource && speakers.size <= 1
+    ? phoneFramingChoice(project, detailSource, speech) : undefined;
   return {
     version: 1,
     mode: project.editStyleTemplate
@@ -743,6 +779,7 @@ export function creativeDirection(
     primaryShots: clips.length,
     speakerLabels: speakers.size,
     continuity: {
+      ...(phoneFraming ? { phoneFraming } : {}),
       ...(contacts.length && options.some(o => o.form === "contact")
         ? { sourceContacts: contacts.map(c => ({
             clipId: c.clipId, observation: c.observation, peakAt: round(c.peakAt),

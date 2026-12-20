@@ -279,6 +279,94 @@ it("includes a late demonstration, an opening and the ending in a crowded packet
     planningFootage(p, [], { start: 10, end: 15 }).ordered.map(c => c.id)
   ).toEqual(["s2"]);
 });
+function repeatedDemonstration() {
+  const p = makeProject("");
+  const starts = [0, 0.5, 5.25, 5.75, 8.25, 10.75, 13.25];
+  p.duration = 16.25;
+  p.clips = starts.map((start, i) => {
+    const duration = (starts[i + 1] ?? p.duration) - start;
+    return {
+      ...p.clips[0], start, duration, lane: 1, locked: i === 0,
+      id: "c" + i, assetId: i === 6 ? "a1" : "a" + i,
+      inPoint: i === 6 ? 10 : 0, outPoint: i === 6 ? 16 : duration,
+      speed: i === 6 ? 2 : 1,
+    };
+  });
+  const review = p.sourceReviews![0];
+  review.assetId = "a1";
+  review.visualProtection = {
+    version: 1, sourceDuration: 20, coverage: "partial",
+    regions: [{
+      id: "result", kind: "demonstration", confidence: 0.65,
+      start: 14, end: 15, rect: { x: 1, y: 1, width: 10, height: 20 },
+    }],
+    observedText: [], reviewedRanges: [],
+  };
+  return { p, review, region: review.visualProtection.regions[0] };
+}
+it("ranks a demonstrated return on its own clock without duplicating files", () => {
+  const { p, region } = repeatedDemonstration();
+  const before = structuredClone(p);
+  const { clips, ordered } = planningFootage(p);
+  expect(clips.map(c => c.id)).toEqual(["c0", "c1", "c2", "c3", "c4", "c5", "c6"]);
+  expect(ordered.map(c => c.id)).toEqual(["c0", "c5", "c1", "c3", "c2", "c4"]);
+  expect(new Set(ordered.map(c => c.assetId)).size).toBe(ordered.length);
+  expect(p).toEqual(before);
+  p.clips.reverse();
+  expect(planningFootage(p).ordered).toEqual(ordered);
+  expect(planningFootage(p, ["c6"]).ordered[0].id).toBe("c6");
+  expect(planningFootage(p, ["c4"]).ordered[0].id).toBe("c4");
+  // Two seconds into the return at 2x is source time 14.
+  const window = (end: number) => planningFootage(p, [], { start: 0, end })
+    .ordered.slice(0, 4).map(c => c.id);
+  expect(window(15.25)).not.toContain("c1");
+  expect(window(15.26)).toContain("c1");
+  region.start = 15.99;
+  region.end = 17;
+  expect(window(16.25)).toContain("c1");
+});
+it("excludes touching, trimmed, hidden, non-primary and superseded proof", () => {
+  const { p, region, review } = repeatedDemonstration();
+  const hasReturn = () => planningFootage(p).ordered.slice(0, 4).some(c => c.assetId === "a1");
+  for (const [start, end] of [[4.75, 10], [16, 17], [6, 9]]) {
+    Object.assign(region, { start, end });
+    expect(hasReturn()).toBe(false);
+  }
+  Object.assign(region, { start: 14, end: 15, confidence: 0.64 });
+  expect(hasReturn()).toBe(false);
+  region.confidence = 0.65;
+  const returned = p.clips[6];
+  for (const change of [{ outPoint: 14 }, { hidden: true }, { lane: 2 },
+    { primaryFootage: false }, { speed: 1 }]) {
+    p.clips[6] = { ...returned, ...change };
+    expect(hasReturn()).toBe(false);
+  }
+  p.clips[6] = { ...returned, lane: 2, primaryFootage: true };
+  p.trackSettings = [{ kind: "video", number: 1, soloPicture: true }];
+  expect(hasReturn()).toBe(false);
+  p.clips[6] = returned;
+  expect(hasReturn()).toBe(true);
+  p.sourceReviews!.push({ ...review, reviewedAt: "2026-03-10", visualProtection: undefined });
+  expect(hasReturn()).toBe(false);
+});
+it("prefers the latest qualifying placement but keeps another proof when the return is already covered", () => {
+  const { p, review, region } = repeatedDemonstration();
+  p.sourceReviews!.push({
+    ...review, assetId: "a2", visualProtection: {
+      ...review.visualProtection!, regions: [{ ...region, start: 0, end: 0.4 }],
+    },
+  });
+  const order = () => planningFootage(p).ordered.slice(0, 4).map(c => c.id);
+  expect(order()).toEqual(["c0", "c5", "c1", "c3"]);
+  p.clips[6].hidden = true;
+  expect(order()).toEqual(["c0", "c5", "c2", "c3"]);
+  p.clips[6].hidden = false;
+  for (const id of ["a0", "a3", "a5"]) {
+    p.clips[6].assetId = id;
+    review.assetId = id;
+    expect(order()).toEqual(["c0", "c5", "c2", "c3"]);
+  }
+});
 it("preserves overlap and points to closing text without treating text as an observed action", () => {
   const p = makeProject("Card reads “Click the button”. Captioned sunset");
   p.duration = 8;

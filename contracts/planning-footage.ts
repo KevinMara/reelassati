@@ -133,23 +133,44 @@ export function planningFootage(
   if (selected.length || ordered.length <= 4) return { clips, ordered };
   const main = ordered.filter(isPrimaryFootage);
   if (main.length <= 4) return { clips, ordered };
-  const proof = main.filter(c => {
-    const review = project.sourceReviews
-      ?.filter(r => r.assetId === c.assetId)
-      .sort((a, b) => b.reviewedAt.localeCompare(a.reviewedAt))[0];
-    return review?.visualProtection?.regions?.some(
-      r =>
-        r.kind === "demonstration" &&
-        r.confidence >= 0.65 &&
-        r.start < c.inPoint + c.duration * (c.speed ?? 1) &&
-        r.end > c.inPoint
-    );
-  });
+  // A file can return for its demonstration after an unrelated first trim.
+  // Rank the visible visit, then send the original file only once.
+  const reviews = new Map<string, NonNullable<FootageSelection["sourceReviews"]>[number]>();
+  for (const review of project.sourceReviews ?? []) {
+    const previous = reviews.get(review.assetId);
+    if (!previous || review.reviewedAt.localeCompare(previous.reviewedAt) > 0)
+      reviews.set(review.assetId, review);
+  }
+  const middle = main[Math.floor(main.length / 2)];
+  let proof: TimelineClip | undefined;
+  for (let i = clips.length - 1; i >= 0; i--) {
+    const c = clips[i];
+    if (!isPrimaryFootage(c)) continue;
+    const original = byAsset.get(c.assetId!);
+    if (!original) continue;
+    // A repeat of an already prioritized file need not displace another proof.
+    if (original !== c &&
+        (original === main[0] || original === main.at(-1) || original === middle))
+      continue;
+    const regions = reviews.get(c.assetId!)?.visualProtection?.regions;
+    if (!regions?.length) continue;
+    const speed = c.speed ?? 1;
+    const from = c.inPoint + (range ? Math.max(0, range.start - c.start) * speed : 0);
+    const span = range ? Math.min(c.duration, range.end - c.start) : c.duration;
+    const to = Math.min(c.outPoint ?? Infinity, c.inPoint + span * speed);
+    if (to > from && regions.some(r =>
+      r.kind === "demonstration" && r.confidence >= 0.65 &&
+      r.start < to && r.end > from
+    )) {
+      proof = original;
+      break;
+    }
+  }
   const priority = new Set([
     main[0],
     main[main.length - 1],
-    ...proof.slice(-1),
-    main[Math.floor(main.length / 2)],
+    ...(proof ? [proof] : []),
+    middle,
   ]);
   // Fill gaps by time rather than prioritizing the first clips at every tie.
   while (priority.size < 4) {

@@ -19,6 +19,7 @@ import {
   platformApi,
   PlatformApiError,
 } from "@/lib/platform-api";
+import { AdjustmentAcknowledgement } from "@/lib/adjustment-drafts";
 import { selectedBrand } from "@/lib/workspace-scope";
 import { loadInitialWorkspace } from "@/lib/workspace-load";
 import { WorkspaceSaveLifecycle } from "@/lib/workspace-save-lifecycle";
@@ -75,6 +76,7 @@ const WorkspaceContext = createContext<WorkspaceContextValue | null>(null);
 
 export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const { logout, user, loading: authLoading } = useAuth();
+  const acknowledgeAdjustments = useContext(AdjustmentAcknowledgement);
   const location = useLocation();
   const navigate = useNavigate();
   const [workspace, setWorkspace] = useState<WorkspaceDocument>(() =>
@@ -351,6 +353,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
             uncertainSave.current = null;
             if (samePendingSnapshot(snapshot.workspace, uncertain.workspace))
               result = recovered;
+            else acknowledgeAdjustments(ownerEmail, brandId, recovered.workspace);
           }
           if (!result) {
             pending = {
@@ -367,6 +370,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
           }
           if (!ownsContext()) return result.workspace;
           serverRevisionRef.current = result.workspace.revision;
+          // Only a server acknowledgement can finish a submitted settings draft.
+          // The optimistic workspace may already contain later, unconfirmed edits.
+          acknowledgeAdjustments(ownerEmail, brandId, result.workspace);
           const reconciled = reconcileAcknowledgedWorkspace(
             currentRef.current,
             result.workspace,
@@ -415,7 +421,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       );
       return queuedSave;
     },
-    [setWorkspaceUnsaved]
+    [acknowledgeAdjustments, setWorkspaceUnsaved]
   );
 
   const adoptWorkspace = useCallback((next: WorkspaceDocument) => {

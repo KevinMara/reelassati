@@ -77,6 +77,15 @@ async function renderVideoWithLease(
   format: ExportFormat;
   audioPeakDbfs?: number;
 }> {
+  // Encoder clocks can repeat or restart. Keep the highest value per export
+  // but still announce stage changes, including two assets at the same value.
+  let percent = 0;
+  let reporting = true;
+  const report = (next: number, stage: string) => {
+    if (!reporting || options.signal.aborted) return;
+    if (Number.isFinite(next)) percent = Math.max(percent, Math.min(95, next));
+    options.onProgress(percent, stage);
+  };
   let ffmpeg = new FFmpeg();
   const cancel = () => ffmpeg.terminate();
   const loadEngine = async (url: string) => {
@@ -100,7 +109,7 @@ async function renderVideoWithLease(
     const colorLuts = new Map<string, CubeLut>();
     for (const reference of projectColorLuts(project)) {
       if (colorLuts.has(reference.sha256)) continue;
-      options.onProgress(0, "Loading color looks");
+      report(0, "Loading color looks");
       colorLuts.set(
         reference.sha256,
         await (options.loadLut ?? loadColorLut)(reference, options.signal)
@@ -120,16 +129,16 @@ async function renderVideoWithLease(
       new Map(),
       true
     );
-    options.onProgress(0, "Preparing export");
-    options.onProgress(1, "Unpacking export engine");
+    report(0, "Preparing export");
+    report(1, "Unpacking export engine");
     const wasm = await renderEngineBytes(options.signal);
     options.signal.throwIfAborted();
     wasmUrl = URL.createObjectURL(
       new Blob([wasm], { type: "application/wasm" })
     );
-    options.onProgress(2, "Starting export engine");
+    report(2, "Starting export engine");
     await loadEngine(wasmUrl);
-    options.onProgress(3, "Loading caption styles");
+    report(3, "Loading caption styles");
     const font = await fetch("/fonts/DejaVuSans.ttf", {
       signal: options.signal,
     });
@@ -148,8 +157,8 @@ async function renderVideoWithLease(
     const sourceMetadata = new Map<string, RenderSourceMetadata>();
     for (const [i, asset] of firstPlan.inputs.entries()) {
       options.signal.throwIfAborted();
-      options.onProgress(
-        Math.round((i / firstPlan.inputs.length) * 15),
+      report(
+        3 + Math.round((i / firstPlan.inputs.length) * 12),
         `Loading ${asset.name}`
       );
       const data = options.loadAsset
@@ -199,7 +208,7 @@ async function renderVideoWithLease(
       if (options.nativePreviewOnly && recipe.key !== options.nativePreviewOnly)
         continue;
       options.signal.throwIfAborted();
-      options.onProgress(
+      report(
         15 + Math.round((index / preparationCount) * 20),
         "Preparing transition"
       );
@@ -216,7 +225,7 @@ async function renderVideoWithLease(
         prefix: `native-${index}`,
         signal: options.signal,
         onProgress: (frame, total) =>
-          options.onProgress(
+          report(
             15 + Math.round(((index + frame / total) / preparationCount) * 20),
             "Rendering shot transition"
           ),
@@ -301,7 +310,7 @@ async function renderVideoWithLease(
           return loadRenderSource(photo, signal);
         },
         onProgress: (frame, total) =>
-          options.onProgress(
+          report(
             15 +
               Math.round(
                 ((nativeRecipes.length + index + frame / total) /
@@ -379,7 +388,7 @@ async function renderVideoWithLease(
     for (const file of plan.assFiles)
       await ffmpeg.writeFile(file.filename, file.data);
     const renderProgress = ({ time }: { time: number }) =>
-      options.onProgress(
+      report(
         Math.max(
           renderingStart,
           Math.min(
@@ -427,7 +436,7 @@ async function renderVideoWithLease(
           `file '${filename}'\nduration ${section.duration.toFixed(9)}`
         );
         renderedSeconds += section.duration;
-        options.onProgress(
+        report(
           renderingStart +
             Math.round(
               ((95 - renderingStart) * renderedSeconds) / plan.duration
@@ -454,6 +463,8 @@ async function renderVideoWithLease(
       throw new Error(
         "The video could not be rendered. Try 720p, a shorter timeline, or replace an unsupported source file."
       );
+    // Queued encoder events must not replace the verification messages.
+    reporting = false;
     options.onProgress(96, "Checking duration, picture, frame rate and format");
     if (nativeRuns.length) {
       // Discard the encoder's accumulated state before probing a packed title
@@ -476,6 +487,7 @@ async function renderVideoWithLease(
     const verified = await probeExportMetadata(ffmpeg, plan).finally(() =>
       clearTimeout(probeTimeout)
     );
+    options.signal.throwIfAborted();
     options.onProgress(98, "Checking video and audio playback");
     const audioStats: string[] = [];
     const collectAudioStats = ({ message }: { message: string }) => {
@@ -510,6 +522,7 @@ async function renderVideoWithLease(
         "The exported file has a playback error. Your project is saved; please retry export."
       );
     const result = await ffmpeg.readFile(plan.filename);
+    options.signal.throwIfAborted();
     if (typeof result === "string" || result.byteLength === 0)
       throw new Error("The export was empty. Your project is still saved.");
     verifyExportContainer(result, plan.format);
@@ -534,6 +547,7 @@ async function renderVideoWithLease(
       audioPeakDbfs: exportAudioPeak(audioStats),
     };
   } finally {
+    reporting = false;
     options.signal.removeEventListener("abort", cancel);
     ffmpeg.terminate();
     if (wasmUrl) URL.revokeObjectURL(wasmUrl);

@@ -568,6 +568,21 @@ export async function pausedPicture(
   throw new Error("The requested source picture was unavailable.");
 }
 
+function thumbnailTimes(sourceTimes: readonly number[], planning: boolean) {
+  return sourceTimes
+    .slice(0, planning ? STILL_COUNT : TIMELINE_MEDIA_LIMITS.thumbnails)
+    .map(time => Math.round(time * 1000) / 1000);
+}
+
+function stripKey(asset: Asset, times: readonly number[]) {
+  return `${identity(asset)}:${JSON.stringify(times)}`;
+}
+
+/** Successful ordinary pictures only. Never subscribe to pending work. */
+export function cachedTimelineThumbnails(asset: Asset, sourceTimes: readonly number[]) {
+  return thumbnailCache.peek(stripKey(asset, thumbnailTimes(sourceTimes, false)));
+}
+
 export function timelineThumbnails(
   asset: Asset,
   sourceTimes: readonly number[],
@@ -579,9 +594,7 @@ export function timelineThumbnails(
   const planning = mode === "timed-frames";
   // Slow tabs can deliver a seek late. Keep the 35 s per-source deadline.
   const eventLimit = planning ? 20_000 : 12_000;
-  const times = sourceTimes
-    .slice(0, planning ? STILL_COUNT : TIMELINE_MEDIA_LIMITS.thumbnails)
-    .map(time => Math.round(time * 1000) / 1000);
+  const times = thumbnailTimes(sourceTimes, planning);
   const produce = (outer: AbortSignal) =>
       limited(outer, () =>
         withDeadline(outer, 35_000, async shared => {
@@ -848,7 +861,7 @@ export function timelineThumbnails(
   // Cache policy is separate from permission to fetch the bounded original.
   if (localCopyOnly || mode === "confirm-label") return produce(signal);
   return thumbnailCache.get(
-    `${planning ? "timed-frames:" : ""}${refine ? "state:" : ""}${identity(asset)}:${JSON.stringify(times)}`,
+    `${planning ? "timed-frames:" : ""}${refine ? "state:" : ""}${stripKey(asset, times)}`,
     produce,
     signal,
     // Share successes and in-flight work. Explicit retries must not replay

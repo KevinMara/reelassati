@@ -1,6 +1,7 @@
 import { studioSignIn } from "@/lib/auth-next";
 import { lazy, Suspense, useEffect } from "react";
 import { Navigate, Route, Routes, useLocation } from "react-router-dom";
+import { AdjustmentProvider } from "@/providers/adjustments";
 import { AuthProvider } from "@/hooks/useAuth";
 import { useAuth } from "@/hooks/useAuth";
 import { ReferralCapture } from "@/components/ReferralCapture";
@@ -133,6 +134,7 @@ export default function App() {
       <PrivacyChoices />
       <ScrollManager />
       <PublicPageGuide />
+      <AdjustmentProvider>
       <Suspense fallback={<RouteFallback />}>
         <RouteLoadBoundary route={pathname + search}>
           <Routes>
@@ -166,6 +168,7 @@ export default function App() {
           </Routes>
         </RouteLoadBoundary>
       </Suspense>
+      </AdjustmentProvider>
     </AuthProvider>
   );
 }

@@ -198,6 +198,37 @@ const overlapCutLabels: Record<InterfaceLanguage, string> = {
   th: "เลือกคำที่ซ้อนกันทั้งหมดเพื่อตัดออกพร้อมกัน",
 };
 
+const draftReview: Record<InterfaceLanguage, [string, string]> = {
+  en: ["Review pending changes", "Open each draft to apply your changes, or discard it to keep the saved version."],
+  it: ["Controlla le modifiche in sospeso", "Apri ogni bozza per applicare le modifiche oppure eliminala per mantenere la versione salvata."],
+  es: ["Revisa los cambios pendientes", "Abre cada borrador para aplicar los cambios o descártalo para conservar la versión guardada."],
+  fr: ["Vérifier les modifications en attente", "Ouvrez chaque brouillon pour appliquer vos modifications ou supprimez-le pour conserver la version enregistrée."],
+  de: ["Ausstehende Änderungen prüfen", "Öffne jeden Entwurf, um deine Änderungen zu übernehmen, oder verwirf ihn, um die gespeicherte Version zu behalten."],
+  pt: ["Revisar alterações pendentes", "Abra cada rascunho para aplicar as alterações ou descarte-o para manter a versão salva."],
+  nl: ["Openstaande wijzigingen bekijken", "Open elk concept om je wijzigingen toe te passen of verwijder het om de opgeslagen versie te behouden."],
+  pl: ["Sprawdź oczekujące zmiany", "Otwórz każdą wersję roboczą, aby zastosować zmiany, lub odrzuć ją, aby zachować zapisaną wersję."],
+  ro: ["Verifică modificările în așteptare", "Deschide fiecare schiță pentru a aplica modificările sau șterge schița pentru a păstra versiunea salvată."],
+  tr: ["Bekleyen değişiklikleri gözden geçirin", "Değişiklikleri uygulamak için her taslağı açın veya kayıtlı sürümü korumak için taslağı silin."],
+  uk: ["Перегляньте незастосовані зміни", "Відкрийте кожну чернетку, щоб застосувати зміни, або видаліть її, щоб залишити збережену версію."],
+  ru: ["Проверьте неприменённые изменения", "Откройте каждый черновик, чтобы применить изменения, или удалите его, чтобы оставить сохранённую версию."],
+  ar: ["مراجعة التغييرات المعلّقة", "افتح كل مسودة لتطبيق تغييراتك، أو احذفها للاحتفاظ بالنسخة المحفوظة."],
+  hi: ["लंबित बदलावों की समीक्षा करें", "अपने बदलाव लागू करने के लिए हर ड्राफ़्ट खोलें या सहेजे गए संस्करण को बनाए रखने के लिए ड्राफ़्ट हटा दें।"],
+  ja: ["未適用の変更を確認", "各下書きを開いて変更を適用してください。保存済みのバージョンを維持する場合は、下書きを破棄してください。"],
+  ko: ["적용하지 않은 변경 사항 검토", "각 초안을 열어 변경 사항을 적용하세요. 저장된 버전을 유지하려면 초안을 삭제하세요."],
+  zh: ["检查待应用的更改", "打开每份草稿以应用更改，或放弃草稿以保留已保存的版本。"],
+  vi: ["Xem lại các thay đổi đang chờ áp dụng", "Mở từng bản nháp để áp dụng các thay đổi hoặc bỏ bản nháp để giữ lại phiên bản đã lưu."],
+  da: ["Gennemgå afventende ændringer", "Åbn hver kladde for at anvende dine ændringer, eller kassér den for at beholde den gemte version."],
+  sv: ["Granska väntande ändringar", "Öppna varje utkast för att tillämpa ändringarna eller ta bort utkastet för att behålla den sparade versionen."],
+  no: ["Se gjennom ventende endringer", "Åpne hvert utkast for å ta i bruk endringene, eller forkast det for å beholde den lagrede versjonen."],
+  fi: ["Tarkista odottavat muutokset", "Ota muutokset käyttöön avaamalla kukin luonnos tai säilytä tallennettu versio hylkäämällä luonnos."],
+  cs: ["Zkontrolovat čekající změny", "Otevřete každý koncept a použijte změny, nebo ho zahoďte a ponechte uloženou verzi."],
+  hu: ["Függőben lévő módosítások áttekintése", "Nyisd meg az egyes piszkozatokat a módosítások alkalmazásához, vagy vesd el őket a mentett verzió megtartásához."],
+  el: ["Έλεγχος εκκρεμών αλλαγών", "Ανοίξτε κάθε πρόχειρο για να εφαρμόσετε τις αλλαγές σας ή απορρίψτε το για να διατηρήσετε την αποθηκευμένη έκδοση."],
+  he: ["בדיקת שינויים ממתינים", "פתחו כל טיוטה כדי להחיל את השינויים, או מחקו אותה כדי לשמור על הגרסה השמורה."],
+  id: ["Tinjau perubahan tertunda", "Buka setiap draf untuk menerapkan perubahan atau buang draf untuk mempertahankan versi yang tersimpan."],
+  th: ["ตรวจสอบการเปลี่ยนแปลงที่รออยู่", "เปิดแบบร่างแต่ละรายการเพื่อใช้การเปลี่ยนแปลง หรือลบแบบร่างเพื่อคงเวอร์ชันที่บันทึกไว้"],
+};
+
 export const editorInteractionUi = Object.fromEntries(
   Object.entries(rows).map(([language, row]) => {
     const values = row.split("|");
@@ -215,6 +246,8 @@ export const editorInteractionUi = Object.fromEntries(
       language,
       Object.fromEntries([
         ...autoEditProgressEntries(language as Exclude<InterfaceLanguage, "en">),
+        [draftReview.en[0], draftReview[language as InterfaceLanguage][0]],
+        [draftReview.en[1], draftReview[language as InterfaceLanguage][1]],
         [panKey, panLabels[language as InterfaceLanguage]],
         [overlapCutKey, overlapCutLabels[language as InterfaceLanguage]],
         [EDITOR_INPUT_LIMIT_HINT, editorInputLimitLabels[language as InterfaceLanguage]],

@@ -169,6 +169,33 @@ export async function verifyUploadRequestScope(scope: UploadRequestScope) {
   assertRequestScope(await requestSession(), scope);
 }
 
+/** A single Range is CORS-safelisted. Sites exposes Content-Range and ETag
+ * on its 206 responses, including the initial request for the entire asset. */
+export async function requestLibraryVideoRange(
+  id: string,
+  first: number,
+  last: number,
+  signal: AbortSignal,
+  scope: UploadRequestScope,
+  current: () => boolean
+): Promise<Response> {
+  signal.throwIfAborted();
+  const session = await requestSession();
+  assertRequestScope(session, scope);
+  signal.throwIfAborted();
+  if (!current() || !session) throw new Error("Unavailable");
+  return fetch(platformApiUrl(`/api/assets/${encodeURIComponent(id)}`), {
+    signal,
+    cache: "no-store",
+    redirect: "error",
+    headers: {
+      "X-Reelassati-Brand": scope.brandId,
+      Authorization: `Bearer ${session.access_token}`,
+      Range: `bytes=${first}-${last}`,
+    },
+  });
+}
+
 async function requestJson<T>(
   path: string,
   init?: RequestInit,
