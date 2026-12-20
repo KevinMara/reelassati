@@ -449,3 +449,69 @@ it("keeps a later appearance separate from the opening lift on the edited clock"
     expect(changed(p)).toBe(false);
   }
 });
+
+it("compares a small grounded result in a wide original without creating a second layer", () => {
+  const shot = () => {
+    const p = turnedPiece("The lid lifts.");
+    p.aspectRatio = "9:16";
+    p.duration = 10;
+    Object.assign(p.clips[0], { fit: "contain", speed: 1, start: 0, duration: 10, locked: false });
+    const review = p.sourceReviews![0];
+    review.observations = [
+      { start: 5.1, end: 6.3, visualEvidence: "The lid lifts.", audioEvidence: "", confidence: 0.94 },
+      { start: 7.4, end: 8.4, visualEvidence: "A pin pops out of the socket.", audioEvidence: "", confidence: 0.95 },
+    ];
+    review.visualProtection!.regions.push(
+      { id: "opening", start: 6.4, end: 8.4, kind: "demonstration", confidence: 0.96,
+        rect: { x: 0.32, y: 0.35, width: 0.20, height: 0.22 } },
+      { id: "result", start: 7.4, end: 8.4, kind: "demonstration", confidence: 0.96,
+        rect: { x: 0.35, y: 0.4, width: 0.10, height: 0.1 } }
+    );
+    return p;
+  };
+  const source = () => ({
+    assets: [{ id: "a", width: 1920, height: 1080, kind: "video", duration: 16, status: "ready" } as import("./workspace").Asset],
+    packet: [{ assetId: "a", input: "original" as "original" | "stills" | "indirect" }],
+  });
+  const result = (p: EditProject, s?: ReturnType<typeof source>) =>
+    creativeDirection(p, undefined, [], [], undefined, undefined, false, s).options;
+  const p = shot(), before = JSON.stringify(p);
+  const old = result(p), next = result(p, source());
+  expect(next[0].finish).toContain("silent, synced inset");
+  expect(next[0].finish).toContain("same source");
+  expect(next[0].finish).toContain("Skip");
+  expect([{ ...next[0], finish: old[0].finish }, ...next.slice(1)]).toEqual(old);
+  expect(JSON.stringify(p)).toEqual(before);
+  const has = (p: EditProject, s = source()) => result(p, s).some(o => o.finish.includes("synced inset"));
+  for (const edit of [
+    (s: ReturnType<typeof source>) => { s.packet = []; },
+    (s: ReturnType<typeof source>) => { s.packet[0].input = "stills"; },
+    (s: ReturnType<typeof source>) => { s.packet[0].input = "indirect"; },
+    (s: ReturnType<typeof source>) => { s.packet[0].assetId = "other"; },
+    (s: ReturnType<typeof source>) => { s.assets[0].duration = 17; },
+    (s: ReturnType<typeof source>) => { s.assets[0].width = 740; },
+  ]) {
+    const s = source(); edit(s); expect(has(p, s)).toBe(false);
+  }
+  for (const edit of [
+    (q: EditProject) => { q.aspectRatio = "16:9"; },
+    (q: EditProject) => { q.clips[0].fit = "cover"; },
+    (q: EditProject) => { q.clips[0].locked = true; },
+    (q: EditProject) => { q.clips[0].speed = 2; },
+    (q: EditProject) => { q.referenceStyleBrief = "Use selected sample"; },
+    (q: EditProject) => { q.sourceReviews![0].captions = "unknown"; },
+    (q: EditProject) => { q.sourceReviews![0].visualProtection!.coverage = "unknown"; },
+    (q: EditProject) => { q.sourceReviews![0].visualProtection!.reviewedRanges[0].end = 8; },
+    (q: EditProject) => { q.sourceReviews![0].visualProtection!.regions.splice(1,1); },
+    (q: EditProject) => { q.sourceReviews![0].visualProtection!.regions[2].confidence = 0.75; },
+    (q: EditProject) => { q.sourceReviews![0].visualProtection!.regions[2].rect.x = 0.49; },
+    (q: EditProject) => { q.sourceReviews![0].visualProtection!.regions[2].rect.width = 0.002; },
+    (q: EditProject) => { q.sourceReviews![0].visualProtection!.regions[2].end = 8; },
+    (q: EditProject) => { q.sourceReviews![0].visualProtection!.regions[1].kind = "text"; },
+    (q: EditProject) => { q.sourceReviews![0].visualProtection!.regions[1].start = 7.32; },
+    (q: EditProject) => { q.sourceReviews![0].observations![1].visualEvidence = "A rider emerges from an alley and travels left."; },
+    (q: EditProject) => { q.sourceReviews![0].observations![1].visualEvidence = "A vehicle comes out of a tunnel and approaches."; },
+  ]) {
+    const q = shot(); edit(q); expect(has(q)).toBe(false);
+  }
+});

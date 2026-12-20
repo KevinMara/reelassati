@@ -6,6 +6,36 @@ import type { Asset } from "@contracts/workspace";
 import { SPEECH_HANDLE } from "./speech-cut-safety";
 import { boundedSource, TIMELINE_MEDIA_LIMITS } from "./timeline-media";
 
+type Ends = Map<string, number>;
+type EndCheck = { ends?: Ends; retry?: true };
+
+// This reads a selected source, not a local audio buffer. A small signed
+// video can take several seconds just to start streaming. Bound the total
+// wait and allow manual edits at any point, including during a retry.
+export function checkShortEnds(
+  asset: Pick<Asset, "kind" | "size">,
+  measure: (signal: AbortSignal) => Promise<Ends | undefined>,
+  publish: (result: EndCheck) => void
+) {
+  const job = new AbortController();
+  const wait = asset.kind === "video"
+    ? Math.min(45000, 15000 + Math.ceil(asset.size / 1048576) * 1000)
+    : 6000;
+  const stop = () => {
+    clearTimeout(timer);
+    job.abort();
+  };
+  const finish = (result: EndCheck) => {
+    if (job.signal.aborted) return;
+    stop();
+    publish(result);
+  };
+  const failed = () => finish({ retry: true });
+  const timer = setTimeout(failed, wait);
+  void measure(job.signal).then(ends => finish({ ends }), failed);
+  return stop;
+}
+
 function localSource(asset: Asset, speech: SourceSpeech | undefined) {
   const p = speech?.provenance;
   const duration = asset.duration;

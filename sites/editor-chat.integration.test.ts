@@ -8,11 +8,12 @@ import { CAMERA_CONTINUITY_NOTE } from "../contracts/automatic-push";
 import { editorAudioCatalog } from "../contracts/editor-audio-catalog";
 import { LOCAL_SILENCE_CHECK } from "../contracts/local-speech-model";
 import { CAPTION_PRESETS } from "../contracts/editor-presets";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import worker from "./server";
+import { analyzerOperationKey } from "./analyzer-credit-recovery";
 import {
   ANALYZER_HEARTBEAT_MS,
   ANALYZER_STREAM_TYPE,
@@ -208,6 +209,33 @@ let nextOutput: Record<string, unknown> = {
   ],
 };
 let providerGate: Promise<void> | undefined;
+const providerEntries = new WeakMap<Promise<void>, () => void>();
+// Synchronize with the gated mock itself. Reading a shared call counter on
+// a wall-clock deadline can abandon a live stream before its first dispatch.
+function foregroundGate() {
+  const controller = new AbortController();
+  const retained: Promise<unknown>[] = [];
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  providerGate = gate;
+  const close = async () => {
+    controller.abort();
+    if (providerGate === gate) providerGate = undefined;
+    release();
+    await Promise.all(retained);
+  };
+  // A test deadline can interrupt a pending await before its finally runs.
+  onTestFinished(async () => { if (providerGate === gate) await close(); });
+  return {
+    entered: new Promise<void>(resolve => providerEntries.set(gate, resolve)),
+    signal: controller.signal,
+    retained,
+    close,
+  };
+}
+const ownerHold = (key: string) => sqlite.prepare(
+  "SELECT amount,status FROM credit_ledger WHERE owner_email='owner@example.com' AND operation_key=?"
+).get(key);
 let providerFailure:
   { status: number; payload: unknown; headers?: HeadersInit } | undefined;
 let providerStreamFailure: "truncated" | "error" | "invalid-sse" | "rate-limit" | "length" | undefined;
@@ -481,6 +509,7 @@ beforeAll(async () => {
       const responseOutput =
         providerOutputFactory?.(providerCalls.at(-1)!) ?? nextOutput;
       if (providerGate) {
+        providerEntries.get(providerGate)?.();
         const signal = init?.signal;
         let canceled: (() => void) | undefined;
         try {
@@ -4366,13 +4395,12 @@ describe("foreground K3 auto-edit planning", () => {
       requestId: "foreground-plan-cancel-20261022",
     };
     vi.useFakeTimers();
-    let release!: () => void;
-    providerGate = new Promise<void>(resolve => {
-      release = resolve;
-    });
+    const gate = foregroundGate();
+    const key = analyzerOperationKey("owner@example.com", "default", body.requestId, "edit-plan");
     try {
       const raw = await worker.fetch(
         new Request("https://studio.example/api/ai/edit-plan", {
+          signal: gate.signal,
           method: "POST",
           headers: {
             Authorization: "Bearer owner@example.com",
@@ -4381,10 +4409,13 @@ describe("foreground K3 auto-edit planning", () => {
           },
           body: JSON.stringify(body),
         }),
-        env as never
+        env as never,
+        { waitUntil: task => gate.retained.push(task) }
       );
       const result = unwrapAnalyzerResponse(raw);
-      await vi.waitFor(() => expect(providerCalls.length).toBe(calls + 1));
+      expect(await Promise.race([gate.entered, result])).toBeUndefined();
+      expect(providerCalls.length).toBe(calls + 1);
+      expect(ownerHold(key)).toEqual({ amount: -5, status: "reserved" });
       expect(balance()).toBe(before - 5);
       expect((await request("/api/ai/edit-plan", body)).status).toBe(409);
       expect(balance()).toBe(before - 5);
@@ -4396,14 +4427,13 @@ describe("foreground K3 auto-edit planning", () => {
       expect(balance()).toBe(before - 5);
       await request("/api/ai/edit-plan/cancel", { requestId: body.requestId });
       // The response owns the provider; its next heartbeat observes the canceled hold.
-      await vi.advanceTimersByTimeAsync(10_000);
+      await vi.advanceTimersByTimeAsync(ANALYZER_HEARTBEAT_MS);
       expect((await result).status).toBeGreaterThanOrEqual(400);
+      expect(ownerHold(key)).toEqual({ amount: -5, status: "released" });
       expect(balance()).toBe(before);
       expect(providerCalls.length).toBe(calls + 1);
     } finally {
-      release();
-      providerGate = undefined;
-      vi.useRealTimers();
+      try { await gate.close(); } finally { vi.useRealTimers(); }
     }
   });
 });
@@ -4469,14 +4499,12 @@ describe("authenticated paid editing chat route", () => {
     const before = balance(),
       calls = providerCalls.length;
     const body = chat("chat-disconnected-foreground");
-    let release!: () => void;
-    providerGate = new Promise<void>(resolve => {
-      release = resolve;
-    });
-    const retained: Promise<unknown>[] = [];
+    const key = "editor-chat:" + createHash("sha256").update("owner@example.com:" + body.requestId).digest("hex");
+    const gate = foregroundGate();
     try {
       const response = await worker.fetch(
         new Request("https://studio.example/api/ai/editor-chat", {
+          signal: gate.signal,
           method: "POST",
           headers: {
             Authorization: "Bearer owner@example.com",
@@ -4486,15 +4514,18 @@ describe("authenticated paid editing chat route", () => {
           body: JSON.stringify(body),
         }),
         env,
-        { waitUntil: task => retained.push(task) }
+        { waitUntil: task => gate.retained.push(task) }
       );
       expect(response.headers.get("Content-Type")).toContain(
         ANALYZER_STREAM_TYPE
       );
-      await vi.waitFor(() => expect(providerCalls.length).toBe(calls + 1));
+      await gate.entered;
+      expect(providerCalls.length).toBe(calls + 1);
+      expect(ownerHold(key)).toEqual({ amount: -5, status: "reserved" });
       expect(balance()).toBe(before - 5);
       await response.body!.cancel();
-      await Promise.all(retained);
+      await Promise.all(gate.retained);
+      expect(ownerHold(key)).toEqual({ amount: -5, status: "released" });
       await vi.waitFor(() => {
         expect(balance()).toBe(before);
         expect(
@@ -4519,8 +4550,7 @@ describe("authenticated paid editing chat route", () => {
       expect(replay.status).toBe(409);
       expect(providerCalls.length).toBe(calls + 1);
     } finally {
-      release();
-      providerGate = undefined;
+      await gate.close();
     }
   });
   it("budgets the five direct movie traits only when the build carries the corresponding evidence", async () => {

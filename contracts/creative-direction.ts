@@ -1,5 +1,6 @@
 import { retainedObservation } from "./retained-observation";
-import type { BrandKit, EditProject } from "./workspace";
+import type { SourceEvidence } from "./edit-decision-evidence";
+import type { Asset, BrandKit, EditProject } from "./workspace";
 import { effectiveTimelineClips, timelineTrackGain } from "./timeline-mixer";
 import { buildEditorialSpeechEvidence } from "./editorial-evidence";
 import { isPrimaryFootage } from "./timeline-layers";
@@ -133,6 +134,52 @@ function delayedView(rows: SourceObservation[], picture?: SourceVisualEvidence) 
       !picture.regions.some(r => r.kind === "demonstration" && r.confidence >= 0.8 &&
         r.start <= lift.start && r.end >= view.end && r.end - r.start <= 6)) return;
   return { lift, view };
+}
+
+type DetailSource = { assets: readonly Asset[]; packet: readonly SourceEvidence[] };
+
+// A broad tool box cannot locate the result. Compare magnification only
+// when the existing review also locates the smaller opening through the
+// wait and a new detail inside it for the entire appearance.
+function compareDetail(
+  project: EditProject,
+  source: DetailSource,
+  pair: NonNullable<ReturnType<typeof delayedView>>,
+  picture: SourceVisualEvidence
+) {
+  const clip = project.clips[0];
+  const asset = source.assets.find(a => a.id === clip.assetId);
+  if (project.aspectRatio !== "9:16" || clip.fit !== "contain" ||
+      (clip.speed ?? 1) !== 1 || clip.fadeIn || clip.fadeOut ||
+      project.trackSettings?.some(s => s.soloPicture) ||
+      source.packet.length !== 1 || source.packet[0].input !== "original" ||
+      source.packet[0].assetId !== clip.assetId || !asset ||
+      asset.kind !== "video" || asset.status !== "ready" ||
+      !asset.width || !asset.height || !Number.isSafeInteger(asset.width) ||
+      !Number.isSafeInteger(asset.height) || asset.height <= 0 || asset.width < 1.5 * asset.height ||
+      !asset.duration || asset.duration !== picture.sourceDuration ||
+      asset.duration < clip.outPoint) return false;
+
+  const { lift, view } = pair;
+  const regions = picture.regions.filter(r => r.start < view.end && r.end > lift.start);
+  if (regions.length !== 3 ||
+      regions.some(r => r.kind !== "demonstration" || r.confidence < 0.9) ||
+      picture.observedText.some(t => t.start < view.end && t.end > lift.start)) return false;
+  const [whole, area, detail] = regions.sort((a, b) => a.start - b.start);
+  const inside = (a: typeof whole.rect, b: typeof whole.rect) =>
+    a.x > b.x && a.y > b.y && a.x + a.width < b.x + b.width && a.y + a.height < b.y + b.height;
+  // At a 360 x 640 preview the result occupies at most 65 x 32 pixels.
+  // Treat these as comparison limits, never as inferred crop coordinates.
+  const r = detail.rect;
+  const fitHeight = 9 * asset.height / (16 * asset.width);
+  return whole.start <= lift.start && whole.end >= view.end &&
+    area.start >= lift.end && area.start <= view.start - 0.35 && area.end >= view.end &&
+    detail.start >= view.start - 0.05 && detail.start <= view.start &&
+    detail.end >= view.end && detail.end <= view.end + 0.05 &&
+    inside(area.rect, whole.rect) && inside(r, area.rect) &&
+    area.rect.width <= 0.25 && area.rect.height * fitHeight <= 0.09 &&
+    r.width <= 0.18 && r.height * fitHeight <= 0.05 &&
+    r.width * asset.width >= 32 && r.height * asset.height >= 20;
 }
 
 // A demonstration box alone can be a stationary prop. Look for an observed
@@ -344,7 +391,8 @@ export function creativeDirection(
   contacts: readonly SourceContact[] = [],
   labels?: PairedLabelInput,
   hold?: MeasuredHold,
-  allowSpeechContext = false
+  allowSpeechContext = false,
+  detailSource?: DetailSource
 ) {
   const visible = effectiveTimelineClips(project);
   const clips = visible
@@ -364,7 +412,7 @@ export function creativeDirection(
       byAsset.set(raw.assetId, sourceReviewFacts(raw));
   }
   const map = new Map<Form, Moment[]>();
-  let delayed: { clipId: string; at: number; until: number; liftAt: number } | undefined;
+  let delayed: { clipId: string; at: number; until: number; liftAt: number; compare?: boolean } | undefined;
   const put = (key: Form, m: Moment) => {
     if (!(m.until > m.at)) return;
     const dest = map.get(key) ?? [];
@@ -426,7 +474,16 @@ export function creativeDirection(
         continue;
       seen = true;
       if (pair && o === pair.view && until - at >= 0.35 && retain(pair.lift)?.picture === "full")
-        delayed = { clipId: clip.id, at, until, liftAt: projectTime(pair.lift.start) };
+        delayed = {
+          clipId: clip.id, at, until, liftAt: projectTime(pair.lift.start),
+          compare: !!detailSource && review.captions === "absent" &&
+            !!review.visualProtection && (o.confidence ?? 0) >= 0.9 &&
+            (pair.lift.confidence ?? 0) >= 0.9 &&
+            !review.observations?.some(t => t.start < o.end && t.end > pair.lift.start &&
+              (signals(t.visualEvidence).includes("movement") ||
+               /\b(?:travels?|crosses|moving|moves? (?:left|right|away)|pan(?:s|ning)|tracking|attraversa\w*|si muove|si sposta|panoramica)\b/iu.test(t.visualEvidence))) &&
+            compareDetail(project, detailSource, pair, review.visualProtection),
+        };
       const observed = signals(o.visualEvidence.replace(labelledProp, "$1"));
       const inspectionTurn =
         !project.editStyleTemplate && !project.referenceStyleBrief?.trim() &&
@@ -623,7 +680,9 @@ export function creativeDirection(
     reveal.anchors.push({ clipId, at, until, basis: "picture" });
     reveal.opening = "Compare the lift with the first clear result. Keep the order truthful.";
     reveal.cut = "Check the wait and hold through the visible change. The strongest sound may come earlier.";
-    reveal.finish = "Verify sync. Leave the result clear before the next gesture.";
+    reveal.finish = delayed.compare
+      ? "Compare one clear view against a silent, synced inset of the same source pixels. Keep the full action visible. Skip if the detail travels, is uncertain or already clear."
+      : "Verify sync. Leave the result clear before the next gesture.";
   }
   if (demo?.anchors.some(a => a.basis === inspection)) {
     demo.cut = "Keep prerequisites, contact and result together. If a repeat costs the clearest view of the turn, favor that view even when quieter. Compare the full rhythm if the result is already clear. Check each contact and its decay.";

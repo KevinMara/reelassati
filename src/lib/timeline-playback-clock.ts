@@ -6,7 +6,12 @@ interface PlaybackScheduler {
   onEnd(): void;
 }
 
-/** Playback advances by elapsed monotonic time, even if a frame is delayed. */
+type ClockMedia = Pick<HTMLMediaElement,
+  "currentTime" | "readyState" | "paused" | "seeking" | "ended" | "pause">;
+export type AttachTimelineMedia = (media: ClockMedia, inPoint: number) => () => void;
+
+/** Multiple sources share elapsed time. One continuous take can supply
+ * its own clock, including when playback starts before React finishes. */
 export function createTimelinePlaybackClock(
   initialTime: number,
   initialDuration: number,
@@ -25,8 +30,19 @@ export function createTimelinePlaybackClock(
   let generation = 0;
   let pending: number | undefined;
   const endTime = () => Math.min(duration, listenUntil ?? duration);
-  const sample = (now: number) =>
-    Math.min(endTime(), bounded(anchorTime + Math.max(0, now - anchorNow) / 1000));
+  let source: { media: ClockMedia; inPoint: number } | undefined;
+  const sample = (now: number) => {
+    if (source) {
+      const { media, inPoint } = source;
+      if (!media.paused && !media.seeking && !media.ended && media.readyState >= 3 &&
+          Number.isFinite(media.currentTime) && media.currentTime >= inPoint - .015) {
+        anchorNow = now;
+        // A decimated frame must never replay an already audible word.
+        anchorTime = Math.max(time, bounded(media.currentTime - inPoint));
+      }
+    }
+    return Math.min(endTime(), bounded(anchorTime + Math.max(0, now - anchorNow) / 1000));
+  };
   const cancel = () => {
     if (pending !== undefined) scheduler.cancelFrame(pending);
     pending = undefined;
@@ -39,11 +55,18 @@ export function createTimelinePlaybackClock(
     if (time >= endTime()) {
       listenUntil = undefined;
       running = false;
+      // Stop at the sampled boundary, before a slow caption panel repaints.
+      if (source && !source.media.paused) source.media.pause();
       scheduler.onEnd();
     } else if (running && !blocked && token === generation)
       pending = scheduler.requestFrame(now => frame(now, token));
   };
   return {
+    attachMedia(media: ClockMedia, inPoint: number) {
+      const active = { media, inPoint };
+      source = active;
+      return () => { if (source === active) source = undefined; };
+    },
     start() {
       if (running) return;
       running = true;
@@ -73,6 +96,8 @@ export function createTimelinePlaybackClock(
       }
     },
     seek(nextTime: number, until?: number) {
+      // The layer reattaches after it has acted on the new seek version.
+      source = undefined;
       time = bounded(nextTime);
       listenUntil = until !== undefined && Number.isFinite(until) && until > time
         ? bounded(until) : undefined;

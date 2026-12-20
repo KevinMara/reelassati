@@ -22,6 +22,8 @@ export function visualLayerSourceFilter(
     /** Verified source swatch for a contained, graded short. */
     canvasColor?: string;
     metadata?: RenderSourceMetadata;
+    /** True only when the entire plan uses verified limited BT.709. */
+    bt709?: boolean;
     colorLuts?: ReadonlyMap<string, CubeLut>;
     /** Select from one continuous FPS clock before expensive visual treatment.
      * PTS is retained so motion curves keep their original phase. */
@@ -106,5 +108,11 @@ export function visualLayerSourceFilter(
   const placement = window
     ? `setpts=PTS+${number(clip.start)}/TB`
     : `settb=1/${frameRate},setpts=PTS+${firstFrame}`;
-  return `${clock},format=rgba,${fit},setsar=1,${padding}${lut}${grade}${transform ? `,${transform}` : ""}${fades ? `,${fades}` : ""},${placement}`;
+  // The default 4:2:0 to RGBA path in the shipped core darkens even a
+  // constant field. Expand chroma within its 2x2 block at source size.
+  // Keep the fit and any later geometric resampling independent.
+  const unpack = options.bt709 && options.metadata?.bt709Sdr && !options.still
+    ? "scale=in_color_matrix=bt709:in_range=tv:out_range=full:flags=neighbor+full_chroma_int+accurate_rnd,format=rgba"
+    : "format=rgba";
+  return `${clock},${unpack},${fit},setsar=1,${padding}${lut}${grade}${transform ? `,${transform}` : ""}${fades ? `,${fades}` : ""},${placement}`;
 }

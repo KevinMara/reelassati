@@ -160,7 +160,8 @@ export function createPreviewMediaTransport(media: PreviewMedia) {
       nextSpeed: number,
       nextPlaying: boolean,
       explicitSeek = false,
-      sharedClockHeld = false
+      sharedClockHeld = false,
+      ownsClock = false
     ) {
       const now = performance.now();
       const elapsedSource = ((now - lastSyncAt) * speed) / 1000;
@@ -177,6 +178,7 @@ export function createPreviewMediaTransport(media: PreviewMedia) {
       if (recuing) nextAlignmentAt = nextTime;
       if (
         recuing ||
+        ownsClock ||
         !nextPlaying ||
         sharedClockHeld ||
         media.seeking ||

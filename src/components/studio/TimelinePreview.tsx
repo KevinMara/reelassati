@@ -7,6 +7,7 @@ import {
   type PreviewReadiness,
 } from "@/lib/preview-buffering";
 import { useUiText } from "@/lib/i18n/ui";
+import type { AttachTimelineMedia } from "@/lib/timeline-playback-clock";
 import { colorGradeMatrix, colorToneTable } from "@/lib/color-grade";
 import { normalizeClipColorLut } from "@contracts/color-lut";
 import { LutPreview } from "./LutPreview";
@@ -67,6 +68,7 @@ function MediaLayer({
   seekVersion,
   trackGain = 1,
   waitingForMedia = false,
+  attachMedia,
   originalPicture = false,
   canvasColor,
 }: {
@@ -78,6 +80,7 @@ function MediaLayer({
   seekVersion: number;
   trackGain?: number;
   waitingForMedia?: boolean;
+  attachMedia?: AttachTimelineMedia;
   originalPicture?: boolean;
   canvasColor?: string;
 }) {
@@ -158,7 +161,8 @@ function MediaLayer({
         clip.speed ?? 1,
         playing && !media.error,
         forceSeek,
-        waitingForMedia
+        waitingForMedia,
+        !!attachMedia
       );
     };
     sync();
@@ -173,7 +177,12 @@ function MediaLayer({
     trackGain,
     asset.url,
     waitingForMedia,
+    attachMedia,
   ]);
+  useLayoutEffect(() => {
+    if (playing && active && ref.current && attachMedia)
+      return attachMedia(ref.current, clip.inPoint);
+  }, [playing, active, attachMedia, clip.inPoint, seekVersion, asset.url]);
   const opacity = Math.min(
     1,
     clip.fadeIn ? elapsed / clip.fadeIn : 1,
@@ -358,6 +367,7 @@ export function TimelinePreview({
   onInspectClip,
   onClipAction,
   onBufferingChange,
+  attachMedia,
   onCanvasFit,
 }: {
   project: EditProject;
@@ -366,6 +376,7 @@ export function TimelinePreview({
   playing: boolean;
   prepareNativeTransitions?: boolean;
   onBufferingChange?(blocked: boolean): void;
+  attachMedia?: AttachTimelineMedia;
   onCanvasFit?(size: {
     width: number;
     height: number;
@@ -796,6 +807,11 @@ export function TimelinePreview({
                 time={mediaActive ? time : clip.start}
                 playing={playing && mediaActive && !nativePreview.blocked}
                 waitingForMedia={shownReadiness !== "ready"}
+                attachMedia={mediaActive && project.clips.length === 1 &&
+                  sourceProject.clips.length === 1 && clip.start === 0 &&
+                  clip.duration === project.duration && (clip.speed ?? 1) === 1 &&
+                  (asset.kind === "video" || asset.kind === "audio")
+                  ? attachMedia : undefined}
                 active={mediaActive}
                 seekVersion={seekVersion}
                 originalPicture={peek.active && mediaActive && clip.id === selectedClipId}

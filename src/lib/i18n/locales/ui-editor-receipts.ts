@@ -457,6 +457,37 @@ const fewerImprovements: Record<string, string> = {
   th: "เลือกการปรับปรุงให้น้อยลงเพื่อดำเนินการต่อ",
 };
 
+const cutPreview: Record<string, string> = {
+  en: "Preview the endings. Automatic timing was unavailable.",
+  it: "Ascolta la fine delle clip. La regolazione automatica dei tempi non era disponibile.",
+  es: "Escucha el final de los clips. No se pudo ajustar el tiempo automáticamente.",
+  fr: "Écoutez la fin des extraits. Le réglage automatique de la durée était indisponible.",
+  de: "Hör dir die Enden der Clips an. Die Schnittzeiten konnten nicht automatisch angepasst werden.",
+  pt: "Ouça o final dos clipes. O ajuste automático de tempo não estava disponível.",
+  nl: "Beluister het einde van de clips. De timing kon niet automatisch worden aangepast.",
+  pl: "Odsłuchaj końcówki klipów. Automatyczne dopasowanie czasu było niedostępne.",
+  ro: "Ascultă finalurile clipurilor. Ajustarea automată a timpilor nu a fost disponibilă.",
+  tr: "Kliplerin sonlarını dinleyin. Zamanlama otomatik olarak ayarlanamadı.",
+  uk: "Прослухайте кінцівки кліпів. Автоматичне налаштування часу було недоступне.",
+  ru: "Прослушайте концовки клипов. Автоматическая настройка времени была недоступна.",
+  ar: "استمع إلى نهايات المقاطع. تعذّر ضبط التوقيت تلقائيًا.",
+  hi: "क्लिप का आखिरी हिस्सा सुनें। समय अपने आप सेट नहीं हो सका।",
+  ja: "各クリップの最後を試聴してください。タイミングを自動調整できませんでした。",
+  ko: "클립의 끝부분을 들어 보세요. 타이밍을 자동으로 조정할 수 없습니다.",
+  zh: "请试听片段的结尾。无法自动调整时间。",
+  vi: "Nghe thử phần cuối các đoạn phim. Không thể tự động điều chỉnh thời gian.",
+  da: "Lyt til slutningen af klippene. Tiderne kunne ikke justeres automatisk.",
+  sv: "Lyssna på slutet av klippen. Tiderna kunde inte justeras automatiskt.",
+  no: "Lytt til slutten av klippene. Tidene kunne ikke justeres automatisk.",
+  fi: "Kuuntele leikkeiden loput. Ajoitusta ei voitu säätää automaattisesti.",
+  cs: "Poslechněte si konce klipů. Časování nešlo automaticky upravit.",
+  hu: "Hallgasd meg a klipek végét. Az időzítést nem sikerült automatikusan beállítani.",
+  el: "Ακούστε το τέλος κάθε κλιπ. Η αυτόματη ρύθμιση χρόνου δεν ήταν διαθέσιμη.",
+  he: "כדאי להאזין לסוף הקטעים. לא ניתן היה לכוון את התזמון באופן אוטומטי.",
+  id: "Dengarkan bagian akhir klip. Waktu tidak dapat disesuaikan secara otomatis.",
+  th: "ลองฟังช่วงท้ายของคลิป ไม่สามารถปรับเวลาอัตโนมัติได้",
+};
+
 const speechCutCopy: Record<string, [string, string, string]> = {
   en: [
     SPEECH_TRIM_HELD,
@@ -1774,6 +1805,7 @@ export const editorReceiptUi = Object.fromEntries(
       [PAUSE_HELD]: keptPause[language],
       [VISUAL_PAUSE_HELD]: keptPicture[language],
       [SPEECH_TRIM_HELD]: speechCutCopy[language][0],
+      [cutPreview.en]: cutPreview[language],
       [speechCutCopy.en[1]]: speechCutCopy[language][1],
       [speechCutCopy.en[2]]: speechCutCopy[language][2],
       [unverifiedGraphicSource.en]: unverifiedGraphicSource[language],

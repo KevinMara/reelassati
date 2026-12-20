@@ -335,7 +335,7 @@ export interface EditorChatContext {
 export function editorChatModelContext(context: EditorChatContext) {
   const { request, project, assets } = context;
   const speechCutBoundaries = verifiedSpeechCutBoundaries(project, request.speechCutBoundaries);
-  const speechEvidence = buildEditorialSpeechEvidence(project).map(segment => {
+  const speechEvidence = buildEditorialSpeechEvidence(project, assets).map(segment => {
     if (!speechCutBoundaries.length) return segment;
     const source = speechCutBoundaries.filter(h => h.assetId === segment.assetId);
     const cutIn = source.find(h => Math.abs(h.wordStart - segment.sourceStart) < 0.001)?.cutIn;

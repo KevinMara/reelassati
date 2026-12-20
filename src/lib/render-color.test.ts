@@ -72,7 +72,25 @@ describe("verified limited-range BT.709 export", () => {
     expect(plan.ass).toBe(buildRenderPlan(captioned, assets, new Set()).ass);
   });
 
-  it("round-trips an actual red chip and its alpha fade in the shipped WASM core", async () => {
+  it("unpacks each verified source before fitting, and opts out for a mixed plan", () => {
+    const first = { ...project.clips[0], id: "lower", fit: "contain" as const };
+    const upper = { ...first, id: "upper", assetId: "b", lane: 2, fit: "cover" as const };
+    const timeline = { ...project, clips: [first, upper] };
+    const tagged = { hasAudio: false, bt709Sdr: true as const };
+    const graph = (second: typeof tagged | { hasAudio: boolean }) => {
+      const plan = buildRenderPlan(
+        timeline, assets, new Set(), 720, new Map([["a", tagged], ["b", second]])
+      );
+      return plan.args[plan.args.indexOf("-filter_complex") + 1];
+    };
+    const both = graph(tagged);
+    expect(both).toMatch(/flags=neighbor\+full_chroma_int\+accurate_rnd,format=rgba,scale=720:720:force_original_aspect_ratio=decrease/);
+    expect(both).toMatch(/flags=neighbor\+full_chroma_int\+accurate_rnd,format=rgba,scale=720:720:force_original_aspect_ratio=increase/);
+    expect(both.match(/out_color_matrix=bt709/g)).toHaveLength(1);
+    expect(graph({ hasAudio: false })).not.toContain("in_color_matrix=bt709");
+  });
+
+  it("round-trips red, sky blue and an alpha fade in the shipped WASM core", async () => {
     vi.stubGlobal("self", { location: { href: "file:///ffmpeg-core.js" } });
     try {
       const require = createRequire(import.meta.url);
@@ -107,12 +125,16 @@ describe("verified limited-range BT.709 export", () => {
       const area = 64 * 64;
       const chip = new Uint8Array(area * 1.5)
         .fill(78, 0, area).fill(100, area, area * 1.25).fill(216, area * 1.25);
+      // Blue on the lower half. Default conversion loses two luma codes.
+      chip.fill(121, area / 2, area)
+        .fill(154, area * 1.125, area * 1.25)
+        .fill(109, area * 1.375, area * 1.5);
       const source = new Uint8Array(chip.length * 3);
       for (let i = 0; i < 3; i++) source.set(chip, chip.length * i);
       core.FS.writeFile("chip.yuv", source);
       run(
         "-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", "64x64",
-        "-framerate", "30", "-i", "chip.yuv", "-c:v", "libx264",
+        "-framerate", "30", "-i", "chip.yuv", "-c:v", "libx264", "-crf", "0",
         "-colorspace", "bt709", "-color_range", "tv",
         "-color_primaries", "bt709", "-color_trc", "bt709",
         "-f", "mp4", "input-0"
@@ -133,6 +155,14 @@ describe("verified limited-range BT.709 export", () => {
         for (const [channel, offset] of [0, pixels, pixels * 1.25].entries())
           expect(Math.abs(frames[first + offset] - expected[channel])).toBeLessThan(5);
       }
+      const last = 3 * pixels;
+      const blue = pixels * 0.75 + plan.width / 2;
+      const chroma = pixels * 0.75 / 4 + plan.width / 4;
+      expect([
+        frames[last + blue],
+        frames[last + pixels + chroma],
+        frames[last + pixels * 1.25 + chroma],
+      ]).toEqual([121, 154, 109]);
     } finally {
       vi.unstubAllGlobals();
     }

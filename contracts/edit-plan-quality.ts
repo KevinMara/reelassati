@@ -1,4 +1,5 @@
 import { automaticCueSource, cueTranscript, reliableWordRuns } from "./planning-speech";
+import { provisionalSpeechWords } from "./editorial-evidence";
 import { delegatesEditChoices } from "./automatic-direction";
 import { automaticCardFits } from "./automatic-card-fit";
 import { hasCrossingPlates } from "./native-slide-paint";
@@ -637,6 +638,7 @@ function cueSceneEvidence(project: EditProject, assets: Asset[], automatic: bool
     );
     const source = project.sourceSpeech?.find(item => item.assetId === clip.assetId);
     const guardWords = automatic && automaticCueSource(source);
+    const provisional = automatic ? provisionalSpeechWords(project, clip, source, assets) : undefined;
     const timedSpeech = clip.muted || (clip.volume ?? 1) <= 0 ? [] : source?.segments ?? [];
     const spoken = timedSpeech.flatMap(segment => {
       if (segment.start >= sourceEnd || segment.end <= sourceStart) return [];
@@ -645,7 +647,7 @@ function cueSceneEvidence(project: EditProject, assets: Asset[], automatic: bool
         ? [{ start: segment.start, end: segment.end, text: segment.text }] : [];
       const audible = words.filter(word => word.start < sourceEnd && word.end > sourceStart &&
         word.start >= clip.inPoint && word.end <= clip.outPoint);
-      const runs = guardWords ? reliableWordRuns(audible) : audible.length ? [audible] : [];
+      const runs = reliableWordRuns(audible, guardWords, provisional);
       return runs.map(run => ({ start: run[0].start, end: run.at(-1)!.end, text: run.map(w => w.text).join(" ") }));
     });
     return [{ assetId: clip.assetId, timeline: { start, end }, source: { start: sourceStart, end: sourceEnd },

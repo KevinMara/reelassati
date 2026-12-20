@@ -75,7 +75,7 @@ export function buildEditPlanningContext(
 ) {
   const { speechEvidence, reviewFacts, caution, reviewClips } = planningCues(
     project,
-    planningSpeech(project, buildEditorialSpeechEvidence(project), speechRestarts),
+    planningSpeech(project, buildEditorialSpeechEvidence(project, assets), speechRestarts),
     automaticCues
   );
   const byAsset = new Map(assets.map(asset => [asset.id, asset]));

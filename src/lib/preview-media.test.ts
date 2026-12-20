@@ -163,6 +163,21 @@ function mediaMock() {
 }
 
 describe("preview media transport", () => {
+  it("never rewinds the clock source for stale UI ticks but respects user seeks", () => {
+    const media = mediaMock();
+    media.paused = false;
+    media.currentTime = 24.07 + 12.56;
+    const transport = createPreviewMediaTransport(media);
+    transport.sync(media.currentTime, 1, true, true, false, true);
+    for (const time of [13.05, 13.55, 13.85, 14.3]) {
+      const current = media.currentTime = 24.07 + time + .374;
+      transport.sync(24.07 + time, 1, true, false, false, true);
+      expect(media.currentTime).toBe(current);
+    }
+    transport.sync(24.07 + 4.5, 1, true, true, false, true);
+    expect(media.currentTime).toBe(24.07 + 4.5);
+    transport.dispose();
+  });
   it("realigns persistent decoder lag but ignores a single late frame and a held timeline", () => {
     let wall = 0;
     const monotonic = vi

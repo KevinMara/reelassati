@@ -79,6 +79,50 @@ describe("timeline playback clock", () => {
     expect(onEnd).toHaveBeenCalledTimes(1);
   });
 
+  it("follows a single sounding take across late renders and pauses on the review boundary", () => {
+    const { clock, advance, onTime, onEnd } = setup(12.56, 38.32);
+    const media = { currentTime: 24.07 + 12.56, readyState: 4, paused: false,
+      ended: false, seeking: false, pause: vi.fn() };
+    clock.seek(12.56, 17.9);
+    const detach = clock.attachMedia(media, 24.07);
+    clock.start();
+    for (const t of [13.28, 13.85, 14.22, 16.9]) {
+      media.currentTime = 24.07 + t;
+      advance(260);
+      expect(onTime.mock.lastCall?.[0]).toBeCloseTo(t, 6);
+      expect(media.pause).not.toHaveBeenCalled();
+    }
+    clock.setBlocked(true);
+    advance(30000);
+    expect(onTime).toHaveBeenCalledTimes(4);
+    clock.setBlocked(false);
+    media.currentTime = 24.07 + 17.93;
+    advance(50);
+    expect(onTime).toHaveBeenLastCalledWith(17.9);
+    expect(media.pause).toHaveBeenCalledTimes(1);
+    expect(onEnd).toHaveBeenCalledTimes(1);
+    detach();
+  });
+
+  it("drops a stale source on seek, accepts a new one and hands off at media end", () => {
+    const { clock, advance, onTime } = setup(12.56);
+    const source = { currentTime: 12.95, readyState: 4, paused: false,
+      ended: false, seeking: false, pause: vi.fn() };
+    const detach = clock.attachMedia(source, 0);
+    clock.start();
+    clock.seek(2.5);
+    advance(50);
+    expect(onTime).toHaveBeenLastCalledWith(2.55);
+    const next = { ...source, currentTime: 3.17 };
+    clock.attachMedia(next, 0);
+    detach();
+    advance(50);
+    expect(onTime).toHaveBeenLastCalledWith(3.17);
+    next.ended = true;
+    advance(100);
+    expect(onTime.mock.lastCall?.[0]).toBeCloseTo(3.27);
+  });
+
   it("holds an unloaded preview and all elapsed loading time before starting", () => {
     const { clock, advance, onTime, frames } = setup(4);
     clock.setBlocked(true);

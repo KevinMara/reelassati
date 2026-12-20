@@ -3792,6 +3792,7 @@ export default function EditorPage() {
                 playing={playing}
                 prepareNativeTransitions={!exportOpen}
                 onBufferingChange={playbackClock.setBlocked}
+                attachMedia={playbackClock.attachMedia}
                 seekVersion={previewSeekVersion}
                 zoom={previewZoom / 100}
                 pan={previewPan}

@@ -40,11 +40,15 @@ function stretched(word: TranscriptWord, rate = 1) {
 
 /** Keep repair suggestions and automatic title copy on the same source
  * clock as cue selection. Never join across an uncertain word. */
-export function reliableWordRuns(words: TranscriptWord[]) {
+export function reliableWordRuns(
+  words: TranscriptWord[],
+  guardStretched = true,
+  provisional?: ReadonlyMap<number, string>
+) {
   const runs: TranscriptWord[][] = [];
   let current: TranscriptWord[] = [];
   for (const word of words) {
-    if (stretched(word)) { current = []; continue; }
+    if ((guardStretched && stretched(word)) || provisional?.has(word.start)) { current = []; continue; }
     if (!current.length) runs.push(current);
     current.push(word);
   }

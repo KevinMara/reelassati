@@ -14,8 +14,7 @@ import { sourceRecognitionStamp } from "@contracts/analyzer-speech";
 import { AI_CREDIT_COSTS, timedCreditCost } from "@contracts/billing";
 import { useWorkspace } from "@/providers/workspace";
 import { useUiText } from "@/lib/i18n/ui";
-import { readShortEnds, shortReleaseTargets } from "@/lib/short-speech-release";
-import { TIMELINE_MEDIA_LIMITS } from "@/lib/timeline-media";
+import { checkShortEnds, readShortEnds, shortReleaseTargets } from "@/lib/short-speech-release";
 import { shortSpeechWarning } from "@/lib/speech-cut-safety";
 import {
   clippingCaptionReview, clippingSpeech, createClippingProject, needsMultilingualReview, protectedShortReview,
@@ -496,29 +495,15 @@ function ClipReview({
   const releaseKey = targets.length ? JSON.stringify([
     asset.id, asset.createdAt, asset.url, asset.size, duration, targets,
   ]) : undefined;
-  const [measuredEnd, setMeasuredEnd] = useState<{ key: string; ends?: Map<string, number> }>();
+  const [measuredEnd, setMeasuredEnd] = useState<{ key: string; ends?: Map<string, number>; retry?: true }>();
   const measure = useEffectEvent((signal: AbortSignal) =>
     readShortEnds(asset, targets, signal)
   );
   useEffect(() => {
     if (!releaseKey || releaseKey === measuredEnd?.key) return;
-    const job = new AbortController();
-    const finish = (ends?: Map<string, number>) => {
-      if (job.signal.aborted) return;
-      window.clearTimeout(timer);
-      job.abort();
-      setMeasuredEnd({ key: releaseKey, ends });
-    };
-    // A selected video can need more time than a small audio file. Keep
-    // manual trims available immediately even on slow connections.
-    const timer = window.setTimeout(() => finish(),
-      asset.size > TIMELINE_MEDIA_LIMITS.audioBytes ? 15000 : 6000);
-    void measure(job.signal).then(finish, () => finish());
-    return () => {
-      window.clearTimeout(timer);
-      job.abort();
-    };
-  }, [releaseKey, measuredEnd?.key, asset.size]);
+    return checkShortEnds({ kind: asset.kind, size: asset.size },
+      signal => measure(signal), result => setMeasuredEnd({ key: releaseKey, ...result }));
+  }, [releaseKey, measuredEnd?.key, asset.kind, asset.size]);
   const release = measuredEnd?.key === releaseKey ? measuredEnd : undefined;
   const last = suggestions.at(-1);
   const sameDuration = (n: number) => Math.abs(n - duration) <= .001;
@@ -554,6 +539,9 @@ function ClipReview({
     };
   });
   const selected = drafts.filter(d => d.selected);
+  const unmeasured = release && !release.ends && drafts.some((draft, i) =>
+    draft.selected && changes[draft.id]?.end === undefined &&
+    targets.some(t => t.id === suggestions[i].id));
   const valid = (d: ClipDraft) =>
     !!d.title.trim() &&
     d.start.trim() !== "" &&
@@ -893,6 +881,20 @@ function ClipReview({
         <p role="note" className="text-xs text-foreground/80">
           {ui("Check names and language changes against the recording, then select the cuts to save.")}
         </p>
+      )}
+      {unmeasured && (
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <span role="status">{ui("Preview the endings. Automatic timing was unavailable.")}</span>
+          {release?.retry && (
+            <button type="button" className={button} disabled={!!busy}
+              onClick={() => {
+                activePreview.current?.cancel();
+                setMeasuredEnd(undefined);
+              }}>
+              {ui("Retry")}
+            </button>
+          )}
+        </div>
       )}
       <div className="space-y-3">
         {drafts.map((d, i) => (

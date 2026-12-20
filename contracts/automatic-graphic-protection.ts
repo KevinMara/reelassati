@@ -1,5 +1,6 @@
 import { sideCaptionBounds, sideCaptionLayout } from "./caption-side";
 import { automaticCueSource, cueTranscript, reliableWordRuns } from "./planning-speech";
+import { provisionalSpeechWords } from "./editorial-evidence";
 import type {
   Asset,
   EditProject,
@@ -155,7 +156,8 @@ function timedSpeechPhrases(
   start: number,
   end: number,
   retained: { start: number; end: number },
-  guardWords = false
+  guardWords = false,
+  provisional?: ReadonlyMap<number, string>
 ): CopyEvidence[] {
   const phrases: (CopyEvidence & { end: number; speaker?: string; sourceClipId?: string })[] = [];
   const nearby = segments
@@ -170,7 +172,8 @@ function timedSpeechPhrases(
     const selected = retainedWords?.filter(
       word => word.start < end - 0.000001 && word.end > start + 0.000001
     );
-    const runs = guardWords && selected ? reliableWordRuns(selected) : [selected];
+    const runs = selected && (guardWords || provisional?.size)
+      ? reliableWordRuns(selected, guardWords, provisional) : [selected];
     for (const words of runs) {
       if (words ? !words.length : segment.start < start - 0.000001 || segment.end > end + 0.000001)
         continue;
@@ -180,7 +183,8 @@ function timedSpeechPhrases(
       const sameVoice = (other: { speaker?: string; sourceClipId?: string }) =>
         other.speaker === segment.speaker && other.sourceClipId === segment.sourceClipId;
       const previous = phrases.at(-1);
-      if (previous && sameVoice(previous) && first >= previous.end - 0.000001 && first - previous.end <= 0.15) {
+      if (previous && sameVoice(previous) && first >= previous.end - 0.000001 && first - previous.end <= 0.15 &&
+          !Array.from(provisional?.keys() ?? []).some(t => t >= previous.end && t < first)) {
         previous.text += " " + text;
         previous.end = last;
         continue;
@@ -191,7 +195,7 @@ function timedSpeechPhrases(
       const head = prior && sameVoice(prior) && prior.start >= retained.start &&
         prior.end <= segment.start && segment.start - prior.end <= 0.35
         ? prior.text : "";
-      const lead = retainedWords?.filter(word => word.end <= (guardWords ? first : start) + 0.000001 && word.end >= first - 1)
+      const lead = retainedWords?.filter(word => word.end <= (guardWords || provisional?.size ? first : start) + 0.000001 && word.end >= first - 1)
         .map(word => word.text).join(" ") ?? "";
       phrases.push({
         text, end: last, speaker: segment.speaker, sourceClipId: segment.sourceClipId,
@@ -762,12 +766,14 @@ export function automaticGraphicProblems(
   if (otherReadability.length)
     record({ reason: "text-readability", detail: otherReadability.join("; ") });
   if (intent === "automatic" || intent === "source-design") {
+    let checkQuestion = false;
     const sourceCopy = timedSpeechPhrases(
       intent === "automatic" ? cueTranscript(project) : project.transcript,
       graphicClip.start,
       graphicClip.start + graphicClip.duration,
       { start: 0, end: project.duration }
     );
+    const captionCount = sourceCopy.length;
     for (const { clip, evidence } of sources) {
       const speed = clip.speed ?? 1;
       const start =
@@ -788,6 +794,9 @@ export function automaticGraphicProblems(
           .map(text => ({ text: text.text, before: "" }))
       );
       const speech = project.sourceSpeech?.find(s => s.assetId === clip.assetId);
+      const provisional = intent === "automatic" ? provisionalSpeechWords(project, clip, speech, assets) : undefined;
+      if (provisional?.size && Array.from(provisional).some(([at, reason]) =>
+        reason === "question" && at >= start && at < end)) checkQuestion = true;
       sourceCopy.push(
         ...timedSpeechPhrases(
           speech?.segments ?? [],
@@ -797,7 +806,8 @@ export function automaticGraphicProblems(
             start: clip.inPoint,
             end: Math.min(clip.outPoint, clip.inPoint + clip.duration * speed),
           },
-          intent === "automatic" && automaticCueSource(speech)
+          intent === "automatic" && automaticCueSource(speech),
+          provisional
         )
       );
     }
@@ -844,10 +854,18 @@ export function automaticGraphicProblems(
       ...primaryCopy,
       graphic.secondaryText ?? "",
       ...nativeGraphicExtraCopy(graphic),
-    ]
-      .map(copyKey)
-      .filter(Boolean);
-    if (parts.some(part => !sourceCopy.some(witness => supportsCopy(witness, part))))
+    ];
+    if (parts.some(text => {
+      const part = copyKey(text);
+      return part && !sourceCopy.some((witness, index) => {
+        // Punctuation folding must not turn a quoted tag question into a claim.
+        const tag = checkQuestion && index < captionCount && !text.includes("?") &&
+          /[,،]\s*¿([^¿?]+)\?\s*$/u.exec(witness.text);
+        if (tag && (" " + part).endsWith(" " + copyKey(tag[1])))
+          return supportsCopy({ ...witness, text: witness.text.slice(0, tag.index) }, part);
+        return supportsCopy(witness, part);
+      });
+    }))
       record({
         reason: "unsupported-source-copy",
         detail:

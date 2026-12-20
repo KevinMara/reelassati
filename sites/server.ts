@@ -7461,7 +7461,10 @@ async function handleAi(
                 ? { direction: input.graphicRequest, packet: sourceEvidence, beats: measuredReveals }
                 : undefined,
               captionStyling && input.graphicRequest === "" ? answerHold : undefined,
-              !grade && !reviewedDialogue && !project.transcript.length
+              !grade && !reviewedDialogue && !project.transcript.length,
+              !grade && !frameRetry && !reviewedDialogue && !caution && !graphicProject.analyzerOptimization
+                ? { assets: presetWorkspace.assets, packet: sourceEvidence }
+                : undefined
             )
           : undefined;
         const sourceSilence = automaticTreatment && !reviewedDialogue && !caution &&
