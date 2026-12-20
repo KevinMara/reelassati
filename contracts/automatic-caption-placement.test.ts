@@ -167,6 +167,25 @@ describe("local side fallback when no shared margin can clear the subject", () =
     e.region.end = 1;
     return e;
   }
+  it("uses the same 200 ms reading break after a move without snapping shorter pauses", () => {
+    function at(offset: number, difference: number) {
+      const { apply, region, draft } = exampleSides();
+      draft.transcript = [
+        { id: "a", start: offset, end: offset + 0.8, text: "Pin" },
+        { id: "b", start: offset + 1 + difference, end: offset + 2, text: "a".repeat(90) },
+      ];
+      region.start = offset;
+      region.end = offset + 0.8;
+      const result = apply();
+      expect(result.transcript[1]).toEqual(draft.transcript[1]);
+      return result.transcript[0].captionSide;
+    }
+    for (const shift of [0, 1, 2.5, 5]) {
+      expect(at(shift, 0)).toBe("left");
+      expect(at(shift, 1e-9)).toBe("left");
+      expect(at(shift, -1e-9)).toBeUndefined();
+    }
+  });
   it("only relocates the affected group and preserves all time and word information", () => {
     const { apply, draft, original } = exampleSides();
     draft.transcript.push({ id: "b", text: "Now", start: 1.1, end: 2 },

@@ -48,6 +48,7 @@ import {
 import { SpeechCaptionActions } from "@/components/studio/SpeechCaptionActions";
 import {
   applySpeechCaptions,
+  captionsNeedListening,
   speechCaptionDraft,
   speechCaptionStatus,
   type SpeechCaptionDraft,
@@ -169,6 +170,7 @@ import {
   Mic2,
   Music2,
   Pause,
+  Headphones,
   Play,
   Plus,
   Redo2,
@@ -510,6 +512,11 @@ export default function EditorPage() {
       onEnd: () => setPlaying(false),
     })
   );
+  const checkLanguages = useMemo(
+    () => !!project && leftTool === "captions" && !speechDraft &&
+      captionsNeedListening(project, transcriptDraft, workspace),
+    [project, leftTool, speechDraft, transcriptDraft, workspace]
+  );
   const [playbackProjectId, setPlaybackProjectId] = useState(project?.id);
   if (playbackProjectId !== project?.id) {
     setPlaybackProjectId(project?.id);
@@ -617,10 +624,10 @@ export default function EditorPage() {
     setDurationDraft(null);
   }
   const seekTimeline = useCallback(
-    (nextTime: number) => {
+    (nextTime: number, until?: number) => {
       const duration = project?.duration ?? 0;
       const boundedTime = clamp(nextTime, 0, duration);
-      playbackClock.seek(boundedTime);
+      playbackClock.seek(boundedTime, until);
       setPreviewSeekVersion(version => version + 1);
       setPlayhead(boundedTime);
     },
@@ -2855,6 +2862,11 @@ export default function EditorPage() {
   };
   const captionsContent = (
     <>
+      {checkLanguages && (
+        <p role="note" className="mb-3 text-xs leading-5 text-foreground/80">
+          {ui("Check names and language changes against the recording.")}
+        </p>
+      )}
       {availableSpeech && !speechDraft && (
         <button
           type="button"
@@ -2894,7 +2906,9 @@ export default function EditorPage() {
           {speechDraft ? (
             <div className="mb-3 space-y-2 rounded-xl border border-primary/30 bg-primary/5 p-3 text-sm">
               <p role="status">
-                {ui("Draft from recognized words in this cut. Check the text and picture before adding captions.")}
+                {speechDraft.multilingualReview
+                  ? ui("Listen for names and language changes. Check the words and picture before adding captions.")
+                  : ui("Draft from recognized words in this cut. Check the text and picture before adding captions.")}
               </p>
               <button type="button" disabled={speechBusy} onClick={() => setSpeechDraft(undefined)}
                 className="text-xs font-medium text-primary underline disabled:opacity-50">
@@ -3173,6 +3187,22 @@ export default function EditorPage() {
                   >
                     {ui("Preview")}
                   </button>
+                  {(speechDraft || checkLanguages) && (
+                    <button
+                      type="button"
+                      aria-label={ui("Listen to line {{number}}", { number: index + 1 })}
+                      title={ui("Listen to line {{number}}", { number: index + 1 })}
+                      disabled={!Number.isFinite(segment.start) || !Number.isFinite(segment.end) ||
+                        segment.start < 0 || segment.end <= segment.start || segment.end > project.duration}
+                      onClick={() => {
+                        seekTimeline(Math.max(0, segment.start - 0.35), segment.end + 0.35);
+                        setPlaying(true);
+                      }}
+                      className="inline-flex min-h-8 min-w-8 items-center justify-center rounded-md border border-border hover:bg-accent disabled:opacity-50"
+                    >
+                      <Headphones className="h-4 w-4" aria-hidden="true" />
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => {

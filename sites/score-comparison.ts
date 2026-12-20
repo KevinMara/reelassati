@@ -1,13 +1,13 @@
 import type { Asset, EditOperation, EditProject } from "../contracts/workspace";
 import type { SourceEvidence } from "../contracts/edit-decision-evidence";
 import type { creativeDirection } from "../contracts/creative-direction";
-import { recordedRhythm, scoreSource } from "../contracts/source-rhythm";
+import { recordedDetails, recordedRhythm, scoreSource } from "../contracts/source-rhythm";
 import { editorAudioCatalog } from "../contracts/editor-audio-catalog";
 import { assertExecutableEditPlan, type EditPlanningContext } from "../contracts/edit-planning-context";
 import { assertPlannedAutonomousComposition } from "../contracts/autonomous-operation-order";
 import { preflightAutonomousPlan } from "../contracts/autonomous-execution";
 import { EditPlanValidationError } from "../contracts/edit-plan-validation";
-import { SCORE_ROOM_NOTE } from "../contracts/editorial-repair-notes";
+import { FRAME_AND_QUIET_NOTE, QUIET_ROOM_NOTE, FRAME_AND_SCORE_NOTE, ORIGINAL_FRAME_NOTE, SCORE_ROOM_NOTE } from "../contracts/editorial-repair-notes";
 import { reconcileEditorialCoverage } from "../contracts/editorial-coverage";
 import type { guardEndingOffer } from "./ending-offer";
 
@@ -25,12 +25,14 @@ const levels = new Map<string, number[]>([
 
 const db = (gain: number) => 20 * Math.log10(gain);
 const round = (n: number) => Math.round(n * 10) / 10;
-type Rhythm = NonNullable<ReturnType<typeof recordedRhythm>>;
-function levelDifference(assetId: string, rhythm: Rhythm, gain: number) {
+type Evidence = NonNullable<ReturnType<typeof recordedRhythm> | ReturnType<typeof recordedDetails>>;
+function levelDifference(assetId: string, evidence: Evidence, gain: number) {
   const song = editorAudioCatalog.find(t => t.type === "music" && "catalog:" + t.id === assetId);
   const bins = song && levels.get(song.sha256);
-  if (!bins || rhythm.quietUntil > bins.length) return;
-  return rhythm.medianPeakDb.map((source, i) => round(bins[rhythm.quietAt + i] + db(gain) - source));
+  if (!bins || evidence.quietUntil > bins.length) return;
+  if ("events" in evidence)
+    return evidence.events.map(e => round(bins[e.second] + db(gain) - e.peakDb));
+  return evidence.medianPeakDb.map((source, i) => round(bins[evidence.quietAt + i] + db(gain) - source));
 }
 
 const questions: Record<string, string> = {
@@ -46,32 +48,39 @@ const questions: Record<string, string> = {
 export function compareScoreOptions(
   project: EditProject, assets: readonly Asset[], request: unknown, packet: readonly SourceEvidence[],
   context: EditPlanningContext, direction: NonNullable<ReturnType<typeof creativeDirection>>,
-  soloSilence: boolean, measurement: unknown
+  soloSilence: boolean, measurement: unknown, detailMeasurement?: unknown
 ) {
   const source = scoreSource(project, assets, request);
   if (!source || !packet.some(p => p.assetId === source.asset.id && p.input !== "indirect")) return;
   const spoken = context.speechEvidence.length || context.speechCaution || project.transcript.length ||
     project.sourceSpeech?.some(s => s.assetId === source.asset.id && s.segments.length);
   const rhythm = !spoken && !soloSilence ? recordedRhythm(project, assets, request, packet, measurement) : undefined;
+  const details = !spoken && !soloSilence && measurement === undefined && detailMeasurement !== undefined
+    ? recordedDetails(project, assets, request, packet, detailMeasurement) : undefined;
+  const evidence = rhythm ?? details;
   const option = direction.options.find(o => o.form !== "preserve");
   const purpose = option?.form ?? "preserve";
   const test = questions[purpose] ?? "What would be lost if the original soundtrack played alone?";
   const recording = spoken ? "Protect the recorded words, including quiet starts and tails."
     : soloSilence ? "Measured silence. Compare a sole score against intentionally holding silence."
     : rhythm ? "Client waveform shows repeated rises, a quieter passage and a return. Preserve that contrast. No sound identity or silence is established."
+    : details ? "Brief peaks recur over a low background. Check whether these details carry the shot. Compare the recording alone with a quieter entrance or deliberate counterpoint. Identity and importance unknown."
     : "Sound content unverified. Missing words do not establish silence or a need for music.";
-  const zeroOffsetTest = rhythm && context.freeSounds.flatMap(item => {
+  const zeroOffsetTest = evidence && context.freeSounds.flatMap(item => {
     if (item.type !== "music") return [];
-    const difference = levelDifference(item.assetId, rhythm, 0.15);
+    const difference = levelDifference(item.assetId, evidence, 0.15);
     return difference ? [{ assetId: item.assetId, difference }] : [];
   });
   return {
     purpose, test, recording,
-    ...(rhythm && {
-      rhythm,
+    ...(rhythm && { rhythm }),
+    ...(details && { details }),
+    ...(evidence && {
       ...(zeroOffsetTest?.length ? {
         zeroOffsetTest,
-        units: "At sourceIn 0, trial gain 0.15 before fades. Each difference is the music minus the recording in median peak dB for each second of the dip. Positive means a stronger music envelope. Never apply this estimate to a different excerpt or treat it as a target gain.",
+        units: details
+          ? "Each difference follows details.events in order. Built-in music median of 60 peaks at trial gain 0.15 minus the timeline recording peak in that second, dB before fades. The lower-rate timeline may miss high frequencies and differ slightly in time from the 48 kHz master. Positive suggests masking risk only. This is a level estimate, not perceived loudness or exact coincidence. Only listed IDs and seconds at sourceIn 0 are measured. Other excerpts and later levels are unknown."
+          : "At sourceIn 0, trial gain 0.15 before fades. Each difference is the music minus the recording in median peak dB for each second of the dip. Positive means a stronger music envelope. Never apply this estimate to a different excerpt or treat it as a target gain.",
       } : {}),
     }),
   };
@@ -82,23 +91,48 @@ export const SCORE_COMPARISON = [
   "If adding music, name that moment and why this particular entrance helps in the sound reason. Keep the comparison off screen.",
 ].join(" ");
 
-export const SCORE_COUNTERPOINT = "If you deliberately want a full-length music bed to take the foreground during the quieter passage, also return top-level scoreChoice:{assetId,quietAt,role:'counterpoint',reason}. Use the exact proposed music ID, rhythm.quietAt and the same reason as the sound change.";
+export const SCORE_COUNTERPOINT = "If you deliberately want a full-length music bed to take the foreground during the quieter passage, also return top-level scoreChoice:{assetId,quietAt,role:'counterpoint',reason}. Use the exact proposed music ID, rhythm.quietAt or details.quietAt as supplied, and the same reason as the sound change.";
 
 type Plan = Parameters<typeof guardEndingOffer>[2];
-function intended(choice: unknown, track: EditOperation, rhythm: Rhythm) {
+function intended(choice: unknown, track: EditOperation, evidence: Evidence) {
   const row = choice as Record<string, unknown> | undefined;
   return row?.role === "counterpoint" && row.assetId === track.parameters?.assetId &&
-    row.quietAt === rhythm.quietAt && row.reason === track.reason && track.reason.trim().length > 0;
+    row.quietAt === evidence.quietAt && row.reason === track.reason && track.reason.trim().length > 0;
 }
 
-/** Never replace the selected track. On an unaltered recording, compare
- * the actual proposed gain with the two matching seconds on the master.
- * Limit a correction to about 6 dB, leaving natural sound untouched. */
+function reductionDb(gaps: number[], evidence: Evidence) {
+  if (!("events" in evidence)) {
+    // Both seconds must favor the bed, at least one by 3 dB or more.
+    if (gaps.some(v => v <= 0) || Math.max(...gaps) < 3) return;
+    return Math.min(6, Math.max(...gaps) + 2);
+  }
+  // An isolated peak is already the strongest moment in its second.
+  // Intervene only if the bed's typical level exceeds at least 3 in 4.
+  if (gaps.filter(v => v > 0).length < gaps.length * 0.75) return;
+  const sorted = [...gaps].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  const median = (sorted[mid] + sorted[sorted.length % 2 ? mid : mid - 1]) / 2;
+  // Reserve extra margin for comparisons based on smaller rises.
+  if (median < (evidence.smallerRises ? 6 : 3)) return;
+  return Math.min(12, median + (evidence.smallerRises ? 3 : 6));
+}
+
+/** Never replace the selected track. Compare the actual proposed gain
+ * only where the recording and master clocks still match. */
 export function leaveRoomForRecording(
-  project: EditProject, assets: Asset[], request: string, rhythm: Rhythm,
-  choice: unknown, plan: Plan, checkpoint: () => void
+  project: EditProject, assets: Asset[], request: string, evidence: Evidence,
+  choice: unknown, plan: Plan, checkpoint: () => void, heldFrameThisPass = false
 ): Plan {
-  if (!scoreSource(project, assets, request) || plan.qualityReview?.repairedOperationIds.length ||
+  const prior = plan.qualityReview?.repairedOperationIds ?? [];
+  // Only the route's just-completed frame comparison can be combined.
+  // A separate push can disappear entirely, leaving no retained style ID.
+  if (heldFrameThisPass && (
+    plan.summary !== "Prepared " + plan.changes.length + " changes. " + ORIGINAL_FRAME_NOTE ||
+    !plan.qualityReview || prior.length > 1 || prior.some(id => !plan.changes.some(c =>
+      c.id === id && c.type === "style" && c.reason === ORIGINAL_FRAME_NOTE &&
+      !c.parameters?.scaleMove && !c.parameters?.visual?.keyframes?.length))
+  )) return plan;
+  if (!scoreSource(project, assets, request) || (!heldFrameThisPass && prior.length) ||
       plan.qualityReview?.omittedSounds?.length || plan.qualityReview?.withdrawn.length ||
       plan.changes.some(c => c.status !== "proposed" || c.provenance || c.reviewedAt ||
         c.parameters?.styleSource || !["style", "sound"].includes(c.type))) return plan;
@@ -106,16 +140,18 @@ export function leaveRoomForRecording(
   const track = sounds[0], p = track?.parameters;
   if (sounds.length !== 1 || !p?.assetId || track.start !== 0 || Math.abs(track.end - project.duration) > 1e-6 ||
       p.sourceIn || p.speed || p.syncGraphicLabel || p.scoreClock || p.replacementCue || p.answerCue ||
-      (p.fadeIn ?? 0) > rhythm.quietAt || track.end - (p.fadeOut ?? 0) < rhythm.quietUntil ||
+      (p.fadeIn ?? 0) > evidence.quietAt || track.end - (p.fadeOut ?? 0) < evidence.quietUntil ||
       typeof p.volume !== "number" || !(p.volume >= 0.08 && p.volume <= 0.25) ||
-      intended(choice, track, rhythm)) return plan;
-  const gaps = levelDifference(p.assetId, rhythm, p.volume);
-  // Both seconds must favor the bed, at least one by 3 dB or more.
-  if (!gaps || gaps.some(v => v <= 0) || Math.max(...gaps) < 3) return plan;
-  const reduction = Math.min(6, Math.max(...gaps) + 2);
+      intended(choice, track, evidence)) return plan;
+  const details = "events" in evidence;
+  if (details && !editorAudioCatalog.some(t => "catalog:" + t.id === p.assetId && t.duration >= track.end)) return plan;
+  const gaps = levelDifference(p.assetId, evidence, p.volume);
+  const reduction = gaps && reductionDb(gaps, evidence);
+  if (!reduction) return plan;
+  const reason = details ? QUIET_ROOM_NOTE : SCORE_ROOM_NOTE;
   const volume = Number((p.volume * 10 ** (-reduction / 20)).toFixed(4));
   const changes = plan.changes.map(c => c === track
-    ? { ...c, reason: SCORE_ROOM_NOTE, parameters: { ...p, volume } } : c);
+    ? { ...c, reason, parameters: { ...p, volume } } : c);
   try {
     assertExecutableEditPlan(changes);
     assertPlannedAutonomousComposition(project, changes);
@@ -128,13 +164,16 @@ export function leaveRoomForRecording(
     return plan;
   }
   const coverage = plan.editorialCoverage;
+  const note = heldFrameThisPass ? (details ? FRAME_AND_QUIET_NOTE : FRAME_AND_SCORE_NOTE) : reason;
   return {
-    ...plan, changes, summary: "Prepared " + changes.length + " changes. " + SCORE_ROOM_NOTE,
+    ...plan, changes, summary: "Prepared " + changes.length + " changes. " + note,
     editorialNotes: plan.editorialNotes.filter(n => n.kind !== "decision"),
-    qualityReview: { ...plan.qualityReview, repairedOperationIds: [track.id], withdrawn: [] },
+    qualityReview: { ...plan.qualityReview, repairedOperationIds: [...prior, track.id], withdrawn: [] },
     editorialCoverage: coverage && reconcileEditorialCoverage({
       ...coverage,
-      scenes: coverage.scenes.map(s => s.operationIds.includes(track.id) ? { ...s, reason: SCORE_ROOM_NOTE } : s),
+      scenes: coverage.scenes.map(s => s.operationIds.includes(track.id)
+        ? { ...s, reason: s.operationIds.some(id => prior.includes(id)) ? note : reason }
+        : s),
     }, changes),
   };
 }

@@ -7098,6 +7098,7 @@ async function handleAi(
       edgePassage?: unknown;
       contactPeaks?: unknown;
       recordedRhythm?: unknown;
+      recordedDetails?: unknown;
       speechRestarts?: unknown;
       answerHold?: unknown;
       stationaryHold?: unknown;
@@ -7506,8 +7507,9 @@ async function handleAi(
           : undefined;
         const scoreComparison = automaticTreatment && !grade && !reviewedDialogue && !frameRetry
           ? compareScoreOptions(graphicProject, presetWorkspace.assets, input.graphicRequest, sourceEvidence,
-              planningContext, automaticTreatment, sourceSilence?.scope === "solo-score-option", input.recordedRhythm)
+              planningContext, automaticTreatment, sourceSilence?.scope === "solo-score-option", input.recordedRhythm, input.recordedDetails)
           : undefined;
+        const measuredMix = scoreComparison?.rhythm ?? scoreComparison?.details;
         const projectContext = {
           ...baseProjectContext,
           ...(scoreComparison ? { scoreComparison } : {}),
@@ -7527,7 +7529,7 @@ async function handleAi(
           compareCamera ? CAMERA_COMPARISON : "",
           sourceSilence ? SOURCE_SILENCE_DIRECTION : "",
           scoreComparison ? SCORE_COMPARISON : "",
-          scoreComparison?.rhythm ? SCORE_COUNTERPOINT : "",
+          measuredMix ? SCORE_COUNTERPOINT : "",
           plate ? PLATE_DIRECTION : "",
           measuredStrike ? STRIKE_DIRECTION : "",
           travel ? TRAVEL_DIRECTION : "",
@@ -8820,9 +8822,11 @@ async function handleAi(
           : prepared;
         const final = guardEndingOffer(automaticTreatment?.continuity.offerCheck, input.graphicRequest,
           compared, automaticTreatment ? project : undefined);
-        const mixed = scoreComparison?.rhythm && !stockReview.omitted.length && final === prepared
-          ? leaveRoomForRecording(qualityProject, qualityAssets, graphicRequest, scoreComparison.rhythm,
-              output.scoreChoice, final, checkpoint)
+        // The camera comparison changes only a proposed style. A later
+        // editorial removal or offer warning must still take precedence.
+        const mixed = measuredMix && !stockReview.omitted.length && final === compared
+          ? leaveRoomForRecording(qualityProject, qualityAssets, graphicRequest, measuredMix,
+              output.scoreChoice, final, checkpoint, compared !== prepared)
           : final;
         return publishPlan(mixed.summary, mixed.changes, mixed.editorialCoverage, mixed.editorialNotes, captionTreatment, mixed.qualityReview);
       }

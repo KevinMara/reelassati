@@ -126,7 +126,10 @@ export function placeFreshAutomaticCaptions(
     // Keep consecutive lines on the same side. Only a pause of at least
     // 200 ms separates reading groups. This is a layout heuristic.
     let passage = passages.at(-1);
-    if (!passage || cue.start - passage.end >= 0.2) {
+    // Subtracting source clocks can turn exactly 200 ms into slightly less.
+    // Keep genuinely shorter gaps together, even inside a display frame.
+    const epsilon = 4 * Number.EPSILON * Math.max(1, Math.abs(cue.start));
+    if (!passage || cue.start - passage.end >= 0.2 - epsilon) {
       passage = { ids: [], end: cue.end, hit: false, sides: ["left", "right"] };
       passages.push(passage);
     }

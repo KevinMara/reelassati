@@ -1,0 +1,140 @@
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { dirname, join } from "node:path";
+import { describe, expect, it, vi } from "vitest";
+import type { Asset, EditProject } from "@contracts/workspace";
+import { buildRenderPlan } from "./render-plan";
+import { probeRenderSource } from "./render-source-probe";
+
+const header = {
+  codec_type: "video", codec_name: "h264", width: 64, height: 64,
+  pix_fmt: "yuv420p", color_range: "tv", color_space: "bt709",
+  color_transfer: "bt709", color_primaries: "bt709",
+};
+const project = {
+  aspectRatio: "1:1", duration: 0.1, transcript: [],
+  clips: [{
+    assetId: "a", track: "video", start: 0, inPoint: 0,
+    duration: 0.1, fadeIn: 2 / 30,
+  }],
+} as unknown as EditProject;
+const assets = ["a", "b"].map(id => ({
+  id, status: "ready", kind: "video",
+})) as Asset[];
+
+describe("verified limited-range BT.709 export", () => {
+  it("uses only explicit, unambiguous source metadata from this probe", async () => {
+    const probe = (streams: unknown[]) => probeRenderSource({
+      ffprobe: async () => 0,
+      readFile: async () => JSON.stringify({ streams }),
+      deleteFile: async () => true,
+    }, "source");
+    expect((await probe([header])).bt709Sdr).toBe(true);
+    expect((await probe([header, header])).bt709Sdr).toBeUndefined();
+    for (const change of [
+      { pix_fmt: "yuv420p10le" }, { codec_name: "vp9" },
+      { color_space: "smpte170m" }, { color_primaries: "bt2020" },
+      { color_range: "pc" }, { color_range: undefined },
+      { color_transfer: "smpte2084" }, { color_transfer: "arib-std-b67" },
+      { color_primaries: "unknown" }, { color_space: undefined },
+      { tags: { alpha_mode: "1" } }, { disposition: { attached_pic: 1 } },
+      { side_data_list: [{ rotation: 90 }] },
+    ]) {
+      const result = await probe([{ ...header, ...change }]);
+      expect(result.bt709Sdr).toBeUndefined();
+    }
+  });
+
+  it("keeps the previous graph for mixed pictures and independent stock slices", () => {
+    const metadata = new Map([["a", { hasAudio: false, bt709Sdr: true as const }]]);
+    const shot = project.clips[0];
+    const mixed = { ...project, clips: [shot, { ...shot, assetId: "b" }] };
+    const alpha = [{ ...assets[0], catalog: { alpha: true } }] as Asset[];
+    for (const [timeline, inputs, options] of [
+      [mixed, assets, {}],
+      [project, alpha, {}],
+      [project, assets, { videoOnly: true }],
+      [project, assets, { format: "webm" }],
+    ] as const) {
+      const baseline = buildRenderPlan(timeline, inputs, new Set(), options);
+      const actual = buildRenderPlan(timeline, inputs, new Set(), options, metadata);
+      expect(actual.args).toEqual(baseline.args);
+      expect(actual.args).not.toContain("-colorspace");
+    }
+    const captioned = {
+      ...project, transcript: [{ id: "s", start: 0, end: 0.1, text: "Title" }],
+    };
+    const plan = buildRenderPlan(captioned, assets, new Set(), 720, metadata);
+    const graph = plan.args[plan.args.indexOf("-filter_complex") + 1];
+    expect(graph).toContain("overlay=format=rgb:");
+    expect(graph).toMatch(/subtitles=captions\.ass.*out_color_matrix=bt709/);
+    expect(graph).toContain("setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709");
+    expect(plan.ass).toBe(buildRenderPlan(captioned, assets, new Set()).ass);
+  });
+
+  it("round-trips an actual red chip and its alpha fade in the shipped WASM core", async () => {
+    vi.stubGlobal("self", { location: { href: "file:///ffmpeg-core.js" } });
+    try {
+      const require = createRequire(import.meta.url);
+      const path = require.resolve("@ffmpeg/core");
+      const core = await require(path)({
+        wasmBinary: readFileSync(join(dirname(path), "ffmpeg-core.wasm")),
+      });
+      core.setLogger(() => {});
+      const run = (...args: string[]) => {
+        core.exec(...args);
+        const code = core.ret;
+        core.reset();
+        expect(code).toBe(0);
+      };
+      const engine = {
+        async ffprobe(args: string[]) {
+          core.ffprobe(...args);
+          const code = core.ret;
+          core.reset();
+          return code;
+        },
+        async readFile(name: string) {
+          return core.FS.readFile(name, { encoding: "utf8" });
+        },
+        async deleteFile(name: string) {
+          core.FS.unlink(name);
+          return true;
+        },
+      };
+      // Red in limited-range 709. A tags-only patch leaves Y near 93 at
+      // full opacity because the default compositor converted it to 601.
+      const area = 64 * 64;
+      const chip = new Uint8Array(area * 1.5)
+        .fill(78, 0, area).fill(100, area, area * 1.25).fill(216, area * 1.25);
+      const source = new Uint8Array(chip.length * 3);
+      for (let i = 0; i < 3; i++) source.set(chip, chip.length * i);
+      core.FS.writeFile("chip.yuv", source);
+      run(
+        "-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", "64x64",
+        "-framerate", "30", "-i", "chip.yuv", "-c:v", "libx264",
+        "-colorspace", "bt709", "-color_range", "tv",
+        "-color_primaries", "bt709", "-color_trc", "bt709",
+        "-f", "mp4", "input-0"
+      );
+      const metadata = await probeRenderSource(engine, "input-0");
+      expect(metadata.bt709Sdr).toBe(true);
+      const plan = buildRenderPlan(
+        project, assets, new Set(), 720, new Map([["a", metadata]])
+      );
+      run(...plan.args);
+      expect((await probeRenderSource(engine, plan.filename)).bt709Sdr).toBe(true);
+      run("-i", plan.filename, "-an", "-f", "rawvideo", "frames.yuv");
+      const frames = core.FS.readFile("frames.yuv") as Uint8Array;
+      const pixels = plan.width * plan.height;
+      expect(frames.length).toBe(3 * pixels * 1.5);
+      for (const [i, expected] of [[16, 128, 128], [47, 114, 172], [78, 100, 216]].entries()) {
+        const first = i * pixels * 1.5;
+        for (const [channel, offset] of [0, pixels, pixels * 1.25].entries())
+          expect(Math.abs(frames[first + offset] - expected[channel])).toBeLessThan(5);
+      }
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  }, 15000);
+});

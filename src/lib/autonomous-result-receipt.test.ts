@@ -14,6 +14,9 @@ import {
   EDGE_NOTE,
   TRAVEL_NOTE,
   SCORE_ROOM_NOTE,
+  FRAME_AND_QUIET_NOTE,
+  QUIET_ROOM_NOTE,
+  FRAME_AND_SCORE_NOTE,
   FOCUS_NOTE,
   STYLE_CALLOUT_NOTE,
 } from "@contracts/editorial-repair-notes";
@@ -62,11 +65,18 @@ describe("stopped Auto-edit receipts", () => {
       EDGE_NOTE,
       TRAVEL_NOTE,
       SCORE_ROOM_NOTE,
+      FRAME_AND_QUIET_NOTE,
+      QUIET_ROOM_NOTE,
+      FRAME_AND_SCORE_NOTE,
       FOCUS_NOTE,
       STYLE_CALLOUT_NOTE,
     ]) {
       const notice = language === "en" ? suffix : catalog[suffix];
       expect(notice).toBeTruthy();
+      if (suffix === FRAME_AND_QUIET_NOTE)
+        expect(notice).toBe(ui(ORIGINAL_FRAME_NOTE) + " " + ui(QUIET_ROOM_NOTE));
+      if (suffix === FRAME_AND_SCORE_NOTE)
+        expect(notice).toBe(ui(ORIGINAL_FRAME_NOTE) + " " + ui(SCORE_ROOM_NOTE));
       if (language !== "en") expect(notice).not.toBe(suffix);
       const planSummary = `${suffix} Keep the original words. ${suffix}`;
       const msg = { activity: { kind: "auto-edit", planSummary } } as EditorChatMessage;

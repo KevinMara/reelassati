@@ -8,9 +8,11 @@ type ProbeEngine = {
 
 export interface RenderSourceMetadata {
   hasAudio: boolean;
-  /** 312 samples of verified Opus preroll, with the picture starting at zero. */
+  /** 312 samples of confirmed Opus preroll on a millisecond WebM clock. */
   webmOpusPreroll?: true;
   opaquePicture?: { width: number; height: number };
+  /** Current render's single, opaque, limited-range 8-bit BT.709 video stream. */
+  bt709Sdr?: true;
   /** Only present after decoding the terminal video frames in this render. */
   terminalVideo?: {
     lastFrameStart: number;
@@ -107,13 +109,27 @@ export async function probeRenderSource(
       )
     ) {
       result.opaquePicture = { width, height };
+      if (
+        streams.filter(s => s.codec_type === "video").length === 1 &&
+        !Number(object(video.disposition).attached_pic) &&
+        video.codec_name === "h264" &&
+        video.pix_fmt === "yuv420p" &&
+        video.color_range === "tv" &&
+        video.color_space === "bt709" &&
+        video.color_transfer === "bt709" &&
+        video.color_primaries === "bt709"
+      )
+        result.bt709Sdr = true;
     }
   }
   if (!video || !audio) return result;
   const format = object(metadata.format);
   if (
     streams.length === 2 && format.format_name === "matroska,webm" &&
-    numeric(format.start_time) === -0.007 && numeric(video.start_time) === 0 &&
+    numeric(format.start_time) === -0.007 &&
+    // Both observed muxers carry the same leading audio skip. One records
+    // the first picture at +7 ms. Keep that offset relative to the sound.
+    (numeric(video.start_time) === 0 || numeric(video.start_time) === 0.007) &&
     numeric(audio.start_time) === -0.007 && video.codec_name === "vp9" &&
     audio.codec_name === "opus" && numeric(audio.sample_rate) === 48000 &&
     video.time_base === "1/1000" && audio.time_base === "1/1000" &&

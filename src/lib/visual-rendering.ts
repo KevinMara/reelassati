@@ -381,7 +381,8 @@ export function visualCompositeFilters(
   lower: string,
   upper: string,
   output: string,
-  frameRate?: number
+  frameRate?: number,
+  rgb = false
 ): string[] {
   // The constant-rate export canvas has an exact integer frame clock. Testing
   // float seconds instead can disable both clips at a cut (399/30 is evaluated
@@ -396,7 +397,7 @@ export function visualCompositeFilters(
       : `gte(t,${n(clip.start)})*lt(t,${n(clip.start + clip.duration)})`;
   const mode = normalizeVisual(clip.visual).blendMode;
   const overlay = (a: string, b: string) =>
-    `[${a}][${b}]overlay=eof_action=pass:repeatlast=0:enable='${enable}'[${output}]`;
+    `[${a}][${b}]overlay=${rgb ? "format=rgb:" : ""}eof_action=pass:repeatlast=0:enable='${enable}'[${output}]`;
   if (mode === "normal") return [overlay(lower, upper)];
   const p = output;
   return [

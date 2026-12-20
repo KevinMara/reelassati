@@ -9,6 +9,10 @@ export const EDGE_NOTE =
   "Eased back to the original framing before the moving foreground reached the side.";
 export const SCORE_ROOM_NOTE =
   "Lowered the music slightly to keep the quieter part of the recording audible.";
+export const FRAME_AND_SCORE_NOTE = ORIGINAL_FRAME_NOTE + " " + SCORE_ROOM_NOTE;
+export const QUIET_ROOM_NOTE =
+  "Lowered the proposed music level to make the softer sounds in the recording easier to hear.";
+export const FRAME_AND_QUIET_NOTE = ORIGINAL_FRAME_NOTE + " " + QUIET_ROOM_NOTE;
 export const TRAVEL_NOTE =
   "Reduced the proposed zoom to keep the slow movement of the bright detail visible.";
 export const FOCUS_NOTE =
@@ -22,6 +26,10 @@ export const EDITORIAL_REPAIR_NOTES: readonly string[] = [
   CLOSING_TEXT_NOTE,
   EDGE_NOTE,
   TRAVEL_NOTE,
+  // Match the exact pair before its final sentence.
+  FRAME_AND_QUIET_NOTE,
+  QUIET_ROOM_NOTE,
+  FRAME_AND_SCORE_NOTE,
   SCORE_ROOM_NOTE,
   FOCUS_NOTE,
   STYLE_CALLOUT_NOTE,

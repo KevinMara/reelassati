@@ -34,6 +34,51 @@ function setup(time = 0, duration = 20) {
 }
 
 describe("timeline playback clock", () => {
+  it("plays only the requested line through buffering, then resumes normally", () => {
+    const { clock, advance, onTime, onEnd, frames } = setup();
+    clock.seek(18, 19.2);
+    clock.start();
+    advance(400);
+    clock.setBlocked(true);
+    advance(12000);
+    expect(onTime).toHaveBeenLastCalledWith(18.4);
+    expect(onEnd).not.toHaveBeenCalled();
+    clock.setBlocked(false);
+    advance(960);
+    expect(onTime).toHaveBeenLastCalledWith(19.2);
+    expect(onEnd).toHaveBeenCalledTimes(1);
+    expect(frames.size).toBe(0);
+    clock.stop();
+    clock.start();
+    advance(900);
+    expect(onTime).toHaveBeenLastCalledWith(20);
+    expect(onEnd).toHaveBeenCalledTimes(2);
+  });
+
+  it("replaces a playing excerpt and releases the limit on seek or pause", () => {
+    const { clock, advance, onTime, onEnd } = setup();
+    clock.start();
+    clock.seek(5, 6);
+    advance(400);
+    clock.seek(10, 11);
+    advance(500);
+    expect(onTime).toHaveBeenLastCalledWith(10.5);
+    clock.seek(8);
+    advance(4000);
+    expect(onTime).toHaveBeenLastCalledWith(12);
+    clock.seek(8, 8.5);
+    advance(250);
+    clock.stop();
+    clock.start();
+    advance(750);
+    expect(onTime).toHaveBeenLastCalledWith(9);
+    expect(onEnd).not.toHaveBeenCalled();
+    clock.seek(19.5, 20.25);
+    advance(800);
+    expect(onTime).toHaveBeenLastCalledWith(20);
+    expect(onEnd).toHaveBeenCalledTimes(1);
+  });
+
   it("holds an unloaded preview and all elapsed loading time before starting", () => {
     const { clock, advance, onTime, frames } = setup(4);
     clock.setBlocked(true);

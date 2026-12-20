@@ -48,6 +48,15 @@ describe("WebM timeline origin", () => {
   });
   const webm = { streams: [picture, audio], format };
 
+  it("preserves the first picture at 7 ms while undoing the demuxer's global shift", async () => {
+    const shifted = { ...webm, streams: [{ ...picture, start_time: "0.007000" }, audio] };
+    const metadata = await probeRenderSource(fakeEngine([shifted, opusHead("3801")]), "source");
+    expect(metadata.webmOpusPreroll).toBe(true);
+    for (const extra of [opusHead("0000"), opusHead("8002"), { streams: [] }]) {
+      expect((await probeRenderSource(fakeEngine([shifted, extra]), "source")).webmOpusPreroll).toBeUndefined();
+    }
+  });
+
   it("aligns both streams before sampling without shifting the next input or its AAC trim", async () => {
     const engine = fakeEngine([webm, opusHead("3801")]);
     const metadata = await probeRenderSource(engine, "source");
@@ -87,6 +96,7 @@ describe("WebM timeline origin", () => {
 
   it.each([
     ["positive video offset", { ...webm, streams: [{ ...picture, start_time: "0.042" }, audio] }],
+    ["unrelated rounding", { ...webm, streams: [{ ...picture, start_time: "0.008" }, audio] }],
     ["positive audio offset", { ...webm, streams: [picture, { ...audio, start_time: "0.1" }] }],
     ["another codec", { ...webm, streams: [picture, { ...audio, codec_name: "aac" }] }],
     ["already aligned", { ...webm, format: { ...format, start_time: "0" } }],

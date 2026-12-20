@@ -1,5 +1,5 @@
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
-import { Check, Play, Scissors } from "lucide-react";
+import { Check, LoaderCircle, Play, Scissors } from "lucide-react";
 import { Link } from "react-router-dom";
 import type { Asset, EditProject, WorkspaceDocument } from "@contracts/workspace";
 import type { SourceSpeech } from "@contracts/source-speech";
@@ -14,7 +14,8 @@ import { sourceRecognitionStamp } from "@contracts/analyzer-speech";
 import { AI_CREDIT_COSTS, timedCreditCost } from "@contracts/billing";
 import { useWorkspace } from "@/providers/workspace";
 import { useUiText } from "@/lib/i18n/ui";
-import { readShortEnd, shortReleaseTarget } from "@/lib/short-speech-release";
+import { readShortEnds, shortReleaseTargets } from "@/lib/short-speech-release";
+import { TIMELINE_MEDIA_LIMITS } from "@/lib/timeline-media";
 import { shortSpeechWarning } from "@/lib/speech-cut-safety";
 import {
   clippingCaptionReview, clippingSpeech, createClippingProject, needsMultilingualReview, protectedShortReview,
@@ -490,30 +491,34 @@ function ClipReview({
   }, [duration, preset, speech?.segments, review, report]);
   // Keep the original suggestion key. A late measurement can only supply
   // an untouched default, never replace either edge of a manual range.
-  const target = shortReleaseTarget(asset, speech, suggestions, preset);
-  const releaseKey = target && JSON.stringify([
-    asset.id, asset.createdAt, asset.url, asset.size, duration, target,
-  ]);
-  const [measuredEnd, setMeasuredEnd] = useState<{ key: string; end?: number }>();
+  const targets = useMemo(() => shortReleaseTargets(asset, speech, suggestions, preset),
+    [asset, speech, suggestions, preset]);
+  const releaseKey = targets.length ? JSON.stringify([
+    asset.id, asset.createdAt, asset.url, asset.size, duration, targets,
+  ]) : undefined;
+  const [measuredEnd, setMeasuredEnd] = useState<{ key: string; ends?: Map<string, number> }>();
   const measure = useEffectEvent((signal: AbortSignal) =>
-    target ? readShortEnd(asset, target, signal) : Promise.resolve(undefined)
+    readShortEnds(asset, targets, signal)
   );
   useEffect(() => {
     if (!releaseKey || releaseKey === measuredEnd?.key) return;
     const job = new AbortController();
-    const finish = (end?: number) => {
+    const finish = (ends?: Map<string, number>) => {
       if (job.signal.aborted) return;
       window.clearTimeout(timer);
       job.abort();
-      setMeasuredEnd({ key: releaseKey, end });
+      setMeasuredEnd({ key: releaseKey, ends });
     };
-    const timer = window.setTimeout(() => finish(), 6000);
+    // A selected video can need more time than a small audio file. Keep
+    // manual trims available immediately even on slow connections.
+    const timer = window.setTimeout(() => finish(),
+      asset.size > TIMELINE_MEDIA_LIMITS.audioBytes ? 15000 : 6000);
     void measure(job.signal).then(finish, () => finish());
     return () => {
       window.clearTimeout(timer);
       job.abort();
     };
-  }, [releaseKey, measuredEnd?.key]);
+  }, [releaseKey, measuredEnd?.key, asset.size]);
   const release = measuredEnd?.key === releaseKey ? measuredEnd : undefined;
   const last = suggestions.at(-1);
   const sameDuration = (n: number) => Math.abs(n - duration) <= .001;
@@ -521,8 +526,10 @@ function ClipReview({
     ? sameDuration(review.visualProtection?.sourceDuration ?? duration)
     : report && sameDuration(report.duration) &&
       sameDuration(report.result.review?.visualProtection?.sourceDuration ?? duration);
-  const card = last && last.id === target?.id && release?.end !== undefined && observations && currentPicture
-    ? optionalClosingCard(last, release.end, duration, preset, observations)
+  const closingEnd = last && targets.some(t => t.id === last.id && t.terminal)
+    ? release?.ends?.get(last.id) : undefined;
+  const card = last && closingEnd !== undefined && observations && currentPicture
+    ? optionalClosingCard(last, closingEnd, duration, preset, observations)
     : undefined;
   const [changes, setChanges] = useState<Record<string, Partial<ClipDraft>>>(
     {}
@@ -536,8 +543,8 @@ function ClipReview({
     return {
       id: key,
       start: String(c.start),
-      end: String(c.id === target?.id ? release?.end ?? c.end : c.end),
-      measuring: c.id === target?.id && !release && changes[key]?.end === undefined,
+      end: String(release?.ends?.get(c.id) ?? c.end),
+      measuring: !release && edit?.end === undefined && targets.some(t => t.id === c.id),
       card: c === last && untouched ? card : undefined,
       title: (
         c.excerpt || asset.name.replace(/\.[^.]+$/, "") + " · " + (i + 1)
@@ -951,7 +958,9 @@ function ClipReview({
                 disabled={d.measuring || !valid(d)}
                 onClick={() => void preview(d)}
               >
-                <Play size={14} />
+                {d.measuring
+                  ? <LoaderCircle aria-hidden size={14} className="motion-safe:animate-spin" />
+                  : <Play aria-hidden size={14} />}
                 {ui("Preview")}
               </button>
               {d.selected && d.card && (

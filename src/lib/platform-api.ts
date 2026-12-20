@@ -1396,6 +1396,7 @@ export const platformApi = {
       measuredLabelChanges?: import("@contracts/picture-beats").MeasuredLabelChange[];
       contactPeaks?: import("@contracts/source-contact").ContactPeak[];
       recordedRhythm?: import("@contracts/source-rhythm").RecordedRhythm;
+      recordedDetails?: import("@contracts/source-rhythm").RecordedDetails;
       speechRestarts?: import("@contracts/planning-speech").SpeechRestart[];
       answerHold?: import("@contracts/answer-hold").AnswerHold[];
       stationaryHold?: import("@contracts/stationary-hold").StationaryHold;

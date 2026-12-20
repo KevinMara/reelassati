@@ -3,7 +3,7 @@ import { LOCAL_SPEECH_MODEL } from "@contracts/local-speech-model";
 import type { ShortClipCandidate } from "@contracts/short-clips";
 import type { SourceSpeech } from "@contracts/source-speech";
 import type { Asset } from "@contracts/workspace";
-import { shortReleaseTarget, stereoShortEnd } from "./short-speech-release";
+import { decayingShortEnd, shortBoundaryEnd, shortReleaseTarget, shortReleaseTargets, stereoShortEnd } from "./short-speech-release";
 
 const asset = { id: "original", status: "ready", duration: 10, size: 90000 } as Asset;
 const word = { text: "Last.", start: 5.6, end: 6 };
@@ -25,6 +25,88 @@ const clip: ShortClipCandidate = {
 const target = (s = speech, c = [clip]) => shortReleaseTarget(asset, s, c, "general");
 
 describe("automatic short endings", () => {
+  it("finds the release before the next breath and the final sound before EOF", () => {
+    const second = { id: "last", text: "Two", start: 6.4, end: 9.75 };
+    const source = { ...speech, segments: [...speech.segments, {
+      ...second, words: [{ text: "Two", start: 9.3, end: second.end }]
+    }] };
+    const video = { ...asset, kind: "video" as const, size: 20 * 1024 * 1024 };
+    const items = [clip, { ...clip, start: 6.4, end: 9.75, id: "other" }];
+    const [pause, tail] = shortReleaseTargets(video, source, items, "general");
+    expect(pause.nearNext).toBe(true);
+    expect(tail.atEnd).toBe(true);
+    expect(shortReleaseTargets({ ...video, size: 65 * 1024 * 1024 }, source, items, "general")).toEqual([]);
+    expect(shortReleaseTargets({ ...video, kind: "audio" }, source, items, "general")).toEqual([]);
+    const channel = new Float32Array(80000);
+    const put = (t: number, gains: number[]) => {
+      const base = Math.round(t * 8000);
+      for (let j = 0; j < gains.length * 160; j++)
+        channel[base + j] = gains[Math.floor(j / 160)] * Math.sin(Math.PI * j / 20);
+    };
+    put(5.9, [.1, .1, .1, .1, .1, .1, .065, .04, .025, .014, .009, .006, .01, .02, .02]);
+    put(9.65, [.04, .03, .04, .02, .02, .01, .01, .01, .01, .009, .008, .007, .005, .005, .003, .002, .001]);
+    expect(shortBoundaryEnd(channel, channel, pause, 10)).toBe(6.14);
+    expect(shortBoundaryEnd(channel, channel, tail, 10)).toBe(10);
+    for (const sample of [NaN, 1, 0.25]) {
+      const damaged = channel.slice();
+      damaged.fill(sample, -40);
+      expect(shortBoundaryEnd(channel, damaged, tail, 10)).toBeUndefined();
+    }
+    expect(shortBoundaryEnd(channel, channel, tail, 10.1)).toBeUndefined();
+    put(6.04, [.01, .04]);
+    put(9.85, [.03]);
+    for (const t of [pause, tail]) {
+      expect(shortBoundaryEnd(channel, channel, t, 10)).toBeUndefined();
+      expect(shortBoundaryEnd(channel, channel.map(v => -v), t, 10)).toBeUndefined();
+    }
+  });
+
+  it("measures earlier ends only at verified word boundaries before a clear gap", () => {
+    const first = { text: "Two", start: 2.86, end: 3 };
+    const row = { ...first, id: "two", words: [first] };
+    const source = { ...speech, segments: [row, ...speech.segments] };
+    const choices = [{ ...clip, end: 3 }, { ...clip, id: "last", start: 4 }];
+    const targets = shortReleaseTargets(asset, source, choices, "interview");
+    expect(targets.map(t => [t.id, t.terminal])).toEqual([["speech", undefined], ["last", true]]);
+    for (const other of [
+      { ...source, range: { start: 0, end: 7 } },
+      { ...source, provenance: undefined },
+      { ...source, assetId: "unrelated" },
+      { ...source, provenance: { ...speech.provenance!, humanReview: { status: "approved" as const } } },
+    ]) expect(shortReleaseTargets(asset, other, choices, "interview")).toEqual([]);
+    for (const extra of [
+      { ...row, start: 3.3, end: 4, words: undefined },
+      { ...row, start: 2, end: 3.1, words: undefined },
+      { ...row, start: 3.8, end: 4.2, words: [{ ...first, start: 3.5, end: 3.9 }] },
+    ]) expect(shortReleaseTargets(asset, { ...source, segments: [row, extra] }, [choices[0]], "general")).toEqual([]);
+    expect(shortReleaseTargets(asset, source, [{...choices[0], evidence: "time-range"}], "general")).toEqual([]);
+    expect(shortReleaseTargets(asset, source, [{...choices[0], end: 2.99}], "general")).toEqual([]);
+  });
+
+  it("keeps an audible decay, ignoring silence, music-like sustain, reattacks and conflicting channels", () => {
+    const edge = 8000;
+    const sound = Float32Array.from({ length: 16000 }, (_, i) => {
+      const t = (i - edge) / 8000;
+      const p = 2 * Math.PI * (112 * t + 85 * t * t);
+      return 0.1 * Math.exp(-Math.max(0, t) * 28) *
+        (Math.sin(p) + 0.36 * Math.sin(3 * p) + 0.44 * Math.sin(6 * p)) +
+        0.001 * Math.cos(2 * Math.PI * 208 * t);
+    });
+    const stop = decayingShortEnd(sound, sound, 1);
+    expect(stop).toBeGreaterThan(1.14);
+    expect(stop).toBeLessThan(1.28);
+    const mute = new Float32Array(sound.length);
+    const constant = sound.map((_, i) => 0.1 * Math.sin(i / 10));
+    const rebound = sound.slice();
+    rebound.set(sound.subarray(7100, 7980), edge + 1800);
+    const gap = sound.slice();
+    gap.fill(0, edge, edge + 160);
+    for (const bad of [mute, constant, rebound, gap, sound.map(v => v / 100), sound.subarray(0, 11000)])
+      expect(decayingShortEnd(bad, bad, 1)).toBeUndefined();
+    expect(decayingShortEnd(sound, mute, 1)).toBeUndefined();
+    expect(decayingShortEnd(sound, sound.map(v => -v), 1)).toBeUndefined();
+  });
+
   it("finds a fading continuation over a stable stereo bed and needs the intervening burst", () => {
     // Two harmonic bursts over opposite stereo ambience, rendered at 8 kHz.
     // One quiet block between the attacks contains the stop release.

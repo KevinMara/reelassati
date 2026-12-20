@@ -19,10 +19,14 @@ export function createTimelinePlaybackClock(
   let anchorNow = 0;
   let running = false;
   let blocked = false;
+  // Audition against the same buffered clock as the picture. A wall-clock
+  // timeout could finish before a remote clip has even started playing.
+  let listenUntil: number | undefined;
   let generation = 0;
   let pending: number | undefined;
+  const endTime = () => Math.min(duration, listenUntil ?? duration);
   const sample = (now: number) =>
-    bounded(anchorTime + Math.max(0, now - anchorNow) / 1000);
+    Math.min(endTime(), bounded(anchorTime + Math.max(0, now - anchorNow) / 1000));
   const cancel = () => {
     if (pending !== undefined) scheduler.cancelFrame(pending);
     pending = undefined;
@@ -32,7 +36,8 @@ export function createTimelinePlaybackClock(
     pending = undefined;
     time = sample(now);
     scheduler.onTime(time);
-    if (time >= duration) {
+    if (time >= endTime()) {
+      listenUntil = undefined;
       running = false;
       scheduler.onEnd();
     } else if (running && !blocked && token === generation)
@@ -49,6 +54,7 @@ export function createTimelinePlaybackClock(
     },
     stop() {
       if (running && !blocked) time = sample(scheduler.now());
+      listenUntil = undefined;
       running = false;
       generation++;
       cancel();
@@ -66,8 +72,10 @@ export function createTimelinePlaybackClock(
         pending = scheduler.requestFrame(now => frame(now, token));
       }
     },
-    seek(nextTime: number) {
+    seek(nextTime: number, until?: number) {
       time = bounded(nextTime);
+      listenUntil = until !== undefined && Number.isFinite(until) && until > time
+        ? bounded(until) : undefined;
       anchorTime = time;
       anchorNow = scheduler.now();
     },

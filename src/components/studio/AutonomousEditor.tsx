@@ -1,7 +1,7 @@
 import { delegatesEditChoices } from "@contracts/automatic-direction";
 import { beginGradeRun } from "@/lib/grade-correction";
 import { savedGradeCorrection } from "@contracts/grade-correction";
-import { measureRecordedRhythm } from "@contracts/source-rhythm";
+import { measureRecordedRhythm, measureRecordedDetails } from "@contracts/source-rhythm";
 import { measureSourceContacts } from "@contracts/source-contact";
 import { cachedTimelineWaveform, TIMELINE_MEDIA_LIMITS, type TimelineWaveform } from "@/lib/timeline-media";
 import { confirmedEndingNotes } from "@contracts/ending-offer";
@@ -1185,6 +1185,10 @@ export function AutonomousEditor({
           ? measureRecordedRhythm(working, runWorkspace.assets, style, a =>
               readyWaves.get(a.id) ?? cachedTimelineWaveform(a))
           : undefined;
+        const recordedDetails = !recordedRhythm && automaticChoices && !referenceBrief && !reviewedDialogue && !useFrames
+          ? measureRecordedDetails(working, runWorkspace.assets, style, a =>
+              readyWaves.get(a.id) ?? cachedTimelineWaveform(a))
+          : undefined;
         const contactPeaks = automaticChoices && !referenceBrief && !reviewedDialogue
           ? measureSourceContacts(working, runWorkspace.assets, style, a =>
               readyWaves.get(a.id) ?? cachedTimelineWaveform(a))
@@ -1198,6 +1202,7 @@ export function AutonomousEditor({
             ...(measuredLabelChanges.length ? { measuredLabelChanges } : {}),
             ...(contactPeaks.length ? { contactPeaks } : {}),
             ...(recordedRhythm ? { recordedRhythm } : {}),
+            ...(recordedDetails ? { recordedDetails } : {}),
             ...(answerHold.length ? { answerHold } : {}),
             ...(stationaryHold ? { stationaryHold } : {}),
             ...(!reviewedDialogue && prepared.speechRestarts?.length

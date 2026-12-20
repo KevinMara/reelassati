@@ -31,6 +31,72 @@ const rows: Record<InterfaceLanguage, [string, string, string, string, string, s
   th: ["ร่างคำบรรยายจากคำพูดที่บันทึกไว้", "ร่างจากคำที่ระบบรู้จำได้ในงานตัดต่อนี้ ตรวจสอบข้อความและภาพก่อนเพิ่มคำบรรยาย", "ฉันตรวจสอบคำและเวลาแล้ว คำบรรยายจะไม่บังข้อความเดิม", "เพิ่มคำบรรยายลงในวิดีโอ", "ฉากเหล่านี้มีคำบรรยายแล้ว ดาวน์โหลดไฟล์ SRT แยกต่างหาก", "ตรวจสอบแต่ละบรรทัดและกำหนดเวลาให้อยู่ในคลิปนั้นโดยไม่ซ้อนกัน"],
 };
 
+const listen: Record<InterfaceLanguage, [string, string]> = {
+  en: ["Listen for names and language changes. Check the words and picture before adding captions.", "Listen to line {{number}}"],
+  it: ["Riascolta i nomi e i cambi di lingua. Controlla testo e immagini prima di aggiungere i sottotitoli.", "Ascolta la riga {{number}}"],
+  es: ["Escucha los nombres y los cambios de idioma. Revisa el texto y la imagen antes de añadir subtítulos.", "Escuchar la línea {{number}}"],
+  fr: ["Réécoutez les noms et les changements de langue. Vérifiez le texte et l’image avant d’ajouter les sous-titres.", "Écouter la ligne {{number}}"],
+  de: ["Achte beim Anhören auf Namen und Sprachwechsel. Prüfe Text und Bild, bevor du Untertitel hinzufügst.", "Zeile {{number}} anhören"],
+  pt: ["Ouça os nomes e as mudanças de idioma. Confira o texto e a imagem antes de adicionar as legendas.", "Ouvir a linha {{number}}"],
+  nl: ["Luister naar namen en taalwisselingen. Controleer tekst en beeld voordat je ondertitels toevoegt.", "Regel {{number}} beluisteren"],
+  pl: ["Zwróć uwagę na nazwy i zmiany języka w nagraniu. Sprawdź tekst i obraz przed dodaniem napisów.", "Odsłuchaj wiersz {{number}}"],
+  ro: ["Ascultă numele și schimbările de limbă. Verifică textul și imaginea înainte de a adăuga subtitrările.", "Ascultă rândul {{number}}"],
+  tr: ["İsimleri ve dil değişimlerini tekrar dinle. Altyazıları eklemeden önce metni ve görüntüyü kontrol et.", "{{number}}. satırı dinle"],
+  uk: ["Прослухайте імена й переходи між мовами. Перевірте текст і зображення, перш ніж додавати субтитри.", "Прослухати рядок {{number}}"],
+  ru: ["Прослушайте имена и переходы между языками. Перед добавлением субтитров проверьте текст и изображение.", "Прослушать строку {{number}}"],
+  ar: ["استمع إلى الأسماء ومواضع تغيّر اللغة. راجع النص والصورة قبل إضافة الترجمة.", "استمع إلى السطر {{number}}"],
+  hi: ["नाम और भाषा बदलने वाली जगहें ध्यान से सुनें। सबटाइटल जोड़ने से पहले शब्द और दृश्य जाँचें।", "पंक्ति {{number}} सुनें"],
+  ja: ["名前や言語が切り替わる箇所を聞き直し、字幕を追加する前に文字と映像を確認してください。", "{{number}} 行目を聞く"],
+  ko: ["이름과 언어가 바뀌는 부분을 다시 들어 보세요. 자막을 추가하기 전에 문구와 화면을 확인하세요.", "{{number}}행 듣기"],
+  zh: ["请仔细听人名和语言切换的地方。添加字幕前，请核对文字和画面。", "收听第 {{number}} 行"],
+  vi: ["Nghe lại tên riêng và những chỗ chuyển ngôn ngữ. Kiểm tra lời và hình ảnh trước khi thêm phụ đề.", "Nghe dòng {{number}}"],
+  da: ["Lyt efter navne og sprogskift. Tjek tekst og billede, før du tilføjer undertekster.", "Lyt til linje {{number}}"],
+  sv: ["Lyssna efter namn och språkbyten. Kontrollera text och bild innan du lägger till undertexter.", "Lyssna på rad {{number}}"],
+  no: ["Lytt etter navn og språkbytter. Sjekk tekst og bilde før du legger til undertekster.", "Lytt til linje {{number}}"],
+  fi: ["Kuuntele nimet ja kielenvaihdot. Tarkista teksti ja kuva ennen tekstityksen lisäämistä.", "Kuuntele rivi {{number}}"],
+  cs: ["Poslechněte si jména a změny jazyka. Před přidáním titulků zkontrolujte text a obraz.", "Přehrát řádek {{number}}"],
+  hu: ["Figyelj a nevekre és a nyelvváltásokra. A feliratok hozzáadása előtt ellenőrizd a szöveget és a képet.", "{{number}}. sor meghallgatása"],
+  el: ["Άκουσε τα ονόματα και τις αλλαγές γλώσσας. Έλεγξε το κείμενο και την εικόνα πριν προσθέσεις υπότιτλους.", "Ακρόαση γραμμής {{number}}"],
+  he: ["כדאי להקשיב לשמות ולמעברים בין שפות. לפני הוספת כתוביות יש לבדוק את הטקסט ואת התמונה.", "האזנה לשורה {{number}}"],
+  id: ["Dengarkan nama dan pergantian bahasa. Periksa teks dan gambar sebelum menambahkan takarir.", "Dengarkan baris {{number}}"],
+  th: ["ฟังชื่อและช่วงที่เปลี่ยนภาษา ตรวจข้อความและภาพก่อนเพิ่มคำบรรยาย", "ฟังบรรทัดที่ {{number}}"],
+};
+
+const confirmSource: Record<InterfaceLanguage, string> = {
+  en: "Check names and language changes against the recording.",
+  it: "Controlla i nomi e i cambi di lingua nella registrazione.",
+  es: "Comprueba los nombres y los cambios de idioma en la grabación.",
+  fr: "Vérifiez les noms et les changements de langue dans l’enregistrement.",
+  de: "Prüfe Namen und Sprachwechsel anhand der Aufnahme.",
+  pt: "Confira os nomes e as mudanças de idioma na gravação.",
+  nl: "Controleer namen en taalwisselingen in de opname.",
+  pl: "Sprawdź w nagraniu nazwy i zmiany języka.",
+  ro: "Verifică numele și schimbările de limbă în înregistrare.",
+  tr: "Kayıttaki adları ve dil değişimlerini kontrol et.",
+  uk: "Звірте імена й зміни мови із записом.",
+  ru: "Сверьте имена и смены языка с записью.",
+  ar: "راجع الأسماء وتغيّرات اللغة في التسجيل.",
+  hi: "रिकॉर्डिंग में नाम और भाषा बदलने वाली जगहें जाँचें।",
+  ja: "録音で名前や言語が切り替わる箇所を確認してください。",
+  ko: "녹음에서 이름과 언어가 바뀌는 부분을 확인하세요.",
+  zh: "对照录音核对姓名和语言切换处。",
+  vi: "Đối chiếu tên và các chỗ đổi ngôn ngữ với bản ghi.",
+  da: "Tjek navne og sprogskift i optagelsen.",
+  sv: "Kontrollera namn och språkbyten mot inspelningen.",
+  no: "Sjekk navn og språkbytter i opptaket.",
+  fi: "Tarkista nimet ja kielenvaihdot tallenteesta.",
+  cs: "Zkontrolujte podle nahrávky jména a změny jazyka.",
+  hu: "Ellenőrizd a neveket és a nyelvváltásokat a felvétel alapján.",
+  el: "Έλεγξε τα ονόματα και τις αλλαγές γλώσσας στην ηχογράφηση.",
+  he: "בדקו את השמות ואת המעברים בין שפות בהקלטה.",
+  id: "Periksa nama dan pergantian bahasa dalam rekaman.",
+  th: "ตรวจสอบชื่อและช่วงที่เปลี่ยนภาษากับเสียงที่บันทึกไว้",
+};
+
 export function speechCaptionUi(code: InterfaceLanguage) {
-  return Object.fromEntries(rows.en.map((key, index) => [key, rows[code][index]]));
+  return Object.fromEntries([
+    [confirmSource.en, confirmSource[code]],
+    ...rows.en.map((key, index) => [key, rows[code][index]]),
+    ...listen.en.map((key, index) => [key, listen[code][index]]),
+  ]);
 }

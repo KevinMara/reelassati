@@ -1,4 +1,5 @@
 import { shortCanvasColor } from "./short-canvas";
+import { normalizeVisual } from "@contracts/clip-visual";
 import { matrixColorLookup } from "./color-grade";
 import { visualLayerSourceFilter } from "./visual-layer-rendering";
 import {
@@ -145,6 +146,28 @@ export function buildRenderPlan(
   const args: string[] = ["-y", "-filter_complex_threads", "1"];
   const includeAudio = typeof options === "number" || !options.videoOnly;
   const swatch = shortCanvasColor(project, assets);
+  // The shipped overlay defaults to untagged 601 YUV even for tagged 709
+  // input. Keep the treated pixels, alpha and subtitles in RGB until one
+  // explicit conversion. Video-only stock slices must all retain one policy.
+  const pictures = mediaClips.filter(
+    c => !c.hidden && c.track !== "audio" && sources.get(c.assetId!)?.kind !== "audio"
+  );
+  const bt709 =
+    format === "mp4" &&
+    includeAudio &&
+    !swatch &&
+    !effectiveClips.some(c => c.graphic) &&
+    pictures.length > 0 &&
+    pictures.every(c => {
+      const asset = sources.get(c.assetId!)!;
+      return (
+        c.track === "video" &&
+        asset.kind === "video" &&
+        !asset.catalog?.alpha &&
+        normalizeVisual(c.visual).blendMode === "normal" &&
+        sourceMetadata.get(asset.id)?.bt709Sdr === true
+      );
+    });
   const baseColor = swatch ? "0x" + swatch.slice(1) : "black";
   const filters = [
     `color=c=${baseColor}:s=${width}x${height}:r=${frameRate}:d=${number(duration)}[base]`,
@@ -201,7 +224,8 @@ export function buildRenderPlan(
           visual,
           `v${index}`,
           `layer${index}`,
-          frameRate
+          frameRate,
+          bt709
         )
       );
       visual = `layer${index}`;
@@ -304,6 +328,15 @@ export function buildRenderPlan(
     filters.push(`[${visual}]subtitles=captions.ass:fontsdir=.[video]`);
     visual = "video";
   }
+  if (bt709) {
+    // Older cores need output flags. Newer FFmpeg builds can take primaries
+    // and transfer from the filtered frames even when those flags are set.
+    filters.push(
+      `[${visual}]format=rgba,scale=in_range=full:out_range=tv:out_color_matrix=bt709,` +
+        "format=yuv420p,setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709[encoded]"
+    );
+    visual = "encoded";
+  }
   if (includeAudio)
     filters.push(
       `${audio.map(a => `[${a}]`).join("")}amix=inputs=${audio.length}:normalize=0:duration=longest,alimiter=limit=0.95:level=0:latency=1,atrim=duration=${number(duration)}[audio]`
@@ -350,6 +383,12 @@ export function buildRenderPlan(
         ]),
     "-pix_fmt",
     "yuv420p",
+    ...(bt709
+      ? [
+          "-colorspace", "bt709", "-color_range", "tv",
+          "-color_primaries", "bt709", "-color_trc", "bt709",
+        ]
+      : []),
     // The shipped Opus encoder crashes on non-silent stereo; Vorbis fully decodes.
     ...(includeAudio
       ? ["-c:a", format === "mp4" ? "aac" : "libvorbis", "-b:a", "128k"]

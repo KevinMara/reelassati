@@ -2,11 +2,13 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import type { Asset, EditProject } from "@contracts/workspace";
 import { INTERFACE_LANGUAGE_CODES } from "@contracts/interface-language";
+import { LOCAL_MULTILINGUAL, LOCAL_SPEECH_MODEL } from "@contracts/local-speech-model";
 import { automaticCaptionProtection } from "@contracts/automatic-caption-protection";
 import { editorNov1Ui } from "@/lib/i18n/locales/ui-editor-nov1";
 import { speechCaptionUi } from "@/lib/i18n/locales/ui-speech-captions";
 import {
   applySpeechCaptions,
+  captionsNeedListening,
   speechCaptionDraft,
   speechCaptionStatus,
 } from "@/lib/speech-caption-draft";
@@ -87,6 +89,60 @@ function example() {
 }
 
 describe("optional captions from saved speech", () => {
+  it("warns only for included, unreviewed multilingual words and never approves the source", () => {
+    const { project, workspace, draft } = example();
+    expect(draft.multilingualReview).toBeUndefined();
+    const row = project.sourceSpeech![0];
+    project.sourceSpeech!.push({ ...row, assetId: "unused", multilingualReview: true });
+    expect(speechCaptionDraft(project, workspace)?.multilingualReview).toBeUndefined();
+    row.multilingualReview = true;
+    const copy = speechCaptionDraft(project, workspace)!;
+    expect(copy.multilingualReview).toBe(true);
+    expect(copy.checked).toBe(false);
+    expect(speechCaptionStatus(project, copy, draft)).toBe("stale");
+    delete row.multilingualReview;
+    row.localRecognition = LOCAL_MULTILINGUAL;
+    row.provenance = {
+      recordId: "test", operation: "transcription", origin: "ai-assisted",
+      provider: "Local browser", model: LOCAL_SPEECH_MODEL.id, marking: {status: "verified"},
+    } as never;
+    expect(speechCaptionDraft(project, workspace)?.multilingualReview).toBe(true);
+    expect(row.provenance).not.toHaveProperty("humanReview");
+  });
+
+  it("keeps a listening reminder on recognized captions of a multilingual short", () => {
+    const { project, workspace } = example();
+    const speech = project.sourceSpeech![0];
+    speech.multilingualReview = true;
+    const caption = { ...speech.segments[0], sourceClipId: "one" };
+    expect(captionsNeedListening(project, [caption], workspace)).toBe(true);
+    expect(captionsNeedListening(project, [{ ...caption, sourceClipId: "other" }], workspace)).toBe(false);
+    expect(captionsNeedListening(project, [{ ...caption, text: "New wording" }], workspace)).toBe(false);
+    expect(captionsNeedListening(project, [], workspace)).toBe(false);
+  });
+
+  it("requires another check when a matching signed parent supplies a missing caution", () => {
+    const { project, workspace } = example();
+    const row = project.sourceSpeech![0];
+    row.parentSpeechRecordId = "parent";
+    row.range = {start: 0, end: 6};
+    const initial = speechCaptionDraft(project, workspace)!;
+    expect(initial.multilingualReview).toBeUndefined();
+    workspace.projects.push({
+      ...project, id: "original", sourceSpeech: [{
+        assetId: row.assetId, segments: row.segments, localRecognition: LOCAL_MULTILINGUAL,
+        provenance: {
+          recordId: "parent", operation: "transcription", origin: "ai-assisted",
+          provider: "Local browser", model: LOCAL_SPEECH_MODEL.id, marking: {status: "verified"},
+        } as never,
+      }],
+    });
+    const current = speechCaptionDraft(project, workspace)!;
+    expect(current.multilingualReview).toBe(true);
+    expect(speechCaptionStatus(project, current, initial)).toBe("stale");
+    expect(row.multilingualReview).toBeUndefined();
+  });
+
   it("keeps measured words on the edited clock, even after a cut and a speed change", () => {
     const { project, draft, apply } = example();
     const before = structuredClone(project);
