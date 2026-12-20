@@ -45,6 +45,9 @@ export async function editorSourceMedia(
     range
   );
   const ids = ordered.map(c => c.assetId!);
+  const inWindow = (clip: (typeof candidates)[number], time: number) =>
+    time >= clip.inPoint &&
+    time < Math.min(clip.outPoint ?? Infinity, clip.inPoint + clip.duration * (clip.speed ?? 1));
   const ownerChecks = new Map<string, OwnedSource | null>();
   const sent = new Set<string>();
   const samples = new Map<string, number[]>();
@@ -53,7 +56,7 @@ export async function editorSourceMedia(
       selectedClipIds.length || range?.start !== 0 ||
       new Set(candidates.map(c => c.id)).size !== candidates.length)) return [];
   const parts: ModelContentPart[] = [];
-  const gaps: Array<{ assetId: string; reason: string }> = [];
+  const gaps: Array<{ assetId: string; reason: string; placementsWithoutSamples?: string[] }> = [];
   let remaining = MAX_AI_MEDIA_BYTES;
   let count = 0;
   for (const id of frameRetry ? [] : ids) {
@@ -170,6 +173,7 @@ export async function editorSourceMedia(
         : clip.start + (f.sourceTime - clip.inPoint) / (clip.speed ?? 1);
       if (
         (image && f.sourceTime !== 0) ||
+        (!image && !inWindow(clip, f.sourceTime)) ||
         !Number.isFinite(at) ||
         at < clip.start ||
         at >= clip.start + clip.duration ||
@@ -226,6 +230,17 @@ export async function editorSourceMedia(
            Math.max(...times) < clip.inPoint + span * 0.65)) return [];
     }
     if (!videos) return [];
+  }
+  // A file can have one valid strip but no picture from a later take.
+  // Inspect only accepted source times, including shared overlapping visits.
+  for (const gap of gaps) {
+    const times = samples.get(gap.assetId);
+    if (times && !ownerChecks.get(gap.assetId)?.content_type.startsWith("video/")) continue;
+    const missing = candidates.filter(c =>
+      c.assetId === gap.assetId && !times?.some(t => inWindow(c, t))
+    );
+    if (missing.length > (times ? 0 : 1))
+      gap.placementsWithoutSamples = missing.map(c => c.id);
   }
   if (gaps.length)
     parts.push({

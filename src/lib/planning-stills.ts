@@ -372,7 +372,7 @@ export async function planningStills(
   };
   if (mode === "timed-frames")
     return timedFrames(project, assets, signal, decode, gradeRange, copy);
-  const { ordered } = planningFootage(project);
+  const { clips, ordered } = planningFootage(project);
   const byId = new Map(assets.map(a => [a.id, a]));
   let bytes = MAX_AI_MEDIA_BYTES,
     originals = 0;
@@ -401,6 +401,12 @@ export async function planningStills(
   if (!queue.length) return [];
   const abort = AbortSignal.any([signal, AbortSignal.timeout(8500)]);
   const slots: PlannerStill[][] = [];
+  const sourceEnd = (clip: TimelineClip, asset: Asset) =>
+    Math.min(
+      clip.inPoint + clip.duration * (clip.speed ?? 1),
+      clip.outPoint ?? Infinity,
+      asset.duration ?? Infinity
+    );
   // Distribute picture evidence across the unsent sequence, including the end.
   const work =
     queue.length <= STILL_COUNT
@@ -415,7 +421,8 @@ export async function planningStills(
     while (!abort.aborted && next < work.length) {
       const index = next++,
         { clip, a } = work[index],
-        span = clip.duration * (clip.speed ?? 1);
+        span = sourceEnd(clip, a) - clip.inPoint;
+      if (a.kind !== "image" && !(Number.isFinite(span) && span > 0)) continue;
       const times =
         a.kind === "image"
           ? [0]
@@ -432,7 +439,7 @@ export async function planningStills(
               (a.kind === "image"
                 ? f.sourceTime === 0
                 : f.sourceTime >= clip.inPoint &&
-                  f.sourceTime < clip.inPoint + span)
+                  f.sourceTime < sourceEnd(clip, a))
           )
           .map(f => ({
             clipId: clip.id,
@@ -444,24 +451,47 @@ export async function planningStills(
       }
     }
   };
-  await Promise.all([worker(), worker()]);
-  signal.throwIfAborted();
   const out: PlannerStill[] = [];
   let total = 0;
-  for (const index of [0, 1, 2])
-    for (const candidates of slots) {
-      const frame = candidates?.[index];
-      if (
-        frame &&
-        out.length < STILL_COUNT &&
-        total + frame.url.length <= STILL_PACKET &&
-        !out.some(
-          x => x.clipId === frame.clipId && x.sourceTime === frame.sourceTime
-        )
-      ) {
+  const sampled = new Map<string, Set<number>>();
+  const collect = async () => {
+    const from = next;
+    await Promise.all([worker(), worker()]);
+    signal.throwIfAborted();
+    for (const index of [0, 1, 2])
+      for (let i = from; i < slots.length; i++) {
+        const frame = slots[i]?.[index];
+        if (!frame || out.length >= STILL_COUNT || total + frame.url.length > STILL_PACKET)
+          continue;
+        const assetId = work[i].a.id;
+        const seen = sampled.get(assetId) ?? new Set<number>();
+        if (seen.has(frame.sourceTime)) continue;
+        seen.add(frame.sourceTime);
+        sampled.set(assetId, seen);
         out.push(frame);
         total += frame.url.length;
       }
+  };
+  await collect();
+  // Originals cover every visit. A strip only covers its own source times.
+  // Preserve the first pass under all packet limits, then spend spare slots
+  // on distinct returning windows, starting with the ending.
+  if (!abort.aborted && work.length < STILL_COUNT && out.length < STILL_COUNT && total < STILL_PACKET) {
+    const windows = new Set<string>();
+    const key = (clip: TimelineClip, a: Asset) =>
+      JSON.stringify([a.id, clip.inPoint, sourceEnd(clip, a)]);
+    const omitted = new Map(work.map(({ clip, a }) => {
+      windows.add(key(clip, a));
+      return [a.id, a];
+    }));
+    const limit = Math.min(STILL_COUNT, work.length + STILL_COUNT - out.length);
+    for (let i = clips.length - 1; i >= 0 && work.length < limit; i--) {
+      const clip = clips[i], a = omitted.get(clip.assetId!);
+      if (!a || a.kind === "image" || windows.has(key(clip, a))) continue;
+      windows.add(key(clip, a));
+      work.push({ clip, a });
     }
+    if (next < work.length) await collect();
+  }
   return out;
 }

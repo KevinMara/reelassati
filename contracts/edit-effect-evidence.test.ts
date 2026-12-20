@@ -312,7 +312,7 @@ describe("saved-style effect evidence", () => {
     const final = executeAutonomousPlan(p, review.changes, portrait);
     expect(final.clips.find(c => c.id === sound.id)).toMatchObject({ track: "audio", start: 3.2, inPoint: 0 });
     const render = buildRenderPlan(final, portrait, new Set([sound.parameters.assetId!]));
-    expect(render.args.join(" ")).toContain("adelay=3200:all=1");
+    expect(render.args.join(" ")).toContain("adelay=153600S:all=1");
     const frames = render.ass.split("\n").filter(line => line.startsWith("Dialogue:"));
     expect(frames[0]).toMatch(/03\.19,0:00:03\.23,.*\\alpha&Hff&.*10 ANNI/);
     expect(frames[1]).toMatch(/03\.23,0:00:03\.26,.*\\alpha&Hd5&.*10 ANNI/);
@@ -352,7 +352,8 @@ describe("saved-style effect evidence", () => {
     const final = executeAutonomousPlan(p, review.changes, assets);
     const render = buildRenderPlan(final, assets, new Set(["catalog:swish-13"]));
     expect(render.ass).toMatch(/03\.26,0:00:03\.29,.*\\alpha&Hd5&.*Ten years/);
-    expect(render.args.join(" ")).toContain("adelay=3209:all=1");
+    expect(Math.round(hit.start * 1000)).toEqual(3209);
+    expect(render.args.join(" ")).toContain(`adelay=${Math.round(hit.start * 48000)}S:all=1`);
     // At 24 fps the first painted frame is 3.29167, after the sound ends.
     expect(preflight({ ...p, frameRate: 24 }, [title, hit]).omittedSounds).toHaveLength(1);
   });

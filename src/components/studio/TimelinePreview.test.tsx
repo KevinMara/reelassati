@@ -113,4 +113,28 @@ describe("timeline media composition", () => {
     expect(ended).not.toContain("<video");
     expect(ended).not.toContain("<audio");
   });
+  it("preserves visible poster layers and skips hidden, audio and upcoming sources", () => {
+    const clips = [
+      clip("base"), clip("upper", { lane: 2 }),
+      clip("hidden", { lane: 3, hidden: true }),
+      clip("sound", { track: "audio" }),
+      clip("jump", { start: 5, inPoint: 18, outPoint: 23 }),
+    ];
+    const project = {
+      id: "poster", aspectRatio: "9:16", duration: 10, clips, transcript: [],
+    } as unknown as EditProject;
+    const renderPaused = (poster: boolean) => renderToStaticMarkup(
+      <TimelinePreview project={project} assets={[asset]} time={4}
+        playing={false} poster={poster} />
+    );
+    const still = renderPaused(true);
+    expect(still.match(/<video\b/g)).toHaveLength(2);
+    expect(still).toContain('data-preview-clip="base"');
+    expect(still).toContain('data-preview-clip="upper"');
+    expect(still).not.toMatch(/<audio\b|data-preview-state="preload"|data-preview-clip="hidden"/);
+    const paused = renderPaused(false);
+    expect(paused).toContain("<audio");
+    expect(paused).toContain('data-preview-state="preload"');
+    expect(paused).toContain('data-preview-clip="jump"');
+  });
 });

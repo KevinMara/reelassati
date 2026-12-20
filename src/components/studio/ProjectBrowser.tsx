@@ -25,12 +25,18 @@ function ProjectPreview({
     if (host.current) observer.observe(host.current);
     return () => observer.disconnect();
   }, []);
-  const first = project.clips
-    .filter(c => !c.hidden && c.track !== "audio")
-    .sort((a, b) => a.start - b.start)[0];
+  const firstStart = useMemo(() => {
+    if (!visible) return undefined;
+    let start: number | undefined;
+    for (const clip of project.clips) {
+      if (!clip.hidden && clip.track !== "audio" &&
+          (start === undefined || clip.start < start)) start = clip.start;
+    }
+    return start;
+  }, [visible, project.clips]);
   const time = Math.min(
     Math.max(0, project.duration - 0.01),
-    (first?.start ?? 0) + 0.5
+    (firstStart ?? 0) + 0.5
   );
   return (
     <div
@@ -38,12 +44,13 @@ function ProjectPreview({
       className="mb-3 flex h-36 items-center justify-center overflow-hidden rounded-lg bg-black"
       aria-hidden="true"
     >
-      {visible && first ? (
+      {firstStart !== undefined ? (
         <TimelinePreview
           project={project}
           assets={assets}
           time={time}
           playing={false}
+          poster
         />
       ) : (
         <Film className="size-6 text-muted-foreground" />
@@ -288,25 +295,27 @@ export function ProjectBrowser({
               </p>
             </button>
             <div className="flex flex-wrap items-center gap-2 border-t border-border px-3 py-2">
-              <CompactSelect
-                className="min-w-24 flex-1"
-                aria-label={ui("Move {{name}} to folder", { name: p.title })}
-                value={p.folderId ?? ""}
-                onValueChange={id =>
-                  void updateWorkspace(w => ({
-                    ...w,
-                    projects: w.projects.map(item =>
-                      item.id === p.id
-                        ? { ...item, folderId: id || undefined }
-                        : item
-                    ),
-                  })).catch(() => setError(ui("Save failed")))
-                }
-                options={[
-                  { value: "", label: ui("No folder") },
-                  ...folders.map(f => ({ value: f.id, label: f.name })),
-                ]}
-              />
+              {(folders.length > 0 || p.folderId) && (
+                <CompactSelect
+                  className="min-w-24 flex-1"
+                  aria-label={ui("Move {{name}} to folder", { name: p.title })}
+                  value={p.folderId ?? ""}
+                  onValueChange={id =>
+                    void updateWorkspace(w => ({
+                      ...w,
+                      projects: w.projects.map(item =>
+                        item.id === p.id
+                          ? { ...item, folderId: id || undefined }
+                          : item
+                      ),
+                    })).catch(() => setError(ui("Save failed")))
+                  }
+                  options={[
+                    { value: "", label: ui("No folder") },
+                    ...folders.map(f => ({ value: f.id, label: f.name })),
+                  ]}
+                />
+              )}
               {onDuplicate && (
                 <button
                   type="button"

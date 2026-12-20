@@ -19,6 +19,102 @@ const interview = [
 ];
 
 describe("source-clock clip candidates", () => {
+  it.each(["interview", "general"] as const)("keeps a revised statement intact in %s", preset => {
+    const segments = [
+      speech(0, 3, "What did you tell hikers?", "Host"),
+      speech(3.2, 6, "Last season I used to say, “Take the bridge.", "Guide"),
+      speech(6, 9, "Don't use the road.”", "Guide"),
+      speech(9.3, 12, "But now I would say, “Use the road.", "Guide"),
+      speech(12, 16, "The bridge is closed.”", "Guide"),
+      speech(16.2, 17.1, "Thanks.", "Host"),
+      speech(24, 28, "Where are the lockers?", "Host"),
+      speech(28, 31, "Below the café.", "Guide"),
+    ];
+    const observations = [
+      { start: 4, end: 8, text: "The guide holds up a map." },
+      { start: 9.2, end: 11, text: "The map turns." },
+      { start: 11, end: 17.3, text: "A hand points at the road." },
+    ];
+    const clips = discoverShortClips({ duration: 35, preset, segments, observations });
+    expect(clips.map(c => [c.start, c.end, !!c.needsContext])).toEqual([[0,17.1,false],[24,31,false]]);
+    expect(validShortClipRange(6, 9, 35)).toBe(true);
+  });
+  it.each(["interview", "general"] as const)("leaves separated over-limit advice editable in %s", preset => {
+    const cap = preset === "general" ? 60 : 75;
+    const segments = [
+      speech(0, 38, "We used to recommend the east trail."),
+      speech(38.1, cap + 1, "But now we recommend the west trail."),
+    ];
+    const clips = discoverShortClips({ duration: 90, preset, segments,
+      observations: [{ start: 12, end: 19, text: "The eastern trail." }] });
+    expect(clips.map(c => [c.start, c.end, c.needsContext])).toEqual([[0,38,true],[38.1,cap+1,true]]);
+    expect(clips.every(c => c.end - c.start <= cap)).toBe(true);
+  });
+  it("does not infer a revision from a speaker change, long gap, new topic or question", () => {
+    for (const [b, start, speaker] of [
+      ["But now I say stay home.", 8.3, "B"],
+      ["But now I say stay home.", 12, "A"],
+      ["But now we say stay home.", 8.3, "A"],
+      ["But now I teach photography.", 8.3, "A"],
+      ["But now I say what?", 8.3, "A"],
+      ["But now the door is closed.", 8.3, "A"],
+    ] as const) {
+      const clips = discoverShortClips({duration: 20, preset: "general", segments: [
+        speech(0, 8, "I used to say leave early.", "A"), speech(start, 15, b, speaker),
+      ], observations: [{ start: 2, end: 4, text: "The speaker points outside." }]});
+      expect(clips[0]).toMatchObject({ start: 0, end: 8, evidence: "observation" });
+      expect(clips[0].needsContext).toBeUndefined();
+    }
+  });
+  it.each([
+    ["Prima dicevo di aspettare.", "Ma ora dico di partire."],
+    ["Prima consigliavo il sentiero A.", "Ma adesso consiglio il sentiero B."],
+    ["Antes pensaba que era fácil.", "Pero ahora pienso que es difícil."],
+    ["Antes decía que no.", "Pero ahora digo que sí."],
+    ["Avant, je disais de rentrer.", "Mais maintenant je dis de rester."],
+    ["Früher dachte ich, es sei teuer.", "Aber jetzt denke ich, es ist günstig."],
+    ["Antes eu recomendava o trem.", "Mas agora eu recomendo o ônibus."],
+  ])("keeps an explicit change of advice together across languages: %s", (prior, current) => {
+    const clips = discoverShortClips({
+      duration: 22, preset: "general",
+      segments: [speech(0, 7, prior, "A"), speech(7.5, 14, current, "A")],
+      observations: [{ start: 2, end: 4, text: "La mappa cambia colore." }],
+    });
+    expect(clips.map(c => [c.start, c.end, !!c.needsContext])).toEqual([[0, 14, false]]);
+  });
+
+  it.each([
+    ["Prima dicevo di aspettare.", "Ma ora penso alla gara."],
+    ["Prima dicevo di aspettare.", "Ma ora dice di partire."],
+    ["Antes pensaba que era fácil.", "Pero ahora digo que es difícil."],
+    ["Avant, je disais de rentrer.", "Mais maintenant il dit de rester."],
+    ["Früher dachte ich, es sei teuer.", "Aber jetzt denkt er an den Film."],
+    ["Antes eu recomendava o trem.", "Mas agora eu digo outra coisa."],
+  ])("keeps different speakers or claims independent: %s", (prior, current) => {
+    const clips = discoverShortClips({
+      duration: 22, preset: "general",
+      segments: [speech(0, 7, prior, "A"), speech(7.5, 14, current, "A")],
+      observations: [{ start: 2, end: 4, text: "La mappa cambia colore." }],
+    });
+    expect(clips[0]).toMatchObject({ start: 0, end: 7, evidence: "observation" });
+    expect(clips[0].needsContext).toBeUndefined();
+  });
+
+  it("keeps the question and its pause, and leaves independent silent scenes intact", () => {
+    const segments = [
+      speech(2, 4, "How has your view changed?", "Host"),
+      speech(5.3, 10, "I used to think the line was closed.", "Guest"),
+      speech(11, 18, "But now, I think it is open.", "Guest"),
+    ];
+    const observations = [
+      { start: 4.2, end: 5.2, text: "The interviewer leans forward." },
+      { start: 24, end: 27, text: "A silent view of the harbour." },
+    ];
+    const input = { duration: 30, preset: "general" as const, observations };
+    const cuts = discoverShortClips({ ...input, segments });
+    expect(cuts.map(c => [c.start, c.end, !!c.needsContext])).toEqual([[2,18,false],[24,27,false]]);
+    expect(discoverShortClips(input).map(c => [c.start, c.end])).toEqual([[4.2,5.2],[24,27]]);
+  });
   it.each(["interview", "general"] as const)("finishes a nearby interrupted thought in %s", preset => {
     const segments = [
       speech(10, 36, "Their next topic was…", "A"),

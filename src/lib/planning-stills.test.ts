@@ -71,6 +71,85 @@ const single = { ...project, clips: [clip], duration: clip.duration };
 const jpeg = "data:image/jpeg;base64,/9j/2Q==";
 const reader = async (_asset: Asset, times: readonly number[]) =>
   times.map(t => ({ sourceTime: t, url: jpeg }));
+
+describe("ordinary planning with returning shots", () => {
+  const first = { ...clip, id: "opening", lane: 1, duration: 4, outPoint: 4 };
+  const last = {
+    ...first, id: "answer", start: 4, inPoint: 8, outPoint: 14, speed: 2, duration: 3,
+  };
+  const large = { ...movie, duration: 20, size: 25 * 1024 * 1024 };
+  const signal = new AbortController().signal;
+  const split = { ...single, duration: 7, clips: [first, last] };
+
+  it("keeps the first strip and samples the returned source on its own clock", async () => {
+    const read = vi.fn(reader);
+    const frames = await planningStills(split, [large], signal, read);
+    expect(frames.slice(0, 3).map(f => f.sourceTime)).toEqual([0.64, 2, 3.36]);
+    const answer = frames.filter(f => f.clipId === last.id);
+    expect(answer.map(f => f.sourceTime)).toEqual([8.96, 11, 13.04]);
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(await planningStills(split, [movie], signal, read)).toEqual([]);
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps exact repeats, images, hidden clips and non-solo lanes out of extra work", async () => {
+    const read = vi.fn(reader);
+    const run = {
+      ...split,
+      clips: [
+        first, { ...last, hidden: true }, { ...last, lane: 2, id: "other" },
+        { ...first, id: "same", start: 4, duration: 2, speed: 2 },
+      ],
+      trackSettings: [{ kind: "video" as const, number: 1, soloPicture: true }],
+    };
+    const frames = await planningStills(run, [large], signal, read);
+    expect(frames.map(f => f.clipId)).toEqual(["opening", "opening", "opening"]);
+    expect(read).toHaveBeenCalledOnce();
+    expect(await planningStills(split, [{ ...large, kind: "image" }], signal, reader))
+      .toEqual([{ clipId: first.id, sourceTime: 0, url: jpeg }]);
+  });
+
+  it("deduplicates shared pictures but retains the new part of an overlapping trim", async () => {
+    const overlap = { ...last, inPoint: 2, outPoint: 6, duration: 8, speed: 0.5 };
+    const run = { ...split, duration: 12, clips: [first, overlap] };
+    const read = async (a: Asset, times: readonly number[]) =>
+      reader(a, times[0] > 2 ? [2, 4, 5.96, 6] : times);
+    const frames = await planningStills(run, [large], signal, read);
+    expect(frames.map(f => f.sourceTime)).toEqual([0.64, 2, 3.36, 4, 5.96]);
+  });
+
+  it("keeps the old strip under pressure and bounds returned windows and bytes", async () => {
+    const visits = Array.from({ length: 28 }, (_, i) => ({
+      ...first, id: String(i), inPoint: i, outPoint: i + 1, duration: 1, start: i,
+    }));
+    const run = { ...single, duration: visits.length, clips: visits };
+    const asset = { ...large, duration: run.duration };
+    const read = vi.fn(reader);
+    const frames = await planningStills(run, [asset], signal, read);
+    expect(frames).toHaveLength(18);
+    expect(read.mock.calls.length).toBeLessThanOrEqual(18);
+    expect(frames.slice(0, 3).map(f => f.clipId)).toEqual(["0", "0", "0"]);
+    expect(frames.some(f => f.clipId === "27")).toBe(true);
+    const full = await planningStills(run, [asset], signal,
+      async (_, times) => times.map(sourceTime => ({ sourceTime, url: "j".repeat(150001) })));
+    expect(full).toHaveLength(5);
+    expect(full.reduce((total, f) => total + f.url.length, 0)).toBeLessThanOrEqual(900000);
+  });
+
+  it("preserves the first visit if a return fails and respects cancellation", async () => {
+    const read = async (a: Asset, times: readonly number[]) => {
+      if (times[0] > 4) throw Error("unavailable return");
+      return reader(a, times);
+    };
+    expect(await planningStills(split, [large], signal, read)).toHaveLength(3);
+    const cancel = new AbortController();
+    await expect(planningStills(split, [large], cancel.signal, async (a, times) => {
+      if (times[0] > 4) cancel.abort();
+      return reader(a, times);
+    })).rejects.toMatchObject({ name: "AbortError" });
+  });
+});
+
 const capture = (
   p: EditProject = single,
   source: Asset[] = [movie],

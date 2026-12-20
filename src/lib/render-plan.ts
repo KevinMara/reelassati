@@ -28,6 +28,9 @@ import { effectiveTimelineClips } from "@contracts/timeline-mixer";
 import { sourceClockArguments, type RenderSourceMetadata } from "./render-source-probe";
 
 const number = (n: number) => Number(n.toFixed(4));
+// FFmpeg parses atrim clock positions in microseconds. Four decimals can
+// discard two samples at 48 kHz on a frame-aligned source trim.
+const audioTime = (seconds: number) => Number(seconds.toFixed(6));
 
 export type RenderedNativeGraphic = Asset & {
   joinedClipIds?: readonly string[];
@@ -174,7 +177,7 @@ export function buildRenderPlan(
   ];
   if (includeAudio)
     filters.push(
-      `anullsrc=r=48000:cl=stereo,atrim=duration=${number(duration)}[silence]`
+      `anullsrc=r=48000:cl=stereo,atrim=end_sample=${Math.round(duration * 48000)}[silence]`
     );
   let visual = "base";
   const audio = ["silence"];
@@ -212,8 +215,6 @@ export function buildRenderPlan(
       args.push("-flags2:a", "+skip_manual");
     args.push(...sourceClockArguments(metadata));
     args.push("-i", `input-${inputs.indexOf(asset)}`);
-    const end = number(clip.inPoint + clip.duration * speed);
-    const trim = `start=${number(clip.inPoint)}:end=${end}`;
     if (!clip.hidden && clip.track !== "audio" && asset.kind !== "audio") {
       filters.push(
         `[${index}:v]${visualLayerSourceFilter(clip, { width, height, frameRate }, { scope: index, still: asset.kind === "image", metadata, bt709, colorLuts, registerMatrix, canvasColor: swatch })}[v${index}]`
@@ -234,7 +235,18 @@ export function buildRenderPlan(
       // The first Opus block has 648 samples (13.5 ms). Trimming on
       // millisecond packet timestamps can leave a 24-sample slip. Conform
       // the verified input to the sample clock before taking a partial cut.
+      const start = audioTime(clip.inPoint);
+      const end = audioTime(clip.inPoint + clip.duration * speed);
+      const trim = `start=${start}:end=${end}`;
       const resample = "aresample=48000:async=1:first_pts=0";
+      // Place each clip once on the output sample clock. An integer
+      // millisecond delay shifts the two fractional 30 fps phases by 16 samples.
+      const delay = Math.round(clip.start * 48000);
+      // A 44.1 kHz source can produce one extra sample after conversion.
+      // Bound the unity-speed span using the same clock as its successor.
+      const limit = speed === 1
+        ? `atrim=end_sample=${Math.round((clip.start + clip.duration) * 48000) - delay},`
+        : "";
       const beforeTrim =
         metadata?.webmOpusPreroll && clip.inPoint > 0 ? `${resample},` : "";
       const tempo =
@@ -246,7 +258,7 @@ export function buildRenderPlan(
               ? ""
               : `atempo=${speed}`;
       filters.push(
-        `[${index}:a]${beforeTrim}atrim=${trim},asetpts=PTS-${number(clip.inPoint)}/TB,${resample},${tempo ? `${tempo},` : ""}${audioMixFilter(clip, timelineTrackGain(project, clip))},adelay=${Math.round(clip.start * 1000)}:all=1[a${index}]`
+        `[${index}:a]${beforeTrim}atrim=${trim},asetpts=PTS-round(${start}/TB),${resample},${limit}${tempo ? `${tempo},` : ""}${audioMixFilter(clip, timelineTrackGain(project, clip))},adelay=${delay}S:all=1[a${index}]`
       );
       audio.push(`a${index}`);
     }
@@ -339,7 +351,7 @@ export function buildRenderPlan(
   }
   if (includeAudio)
     filters.push(
-      `${audio.map(a => `[${a}]`).join("")}amix=inputs=${audio.length}:normalize=0:duration=longest,alimiter=limit=0.95:level=0:latency=1,atrim=duration=${number(duration)}[audio]`
+      `${audio.map(a => `[${a}]`).join("")}amix=inputs=${audio.length}:normalize=0:duration=longest,alimiter=limit=0.95:level=0:latency=1,atrim=end_sample=${Math.round(duration * 48000)}[audio]`
     );
   const videoRate =
     resolution === 720
@@ -394,7 +406,9 @@ export function buildRenderPlan(
       ? ["-c:a", format === "mp4" ? "aac" : "libvorbis", "-b:a", "128k"]
       : []),
     "-t",
-    String(number(duration)),
+    String(includeAudio ? audioTime(duration) : number(duration)),
+    // The MP4 movie clock otherwise rounds the AAC edit list to milliseconds.
+    ...(format === "mp4" && includeAudio ? ["-movie_timescale", "48000"] : []),
     ...(format === "mp4" ? ["-movflags", "+faststart"] : ["-f", "webm"]),
     fileType.filename
   );

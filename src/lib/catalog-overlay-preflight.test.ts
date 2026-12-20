@@ -372,7 +372,13 @@ describe("selected catalog pixel preflight with actual native renderer", () => {
     expect(exec.mock.calls.map(([args]) => args.at(-1))).toContain(
       "overlay-alpha.raw"
     );
-    expect(dynamic.blockedOperationIds).toEqual(["insert"]);
+    expect(dynamic).toMatchObject({
+      checkedOperationIds: [],
+      blockedOperationIds: ["insert"],
+      findings: expect.arrayContaining([
+        expect.objectContaining({ operationId: "insert", reason: "source-obscured" }),
+      ]),
+    });
   }, 60000);
 
   it("fails closed on a changed asset or missing layout even at low opacity", async () => {
@@ -446,7 +452,18 @@ describe("selected catalog pixel preflight with actual native renderer", () => {
 });
 
 describe("selected catalog pixel preflight in the shipped WASM renderer", () => {
-  let core: any;
+  let core: {
+    FS: {
+      readFile(path: string): Uint8Array;
+      writeFile(path: string, data: Uint8Array | string): void;
+      unlink(path: string): void;
+    };
+    setLogger(log: (event: { message: string }) => void): void;
+    exec(...args: string[]): void;
+    ffprobe(...args: string[]): void;
+    ret: number;
+    reset(): void;
+  };
   let logs: string[];
   beforeAll(async () => {
     vi.stubGlobal("self", { location: { href: "file:///ffmpeg-core.js" } });
@@ -505,7 +522,9 @@ describe("selected catalog pixel preflight in the shipped WASM renderer", () => 
       async deleteFile(path) {
         try {
           core.FS.unlink(path);
-        } catch {}
+        } catch {
+          // A failed command may never have created its output.
+        }
         files.delete(path);
         return true;
       },
@@ -513,7 +532,9 @@ describe("selected catalog pixel preflight in the shipped WASM renderer", () => 
         for (const path of files) {
           try {
             core.FS.unlink(path);
-          } catch {}
+          } catch {
+            // Continue releasing the remaining files after an absent output.
+          }
         }
       },
     };

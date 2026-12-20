@@ -75,6 +75,40 @@ describe("export audio source-clock continuity in the shipped WASM decoder", () 
     expect(Math.max(...gap.map(Math.abs))).toBeLessThan(0.00001);
   }, 20000);
 
+  it.each([[22, 38], [23, 40]])(
+    "keeps adjacent 30 fps cuts aligned at frame %i through frame %i",
+    (joinFrame, endFrame) => {
+      const asset = { id: "audio", name: "source", kind: "audio", status: "ready" } as Asset;
+      const spans = [[0, 2, joinFrame], [joinFrame, 47, endFrame - joinFrame]];
+      const project = {
+        duration: endFrame / 30, aspectRatio: "9:16", transcript: [],
+        clips: spans.map(([start, source, frames], index) => ({
+          id: String(index), track: "audio", assetId: asset.id, start: start / 30,
+          inPoint: source / 30, outPoint: (source + frames) / 30,
+          duration: frames / 30, speed: 1, volume: 1,
+        })),
+      } as unknown as EditProject;
+      const plan = buildRenderPlan(project, [asset], new Set([asset.id]));
+      expect(plan.args.join(" ")).toContain("-movie_timescale 48000");
+      const index = plan.args.indexOf("-filter_complex");
+      const graph = plan.args[index + 1].split(";")
+        .filter(f => /\[(?:silence|a\d+|audio)\]$/.test(f)).join(";");
+      run(...plan.args.slice(0, index), "-filter_complex", graph, "-map", "[audio]",
+        "-ac", "2", "-f", "f32le", "frame-cuts.pcm");
+      const expected = pcm("reference.pcm"), actual = pcm("frame-cuts.pcm");
+      expect(actual.length).toBe(endFrame * 1600 * 2);
+      let maxError = 0;
+      for (const [start, source, frames] of spans) {
+        for (let i = 0; i < frames * 1600 * 2; i++) {
+          const a = actual[start * 3200 + i], b = expected[source * 3200 + i];
+          maxError = Math.max(maxError, Math.abs(a - b));
+        }
+      }
+      expect(maxError).toBeLessThan(0.00001);
+    },
+    20000
+  );
+
   it("measures sample peaks and distinguishes silence from missing measurements", () => {
     run("-i", "source.m4a", "-f", "f32le", "peak-reference.pcm");
     const logs: string[] = [];

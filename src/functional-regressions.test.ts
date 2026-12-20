@@ -381,9 +381,10 @@ describe("platform-wide functional invariants", () => {
 
   it("keeps heavy Studio tools route-split behind an accessible fallback", () => {
     const dashboard = source("./pages/Dashboard.tsx");
-    expect(dashboard).toContain(
-      'const EditorPage = lazy(() => import("./dashboard/EditorPage"))'
+    expect(dashboard.replace(/\s+/g, "")).toContain(
+      'constEditorPage=lazy(()=>loadEditorModule(()=>import("./dashboard/EditorPage")))'
     );
+    expect(dashboard).not.toMatch(/^\s*import\s+.*from\s+["']\.\/dashboard\/EditorPage["']/m);
     expect(dashboard).toContain(
       'const VideoGenerator = lazy(() => import("./dashboard/VideoGenerator"))'
     );

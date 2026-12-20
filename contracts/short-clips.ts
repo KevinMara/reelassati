@@ -275,6 +275,77 @@ function containing(units: Utterance[], time: number) {
   return span && span.end > time ? span : undefined;
 }
 
+// Only pair a past opinion with the same first-person verb after an
+// explicit pivot. A simple "but" alone would join unrelated statements.
+const revisionPairs: ReadonlyArray<readonly [RegExp, Readonly<Record<string, string>>, RegExp]> = [
+  [/^prima,?\s+(?:io\s+)?(\p{L}+)\b/iu,
+    { dicevo: "dico", pensavo: "penso", consigliavo: "consiglio", credevo: "credo" },
+    /^ma (?:ora|adesso),?\s+(?:io\s+)?(\p{L}+)\b/iu],
+  [/^antes,?\s+(?:yo\s+)?(\p{L}+)\b/iu,
+    { decía: "digo", pensaba: "pienso", recomendaba: "recomiendo", creía: "creo" },
+    /^pero ahora,?\s+(?:yo\s+)?(\p{L}+)\b/iu],
+  [/^avant,?\s+je\s+(\p{L}+)\b/iu,
+    { disais: "dis", pensais: "pense", conseillais: "conseille", croyais: "crois" },
+    /^mais maintenant,?\s+je\s+(\p{L}+)\b/iu],
+  [/^früher\s+(\p{L}+)\s+ich\b/iu,
+    { sagte: "sage", dachte: "denke", glaubte: "glaube", empfahl: "empfehle" },
+    /^aber jetzt\s+(\p{L}+)\s+ich\b/iu],
+  [/^antes,?\s+eu\s+(\p{L}+)\b/iu,
+    { dizia: "digo", pensava: "penso", recomendava: "recomendo", acreditava: "acredito" },
+    /^mas agora,?\s+eu\s+(\p{L}+)\b/iu],
+];
+
+function priorStatement(text: string): ((next: string) => boolean) | undefined {
+  const prior = /\b(i|we)\s+used to (say|advise|recommend|teach|think|believe)\b/iu.exec(text);
+  if (prior) return next => {
+    const now = /^but now,?\s+(i|we)\s+(?:would\s+)?(\w+)\b/iu.exec(next);
+    return !!now && prior[1].toLowerCase() === now[1].toLowerCase()
+      && prior[2].toLowerCase() === now[2].toLowerCase();
+  };
+  for (const [before, verbs, after] of revisionPairs) {
+    const was = before.exec(text)?.[1].toLowerCase();
+    if (was && Object.hasOwn(verbs, was))
+      return next => verbs[was] === after.exec(next)?.[1].toLowerCase();
+  }
+}
+
+// A speaker can revise a quotation that spans multiple sentences.
+function revisedStatements(units: Utterance[], gap: number) {
+  const spans: Utterance[] = [];
+  const adjacent = (i: number) => i < units.length &&
+    units[i].start - units[i - 1].end <= gap &&
+    units[i].speaker === units[i - 1].speaker && !question.test(units[i].text);
+  function throughQuote(i: number) {
+    const text = units[i].text;
+    const mark = /[“«"]/.exec(text);
+    if (!mark) return i;
+    const close = mark[0] === "“" ? "”" : mark[0] === "«" ? "»" : '"';
+    if (text.includes(close, mark.index + 1)) return i;
+    for (let j = i + 1; j < i + 90 && adjacent(j); j++)
+      if (units[j].text.includes(close)) return j;
+    return -1;
+  }
+  for (let i = 0; i < units.length; i++) {
+    const first = units[i];
+    if (question.test(first.text)) continue;
+    const revisedBy = priorStatement(first.text.normalize("NFC"));
+    if (!revisedBy) continue;
+    const pivot = throughQuote(i) + 1;
+    if (!pivot || !adjacent(pivot)) continue;
+    if (!revisedBy(units[pivot].text.normalize("NFC"))) continue;
+    const last = throughQuote(pivot);
+    if (last < pivot) continue;
+    // Include the same nearby question that discovery pairs with the answer.
+    // A word decoder may leave an apparent gap inside that question.
+    const prior = units[i - 1];
+    const start = prior && question.test(prior.text) && first.start - prior.end <= gap
+      ? prior.start : first.start;
+    spans.push({ start, end: units[last].end, text: "" });
+    i = last;
+  }
+  return spans;
+}
+
 /** An observation of a reaction, answer, or setup can be very short.
  * Expand it through the timed dependency, without inventing word clocks. */
 function completeObservation(units: Utterance[],start:number,end:number,preset:ShortClipPreset){
@@ -434,8 +505,15 @@ export function discoverShortClips(
       };
     });
   }
+  // Prefer existing complete cuts. If none fits the preset, leave partial
+  // cuts editable but unchecked. Never lengthen a range to fit a contrast.
+  const revisions = revisedStatements(units, settings[preset].gap);
+  if (revisions.length) for (const clip of scored)
+    if (containing(revisions, clip.start) || containing(revisions, clip.end))
+      clip.needsContext = true;
   const ranked = scored.sort(
-    (a, b) => b.score - a.score || a.start - b.start || a.end - b.end
+    (a, b) => Number(!!a.needsContext) - Number(!!b.needsContext) ||
+      b.score - a.score || a.start - b.start || a.end - b.end
   );
   const chosen: ShortClipCandidate[] = [];
   const regions = new Set<number>();
@@ -453,7 +531,7 @@ export function discoverShortClips(
         continue;
       const { id, start, end, evidence, excerpt } = item;
       chosen.push({ id, start, end, evidence, excerpt,
-        ...(evidence === "speech" && contextNeeded(units, start, end, settings[preset].gap)
+        ...(item.needsContext || (evidence === "speech" && contextNeeded(units, start, end, settings[preset].gap))
           ? { needsContext: true as const } : {}),
       });
       regions.add(region);

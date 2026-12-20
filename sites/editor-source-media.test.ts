@@ -179,6 +179,48 @@ it("supplies actual stills for unsent owned sources only and binds decoder time 
     text: expect.stringContaining('"timeline":3.5'),
   });
   expect(result.filter(p => p.type === "video_url")).toHaveLength(4);
+
+  // An accepted sample for one visit cannot stand in for a disjoint return.
+  const first = clip("intro", "b", { start: 0 });
+  const later = clip("answer", "b", { start: 2, inPoint: 10, outPoint: 14 });
+  const visits = { clips: [first, later, { ...later, id: "hidden", hidden: true }] };
+  io.owned.mockImplementation(async id => ({
+    content_type: "video/mp4", bytes: MAX_AI_MEDIA_BYTES + 1, r2_key: id,
+  }));
+  const packet = (time: number) => editorSourceMedia(
+    visits, io, new AbortController().signal, [], { start: 0, end: 4 },
+    [still("intro"), still("answer", time)]
+  );
+  const missing = await packet(14);
+  expect(missing.at(-1)).toMatchObject({
+    text: expect.stringContaining('"placementsWithoutSamples":["answer"]'),
+  });
+  const supplied = await packet(13);
+  expect(supplied.at(-1)).toMatchObject({
+    text: expect.not.stringContaining("placementsWithoutSamples"),
+  });
+  expect(supplied).toContainEqual({
+    type: "text", text: expect.stringContaining('"sourceTime":13,"timeline":3.5'),
+  });
+
+  const shuffled = { clips: [later, first] };
+  const secondOnly = await editorSourceMedia(
+    shuffled, io, new AbortController().signal, [], undefined, [still("answer", 13)]
+  );
+  expect(secondOnly.at(-1)).toMatchObject({
+    text: expect.stringContaining('"placementsWithoutSamples":["intro"]'),
+  });
+  // Stale duration must not admit a picture at or beyond the actual out-point.
+  const trimmed = { clips: [{ ...later, outPoint: 13 }, first] };
+  for (const frames of [undefined, [still("answer", 13)]]) {
+    const absent = await editorSourceMedia(
+      trimmed, io, new AbortController().signal, [], undefined, frames
+    );
+    expect(absent.filter(p => p.type === "image_url")).toEqual([]);
+    expect(absent.at(-1)).toMatchObject({
+      text: expect.stringContaining('"placementsWithoutSamples":["intro","answer"]'),
+    });
+  }
 });
 it("uses the last available original in a blank build rather than truncating at clip four", async () => {
   const io = access();

@@ -361,6 +361,7 @@ export function TimelinePreview({
   time: requestedTime,
   playing,
   prepareNativeTransitions = true,
+  poster = false,
   seekVersion = 0,
   zoom = 1,
   pan = { x: 0, y: 0 },
@@ -380,6 +381,8 @@ export function TimelinePreview({
   time: number;
   playing: boolean;
   prepareNativeTransitions?: boolean;
+  /** Static board image. Keep the editor’s paused transport and preroll independent. */
+  poster?: boolean;
   onBufferingChange?(blocked: boolean): void;
   attachMedia?: AttachTimelineMedia;
   onCanvasFit?(size: {
@@ -407,7 +410,7 @@ export function TimelinePreview({
     sourceProject,
     sourceAssets,
     requestedTime,
-    prepareNativeTransitions
+    prepareNativeTransitions && poster ? "current" : prepareNativeTransitions
   );
   const { project, assets } = nativePreview;
   const time = previewEvaluationTime(
@@ -514,8 +517,8 @@ export function TimelinePreview({
     [project]
   );
   const mediaRuns = useMemo(
-    () => previewMediaRuns(effectiveClips),
-    [effectiveClips]
+    () => poster ? [] : previewMediaRuns(effectiveClips),
+    [effectiveClips, poster]
   );
   const active = effectiveClips
     .filter(
@@ -530,7 +533,7 @@ export function TimelinePreview({
   const previewLayers = [
     ...previewMediaAt(mediaRuns, time),
     ...active
-      .filter(clip => clip.graphic)
+      .filter(clip => clip.graphic || (poster && !clip.hidden && clip.track !== "audio"))
       .map(clip => ({
         key: clip.id,
         clip,
@@ -804,7 +807,7 @@ export function TimelinePreview({
                 <MotionGraphicLayer key={clip.id} clip={clip} time={time} />
               );
             const asset = assets.find(a => a.id === clip.assetId);
-            return asset ? (
+            return asset && !(poster && asset.kind === "audio") ? (
               <MediaLayer
                 key={`${project.id}:${key}:${asset.url}:${asset.kind}`}
                 clip={clip}
