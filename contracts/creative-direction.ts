@@ -25,7 +25,7 @@ const treatments = {
       "Compare a legible result-first preview with the first necessary action.",
     cut: "Protect prerequisites, hand or cursor contact and the readable result. Cut waiting only after checking the action.",
     finish:
-      "Point at the actual target only when located. Let a source click carry the emphasis. No fake UI or detached sound.",
+      "Point only while the target is visible. If a change is too fast to label, compare a question before it with a readable recap after it. Let a source click carry the emphasis without assuming it marks the visible change. No fake UI or detached sound.",
     share: "A step the viewer can reproduce or send to someone who needs it.",
   },
   contrast: {
@@ -744,7 +744,21 @@ export function creativeDirection(
       spoken.cut = "Read adjacent timed words together. Keep each claim with its conditions, each step with its prerequisites and the last words that qualify the result. Verify against the footage.";
     }
   }
-  options.push({ form: "preserve", anchors: [], ...treatments.preserve });
+  // Distinct recorded cards may introduce separate steps or different views
+  // of one event. Pass their intervals, without interpreting the titles as
+  // instructions or turning an audio peak into a frame-accurate cut.
+  const soloPicture = clips.length === 1 && project.clips.length === 1 &&
+    !speech.length && !captioned.length && !project.editStyleTemplate &&
+    !project.referenceStyleBrief?.trim() && !project.analyzerOptimization;
+  const separatedTitles = soloPicture && openingText && checkpoints.length >= 2 &&
+    checkpoints.length <= 6 && checkpoints.every((t, i) =>
+      t.until - t.at >= 0.5 && (checkpoints[i + 1]?.at ?? project.duration) - t.until >= 0.5
+    );
+  const preserve = { form: "preserve" as const, anchors: [], ...treatments.preserve };
+  if (separatedTitles) {
+    preserve.cut = "Check each recorded title against the action that follows. Compare distinct steps with possible replays. If a speed change is shown, keep its meaning clear when shortening. Preserve the clearest view of the change and return. A sound peak or a gap between pictures cannot establish their timing.";
+  }
+  options.push(preserve);
   const field = (v: unknown, n: number) =>
     typeof v === "string" ? v.trim().slice(0, n) : undefined;
   const kit = brand
@@ -786,6 +800,7 @@ export function creativeDirection(
           })) }
         : {}),
       openingText,
+      ...(separatedTitles ? { titleIntervals: checkpoints } : {}),
       closingText,
       ...(closingTextGroup && closingTextGroup.length > 1
         ? { closingTextGroup: closingTextGroup.slice(-8) } : {}),

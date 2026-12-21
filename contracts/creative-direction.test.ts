@@ -413,6 +413,45 @@ it("handles many clip placements of a single source without starving other asset
   })) as TimelineClip[];
   expect(planningFootage(p).ordered.map(c => c.id)).toEqual(["0", "1", "2"]);
 });
+it("keeps the intervening title available without assuming what the replay shows", () => {
+  // Reviewed title intervals from the normal, quarter and tenth-speed camera recording.
+  const p = makeProject("");
+  p.duration = 19.523;
+  Object.assign(p.clips[0], { start: 0, inPoint: 0, speed: 1, duration: p.duration });
+  const review = p.sourceReviews![0];
+  review.observations = [];
+  review.visualProtection = {
+    version: 1, sourceDuration: p.duration, coverage: "partial", regions: [], reviewedRanges: [],
+    observedText: [
+      { id: "c", start: 9.136, end: 11.186, confidence: 0.99, text: "1/10 SPEED" },
+      { id: "a", start: 0.003, end: 2.086, confidence: 0.98, text: "NORMAL SPEED" },
+      { id: "b", start: 3.72, end: 5.753, confidence: 0.98, text: "1/4 SPEED" },
+    ],
+  };
+  const result = creativeDirection(p);
+  expect(result.continuity.titleIntervals?.map(t => t.textId)).toEqual(["a", "b", "c"]);
+  expect(result.options.map(o => o.form)).toEqual(["preserve"]);
+  expect(result.options[0].cut).toContain("possible replays");
+  expect(JSON.stringify(result)).not.toContain("SPEED");
+  const excluded = (project: EditProject) => {
+    const d = creativeDirection(project);
+    expect(d.continuity).not.toHaveProperty("titleIntervals");
+    expect(d.options.at(-1)?.cut).not.toContain("possible replays");
+  };
+  excluded({ ...p, referenceStyleBrief: "Keep both titles" });
+  excluded({ ...p, transcript: [{ id: "word", start: 1, end: 3, text: "Look" }] });
+  review.visualProtection.observedText[2].start = 1.5;
+  excluded(p);
+  review.visualProtection.observedText[2].start = 3.72;
+  Object.assign(p.clips[0], { start: 0, inPoint: 3.72, speed: 2, duration: 7.9 });
+  p.duration = 7.9;
+  expect(creativeDirection(p).continuity.titleIntervals?.map(t => [t.textId, t.at]))
+    .toEqual([["b", 0], ["c", 2.708]]);
+  review.visualProtection.observedText[2].confidence = 0.1;
+  excluded(p);
+  review.visualProtection = undefined;
+  excluded(p);
+});
 it("keeps optional stills within the real UTF8 JSON limit", () => {
   const url = "x".repeat(90000);
   const body = encodeEditRequest(
@@ -456,6 +495,8 @@ it("compares the changed view with the contact rhythm on the retained clock", ()
     const demo = result.find(o => o.form === "demonstration");
     expect(demo?.anchors).toMatchObject([{ clipId: "take", at: 4, until: 5 }]);
     expect(demo?.cut).toContain("full rhythm");
+    expect(demo?.finish).toContain("only while the target is visible");
+    expect(demo?.finish).toContain("readable recap");
     expect(result.map(o => o.form)).toEqual(["demonstration", "contact", "preserve"]);
     expect(JSON.stringify(result)).not.toContain(text);
   }

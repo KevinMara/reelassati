@@ -8007,11 +8007,11 @@ async function handleAi(
           ? applyAutonomousCaptionTreatment(graphicProject, captionTreatment, output.changes)
           : graphicProject;
         const requestedGraphicSources = requestsSavedGraphicDesign(graphicRequest, output.nativeGraphicDirectionQuote) ? graphicSources : [];
-        // A selected Style is useful evidence on a blank full Build. It does
-        // not make every new graphic an explicit design request.
-        const optionalStyleSources = inferDirection && input.graphicRequest === "" &&
-          !project.referenceStyleBrief?.trim() && !requestedGraphicSources.length
-          ? graphicSources : [];
+        // Full delegations can adapt existing pointers to a measured answer.
+        // Keep the separate graphic repair policy limited to blank requests.
+        const delegatedStyle = inferDirection && graphicSources.length > 0 &&
+          !project.referenceStyleBrief?.trim() && !requestedGraphicSources.length;
+        const optionalStyleSources = delegatedStyle && input.graphicRequest === "" ? graphicSources : [];
         // An otherwise useful plan must not be discarded for one malformed cue.
         // One scoped correction within this foreground reservation; never a
         // transport retry or an open-ended model loop. Valid edits stay unchanged.
@@ -8745,7 +8745,7 @@ async function handleAi(
               }, changes);
             }
           }
-          if (optionalStyleSources.length && automaticTreatment && captionStyling &&
+          if (delegatedStyle && automaticTreatment && captionStyling &&
               !frameRetry && !grade && !reviewedDialogue && !qualityReview?.withdrawn.length &&
               !qualityReview?.omittedSounds?.length && !stockReview.omitted.length) {
             const labels = savedStyleCallouts(qualityProject, changes, qualityAssets,

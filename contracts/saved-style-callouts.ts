@@ -1,4 +1,5 @@
 import { STYLE_CALLOUT_NOTE } from "./editorial-repair-notes";
+import { delegatesEditChoices } from "./automatic-direction";
 import type { Asset, EditOperation, EditProject } from "./workspace";
 import type { SourceEvidence } from "./edit-decision-evidence";
 import { measuredPair } from "./strike-option";
@@ -120,7 +121,8 @@ export function savedStyleCallouts(
   p: EditProject, ops: EditOperation[], assets: Asset[], request: unknown,
   measurements: unknown, evidence: readonly SourceEvidence[], checkpoint: () => void = () => undefined
 ) {
-  if (request !== "" || p.referenceStyleBrief?.trim() || !p.editStyleTemplate ||
+  if (typeof request !== "string" || !delegatesEditChoices(request) ||
+      p.referenceStyleBrief?.trim() || !p.editStyleTemplate ||
       p.clips.length !== 1 || p.clips[0].start !== 0 || p.editStyleTemplate.examples?.length ||
       new Set(ops.map(op => op.id)).size !== ops.length ||
       ops.some(op => op.status !== "proposed" || op.provenance || op.reviewedAt ||

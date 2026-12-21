@@ -2765,6 +2765,103 @@ describe("foreground K3 auto-edit planning", () => {
   });
 
   it.each([
+    { brief: "", crossedInk: true, adapted: true },
+    { brief: "Fai tu", crossedInk: true, adapted: true },
+    { brief: "Fai tu", crossedInk: false, adapted: false },
+    { brief: "Fai tu, ma mantieni le frecce", crossedInk: true, adapted: false },
+  ])("signs measured saved Style answers only for complete delegations ($brief, $crossedInk)", async ({ brief, crossedInk, adapted }) => {
+    const original = nextOutput, before = balance(), calls = providerCalls.length;
+    const body = await graphicInput(), p = body.project, end = 11.52;
+    p.aspectRatio = "1:1";
+    p.duration = p.clips[0].duration = p.clips[0].outPoint = end;
+    p.frameRate = 30;
+    p.transcript = ([
+      [.58, 2.927, "which platform does the night train leave from?"],
+      [4.94, 6.3, "non dal binario 3"],
+      [7.123, 8.4, "parte dal binario 7"],
+    ] as const).map(([start, end, text], i) => {
+      const parts = text.split(" "), step = (end - start) / parts.length;
+      return { id: "chat-caption-" + i, sourceClipId: "clip", text, start, end,
+        words: parts.map((text, j) => ({ text, start: start + j * step, end: start + (j + 1) * step })) };
+    });
+    p.sourceSpeech = [{ assetId: "source", segments: structuredClone(p.transcript) }];
+    const review = p.sourceReviews![0];
+    review.observations = [
+      { start: 0, end: 6.5, visualEvidence: "Platform board shows 03", audioEvidence: "", confidence: .95 },
+      { start: 6.5, end: 9.6, visualEvidence: "Red line across 03", audioEvidence: "", confidence: .95 },
+      { start: 9.6, end, visualEvidence: "Digits now read 07", audioEvidence: "", confidence: .95 },
+    ];
+    const observedText = [
+      { id: "name", regionId: "title", text: "PLATFORM", start: 0, end, confidence: .95 },
+      { id: "old", regionId: "before", text: "03", start: 0, end: 9.6, confidence: .95 },
+      { id: "new", regionId: "after", text: "07", start: 9.6, end, confidence: .95 },
+    ];
+    review.visualProtection = {
+      version: 1, sourceDuration: 30, coverage: "complete", reviewedRanges: [{ start: 0, end: 30 }], observedText,
+      regions: observedText.map(({ regionId, start, end }) => ({
+        id: regionId, start, end, kind: "text", confidence: .95, rect: regionId === "title"
+          ? { x: .12, y: .34, width: .3, height: .06 } : { x: .1, y: .4, width: .35, height: .22 },
+      })),
+    };
+    const donor = structuredClone(p);
+    for (const [i, id] of ["motion-13753b973019", "motion-8fe360f467f8"].entries()) {
+      donor.clips.push({ ...p.clips[0], id: "title-" + i, track: "overlay", assetId: undefined,
+        start: 2 + i * 4, duration: 2, outPoint: 2, graphic: normalizeGraphic({
+          native: { id, values: {}, enter: .5, exit: .5 }, kind: "text", text: i ? "Corrected" : "First take",
+          color: "#FFFFFF", accent: i ? "#005DD2" : "#0048C1", animation: "none",
+        }) });
+    }
+    p.editStyleTemplate = { id: "story", name: "Saved", source: "edit",
+      profile: captureEditStyle(donor), blueprint: captureEditBlueprint(donor) };
+    const stamp = { clipId: "clip", assetId: "source", reviewedAt: review.reviewedAt };
+    nextOutput = {
+      summary: "Show the question and correction",
+      changes: [
+        { type: "style", label: "Legibility", start: 0, end, targetClipIds: ["clip"], parameters: { contrast: 1.06 } },
+        ...[[.5, 3], [6.6, end]].map(([start, end]) => ({
+          type: "graphic", label: "Pointer", start, end, targetClipIds: ["clip"],
+          parameters: { graphicMode: "create", graphic: { kind: "arrow", x: 60, y: 51, size: 7, color: "#7AF5CF", rotation: 180 } },
+        })),
+      ],
+    };
+    providerOutputFactory = payload => {
+      const scenes = qualityInput(payload).project.scenes as Array<{ id: string }>;
+      return { ...nextOutput, editorialCoverage: scenes.map(({ id }) => ({
+        sceneId: id, decision: "preserve", purpose: "Keep the platform sequence intact",
+        reason: "The sign visibly changes from 03 to 07.", evidence: { observationIndexes: [0] }, operationIndexes: [],
+      })) };
+    };
+    try {
+      const response = await request("/api/ai/edit-plan", {
+        ...body, command: "AUTONOMOUS COMPLETE EDIT. Style: " + brief, graphicRequest: brief,
+        range: { start: 0, end }, contentReview: true, catalogMedia: false, captionStyling: true,
+        transitionPlanning: true, effort: "max",
+        measuredLabelChanges: [
+          { ...stamp, state: "strike", textId: "old", crossedInk: true, sourceTime: 6.72, quietUntil: 7.18 },
+          { ...stamp, state: "replace", textId: "new", crossedInk, sourceTime: 9.6 },
+        ],
+      });
+      const result = await response.json();
+      expect(response.status, JSON.stringify(result.validation || result.reason || result.error)).toBe(200);
+      expect(result.decisionEvidence.sources).toEqual([{ input: "original", assetId: "source" }]);
+      const ops = (result.changes as EditOperation[]).filter(op => op.type === "graphic");
+      expect(ops.map(op => op.parameters?.graphic?.kind)).toEqual(adapted ? ["callout", "callout"] : ["arrow", "arrow"]);
+      expect(result.provenance.recordId).toBeTruthy();
+      expect(ops.every(op => op.provenance?.recordId === result.provenance.recordId)).toBe(true);
+      if (adapted) {
+        expect(ops[0].parameters?.graphic).toMatchObject({ text: "which", secondaryText: "platform?" });
+        expect(ops[1].parameters?.graphic?.text).toBe("binario 7");
+        expect(result.qualityReview.repairedOperationIds).toEqual(expect.arrayContaining(ops.map(op => op.id)));
+      }
+      expect(providerCalls.length - calls).toBe(1);
+      expect(before - balance()).toBe(5);
+    } finally {
+      providerOutputFactory = undefined;
+      nextOutput = original;
+    }
+  });
+
+  it.each([
     { requestText: "Fai tu!", reveal: true, end: 30 },
     { requestText: "Make it professional", reveal: true, end: 30 },
     { requestText: "Make it professional. Keep the existing timing.", reveal: false, end: 30 },

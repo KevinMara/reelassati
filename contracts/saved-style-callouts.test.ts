@@ -117,6 +117,25 @@ it.each([
   expect(() => run("",()=>{ throw Error("cancel"); })).toThrow("cancel");
 });
 
+it.each(["Fai tu.", "Auto", "you decide", "Tú decides", "你决定"])(
+  "uses the same measured correction for the complete delegation %s as for a blank brief", request => {
+    const { run, changes, measures } = fixture();
+    const original = structuredClone(changes);
+    const blank = run();
+    expect(blank?.[1].parameters?.graphic?.kind).toBe("callout");
+    expect(run(request)).toEqual(blank);
+    measures[1].crossedInk = false;
+    expect(run(request)).toBeUndefined();
+    expect(changes).toEqual(original);
+  }
+);
+
+it.each(["Fai tu, ma mantieni le frecce", "Auto without text", "Keep only the arrows", "Tú decides, sin títulos"])(
+  "never treats a qualified direction as permission to substitute a callout for %s", request => {
+    expect(fixture().run(request)).toBeUndefined();
+  }
+);
+
 it.each([
   ["what gate do we need?", "not on floor 14", "is on floor 28"],
   ["which gate should we avoid?", "no de puerta 14", "sale de puerta 28"],

@@ -22,6 +22,7 @@ export const STILL_PACKET = 900000;
 /** Leave room for the original edit request. Extra samples must never turn
  * a previously valid upload into a rejected 2 MB JSON body. */
 export function encodeEditRequest<T extends {
+  project?: Partial<EditProject>;
   sourceStills?: PlannerStill[];
   contactPeaks?: readonly unknown[];
   recordedRhythm?: import("./source-rhythm").RecordedRhythm;
@@ -35,7 +36,8 @@ export function encodeEditRequest<T extends {
   requestId: string
 ) {
   const { sourceStills, contactPeaks, speechRestarts, answerHold, stationaryHold, recordedRhythm, recordedDetails, listeningPair, ...rest } = input;
-  const body = JSON.stringify({ ...rest, requestId });
+  let base = { ...rest, requestId };
+  let body = JSON.stringify(base);
   const encoder = new TextEncoder();
   // Give the original request and actual sampled pictures first claim
   // on the packet. Optional measurements never displace either one.
@@ -59,11 +61,11 @@ export function encodeEditRequest<T extends {
     }
     return result;
   };
-  if (!sourceStills?.length) return withRecording(withObservations(body));
-  let remaining = 2_000_000 - encoder.encode(body).length - 20;
-  const kept: PlannerStill[] = [];
+  let remaining = 2_000_000 - encoder.encode(body).length - (sourceStills?.length ? 20 : 0);
+  const frames: PlannerStill[] = [];
+  let kept: PlannerStill[] = [];
   const plates = [];
-  for (const { plate, ...f } of sourceStills) {
+  for (const { plate, ...f } of sourceStills ?? []) {
     // Keep all individual color measurements local. Only one corroborated
     // passage can be appended, after the complete packet has priority.
     delete f.box;
@@ -72,13 +74,35 @@ export function encodeEditRequest<T extends {
       before: plate.before, held: plate.held, tokenHash: plate.tokenHash,
     });
     const cost = encoder.encode(JSON.stringify(f)).length + 1;
+    frames.push(f);
     if (cost <= remaining) {
       kept.push(f);
       remaining -= cost;
     }
   }
+  // The planner reads the live edit and checks history for explicit framing.
+  // Send only revision headers when history would block the request or cost
+  // pictures. Retry only if every frame and measurement can fit together.
+  const project = input.project;
+  if (project?.revisions?.length && (remaining < 0 || kept.length < frames.length)) {
+    const revisions = project.revisions.map(({ id, label, createdAt }) => ({
+      id, label, createdAt, clips: [], transcript: [],
+    }));
+    const compact = { ...project, revisions };
+    const full = JSON.stringify({
+      ...input, project: compact, requestId, sourceStills: frames.length ? frames : undefined,
+      sampledPlate: plates.length === 1 ? plates[0] : undefined,
+      edgePassage: !plates.length && sourceStills ? edgeWindow(sourceStills) : undefined,
+    });
+    if (encoder.encode(full).length <= 2_000_000) {
+      base = { ...base, project: compact };
+      if (!frames.length) body = JSON.stringify(base);
+      kept = frames;
+    }
+  }
+  if (!sourceStills?.length) return withRecording(withObservations(body));
   let encoded = withObservations(kept.length
-    ? JSON.stringify({ ...rest, requestId, sourceStills: kept })
+    ? JSON.stringify({ ...base, sourceStills: kept })
     : body);
   if (plates.length === 1 && kept.length === sourceStills.length) {
     const extra = encoded.slice(0, -1) + ',"sampledPlate":' + JSON.stringify(plates[0]) + '}';
