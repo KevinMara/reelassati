@@ -59,6 +59,22 @@ it("picks distinct treatments and projects the retained picture through speed an
   ]);
   expect(still.options.map(o => o.form)).toEqual(["atmosphere", "preserve"]);
 });
+it("keeps a late reveal distinct from a teaching step after an apparent ending", () => {
+  const p = makeProject("");
+  p.duration = 89.928;
+  Object.assign(p.clips[0], { start: 0, speed: 1, duration: p.duration, inPoint: 0 });
+  p.sourceReviews![0].observations = [
+    { start: 81.09, end: 82.882, visualEvidence: "Black frame.", audioEvidence: "A high note trails off.", confidence: .97 },
+    { start: 82.882, end: 86.257, visualEvidence: "The view reveals a second animal as a vehicle passes.", audioEvidence: "Steps and a final chord.", confidence: .96 },
+  ];
+  const options = creativeDirection(p).options;
+  const reveal = options.find(o => o.form === "reveal");
+  expect(reveal?.anchors[0]).toMatchObject({ at: 82.882, until: 86.257 });
+  expect(reveal?.finish).toContain("free of hints");
+  expect(options.some(o => o.form === "demonstration")).toBe(false);
+  p.duration = p.clips[0].duration = 82;
+  expect(creativeDirection(p).options.some(o => o.form === "reveal")).toBe(false);
+});
 it("can keep a sparse input and does not invent a scene from filenames, absent facts, or hidden footage", () => {
   const p = makeProject("No cursor or click, without any demonstration");
   p.title = "sunrise";

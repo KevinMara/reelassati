@@ -70,7 +70,12 @@ describe("timeline rendering", () => {
     }
     const align = "aresample=48000:async=1:first_pts=0";
     const cut = planFor(6.68, true);
-    expect(cut).toContain(`[0:a]${align},atrim=`);
+    // At 48 kHz, the first 648 Opus samples end at 13.5 ms. The next
+    // packet starts at 14 ms, or 94 ms across an intentional 80 ms gap.
+    // Keep that gap before selecting a range. Leave zero-start trims alone.
+    expect(cut).toContain(
+      `[0:a]asettb=1/48000,asetpts='PTS-mod(N,48)',${align}:min_hard_comp=0.0005:min_comp=0.0005,atrim=`
+    );
     expect(cut.split(align)).toHaveLength(3);
     for (const other of [planFor(0, true), planFor(6.68, false)]) {
       expect(other).toContain("[0:a]atrim=");

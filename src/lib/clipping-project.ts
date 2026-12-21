@@ -1,5 +1,5 @@
 import { projectFromEditBlueprint } from "@contracts/edit-template-blueprint";
-import { needsMultilingualReview } from "@contracts/analyzer-speech";
+import { needsMultilingualReview, sourceRecognitionStamp } from "@contracts/analyzer-speech";
 import { freshShortCaptionLayout } from "./short-caption-layout";
 import { preferredRecordingSpeech, type SourceSpeech } from "@contracts/source-speech";
 import { mapTranscriptTime } from "@contracts/transcript-timing";
@@ -95,6 +95,7 @@ interface ClippingProjectInput {
   title: string;
   sourceSpeech?: SourceSpeech;
   captionReview?: SourceReview;
+  importedSubtitles?: boolean;
   keepFullSourceSpeech?: boolean;
   projectId?: string;
 }
@@ -102,7 +103,7 @@ interface ClippingProjectInput {
 /** Source speech stays on the asset clock. Only editable captions move to the short clock. */
 export function shortCaptions(
   source: SourceSpeech,
-  clip: TimelineClip
+  clip: Pick<TimelineClip, "id" | "inPoint" | "outPoint" | "duration">
 ): TranscriptSegment[] {
   return source.segments.flatMap(segment => {
     if (
@@ -142,6 +143,30 @@ export function shortCaptions(
   });
 }
 
+// The local decoder can strand a sentence's last word after a seven-word
+// row. On a fresh static caption, use the free display time before the next
+// cue. Neither the source recording nor the editable word clocks move.
+function holdShortEnding(lines: TranscriptSegment[], source: SourceSpeech, clip: TimelineClip) {
+  const record = source.provenance;
+  if (record?.marking?.status !== "verified" ||
+      (record.humanReview && record.humanReview.status !== "not-reviewed") ||
+      source.parentSpeechRecordId || source.multilingualReview ||
+      sourceRecognitionStamp(source).localRecognition?.language !== "en") return lines;
+  return lines.map((cue, i) => {
+    const lead = lines[i - 1], next = lines[i + 1], word = cue.words?.[0];
+    const end = cue.start + 0.75;
+    if (!lead || !next || !word || cue.words?.length !== 1 ||
+        lead.words?.length !== 7 || lead.end !== cue.start || lead.speaker !== cue.speaker ||
+        /[.!?]$/.test(lead.text) || !/^[A-Za-z]{4,16}[.!?]$/.test(cue.text) ||
+        word.text !== cue.text || word.start !== cue.start || word.end !== cue.end ||
+        cue.end - cue.start >= 0.35 || end > next.start) return cue;
+    const original = source.segments.find(s => s.id === cue.id);
+    if (!original || original.text !== cue.text || original.start < clip.inPoint ||
+        original.end > clip.outPoint || original.words?.length !== 1) return cue;
+    return { ...cue, end };
+  });
+}
+
 export function createClippingProject({
   asset,
   start,
@@ -149,6 +174,7 @@ export function createClippingProject({
   title,
   sourceSpeech,
   captionReview,
+  importedSubtitles = false,
   keepFullSourceSpeech = true,
   projectId = `project-${crypto.randomUUID()}`,
 }: ClippingProjectInput): EditProject {
@@ -214,10 +240,12 @@ export function createClippingProject({
     projectId,
     title.trim() || asset.name
   );
+  const layout = freshShortCaptionLayout(project, asset, importedSubtitles && !speech?.provenance);
   const now = new Date().toISOString();
   return {
     ...project,
-    ...freshShortCaptionLayout(project, asset),
+    ...layout,
+    transcript: layout && speech ? holdShortEnding(project.transcript, speech, clip) : project.transcript,
     platform: "tiktok",
     createdAt: now,
     updatedAt: now,

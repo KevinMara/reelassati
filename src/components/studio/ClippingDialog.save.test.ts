@@ -25,6 +25,7 @@ type Node = {
   props: {
     children?: unknown;
     role?: string;
+    dir?: string;
     type?: string;
     disabled?: boolean;
     checked?: boolean;
@@ -110,8 +111,9 @@ function dialog(start = initial()) {
     expect(buttons("Import subtitle file")[0].props.disabled).toBe(false);
   }, { interval: 5, timeout: 2000 });
   return {
-    state, writes, read, opened, buttons, ranges,
+    state, writes, read, opened, buttons, ranges, rows,
     choices: () => rows().map(row => elements(row).find(n => n.props.type === "checkbox")!.props.checked),
+    statuses: () => render().filter(n => n.props.role === "status").map(text),
     notes: () => render().filter(n => n.props.role === "note").map(text),
     errors: () => render().filter(n => n.props.role === "alert").map(text),
     async load(srt: string) {
@@ -207,6 +209,132 @@ async function existing() {
 }
 
 describe("Create shorts with a same-range imported correction", () => {
+  it("listens to a changed opinion in the source and warns only while the edit splits it", async () => {
+    const ui = dialog();
+    await ui.load(question + "\n\n" + answer.replace("Open the panel. Keep all four corners visible.", "I used to say leave it open.") +
+      "\n\n3\n00:08:19,000 --> 00:08:23,000\nBut now I say close it.");
+    const warning = "This cut leaves out part of the comparison between then and now.";
+    const listen = () => ui.buttons("Listen to both statements");
+    const trim = (i: number, value: string) => elements(ui.rows()[0]).filter(n => n.props.type === "number")[i]
+      .props.onChange!({ target: { value } });
+    expect(ui.notes()).not.toContain(warning);
+    expect(listen()).toHaveLength(0);
+    ui.buttons("Transcript")[0].props.onClick!();
+    const times = elements(listen()[0]).filter(n => n.props.dir === "ltr").map(text);
+    expect(times.join(" ")).toContain("8:12.00");
+    expect(times.join(" ")).toContain("8:23.00");
+    ui.buttons("Transcript")[0].props.onClick!();
+    trim(1, "498.738");
+    expect(ui.notes()).toContain(warning);
+    expect(listen()).toHaveLength(1);
+    expect(ui.choices()[0]).toBe(true);
+    expect(ui.ranges()[0]).toEqual([487, 498.738]);
+    trim(1, "503");
+    trim(0, "492");
+    expect(ui.notes()).not.toContain(warning);
+    trim(0, "499");
+    expect(ui.notes()).toContain(warning);
+    trim(0, "");
+    expect(ui.notes()).not.toContain(warning);
+    expect(listen()).toHaveLength(0);
+    expect(ui.writes).not.toHaveBeenCalled();
+  });
+  it("carries a rounded cue clock into the next minute without moving the audio", async () => {
+    const ui = dialog();
+    await ui.load(original.replace("08:07,000", "07:59,999"));
+    ui.buttons("Transcript")[0].props.onClick!();
+    const row = elements(ui.rows()[0]);
+    expect(row.filter(n => n.props.dir === "ltr").map(text)).toContain("8:00.00");
+    expect(row.filter(n => n.type === "legend").map(text).join(" ")).not.toContain("7:60.");
+    expect(ui.ranges()[0][0]).toBeCloseTo(479.999, 4);
+  });
+  it("keeps a whole code point on older browsers without Intl.Segmenter", async () => {
+    const ui = dialog();
+    const segmenter = Intl.Segmenter;
+    try {
+      Object.defineProperty(Intl, "Segmenter", { value: undefined, configurable: true });
+      await ui.load(original.replace("Which setting should I check?", "語".repeat(99) + "📸拍攝"));
+      const title = elements(ui.rows()[0]).find(n => n.type === "input" && !n.props.type)!;
+      expect(title.props.value).toBe("語".repeat(99));
+    } finally {
+      Object.defineProperty(Intl, "Segmenter", { value: segmenter, configurable: true });
+    }
+  });
+  it("uses a single line for the title without joining words or flattening the captions", async () => {
+    const ui = dialog();
+    const multi = original.replace("Which setting", "Which\nsetting").replace("the panel", "the\npanel");
+    await ui.load(multi);
+    const title = () => elements(ui.rows()[0]).find(n => n.type === "input" && !n.props.type)!;
+    expect(title().props.value).toBe("Which setting should I check? Open the panel. Keep all four corners visible.");
+    await ui.save();
+    const saved = ui.state.remote.projects[0];
+    expect(saved.title).toBe(title().props.value);
+    expect(saved.captionAppearance).toMatchObject({
+      position: "top", fontId: "roboto-bold", size: 4.8, margin: 25,
+    });
+    expect(saved.transcript.map(c => c.text)).toEqual([
+      "Which\nsetting should I check?", "Open the\npanel. Keep all four corners visible.",
+    ]);
+  });
+  it("reveals every selected cue after the excerpt, respects a new stop and resets on reimport", async () => {
+    const ui = dialog();
+    const long = Array(25).fill("Listen first.").join(" ");
+    const srt = question + "\n\n" + answer.replace("Open the panel.", long) +
+      "\n\n3\n00:08:19,000 --> 00:08:20,000\nNow check the result.";
+    await ui.load(srt);
+    const transcript = () => elements(ui.rows()[0]).filter(n => n.type === "bdi").map(text);
+    expect(transcript()).toEqual([]);
+    ui.buttons("Transcript")[0].props.onClick!();
+    expect(transcript()).toEqual(["Which setting should I check?", long + " Keep all four corners visible.", "Now check the result."]);
+    const end = elements(ui.rows()[0]).filter(n => n.props.type === "number")[1];
+    end.props.onChange!({ target: { checked: false, value: "498.9" } });
+    expect(transcript()).toEqual(["Which setting should I check?", long + " Keep all four corners visible."]);
+    await ui.load(original);
+    expect(transcript()).toEqual([]);
+    expect(ui.writes).not.toHaveBeenCalled();
+  });
+  it("keeps a playable range available when a selected title is missing", async () => {
+    const ui = dialog();
+    await ui.load(original);
+    const title = () => elements(ui.rows()[0]).find(n => n.type === "input" && !n.props.type)!;
+    const checkbox = () => elements(ui.rows()[0]).find(n => n.props.type === "checkbox")!;
+    expect(checkbox().props.checked).toBe(true);
+    title().props.onChange!({ target: { value: "  " } });
+    expect(title().props).toMatchObject({ required: true, "aria-invalid": true });
+    expect(checkbox().props).toMatchObject({ "aria-label": "Original.mp4 · 1" });
+    expect(ui.statuses()).toContain("Enter a title.");
+    expect(ui.statuses()).not.toContain("Choose times within the source video.");
+    expect(ui.buttons("Preview")[0].props.disabled).toBe(false);
+    expect(ui.buttons("Create shorts")[0].props.disabled).toBe(true);
+    checkbox().props.onChange!({ target: { checked: false } });
+    expect(title().props).toMatchObject({ required: false, "aria-invalid": false });
+    expect(ui.statuses()).not.toContain("Enter a title.");
+    checkbox().props.onChange!({ target: { checked: true } });
+    title().props.onChange!({ target: { value: "First answer" } });
+    expect(checkbox().props).toMatchObject({ "aria-label": "First answer" });
+    expect(ui.buttons("Create shorts")[0].props.disabled).toBe(false);
+    elements(ui.rows()[0]).find(n => n.props.type === "number")!.props.onChange!({ target: { value: "" } });
+    expect(ui.statuses()).toContain("Choose times within the source video.");
+    expect(ui.buttons("Preview")[0].props.disabled).toBe(true);
+    expect(ui.buttons("Create shorts")[0].props.disabled).toBe(true);
+  });
+
+  it("drops the old question after a trim, respects a typed title and hides invalid playback", async () => {
+    const ui = dialog();
+    await ui.load(original);
+    const title = () => elements(ui.rows()[0]).find(n => n.type === "input" && !n.props.type)!;
+    const edge = (v: string) => elements(ui.rows()[0]).filter(n => n.props.type === "number")[0]
+      .props.onChange!({ target: { checked: false, value: v } });
+    ui.buttons("Transcript")[0].props.onClick!();
+    edge("492");
+    expect(title().props.value).toBe("Open the panel. Keep all four corners visible.");
+    title().props.onChange!({ target: { checked: false, value: "Only the answer" } });
+    edge("499");
+    expect(ui.buttons("Transcript")[0].props).toMatchObject({ disabled: true, "aria-expanded": false });
+    edge("491");
+    expect(title().props.value).toBe("Only the answer");
+    expect(ui.buttons("Transcript")[0].props).toMatchObject({ disabled: false, "aria-expanded": true });
+  });
   it("forks only the selected short, renders corrected times and reuses a fresh parse", async () => {
     const ui = await existing();
     const original = structuredClone(ui.state.local.projects[0]);

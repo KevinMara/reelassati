@@ -3,7 +3,7 @@ import type { Asset, TranscriptSegment } from "@contracts/workspace";
 import { captionLines, getCaptionPreset } from "@contracts/editor-presets";
 import { createClippingProject } from "./clipping-project";
 import { freshShortCaptionLayout } from "./short-caption-layout";
-import { captionAssEvents } from "@/lib/caption-rendering";
+import { captionAssEvents, captionTextCss } from "@/lib/caption-rendering";
 import { captionRuns } from "@contracts/caption-runs";
 import { applyAutonomousCaptionTreatment } from "@contracts/editorial-captions";
 
@@ -84,5 +84,58 @@ describe("editable caption layout for new contained wide shots", () => {
       [{ ...clock[0], text: "漢字" }], [{ ...clock[0], text: "Unbroken".repeat(12) }],
       [{ ...clock[0], text: "This caption cannot fit into the band. ".repeat(4) }],
     ]) expect(fresh(segments).captionAppearance).toBeUndefined();
+  });
+});
+
+describe("explicit timed subtitle imports at short creation", () => {
+  const cue = "From here,\nwhere should we turn the camera?";
+  const build = (text: string, media = asset) => createClippingProject({
+    asset: media, start: 20, end: 30, title: "Test", importedSubtitles: true,
+    sourceSpeech: { assetId: media.id, segments: [{ ...clock[0], text }, clock[1]] },
+  });
+
+  it("measures each authored line and keeps the source, preview and export in sync", () => {
+    const p = build(cue);
+    const saved = JSON.parse(JSON.stringify(p)) as typeof p;
+    expect(saved.captionAppearance).toMatchObject({ size: 4.8, margin: 25 });
+    expect(saved.sourceSpeech?.[0].segments[0]).toEqual({ ...clock[0], text: cue });
+    expect(saved.transcript[0]).toMatchObject({ start: 0, text: cue });
+    expect(saved.transcript[0].end).toBeCloseTo(2.64);
+    const preset = getCaptionPreset(saved.captionStyle, saved.captionAppearance);
+    expect(captionRuns(saved.transcript[0], preset, 1)[0].text).toBe(cue);
+    expect(captionAssEvents(saved.transcript, saved.captionStyle, saved.duration, saved.captionAppearance))
+      .toContain(cue.replace("\n", "\\N"));
+    expect(freshShortCaptionLayout(saved, asset, true)).toBeUndefined();
+    expect(build("Start\nhere.").captionAppearance?.size).toBe(6.2);
+  });
+
+  it("fits two measured rows above the picture even at the aspect threshold", () => {
+    for (const width of [576, 640, 860, 3600]) {
+      for (const text of [cue, "Prêts ?\nÀ demain.", "Καλημέρα\nΕλλάδα", "Спасибо\nза помощь"]) {
+        const p = build(text, { ...asset, width });
+        const preset = getCaptionPreset(p.captionStyle, p.captionAppearance);
+        expect(preset).toMatchObject({ position: "top", fontId: "roboto-bold" });
+        const band = 50 * (1 - 9 / 16 * asset.height! / width);
+        const block = 2 * preset.size * 9 / 16 * captionTextCss(preset).lineHeight;
+        expect(preset.margin + block + 2.5).toBeLessThanOrEqual(band);
+        expect(preset.margin).toBeGreaterThanOrEqual(17);
+        expect(preset.margin).toBeLessThanOrEqual(40);
+      }
+    }
+  });
+
+  it("declines an unsafe cue instead of dropping a break or changing font coverage", () => {
+    for (const text of ["One\nTwo\nThree", "One\n\nTwo", "أهلاً\nوسهلاً", "Hi\n漢字", "Hi\n🎤",
+      "Uno\n" + "W".repeat(36), "One\n" + "short ".repeat(9), "A  B\nC", "A\nB\tC"])
+      expect(build(text).captionAppearance).toBeUndefined();
+    expect(build(cue, { ...asset, width: 575 }).captionAppearance).toBeUndefined();
+    const raw = fresh([{ ...clock[0], text: cue }]);
+    expect(raw.captionAppearance).toBeUndefined();
+    for (const p of [
+      { ...raw, captionStyle: "classic" },
+      { ...raw, captionAppearance: { size: 5.2 } },
+      { ...raw, transcript: [{ ...raw.transcript[0], words: [{ text: "From", start: 0, end: 1 }] }] },
+      { ...raw, transcript: [raw.transcript[0], raw.transcript[0]] },
+    ]) expect(freshShortCaptionLayout(p, asset, true)).toBeUndefined();
   });
 });

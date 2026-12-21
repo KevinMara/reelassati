@@ -311,7 +311,7 @@ function priorStatement(text: string): ((next: string) => boolean) | undefined {
 
 // A speaker can revise a quotation that spans multiple sentences.
 function revisedStatements(units: Utterance[], gap: number) {
-  const spans: Utterance[] = [];
+  const spans: (Utterance & { statementStart: number })[] = [];
   const adjacent = (i: number) => i < units.length &&
     units[i].start - units[i - 1].end <= gap &&
     units[i].speaker === units[i - 1].speaker && !question.test(units[i].text);
@@ -340,7 +340,7 @@ function revisedStatements(units: Utterance[], gap: number) {
     const prior = units[i - 1];
     const start = prior && question.test(prior.text) && first.start - prior.end <= gap
       ? prior.start : first.start;
-    spans.push({ start, end: units[last].end, text: "" });
+    spans.push({ start, statementStart: first.start, end: units[last].end, text: "" });
     i = last;
   }
   return spans;
@@ -448,14 +448,26 @@ export function optionalClosingCard(
 export function discoverShortClips(
   input: ShortClipDiscoveryInput
 ): ShortClipCandidate[] {
+  return reviewShortClips(input).suggestions;
+}
+
+/** Reuse the same sentence boundaries for discovery and manual trim review. */
+export function reviewShortClips(input: ShortClipDiscoveryInput): {
+  suggestions: ShortClipCandidate[];
+  statements: { start: number; end: number }[];
+} {
   const { duration, preset } = input;
-  if (!validShortClipRange(0, duration, duration)) return [];
   const limit = Number.isFinite(input.limit)
     ? Math.min(12, Math.max(0, Math.floor(input.limit!)))
     : 5;
-  if (!limit) return [];
+  if (!limit || !validShortClipRange(0, duration, duration))
+    return { suggestions: [], statements: [] };
   const { target, maximum } = settings[preset];
   const units = speechUnits(input.segments ?? [], duration);
+  const revisions = revisedStatements(units, settings[preset].gap);
+  // Discovery can include the question. Removing just that question
+  // still keeps both statements and doesn't split the change of view.
+  const statements = revisions.map(({ statementStart, end }) => ({ start: statementStart, end }));
   const scored = speechCandidates(units, preset);
   const passages = connectedPassages(units, scored);
   const last = units.at(-1);
@@ -493,7 +505,7 @@ export function discoverShortClips(
       Math.min(limit, 3, Math.floor(duration / target))
     );
     const width = Math.min(duration, target);
-    return Array.from({ length: count }, (_, i) => {
+    const suggestions = Array.from({ length: count }, (_, i): ShortClipCandidate => {
       const start = count === 1 ? 0 : ((duration - width) * i) / (count - 1);
       const end = Math.min(duration, start + width);
       return {
@@ -504,10 +516,10 @@ export function discoverShortClips(
         excerpt: "",
       };
     });
+    return { suggestions, statements };
   }
   // Prefer existing complete cuts. If none fits the preset, leave partial
   // cuts editable but unchecked. Never lengthen a range to fit a contrast.
-  const revisions = revisedStatements(units, settings[preset].gap);
   if (revisions.length) for (const clip of scored)
     if (containing(revisions, clip.start) || containing(revisions, clip.end))
       clip.needsContext = true;
@@ -539,5 +551,5 @@ export function discoverShortClips(
     }
     if (chosen.length === limit) break;
   }
-  return chosen.sort((a, b) => a.start - b.start);
+  return { suggestions: chosen.sort((a, b) => a.start - b.start), statements };
 }

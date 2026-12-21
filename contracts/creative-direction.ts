@@ -25,7 +25,7 @@ const treatments = {
       "Compare a legible result-first preview with the first necessary action.",
     cut: "Protect prerequisites, hand or cursor contact and the readable result. Cut waiting only after checking the action.",
     finish:
-      "Point only while the target is visible. If a change is too fast to label, compare a question before it with a readable recap after it. Let a source click carry the emphasis without assuming it marks the visible change. No fake UI or detached sound.",
+      "Point only while the target is visible. For a teaching step too fast to label, compare a question before it with a readable recap after it. Let a source click carry the emphasis without assuming it marks the visible change. No fake UI or detached sound.",
     share: "A step the viewer can reproduce or send to someone who needs it.",
   },
   contrast: {
@@ -41,7 +41,7 @@ const treatments = {
       "Establish the question or object before the reveal. Test delaying the answer when surprise matters.",
     cut: "Protect the approach, first intelligible reveal and reaction. Use the actual reveal clock rather than sentence starts.",
     finish:
-      "Accentuate the physical event once, then leave room. Never restate a readable prop or give away the answer early.",
+      "Check beyond an apparent ending for a second payoff. If the pause sets up a surprise, keep it free of hints. Let the reaction and final sound land without a recap. Never restate a readable prop or give away the answer early.",
     share:
       "Recognition, surprise or a useful comparison someone can show a friend.",
   },

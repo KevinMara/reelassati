@@ -48,6 +48,20 @@ describe("WebM timeline origin", () => {
   });
   const webm = { streams: [picture, audio], format };
 
+  it("preserves a 47 ms first picture on a 25 fps clock with confirmed Opus pre-skip", async () => {
+    const video = { ...picture, start_time: "0.047000", start_pts: 47, r_frame_rate: "25/1", avg_frame_rate: "25/1" };
+    const sound = { ...audio, start_pts: -7 };
+    const probe = (v = {}, a = {}, extra = opusHead("3801")) =>
+      probeRenderSource(fakeEngine([{ format, streams: [{ ...video, ...v }, { ...sound, ...a }] }, extra]), "source");
+    expect((await probe()).webmOpusPreroll).toBe(true);
+    for (const other of [
+      { start_time: "0.046", start_pts: 46 }, { start_time: "0.048", start_pts: 48 },
+      { start_pts: 40 }, { r_frame_rate: "24/1" }, { avg_frame_rate: "0/0" },
+    ]) expect((await probe(other)).webmOpusPreroll).toBeUndefined();
+    expect((await probe({}, { start_pts: -6 })).webmOpusPreroll).toBeUndefined();
+    expect((await probe({}, {}, opusHead("0000"))).webmOpusPreroll).toBeUndefined();
+  });
+
   it("preserves the first picture at 7 ms while undoing the demuxer's global shift", async () => {
     const shifted = { ...webm, streams: [{ ...picture, start_time: "0.007000" }, audio] };
     const metadata = await probeRenderSource(fakeEngine([shifted, opusHead("3801")]), "source");

@@ -258,9 +258,6 @@ export function buildRenderPlan(
       visual = `layer${index}`;
     }
     if (includeAudio && audioIds.has(asset.id) && !clip.muted && volume > 0) {
-      // The first Opus block has 648 samples (13.5 ms). Trimming on
-      // millisecond packet timestamps can leave a 24-sample slip. Conform
-      // the verified input to the sample clock before taking a partial cut.
       const start = audioTime(clip.inPoint);
       const end = audioTime(clip.inPoint + clip.duration * speed);
       const trim = `start=${start}:end=${end}`;
@@ -273,8 +270,14 @@ export function buildRenderPlan(
       const limit = speed === 1
         ? `atrim=end_sample=${Math.round((clip.start + clip.duration) * 48000) - delay},`
         : "";
+      // The 312-sample Opus pre-skip puts packet starts on half milliseconds.
+      // Restore that sample phase (648 samples at 13.5 ms, reported at 14 ms)
+      // before enforcing real gaps. Both thresholds must be below one tick
+      // (1 ms), or a lost gap can pull excluded speech into a partial clip.
       const beforeTrim =
-        metadata?.webmOpusPreroll && clip.inPoint > 0 ? `${resample},` : "";
+        metadata?.webmOpusPreroll && clip.inPoint > 0
+          ? `asettb=1/48000,asetpts='PTS-mod(N,48)',${resample}:min_hard_comp=0.0005:min_comp=0.0005,`
+          : "";
       const tempo =
         speed < 0.5
           ? `atempo=0.5,atempo=${speed / 0.5}`

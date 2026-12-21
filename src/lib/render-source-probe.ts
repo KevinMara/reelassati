@@ -130,9 +130,12 @@ export async function probeRenderSource(
   if (
     streams.length === 2 && format.format_name === "matroska,webm" &&
     numeric(format.start_time) === -0.007 &&
-    // Both observed muxers carry the same leading audio skip. One records
-    // the first picture at +7 ms. Keep that offset relative to the sound.
-    (numeric(video.start_time) === 0 || numeric(video.start_time) === 0.007) &&
+    // At 25 fps the first picture can also arrive one frame after +7 ms.
+    // Keep that full picture offset. Undo only the shared demuxer shift.
+    (numeric(video.start_time) === 0 || numeric(video.start_time) === 0.007 ||
+      (numeric(video.start_time) === 0.047 && video.start_pts === 47 &&
+        audio.start_pts === -7 && video.r_frame_rate === "25/1" &&
+        video.avg_frame_rate === "25/1")) &&
     numeric(audio.start_time) === -0.007 && video.codec_name === "vp9" &&
     audio.codec_name === "opus" && numeric(audio.sample_rate) === 48000 &&
     video.time_base === "1/1000" && audio.time_base === "1/1000" &&
