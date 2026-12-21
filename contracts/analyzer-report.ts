@@ -628,6 +628,22 @@ function audienceBriefPoints(points: AudienceResponse["points"], limit = MAX_BRI
   return points.filter((_, i) => selected.has(i));
 }
 
+// Display whole centiseconds as before. Rounding a selected boundary out
+// could extend an edit into an interval the creator deliberately excluded.
+const actionTime = (time: number) =>
+  Number(time.toFixed(2)) === time ? time.toFixed(2) : String(time);
+
+export function analyzerActionLines(actions: VideoEditorialRecommendation[], scoped: boolean, compact: boolean) {
+  return [
+    scoped ? "SELECTED EDITORIAL ACTIONS:" : "PRIORITIZED EDITORIAL ACTIONS:",
+    ...actions.map(row => {
+      const payload = compact ? { action: row.action } :
+        { observation: row.observation, action: row.action, why: row.reason };
+      return `${row.priority.toUpperCase()} ${actionTime(row.start)}–${actionTime(row.end)}s ${JSON.stringify(payload)}`;
+    }),
+  ];
+}
+
 export function buildAnalyzerOptimization(input: {
   experiment?: EditorialExperiment;
   selectedRecommendationIds?: readonly string[];
@@ -695,18 +711,7 @@ export function buildAnalyzerOptimization(input: {
   const context = rows.map(row =>
     `${clock(row.start, row.end)} [${row.role}] ${JSON.stringify({ observation: { visual: row.visualEvidence, audio: row.audioEvidence }, preserve: row.strength, ...(!scoped ? { improve: row.improvement, rationale: row.rationale } : {}), roleEvidence: row.roleReason, evidenceConfidence: row.confidence })}`
   );
-  // Display whole centiseconds as before. Rounding a selected boundary out
-  // could extend an edit into an interval the creator deliberately excluded.
-  const actionTime = (time: number) =>
-    Number(time.toFixed(2)) === time ? time.toFixed(2) : String(time);
-  const instructions = (compact: boolean) => experiment ? [] : [
-    scoped ? "SELECTED EDITORIAL ACTIONS:" : "PRIORITIZED EDITORIAL ACTIONS:",
-    ...actions.map(row => {
-      const payload = compact ? { action: row.action } :
-        { observation: row.observation, action: row.action, why: row.reason };
-      return `${row.priority.toUpperCase()} ${actionTime(row.start)}–${actionTime(row.end)}s ${JSON.stringify(payload)}`;
-    }),
-  ];
+  const instructions = (compact: boolean) => experiment ? [] : analyzerActionLines(actions, scoped, compact);
   const audience = (limit = MAX_BRIEF_OBSERVATIONS) => input.response
     ? `IMPORTED AUDIENCE MEASUREMENTS (user supplied, not independently verified; association does not establish cause): ${JSON.stringify({ source: input.response.source, period: input.response.period, views: input.response.sampleSize, points: audienceBriefPoints(input.response.points, limit) })}. This brief includes a subset of actual observations when there are more than ${limit} samples. Selection favors peaks, dips and abrupt changes. No values were interpolated. Do not treat this subset as a representative average.`
     : "AUDIENCE MEASUREMENTS: unavailable. Content scores are editorial estimates, not measured attention, neural activity, dopamine or predicted retention.";

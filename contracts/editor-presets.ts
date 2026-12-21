@@ -104,6 +104,8 @@ export function normalizeCaptionMotion(
   return result;
 }
 export interface CaptionPreset {
+  /** Selected at creation. Unversioned projects keep their original wraps. */
+  wrap?: "phrase-v1";
   fontId?: string;
   animation: CaptionAnimation;
   motion?: CaptionMotionSettings;
@@ -393,6 +395,7 @@ export const CAPTION_PRESETS: readonly CaptionPreset[] = [
 export type CaptionAppearance = Partial<
   Pick<
     CaptionPreset,
+    | "wrap"
     | "fontId"
     | "color"
     | "outlineColor"
@@ -417,6 +420,7 @@ export function getCaptionPreset(
     CAPTION_PRESETS.find(p => p.id === "classic")!;
   if (!appearance || typeof appearance !== "object") return base;
   const result = { ...base };
+  if (appearance.wrap === "phrase-v1") result.wrap = appearance.wrap;
   if (appearance.fontId === "default") delete result.fontId;
   else {
     const face = editorFont(appearance.fontId);

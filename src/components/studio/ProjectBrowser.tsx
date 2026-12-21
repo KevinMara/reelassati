@@ -16,6 +16,7 @@ function ProjectPreview({
   assets: Asset[];
 }) {
   const host = useRef<HTMLDivElement>(null);
+  const { renewMediaLinks } = useWorkspace();
   const [visible, setVisible] = useState(false);
   useEffect(() => {
     const observer = new IntersectionObserver(
@@ -41,8 +42,7 @@ function ProjectPreview({
   return (
     <div
       ref={host}
-      className="mb-3 flex h-36 items-center justify-center overflow-hidden rounded-lg bg-black"
-      aria-hidden="true"
+      className="pointer-events-none relative z-10 mb-3 flex h-36 items-center justify-center overflow-hidden rounded-lg bg-black"
     >
       {firstStart !== undefined ? (
         <TimelinePreview
@@ -51,6 +51,7 @@ function ProjectPreview({
           time={time}
           playing={false}
           poster
+          onPosterRetry={() => void renewMediaLinks()}
         />
       ) : (
         <Film className="size-6 text-muted-foreground" />
@@ -277,23 +278,27 @@ export function ProjectBrowser({
             key={p.id}
             className="group overflow-hidden rounded-2xl border border-border bg-surface transition-colors hover:border-primary/40"
           >
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => onOpen(p)}
-              className="block w-full p-4 text-left"
-            >
+            <div className="relative p-4">
+              {/* Retry is an independent action. The open button covers the
+                  card underneath the poster, never the retry control. */}
               <ProjectPreview project={p} assets={workspace.assets} />
-              <h3 className="truncate text-sm font-semibold">{p.title}</h3>
-              <p className="mt-2 text-xs text-muted-foreground">
-                {p.aspectRatio} · {p.clips.length} {ui("clips")} ·{" "}
-                {Math.round(p.duration)}s
-              </p>
-              <p className="mt-1 text-[11px] text-muted-foreground">
-                {ui("Last edited")}{" "}
-                {new Date(p.updatedAt).toLocaleDateString(getUiLocale())}
-              </p>
-            </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => onOpen(p)}
+                className="block w-full text-left after:absolute after:inset-0"
+              >
+                <h3 className="truncate text-sm font-semibold">{p.title}</h3>
+                <p className="mt-2 text-xs text-muted-foreground">
+                  {p.aspectRatio} · {p.clips.length} {ui("clips")} ·{" "}
+                  {Math.round(p.duration)}s
+                </p>
+                <p className="mt-1 text-[11px] text-muted-foreground">
+                  {ui("Last edited")}{" "}
+                  {new Date(p.updatedAt).toLocaleDateString(getUiLocale())}
+                </p>
+              </button>
+            </div>
             <div className="flex flex-wrap items-center gap-2 border-t border-border px-3 py-2">
               {(folders.length > 0 || p.folderId) && (
                 <CompactSelect

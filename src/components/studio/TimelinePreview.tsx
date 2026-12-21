@@ -362,6 +362,7 @@ export function TimelinePreview({
   playing,
   prepareNativeTransitions = true,
   poster = false,
+  onPosterRetry,
   seekVersion = 0,
   zoom = 1,
   pan = { x: 0, y: 0 },
@@ -383,6 +384,7 @@ export function TimelinePreview({
   prepareNativeTransitions?: boolean;
   /** Static board image. Keep the editor’s paused transport and preroll independent. */
   poster?: boolean;
+  onPosterRetry?(): void;
   onBufferingChange?(blocked: boolean): void;
   attachMedia?: AttachTimelineMedia;
   onCanvasFit?(size: {
@@ -852,6 +854,7 @@ export function TimelinePreview({
                       onPointerDown={event => event.stopPropagation()}
                       onClick={() => {
                         if (nativePreview.error) nativePreview.retry();
+                        if (poster) onPosterRetry?.();
                         canvasRef.current
                           ?.querySelectorAll<HTMLMediaElement>("video,audio")
                           .forEach(media => {

@@ -1,7 +1,51 @@
 import { numberRevealAt } from "./number-reveal";
-import { captionLines, type CaptionPreset } from "./editor-presets";
+import { captionLineWidth, captionLines, type CaptionPreset } from "./editor-presets";
 import { normalizeTranscriptWords, spokenText } from "./transcript-timing";
 import type { TranscriptSegment } from "./workspace";
+
+// Leave hard breaks and animated/revealed runs to their original renderer.
+// Only reconsider two intact lines. The wider line must get shorter so
+// the centered caption still fits inside its original layout bounds.
+const article = /^(?:el|la|los|las|il|lo|gli|le|les|the)$/;
+const connective = /^(?:de|del|di|en|of|es|is|è)$/;
+const titleWord = /^\p{Lu}\p{Ll}+$/u;
+
+function phraseLines(segment: TranscriptSegment, preset: CaptionPreset) {
+  const text = captionLines(segment.text, preset);
+  if (
+    preset.wrap !== "phrase-v1" || !text.includes("\n") || preset.animation !== "none" || preset.uppercase ||
+    preset.background || segment.numberReveal || segment.captionSide ||
+    segment.emphasis || segment.text.length > 120 ||
+    !/^[\p{Script=Latin}]+(?: [\p{Script=Latin}]+)*[.,!?]?$/u.test(segment.text)
+  ) return text;
+  const lines = text.split("\n");
+  if (lines.length !== 2 || lines.join(" ") !== segment.text) return text;
+  const words = segment.text.replace(/[.,!?]$/, "").split(" ");
+  const cut = lines[0].split(" ").length;
+  let at = cut - 1;
+  if (titleWord.test(words[at]) && titleWord.test(words[cut])) {
+    // Keep an entire run of capitalized words together when it fits.
+    while (at > 0 && titleWord.test(words[at - 1])) at--;
+    if (at > 0 && article.test(words[at - 1])) at--;
+  } else if (
+    !(article.test(words[at]) || connective.test(words[at])) ||
+    !/^\p{Ll}+$/u.test(words[cut])
+  ) return text;
+  if (at < 2) return text;
+  const left = words.slice(0, at).join(" ");
+  const right = segment.text.slice(left.length + 1);
+  if (Array.from(right).length > preset.maxCharacters) return text;
+  const width = (line: string) => captionLineWidth(line, preset);
+  const oldLeft = width(lines[0]);
+  const oldRight = width(lines[1]);
+  const a = width(left);
+  const b = width(right);
+  if (
+    oldLeft <= oldRight || Math.max(a, b) > Math.min(76, oldLeft) ||
+    Math.abs(a - b) > 0.75 * (oldLeft - oldRight)
+  ) return text;
+  return left + "\n" + right;
+}
 
 /** Character runs share the exact same line breaks in preview and exported ASS. */
 export function captionRuns(
@@ -9,7 +53,7 @@ export function captionRuns(
   preset: CaptionPreset,
   time: number
 ): Array<{ text: string; active: boolean; hidden?: boolean }> {
-  const text = captionLines(segment.text, preset);
+  const text = phraseLines(segment, preset);
   const words = normalizeTranscriptWords(segment.text, segment.words);
   const still = preset.animation === "none" || preset.animation === "motion";
   const hold = time < (numberRevealAt(segment) ?? -Infinity);

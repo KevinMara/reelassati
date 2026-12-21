@@ -175,7 +175,9 @@ async function renderVideoWithLease(
     }
     for (const [i, asset] of firstPlan.inputs.entries()) {
       options.signal.throwIfAborted();
-      const metadata = await probeRenderSource(ffmpeg, `/sources/input-${i}`);
+      const metadata = await probeRenderSource(
+        ffmpeg, `/sources/input-${i}`, firstPlan.seekRequest
+      );
       options.signal.throwIfAborted();
       sourceMetadata.set(asset.id, metadata);
       if (metadata.hasAudio) audioIds.add(asset.id);

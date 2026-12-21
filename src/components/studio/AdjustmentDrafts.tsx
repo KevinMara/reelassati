@@ -1,3 +1,4 @@
+import { useRef } from "react";
 import type { EditProject } from "@contracts/workspace";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { matchesAdjustment, type Adjustment } from "@/lib/adjustment-drafts";
@@ -11,10 +12,23 @@ export function AdjustmentReview({ rows, project, close, review, discard }: {
   discard: (row: Adjustment) => void;
 }) {
   const ui = useUiText();
+  const opener = useRef<HTMLElement | null>(null);
   return (
     <Dialog open onOpenChange={open => { if (!open) close(); }}>
-      <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-md">
-        <DialogTitle>{ui("Review pending changes")} ({rows.length})</DialogTitle>
+      <DialogContent
+        className="max-h-[85vh] grid-cols-1 overflow-y-auto break-words sm:max-w-md"
+        onOpenAutoFocus={() => {
+          // Multiple editor controls can open this dialog without a DialogTrigger.
+          const active = document.activeElement;
+          opener.current = active instanceof HTMLElement ? active : null;
+        }}
+        onCloseAutoFocus={event => {
+          if (document.activeElement !== document.body || !opener.current?.isConnected) return;
+          event.preventDefault();
+          opener.current.focus({ preventScroll: true });
+        }}
+      >
+        <DialogTitle className="pr-8">{ui("Review pending changes")} ({rows.length})</DialogTitle>
         <DialogDescription>
           {ui("Open each draft to apply your changes, or discard it to keep the saved version.")}
         </DialogDescription>

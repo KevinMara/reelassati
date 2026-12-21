@@ -32,6 +32,7 @@ export function freshShortCaptionLayout(project: EditProject, asset: Asset) {
   // into two condensed lines or spreading it over the source picture.
   for (const [size, maxLines] of [[6.2, 2], [5.6, 2], [5.2, 2], [4.8, 3]]) {
     const appearance = {
+      wrap: "phrase-v1" as const,
       fontId: "roboto-bold", size, margin: 17, maxCharacters: 38,
       position: "top" as const, outline: 0.14,
     };

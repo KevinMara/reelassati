@@ -4,6 +4,8 @@ import { captionLines, getCaptionPreset } from "@contracts/editor-presets";
 import { createClippingProject } from "./clipping-project";
 import { freshShortCaptionLayout } from "./short-caption-layout";
 import { captionAssEvents } from "@/lib/caption-rendering";
+import { captionRuns } from "@contracts/caption-runs";
+import { applyAutonomousCaptionTreatment } from "@contracts/editorial-captions";
 
 const asset = {
   id: "wide", kind: "video", name: "Test", status: "ready", width: 640, height: 360,
@@ -20,6 +22,22 @@ const fresh = (segments: TranscriptSegment[], media = asset) => createClippingPr
 });
 
 describe("editable caption layout for new contained wide shots", () => {
+  it("keeps a place name together from short creation through save, reposition and export", () => {
+    const text = "Yo nací en los Estados Unidos,";
+    const p = fresh([{ ...clock[0], text }]);
+    const saved = JSON.parse(JSON.stringify(p)) as typeof p;
+    const moved = applyAutonomousCaptionTreatment(saved, {
+      preset: "classic", appearance: { position: "bottom", margin: 22 },
+    });
+    expect(moved.captionAppearance).toMatchObject({ wrap: "phrase-v1", position: "bottom", size: 6.2 });
+    for (const q of [p, saved, moved]) {
+      expect(q.transcript[0].text).toBe(text);
+      const style = getCaptionPreset(q.captionStyle, q.captionAppearance);
+      expect(captionRuns(q.transcript[0], style, 1)[0].text).toBe("Yo nací en\nlos Estados Unidos,");
+      expect(captionAssEvents(q.transcript, q.captionStyle, q.duration, q.captionAppearance))
+        .toContain("Yo nací en\\Nlos Estados Unidos,");
+    }
+  });
   it("uses the top band and actual subtitle clocks without covering the picture", () => {
     const original = JSON.stringify(clock);
     const p = JSON.parse(JSON.stringify(fresh(clock))) as ReturnType<typeof fresh>;

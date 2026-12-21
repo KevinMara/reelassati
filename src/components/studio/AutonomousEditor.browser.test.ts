@@ -45,6 +45,7 @@ const runEditor =
         contents: `
         import {createRoot} from "react-dom/client";
         import {AutonomousEditor} from "./src/components/studio/AutonomousEditor";
+        import {analyzerActionLines} from "./contracts/analyzer-report";
         import {VIDEO_ANALYSIS_SCHEMA_VERSION} from "./contracts/video-analysis";
         import {normalizeEditorChatState} from "./contracts/editor-chat-state";
         import {autoEditDirectionInput,autoEditOptionInputs} from "./src/lib/auto-edit-direction";
@@ -100,6 +101,16 @@ const runEditor =
           }];
           window.ws={assets:[asset],projects:[project],brandKit:{name:"Test Brand",voice:"clear",audience:"makers"},
             profile:{email:"qa@example.invalid",contentLanguage:"en"},analyzerReports:[]};
+          if(scenario.startsWith("selected-")){
+            window.retry=undefined;
+            const actions=[{id:"middle",label:"Light",observation:"Dim light",action:"Lift exposure",
+              priority:"high",confidence:0.9,reason:"Readability",start:3,end:6}];
+            window.ws.analyzerReports.push({assetId:asset.id,platform:project.platform,duration:8,result:{
+              provenance:{recordId:"record",operation:"video-analysis"},recommendations:actions}});
+            project.analyzerOptimization={version:1,assetId:asset.id,sourceDuration:8,createdAt,
+              brief:["ANALYZER OPTIMIZATION BRIEF",...analyzerActionLines(actions,true,false),"Context"].join("\\n\\n"),
+              selection:{recordId:"record",platform:project.platform,actions}};
+          }
           session++;window.reopen();
         };
         window.configure();
@@ -174,6 +185,7 @@ const runEditor =
             };
             export const measureLabelChanges=async()=>[],measureShotLight=async()=>"";
             export const TIMELINE_MEDIA_LIMITS={imageBytes:50000,videoBytes:50000,sourcePixels:1000000,videoSeconds:30,decoders:2};
+            export const cachedTimelineThumbnails=()=>undefined;
             export const timelineThumbnails=async(_,times)=>["missing","swallowed"].includes(window.scenario)?[]:
               times.map(sourceTime=>({sourceTime,url:"data:image/jpeg;base64,/9j/TEST"}));
             export class PlatformApiError extends Error {}
@@ -186,12 +198,13 @@ const runEditor =
                   status:504,...(released?{releasedPlanTimeoutReceiptId:"plan-timeout"}:{})
                 });
               }
-              if(window.scenario.startsWith("grade")||window.scenario==="protected-picture"){
+              if(window.scenario.startsWith("grade")||window.scenario==="protected-picture"||window.scenario.startsWith("selected-")){
                 const changes=[{id:"color-only",label:"Selective exposure",reason:"Match this shot",type:"style",start:3,end:6,
                   targetClipIds:["clip"],status:"proposed",parameters:{exposure:0.25}}];
                 if(window.scenario==="protected-picture")changes.push({id:"cut-proof",type:"silence",label:"Remove pause",
                   reason:"No speech",start:1,end:2,targetClipIds:["clip"],status:"proposed"});
                 if(window.scenario==="grade-extra")changes.push({id:"unwanted",type:"audio",start:0,end:2,status:"proposed",targetClipIds:["clip"],parameters:{volume:0.2}});
+                if(window.scenario==="selected-leak")changes.push({...changes[0],id:"unwanted",start:0,end:2});
                 return {changes,summary:"Adjusted light.",provenance:{}};
               }
               if(window.scenario==="server")throw {status:422,reason:"edit_frame_coverage"};
@@ -380,6 +393,24 @@ const runEditor =
           expect(saved.clips.map(c => [c.start, c.duration, c.exposure ?? 0, c.volume]),
             scenario + " " + saved.editorChat?.messages.at(-1)?.text)
             .toEqual([[0,3,0,1],[3,3,0.25,1],[6,2,0,1]]);
+        }
+      }
+      for (const scenario of ["selected-leak", "selected-light"]) {
+        await render("window.configure('" + scenario + "')");
+        await page.evaluate("window.clickAction('Build my edit')");
+        await waitDone(1);
+        const request = await page.evaluate("window.sent.at(-1)") as { command:string };
+        expect(request).toMatchObject({ contentReview:true, captionStyling:false, transitionPlanning:false });
+        expect(request.command).toContain('"clipId":"clip","start":3,"end":6');
+        expect(request.command).not.toContain("AUTONOMOUS COMPLETE EDIT");
+        const saved = await page.evaluate("window.ws.projects[0]") as import("@contracts/workspace").EditProject;
+        expect(saved.duration).toBe(8);
+        expect(saved.clips.map(c => [c.start, c.duration, c.exposure ?? 0]),
+          scenario + " " + saved.editorChat?.messages.at(-1)?.text)
+          .toEqual(scenario === "selected-light" ? [[0,3,0],[3,3,0.25],[6,2,0]] : [[0,8,0]]);
+        if (scenario === "selected-leak") {
+          expect(saved.proposedChanges).toEqual([]);
+          expect(saved.editorChat?.messages.at(-1)?.text).toContain("This change needs an explicit timeline decision.");
         }
       }
       // The large source becomes eligible only in the same editor, after

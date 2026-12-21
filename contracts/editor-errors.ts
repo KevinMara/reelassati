@@ -88,6 +88,7 @@ export function editorFailureMessage(error: unknown): string {
   // Keep that projection idempotent; an edit failure is not a service outage.
   const publicMessages = [
     EDIT_PLAN_CUT_SHORT,
+    "This change needs an explicit timeline decision.",
     "The sampled frames did not cover this timeline. Retry with full video.",
     PAUSE_HELD,
     VISUAL_PAUSE_HELD,

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createEmptyWorkspace, type Asset } from "@contracts/workspace";
-import { nextMediaLinkRefresh, renewWorkspaceMediaLinks } from "./workspace-media-links";
+import { nextMediaLinkRefresh, renewDueWorkspaceMediaLinks, renewWorkspaceMediaLinks } from "./workspace-media-links";
 
 const asset = (id = "a", expires = 1000): Asset => ({
   id, name: "My renamed clip", kind: "video", contentType: "video/mp4", size: 42,
@@ -26,5 +26,34 @@ describe("workspace media renewal", () => {
     expect(nextMediaLinkRefresh([asset()], 900000)).toBe(40000);
     expect(nextMediaLinkRefresh([asset()], 1000000)).toBe(0);
     expect(nextMediaLinkRefresh([{ ...asset(), url: "blob:local" }])).toBeNull();
+  });
+
+  it("uses an equal revision to renew only due links and keeps local content", () => {
+    const current = { ...createEmptyWorkspace("me@example.com"), assets: [asset(), asset("b", 2000)], revision: 7 };
+    const incoming = {
+      ...createEmptyWorkspace("me@example.com"), revision: 7,
+      assets: [{ ...asset("a", 3000), name: "Old name" }, asset("b", 3000), asset("deleted", 3000)],
+    };
+    expect(renewDueWorkspaceMediaLinks(current, incoming, 939999)).toBe(current);
+    const next = renewDueWorkspaceMediaLinks(current, incoming, 940000);
+    expect(next.assets).toEqual([{ ...current.assets[0], url: incoming.assets[0].url }, current.assets[1]]);
+    expect(next.assets[1]).toBe(current.assets[1]);
+    expect(next.projects).toBe(current.projects);
+    expect(next.revision).toBe(7);
+    expect(renewDueWorkspaceMediaLinks(next, incoming, 1000000)).toBe(next);
+  });
+
+  it("does not rotate unrelated URLs for missing, stale or mismatched sources", () => {
+    const current = { ...createEmptyWorkspace("me@example.com"), assets: [asset(), asset("b", 2000)] };
+    const fresh = asset("a", 3000);
+    for (const replacement of [
+      [], [asset("a", 1060)], [{ ...fresh, url: asset("another", 3000).url }],
+      [{ ...fresh, url: fresh.url.replace("media.example", "other.example") }],
+    ]) {
+      const read = { ...current, assets: [...replacement, asset("b", 3000)] };
+      expect(renewDueWorkspaceMediaLinks(current, read, 1000000)).toBe(current);
+    }
+    const other = { ...createEmptyWorkspace("other@example.com"), assets: [fresh] };
+    expect(renewDueWorkspaceMediaLinks(current, other, 1000000)).toBe(current);
   });
 });

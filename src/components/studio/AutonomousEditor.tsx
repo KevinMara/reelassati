@@ -122,6 +122,9 @@ import {
   checkpointAnalyzerReport,
   type SavedAnalyzerReport,
 } from "@contracts/analyzer-report";
+import {
+  analyzerSelection, assertAnalyzerOperations, assertAnalyzerPreparation, assertAnalyzerResult, selectedAnalyzerDirection,
+} from "@contracts/analyzer-selection";
 import { AnalyzerCorrection, type SaveCorrection } from "./AnalyzerCorrection";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { workspaceSaveError } from "@/lib/workspace-save-error";
@@ -285,6 +288,7 @@ export function AutonomousEditor({
       new URLSearchParams(window.location.search).get("style") ??
       ""
   );
+  const selectedActions = selectedAnalyzerDirection(project, style);
   const grade = gradeScope(project, style);
   const gradeOnly = grade?.range;
   const retryInput = retryActivityId
@@ -342,7 +346,7 @@ export function AutonomousEditor({
   const activeCanvas = styleCanvasInput && JSON.stringify([runKey, styleCanvasInput.value]);
   // A changed project, template or canvas invalidates even a mounted retry.
   if (selectedCanvas && selectedCanvas !== activeCanvas) setSelectedCanvas(undefined);
-  const useStyleCanvas = !gradeOnly && Boolean(activeCanvas && selectedCanvas === activeCanvas);
+  const useStyleCanvas = !selectedActions && !gradeOnly && Boolean(activeCanvas && selectedCanvas === activeCanvas);
   const styleCanvas = project.editStyleTemplate?.blueprint;
   const projectFrameRate = project.frameRate ?? 30;
   const canvasSettingLabel = `${ui("Aspect ratio")} · ${ui("Frame rate")}`;
@@ -397,9 +401,9 @@ export function AutonomousEditor({
     String(project.duration > 0 ? Number(project.duration.toPrecision(3)) : 60)
   );
   const [preferAutomaticDuration, setAutomaticDuration] = useState(true);
-  const automaticDuration = !gradeOnly && preferAutomaticDuration;
+  const automaticDuration = !selectedActions && !gradeOnly && preferAutomaticDuration;
   const durationTarget = resolveEditDurationTarget(
-    gradeOnly ? "none" : durationMode,
+    gradeOnly || selectedActions ? "none" : durationMode,
     minimumDuration,
     maximumDuration
   );
@@ -425,8 +429,8 @@ export function AutonomousEditor({
   // option with different captions under the same project ID.
   const [captionChoice, setCaptionChoice] = useState<ReusableLines>();
   if (!open && captionChoice) setCaptionChoice(undefined);
-  const captionSources = open && captions ? sameRecordingCaptions(project, workspace.projects) : [];
-  const chosenCaptions = open && captions ? captionChoice : undefined;
+  const captionSources = open && captions && !selectedActions ? sameRecordingCaptions(project, workspace.projects) : [];
+  const chosenCaptions = open && captions && !selectedActions ? captionChoice : undefined;
   const [stockOverride, setStockOverride] = useState<boolean>();
   // Restore once when opening a specific failed request. Workspace refreshes
   // while the form is open must not overwrite edits made before resubmission.
@@ -608,6 +612,16 @@ export function AutonomousEditor({
       setFailure(ui("Your edit changed. Please try again with the current timeline."));
       return;
     }
+    let selection: ReturnType<typeof analyzerSelection>;
+    try {
+      const current = getWorkspaceSnapshot();
+      selection = analyzerSelection(project, style, current);
+      if (selection)
+        assertAnalyzerPreparation(project, current.projects.find(p => p.id === project.id));
+    } catch {
+      setFailure(ui("This change needs an explicit timeline decision."));
+      return;
+    }
     // Validate before scope capture, paid preparation, or any provider request.
     if (chosenCaptions && !captionChoiceCurrent(project, getWorkspaceSnapshot().projects, chosenCaptions)) {
       setCaptionChoice(undefined);
@@ -658,6 +672,11 @@ export function AutonomousEditor({
         },
         signal
       );
+      if (selection && !timelineSaveStarted) {
+        const latest = current.projects.find(p => p.id === project.id);
+        assertAnalyzerPreparation(project, latest);
+        analyzerSelection(project, style, current);
+      }
       if (takeScope && !takeScope.current(current))
         throw new Error(ui("Your edit changed. Please try again with the current timeline."));
       if (chosenCaptions && !captionChoiceCurrent(project, current.projects, chosenCaptions))
@@ -920,7 +939,7 @@ export function AutonomousEditor({
           sources: sources.map(source =>
             runWorkspace.assets.find(asset => asset.id === source.id)!
           ),
-          captions: captions && !chosenCaptions,
+          captions: captions && !selection && !chosenCaptions,
           automaticCaptionLayout: delegatesEditChoices(style) && !reviewedDialogue &&
             !chosenCaptions && !referenceBrief && !pendingStyleExamples.length,
           speechTiming: true,
@@ -975,6 +994,10 @@ export function AutonomousEditor({
             return timelineWaveform(asset, signal);
           },
           review: async asset => {
+            // A new layout review would replace the report that identifies
+            // these choices. Leave incomplete evidence for explicit review.
+            if (selection?.source.id === asset.id)
+              throw new Error("This change needs an explicit timeline decision.");
             diagnosticStage = "source-review";
             setStage(ui("Review"));
             setStatus(ui("Reviewing {{name}}…", { name: asset.name }));
@@ -1117,7 +1140,7 @@ export function AutonomousEditor({
             }
           : working.editStyleTemplate?.profile.captionTreatment;
         const protection = automaticCaptionProtection(working, unverifiedPictures);
-        if (!gradeOnly && captionTreatment && (working.transcript.length
+        if (!selection && !gradeOnly && captionTreatment && (working.transcript.length
           ? !working.transcript.some(protection.overlaps)
           : !protection.active)) {
           working.captionStyle = captionTreatment.preset;
@@ -1214,6 +1237,7 @@ export function AutonomousEditor({
               readyWaves.get(a.id) ?? cachedTimelineWaveform(a))
           : [];
         checkCopyInputs();
+        if (selection) assertAnalyzerPreparation(project, working);
         activeSourceRequest = "planning";
         result = await platformApi.generateEditPlan(
           {
@@ -1233,13 +1257,21 @@ export function AutonomousEditor({
             ...(reviewedDialogue ? { reviewedDialogue } : {}),
             command: gradeOnly && grade
               ? `Selective color correction only. The user's entire direction is: ${style.trim()}. Use a numeric style operation on ${gradeOnly.start}–${gradeOnly.end} timeline seconds. Cover that interval exactly once, with targetClipIds covering ${JSON.stringify(grade.targets)}. Aligned linked audio IDs serve only to preserve sync across splits. Use only exposure, temperature, tint, highlights, shadows, whites, blacks, brightness, contrast or saturation. Keep the existing visual style where possible. Do not change duration, composition, motion, audio, transcript, captions or other time ranges. No LUTs, media or additional changes.`
+              : selection
+                ? [
+                    style.trim(),
+                    "Only the selected recommendations authorize edits. Each operation must fit entirely inside one listed timeline window and target only its clip. Other pictures, audio and transcript are context only. No timing changes, transitions, generated media, or global treatments. Leave unsupported changes for manual review.",
+                    JSON.stringify(selection.windows),
+                    captions ? "Caption only when selected and verified against speech." : "Do not add captions.",
+                    referenceBrief ? "Reference style evidence: " + referenceBrief + ". " + REFERENCE_REVIEW_LIMITS : "",
+                  ].filter(Boolean).join("\n")
               : `AUTONOMOUS COMPLETE EDIT. Style: ${style.trim() || AUTOMATIC_EDIT_DIRECTION}. Reference style evidence: ${referenceBrief || "No reference supplied"}. ${durationDirection} ${referenceBrief ? REFERENCE_REVIEW_LIMITS + " " : ""}Brand: ${workspace.brandKit.name}; voice: ${workspace.brandKit.voice}; audience: ${workspace.brandKit.audience}. Review observations in project.sourceReviews use SOURCE timestamps; map them through each clip inPoint/start/speed before editing. Use project.sourceReviews for the recorded footage evidence and project.libraryMedia for eligible Library sources. Build the story form that fits this footage and brief; deliver its opening promise and meaningful ending without forcing an advertising structure. Remove only verified dead space or a demonstrably redundant take. Preserve complete speech, intentional repetition, meaningful pauses and every locked clip. Never call speech silence. Evaluate each retained occurrence on the supplied current timeline and do not cut an already removed passage again. ${captions ? "Use existing/transcribed words for captions; never fabricate spoken dialogue." : "Do not add captions."} Use editable graphic operations for motivated text, callouts, counters, arrows and highlights. Keep them clear of faces and existing source captions. Do not duplicate burned-in captions. Reuse appropriate library media. Choose supporting images and video shots from the story and actual coverage gaps, subject to every explicit user restriction. Use broll operations with parameters.prompt and parameters.mediaKind. Each generated image is 1K and each generated video is 5 seconds; fit the requested insert to its usable length. Prefer relevant licensed stock or owned footage when it achieves the intended picture. The user brief controls generation permission. If it excludes paid or generated media, use existing media and editable graphics only. Never treat these general editing instructions as overriding that restriction. Mark a generated shot parameters.optional=true only if the core story remains complete without it; required coverage is optional=false. This distinction informs the estimate, never a media quota. Do not add decorative filler just to spend credits. No new voiceover or unpriced generation. For audio, duck existing music under speech. Include executable parameters for every operation.${shotLight}`,
             model,
             stock: stockMedia,
             catalogMedia: stockMedia,
-            captionStyling: captions,
+            captionStyling: captions && !selection,
             contentReview: true,
-            transitionPlanning: !gradeOnly,
+            transitionPlanning: !gradeOnly && !selection,
             graphicRequest: style.trim(),
             effort: "max",
             selectedClipIds: [],
@@ -1261,6 +1293,15 @@ export function AutonomousEditor({
         else if (inputsStillCurrent()) planCache.write(cacheKey, working, result, verifiedRepeat);
       }
       checkpoint();
+      if (selection) {
+        try {
+          assertAnalyzerPreparation(project, working);
+          assertAnalyzerOperations(selection, result.changes, result.captionTreatment);
+        } catch (error) {
+          planCache.clear();
+          throw error;
+        }
+      }
       const auditBase = verifiedRepeat === "takes"
         ? verifiedTakeAuditBase(project, working) : project;
       if (gradeOnly) {
@@ -1276,7 +1317,7 @@ export function AutonomousEditor({
         rejectedCaptions.push(op);
         return false;
       });
-      if (captions && (!useFrames || !unverifiedPictures.length ||
+      if (!selection && captions && (!useFrames || !unverifiedPictures.length ||
         (working.transcript.length > 0 && !working.transcript.some(protectedCaptions.overlaps))))
         working = applyAutonomousCaptionTreatment(
           working,
@@ -1342,6 +1383,7 @@ export function AutonomousEditor({
         delegatesEditChoices(style)
       );
       changesToApply = graphicReview.changes;
+      if (selection) assertAnalyzerOperations(selection, changesToApply);
       if (gradeOnly) checkGrade(project, gradeOnly, changesToApply);
       if (pauses.held.length) {
         graphicReview.omittedPauses = pauses.held.filter(op => op.type === "silence" && !pauses.pictureHolds?.has(op.id)).map(op => op.id);
@@ -1619,6 +1661,7 @@ export function AutonomousEditor({
       });
       checkpoint();
       executable = catalogReview.changes;
+      if (selection) assertAnalyzerOperations(selection, executable);
       if (gradeOnly) checkGrade(project, gradeOnly, executable);
       if (catalogReview.omitted.length) {
         receiptReview = autonomousReceiptReview(
@@ -1666,12 +1709,13 @@ export function AutonomousEditor({
         allAssets,
         checkpoint,
         (snapshot, operation) => {
+          if (selection) assertAnalyzerResult(selection, snapshot);
           steps.push({ label: operation.label, project: snapshot });
           events.push({clips:snapshot.clips, operation:operation.id});
           appliedOperations.push({ type: operation.type });
         }
       );
-      if (captions && !chosenCaptions) {
+      if (!selection && captions && !chosenCaptions) {
         const placed = placeFreshAutomaticCaptions(project, working, allAssets, style, checkpoint);
         if (placed !== working) {
           working = placed;
@@ -1693,7 +1737,8 @@ export function AutonomousEditor({
         throw new Error(
           `The AI edit needs correction: ${problems.slice(0, 3).join("; ")}. Your original timeline is intact.`
         );
-      working.duration = gradeOnly ? project.duration : contentDuration(working.clips);
+      if (selection) assertAnalyzerResult(selection, working);
+      working.duration = gradeOnly || selection ? project.duration : contentDuration(working.clips);
       working.playhead = Math.min(working.playhead ?? 0, working.duration);
       checkpoint();
       if (!gradeRun) await verifyUploadRequestScope(scope);
@@ -1901,7 +1946,7 @@ export function AutonomousEditor({
                       }}
                       compact
                     />
-                    {styleCanvasInput && !gradeOnly && (
+                    {styleCanvasInput && !gradeOnly && !selectedActions && (
                       <label className="mt-3 block text-xs">
                         {canvasSettingLabel}
                         <StudioSelect
@@ -2023,7 +2068,7 @@ export function AutonomousEditor({
                         <label className="mt-4 flex items-center gap-2 text-sm">
                           <input
                             type="checkbox"
-                            disabled={busy || Boolean(gradeOnly)}
+                            disabled={busy || Boolean(gradeOnly) || selectedActions}
                             checked={automaticDuration}
                             onChange={e =>
                               setAutomaticDuration(e.target.checked)
@@ -2032,7 +2077,7 @@ export function AutonomousEditor({
                           {ui("Detect ending from content automatically")}
                         </label>
                         <fieldset
-                          disabled={busy || Boolean(gradeOnly)}
+                          disabled={busy || Boolean(gradeOnly) || selectedActions}
                           className="mt-4 space-y-3 text-sm"
                         >
                           <legend className="font-medium">
@@ -2040,7 +2085,7 @@ export function AutonomousEditor({
                           </legend>
                           <StudioSelect
                             aria-label={ui("Edit duration")}
-                            value={durationMode}
+                            value={selectedActions ? "none" : durationMode}
                             onChange={event =>
                               setDurationMode(
                                 event.target.value as "none" | "range"
@@ -2055,7 +2100,7 @@ export function AutonomousEditor({
                               {ui("Preferred duration range")}
                             </option>
                           </StudioSelect>
-                          {durationMode === "range" ? (
+                          {!selectedActions && durationMode === "range" ? (
                             <>
                               <div className="grid gap-3 sm:grid-cols-2">
                                 <label>

@@ -2,6 +2,13 @@ import { describe, expect, it } from "vitest";
 import { editorFailureMessage, editorRateLimitRetryAt } from "./editor-errors";
 
 describe("editor failure copy", () => {
+  it("keeps the Analyzer manual decision distinct from service outages across save and reopen", () => {
+    const message = "This change needs an explicit timeline decision.";
+    expect(editorFailureMessage({ status: 422, reason: "edit_plan_invalid", message })).toBe(message);
+    expect(editorFailureMessage(new Error(message))).toBe(message);
+    expect(editorFailureMessage(message)).toBe(message);
+    expect(editorFailureMessage(message + " private details")).not.toContain("private");
+  });
   it("explains a cut-short plan without confusing it with a review, invalid plan or lost response", () => {
     const text = editorFailureMessage({
       status: 422, reason: "edit_plan_output_limit",

@@ -226,3 +226,79 @@ describe("content-specific automatic caption treatment", () => {
     expect(normalized?.appearance).not.toHaveProperty("custom");
   });
 });
+
+describe("position-only caption treatments", () => {
+  const prior: EditProject = {
+    ...project,
+    captionStyle: "classic",
+    captionAppearance: {
+      position: "top", margin: 17, fontId: "roboto-bold", size: 6.2,
+      outline: 0.14, maxCharacters: 38, color: "#EDFAFA",
+    },
+  };
+  it.each([
+    [{ position: "bottom" }, "bottom", 17],
+    [{ margin: 22 }, "top", 22],
+    [{ position: "bottom", margin: 22 }, "bottom", 22],
+  ] as const)("moves an existing treatment with %o", (appearance, position, margin) => {
+    const frozen = structuredClone(prior);
+    const normalized = normalizeAutonomousCaptionTreatment(prior, {
+      preset: "classic", appearance,
+    });
+    expect(normalized?.appearance).toMatchObject({
+      ...prior.captionAppearance, position, margin,
+    });
+    const applied = applyAutonomousCaptionTreatment(
+      prior, JSON.parse(JSON.stringify(normalized))
+    );
+    expect(applied.captionAppearance).toEqual(normalized?.appearance);
+    expect(applied.transcript).toBe(prior.transcript);
+    expect(applied.clips).toBe(prior.clips);
+    expect(prior).toEqual(frozen);
+    expect(autonomousCaptionDirection(prior, true)).toContain("without restyling");
+    expect(autonomousCaptionDirection(prior, false)).not.toContain("without restyling");
+  });
+
+  it("keeps explicit restyles, new presets, empty aliases and fresh tracks distinct", () => {
+    for (const treatment of [
+      { preset: "classic", appearance: { position: "bottom", size: 5.7 } },
+      { preset: "classic", appearance: {} },
+      { preset: "editorial", appearance: { margin: 22 } },
+    ]) {
+      const current = normalizeAutonomousCaptionTreatment(prior, treatment);
+      expect(current).toEqual(normalizeAutonomousCaptionTreatment(
+        { ...prior, captionAppearance: undefined }, treatment
+      ));
+    }
+    const empty = { ...prior, transcript: [] };
+    const changes = [{ type: "caption", start: 0, end: 1, parameters: { text: "New" } }];
+    const move = { preset: "classic", appearance: { position: "bottom" } };
+    expect(normalizeAutonomousCaptionTreatment(empty, move, changes)).toEqual(
+      normalizeAutonomousCaptionTreatment({ ...empty, captionAppearance: undefined }, move, changes)
+    );
+  });
+
+  it("does not turn a malformed move into a style reset", () => {
+    for (const appearance of [
+      { position: "middle" }, { margin: 41 }, { margin: 0 },
+      { margin: NaN }, { position: "bottom", margin: "22" },
+    ]) {
+      expect(applyAutonomousCaptionTreatment(prior, { preset: "classic", appearance })).toBe(prior);
+    }
+  });
+
+  it("preserves valid animation and refuses to strip it from an untimed track", () => {
+    const animated: EditProject = {
+      ...prior,
+      captionAppearance: { ...prior.captionAppearance, animation: "active-word" },
+    };
+    const move = { preset: "classic", appearance: { margin: 22 } };
+    expect(applyAutonomousCaptionTreatment(animated, move).captionAppearance)
+      .toMatchObject({ ...animated.captionAppearance, margin: 22 });
+    const untimed = {
+      ...animated,
+      transcript: animated.transcript.map(row => ({ ...row, words: undefined })),
+    };
+    expect(applyAutonomousCaptionTreatment(untimed, move)).toBe(untimed);
+  });
+});

@@ -23,7 +23,7 @@ import { AdjustmentAcknowledgement } from "@/lib/adjustment-drafts";
 import { selectedBrand } from "@/lib/workspace-scope";
 import { loadInitialWorkspace } from "@/lib/workspace-load";
 import { WorkspaceSaveLifecycle } from "@/lib/workspace-save-lifecycle";
-import { nextMediaLinkRefresh, renewWorkspaceMediaLinks } from "@/lib/workspace-media-links";
+import { nextMediaLinkRefresh, renewDueWorkspaceMediaLinks } from "@/lib/workspace-media-links";
 import { reconcileAcknowledgedWorkspace, samePendingSnapshot } from "@/lib/workspace-save-reconcile";
 import { workspaceSaveError } from "@/lib/workspace-save-error";
 import { translateUi, useUiText } from "@/lib/i18n/ui";
@@ -67,6 +67,7 @@ interface WorkspaceContextValue {
   ) => Promise<WorkspaceDocument>;
   adoptWorkspace: (workspace: WorkspaceDocument) => void;
   refresh: () => Promise<boolean>;
+  renewMediaLinks: () => Promise<void>;
   refreshProjectList: (signal: AbortSignal, purpose?: "library-import") => Promise<WorkspaceDocument | undefined>;
   retrySave: () => Promise<void>;
   canRetrySave: boolean;
@@ -143,6 +144,14 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     setUnsaved(next);
   }, []);
 
+  const acceptMediaLinks = useCallback((incoming: WorkspaceDocument) => {
+    const renewed = renewDueWorkspaceMediaLinks(currentRef.current, incoming);
+    if (renewed !== currentRef.current) {
+      currentRef.current = renewed;
+      setWorkspace(renewed);
+    }
+  }, []);
+
   const refreshProjectList = useCallback(async (signal: AbortSignal, purpose?: "library-import") => {
     const mutation = mutationRef.current;
     const context = mediaRefreshContext.current;
@@ -167,9 +176,12 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         selectedBrand(scope.ownerEmail) !== scope.brandId ||
         result.workspace.profile.email.toLowerCase() !== scope.ownerEmail ||
         !Number.isSafeInteger(result.workspace.revision) ||
-        result.workspace.revision < serverRevisionRef.current ||
-        (!purpose && result.workspace.revision === serverRevisionRef.current)
+        result.workspace.revision < serverRevisionRef.current
       ) return;
+      if (!purpose && result.workspace.revision === serverRevisionRef.current) {
+        acceptMediaLinks(result.workspace);
+        return;
+      }
 
       currentRef.current = result.workspace;
       serverRevisionRef.current = result.workspace.revision;
@@ -179,7 +191,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     } catch {
       // Keep the current list usable if a passive refresh fails.
     }
-  }, []);
+  }, [acceptMediaLinks]);
 
   const refresh = useCallback(async () => {
     mediaRefreshContext.current += 1;
@@ -234,34 +246,31 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     };
   }, [authLoading, user?.id, refresh]);
 
+  const renewMediaLinks = useCallback(async () => {
+    if (!readyRef.current || document.visibilityState === "hidden" ||
+        mediaRefreshInFlight.current || Date.now() < mediaRefreshAfter.current ||
+        nextMediaLinkRefresh(currentRef.current.assets) !== 0) return;
+    mediaRefreshInFlight.current = true;
+    const context = mediaRefreshContext.current;
+    // This is an authenticated storage read, never an inference request.
+    // Failed reads wait for focus, reconnect or navigation. Returning from
+    // the editor need not change visibility or fire a window focus event.
+    mediaRefreshAfter.current = Date.now() + 60_000;
+    try {
+      const scope = await captureUploadRequestScope();
+      const result = await platformApi.workspace(scope);
+      if (context !== mediaRefreshContext.current || !readyRef.current ||
+          currentRef.current.profile.email.toLowerCase() !== scope.ownerEmail ||
+          selectedBrand(scope.ownerEmail) !== scope.brandId) return;
+      acceptMediaLinks(result.workspace);
+    } catch {
+      // Do not turn a temporary preview refresh failure into a save failure.
+    } finally { mediaRefreshInFlight.current = false; }
+  }, [acceptMediaLinks]);
+
   useEffect(() => {
     if (!ready) return;
-    let active = true;
-    const renewLinks = async () => {
-      if (!active || !readyRef.current || document.visibilityState === "hidden" ||
-          mediaRefreshInFlight.current || Date.now() < mediaRefreshAfter.current ||
-          nextMediaLinkRefresh(currentRef.current.assets) !== 0) return;
-      mediaRefreshInFlight.current = true;
-      const context = mediaRefreshContext.current;
-      // This is an authenticated storage read, never an inference request.
-      // Failed reads wait for a later focus/online event instead of retrying.
-      mediaRefreshAfter.current = Date.now() + 60_000;
-      try {
-        const scope = await captureUploadRequestScope();
-        const result = await platformApi.workspace(scope);
-        if (context !== mediaRefreshContext.current || !readyRef.current ||
-            currentRef.current.profile.email.toLowerCase() !== scope.ownerEmail ||
-            selectedBrand(scope.ownerEmail) !== scope.brandId) return;
-        const renewed = renewWorkspaceMediaLinks(currentRef.current, result.workspace.assets);
-        if (renewed !== currentRef.current) {
-          currentRef.current = renewed;
-          setWorkspace(renewed);
-        }
-      } catch {
-        // Do not turn a temporary preview refresh failure into a save failure.
-      } finally { mediaRefreshInFlight.current = false; }
-    };
-    const onActivity = () => { void renewLinks(); };
+    const onActivity = () => { void renewMediaLinks(); };
     const delay = nextMediaLinkRefresh(workspace.assets);
     const timer = delay === null ? undefined : window.setTimeout(onActivity,
       Math.max(delay, mediaRefreshAfter.current - Date.now(), 0));
@@ -269,13 +278,12 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     window.addEventListener("online", onActivity);
     document.addEventListener("visibilitychange", onActivity);
     return () => {
-      active = false;
       window.clearTimeout(timer);
       window.removeEventListener("focus", onActivity);
       window.removeEventListener("online", onActivity);
       document.removeEventListener("visibilitychange", onActivity);
     };
-  }, [ready, workspace.assets, user?.id]);
+  }, [ready, workspace.assets, user?.id, location.key, renewMediaLinks]);
 
   const updateWorkspace = useCallback(
     async (
@@ -460,6 +468,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       updateWorkspace,
       adoptWorkspace,
       refresh,
+      renewMediaLinks,
       refreshProjectList,
       retrySave,
       canRetrySave: unsaved && !saveConflict && !saving,
@@ -475,6 +484,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       updateWorkspace,
       adoptWorkspace,
       refresh,
+      renewMediaLinks,
       refreshProjectList,
       retrySave,
       unsaved,

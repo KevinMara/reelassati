@@ -10,6 +10,8 @@ export interface RenderSourceMetadata {
   hasAudio: boolean;
   /** 312 samples of confirmed Opus preroll on a millisecond WebM clock. */
   webmOpusPreroll?: true;
+  /** Only the two input seeks confirmed on the current mounted source. */
+  webmVideoSeeks?: { times: readonly number[]; end: number };
   opaquePicture?: { width: number; height: number };
   /** Current render's single, opaque, limited-range 8-bit BT.709 video stream. */
   bt709Sdr?: true;
@@ -75,7 +77,8 @@ export function sourceClockArguments(metadata?: RenderSourceMetadata): string[] 
  * and truncated streams opt out. */
 export async function probeRenderSource(
   engine: ProbeEngine,
-  filename: string
+  filename: string,
+  seekRequest?: readonly number[]
 ): Promise<RenderSourceMetadata> {
   const metadata = await report(engine, filename, [
     "-show_streams",
@@ -147,6 +150,45 @@ export async function probeRenderSource(
     if (typeof opus?.extradata === "string" &&
         /^\s*00000000:\s+4f70 7573 4865 6164 010[12] 3801\s/i.test(opus.extradata))
       result.webmOpusPreroll = true;
+  }
+  if (
+    result.webmOpusPreroll && result.opaquePicture && seekRequest?.length === 2 &&
+    seekRequest.every(s => Number.isSafeInteger(s) && s >= 14 && s < 170) &&
+    result.opaquePicture.width * result.opaquePicture.height <= 1280 * 720 &&
+    video.pix_fmt === "yuv420p" && video.profile === "Profile 0" &&
+    video.r_frame_rate === "24/1" && video.avg_frame_rate === "24/1" &&
+    numeric(format.size) > 0 && numeric(format.size) <= 16 * 1024 * 1024 &&
+    numeric(format.duration) > 0 && numeric(format.duration) <= 170
+  ) {
+    // A nominal frame rate or a keyframe flag alone cannot establish
+    // regular timing or that both seeks actually reach the expected GOP.
+    const packets = async (intervals: string) => {
+      const value = await report(engine, filename, [
+        "-select_streams", "v:0", "-show_entries", "packet=pts,flags",
+        "-read_intervals", intervals,
+      ]);
+      return Array.isArray(value.packets) ? value.packets.map(object) : [];
+    };
+    try {
+      const rows = await packets("%+#4096");
+      const first = Math.round(numeric(video.start_time) * 1000);
+      const end = first / 1000 + rows.length / 24;
+      if (
+        rows.length < 4096 && Math.abs(end - numeric(format.duration)) < 0.05 &&
+        rows.every((p, i) => (p.flags === "K_" || p.flags === "__") &&
+          Number.isSafeInteger(p.pts) && Math.abs(Number(p.pts) - first - i * 1000 / 24) <= 1)
+      ) {
+        const landed = await packets(seekRequest.map(s => s + "%+#1").join(","));
+        if (landed.length === 2 && seekRequest.every((s, i) => {
+          const key = rows.filter(p => p.flags === "K_" && Number(p.pts) <= s * 1000).at(-1);
+          const lead = s * 1000 - Number(key?.pts);
+          return lead >= 100 && lead <= 6000 &&
+            landed[i].flags === "K_" && landed[i].pts === key?.pts;
+        })) result.webmVideoSeeks = { times: [...seekRequest], end };
+      }
+    } catch {
+      // Optional probe. Keep the unseeked path on any incomplete report.
+    }
   }
   const videoEnd = numeric(video.duration);
   const audioEnd = numeric(audio.duration);

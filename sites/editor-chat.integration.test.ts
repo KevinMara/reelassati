@@ -35,6 +35,7 @@ import { initializeSharedCatalog } from "./shared-media-catalog";
 import { VIDEO_ANALYSIS_SCHEMA_VERSION } from "../contracts/video-analysis";
 import {
   AUTONOMOUS_SOURCE_REVIEW_FOCUS,
+  buildAnalyzerOptimization,
   checkpointAnalyzerReport,
   type SavedAnalyzerReport,
 } from "../contracts/analyzer-report";
@@ -678,6 +679,64 @@ describe("foreground K3 auto-edit planning", () => {
   };
   const stillsAt = (...times: number[]) =>
     times.map(sourceTime => ({ clipId: "clip", sourceTime, url }));
+  it("binds Optimize to saved Analyzer choices and releases a conflicting plan", async () => {
+    const previous = nextOutput;
+    const current = async () => (await (await request("/api/workspace")).json()).workspace as WorkspaceDocument;
+    const original = await current();
+    const save = async (value: WorkspaceDocument) => {
+      const saved = await request("/api/workspace", { workspace: value }, "owner@example.com", "PUT");
+      expect(saved.status).toBe(200);
+    };
+    try {
+      const workspace = structuredClone(original);
+      const analysis = videoAnalysisOutput();
+      analysis.recommendations.push({ ...analysis.recommendations[0], start:7, end:10,
+        label:"Fix the exposure", observation:"The product is dark", action:"Increase exposure here" });
+      nextOutput = analysis;
+      const analyzed = await request("/api/ai/analyze", { assetId: "source", platform: "instagram", language: "en" });
+      expect(analyzed.status).toBe(200);
+      const result = await analyzed.json() as SavedAnalyzerReport["result"];
+      workspace.analyzerReports = checkpointAnalyzerReport(workspace.analyzerReports, {
+        assetId:"source", duration:30, platform:"instagram", createdAt:new Date().toISOString(), result,
+      });
+      const target = result.recommendations!.find(r => r.start === 7)!;
+      const handoff = buildAnalyzerOptimization({
+        assetId:"source", sourceName:"Source.mp4", platform:"instagram", duration:30,
+        selectedRecommendationIds:[target.id], reportRecordId:result.provenance.recordId,
+        summary:result.summary, insights:result.insights, recommendations:result.recommendations!,
+      });
+      workspace.projects[0].analyzerOptimization = handoff;
+      await save(workspace);
+      const body = { ...await input(), command:handoff.brief, graphicRequest:handoff.brief,
+        range:{start:0,end:30}, contentReview:true, captionStyling:false, transitionPlanning:false,
+        stock:false, catalogMedia:false };
+      expect(body.project.analyzerOptimization).toEqual(handoff);
+      const before = balance(), calls = providerCalls.length;
+      const path = "/api/ai/edit-plan";
+      const stale = await request(path, { ...body, graphicRequest: handoff.brief.replace("Increase exposure here", "Another edit") });
+      expect(stale.status).toBe(422);
+      expect(providerCalls).toHaveLength(calls);
+      nextOutput = { summary:"Lift the midtones", changes:[{ ...grade, start:2, end:5 }] };
+      const unsafe = await request(path, body);
+      const rejection = await unsafe.json();
+      expect(unsafe.status, JSON.stringify(rejection.validation)).toBe(422);
+      expect(rejection).toMatchObject({ creditReceipt:{status:"released",credits:0},
+        error:"This change needs an explicit timeline decision.",
+        validation:{ reason:"selection_conflict" } });
+      expect(balance()).toBe(before);
+      expect(JSON.stringify(providerCalls[calls])).toContain("selectedAnalyzerWindows");
+      nextOutput = { summary:"Lift the product exposure", changes:[grade] };
+      const accepted = await request(path, body);
+      const ready = await accepted.json();
+      expect(accepted.status, JSON.stringify(ready.validation)).toBe(200);
+      expect(ready.changes).toHaveLength(1);
+      expect(ready.changes[0]).toMatchObject({ ...grade, status:"proposed" });
+      expect(balance()).toBe(before-5);
+    } finally {
+      nextOutput = previous;
+      await save({ ...original, revision:(await current()).revision });
+    }
+  });
   it.each(["Build", "Estimate"])("certifies a narrower running grade once from %s without another hold", async origin => {
     const previous = nextOutput, before = balance(), calls = providerCalls.length;
     const current = async () => (await (await request("/api/workspace")).json()).workspace as WorkspaceDocument;

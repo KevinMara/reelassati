@@ -1,5 +1,7 @@
 import type { Asset, WorkspaceDocument } from "@contracts/workspace";
 
+const RENEW_BEFORE_MS = 60_000;
+
 export function signedMediaIdentity(url: string) {
   try {
     const parsed = new URL(url, "https://workspace.invalid");
@@ -16,7 +18,7 @@ export function nextMediaLinkRefresh(assets: Asset[], now = Date.now()) {
     const media = signedMediaIdentity(asset.url);
     return media ? [media.expires] : [];
   });
-  return expirations.length ? Math.max(0, Math.min(...expirations) - now - 60_000) : null;
+  return expirations.length ? Math.max(0, Math.min(...expirations) - now - RENEW_BEFORE_MS) : null;
 }
 
 /** A link refresh is not a workspace reload or save acknowledgement. Keep
@@ -35,4 +37,24 @@ export function renewWorkspaceMediaLinks(current: WorkspaceDocument, incoming: A
     return { ...asset, url: replacement!.url };
   });
   return changed ? { ...current, assets } : current;
+}
+
+/** Reuse an authenticated read even when the revision did not change.
+ * A missing or revoked source must not keep rotating unrelated URLs and
+ * rescheduling the renewal timer every minute. */
+export function renewDueWorkspaceMediaLinks(
+  current: WorkspaceDocument,
+  incoming: WorkspaceDocument,
+  now = Date.now()
+) {
+  if (current.profile.email.toLowerCase() !== incoming.profile.email.toLowerCase())
+    return current;
+  const cutoff = now + RENEW_BEFORE_MS;
+  const due = new Set(current.assets.filter(a =>
+    (signedMediaIdentity(a.url)?.expires ?? Infinity) <= cutoff
+  ).map(a => a.id));
+  if (!due.size) return current;
+  return renewWorkspaceMediaLinks(current, incoming.assets.filter(a =>
+    due.has(a.id) && (signedMediaIdentity(a.url)?.expires ?? 0) > cutoff
+  ));
 }

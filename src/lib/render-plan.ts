@@ -1,6 +1,6 @@
 import { shortCanvasColor } from "./short-canvas";
 import { normalizeVisual } from "@contracts/clip-visual";
-import { matrixColorLookup } from "./color-grade";
+import { colorGradeFilter, matrixColorLookup } from "./color-grade";
 import { visualLayerSourceFilter } from "./visual-layer-rendering";
 import {
   colorLutFilename,
@@ -179,6 +179,32 @@ export function buildRenderPlan(
     filters.push(
       `anullsrc=r=48000:cl=stereo,atrim=end_sample=${Math.round(duration * 48000)}[silence]`
     );
+  // The preparation pass can request two bounded seeks. Authorization
+  // comes only from the actual mounted file during this export.
+  const seekRequest =
+    includeAudio && format === "mp4" && frameRate === 30 && resolution === 720 &&
+    inputs.length === 1 && inputs[0].kind === "video" && !inputs[0].catalog &&
+    effectiveClips.length === 2 && mediaClips.length === 2 && !swatch &&
+    mediaClips[0].start + mediaClips[0].duration <= mediaClips[1].start &&
+    mediaClips[0].inPoint + mediaClips[0].duration <= mediaClips[1].inPoint &&
+    mediaClips.every(c => {
+      const v = normalizeVisual(c.visual);
+      return c.track === "video" && (c.lane ?? 1) === 1 &&
+        !c.hidden && !c.muted && (c.volume ?? 1) > 0 && (c.speed ?? 1) === 1 &&
+        c.inPoint >= 15 && !c.shotTransition && !c.transitionHandle &&
+        !c.fadeIn && !c.fadeOut && !c.colorLut && colorGradeFilter(c) === "null" &&
+        v.rotation === 0 && v.opacity === 1 && v.blendMode === "normal" &&
+        v.mask === "none" && !v.keyframes.length &&
+        v.entrance.kind === "none" && v.exit.kind === "none";
+    })
+      ? mediaClips.map(c => Math.floor(c.inPoint) - 1)
+      : undefined;
+  const source = seekRequest && sourceMetadata.get(inputs[0].id);
+  const proof = source?.webmVideoSeeks;
+  const seekVideo = seekRequest && proof && source?.webmOpusPreroll &&
+    !source.terminalVideo && audioIds.has(inputs[0].id) &&
+    seekRequest.every((t, i) => t === proof.times[i] &&
+      mediaClips[i].inPoint + mediaClips[i].duration < proof.end);
   let visual = "base";
   const audio = ["silence"];
   mediaClips.forEach((clip, index) => {
@@ -217,7 +243,7 @@ export function buildRenderPlan(
     args.push("-i", `input-${inputs.indexOf(asset)}`);
     if (!clip.hidden && clip.track !== "audio" && asset.kind !== "audio") {
       filters.push(
-        `[${index}:v]${visualLayerSourceFilter(clip, { width, height, frameRate }, { scope: index, still: asset.kind === "image", metadata, bt709, colorLuts, registerMatrix, canvasColor: swatch })}[v${index}]`
+        `[${seekVideo ? index + mediaClips.length : index}:v]${visualLayerSourceFilter(clip, { width, height, frameRate }, { scope: index, still: asset.kind === "image", metadata, bt709, colorLuts, registerMatrix, canvasColor: swatch })}[v${index}]`
       );
       filters.push(
         ...visualCompositeFilters(
@@ -263,6 +289,17 @@ export function buildRenderPlan(
       audio.push(`a${index}`);
     }
   });
+  // Leave the original Opus inputs and their sample clocks intact.
+  // Seek video alone. Undo FFmpeg's seek rebasing and the verified 7 ms
+  // container shift before the existing 12 MHz sampling filter.
+  if (seekVideo) {
+    for (const second of seekRequest) {
+      args.push(
+        "-ss", String(second), "-noaccurate_seek",
+        "-itsoffset", (second - 0.007).toFixed(3), "-an", "-i", "input-0"
+      );
+    }
+  }
   const captions = projectDisplayCaptions(project).filter(
     s => s.text.trim() && s.end > s.start && s.start < duration
   );
@@ -417,6 +454,7 @@ export function buildRenderPlan(
     inputs,
     luts,
     gradeLuts,
+    seekRequest,
     ass: finalAss,
     assFiles,
     duration,

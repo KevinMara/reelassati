@@ -11,6 +11,7 @@ import { plannerSourceContacts } from "../contracts/source-contact";
 import { cameraCues, CAMERA_COMPARISON, compareAutomaticCamera } from "./automatic-camera";
 import { guardEndingOffer } from "./ending-offer";
 import { reviewedDialogueForPlan, REVIEWED_DIALOGUE_GUIDANCE } from "../contracts/reviewed-dialogue";
+import { analyzerSelection, assertAnalyzerOperations, assertAnalyzerPreparation } from "../contracts/analyzer-selection";
 import { automaticCatalogQuery, canAuthorizeGraphics, delegatesEditChoices, DETECT_ENDING, OPEN_DURATION } from "../contracts/automatic-direction";
 import {
   compileGradeOnly, gradeOnlyContext, gradeOnlyScope, GRADE_ONLY_DIRECTION,
@@ -7219,6 +7220,15 @@ async function handleAi(
       ? { ...project, analyzerOptimization: savedProject.analyzerOptimization }
       : project;
     const graphicRequest = stringValue(input.graphicRequest);
+    let selection: ReturnType<typeof analyzerSelection>;
+    if (input.contentReview === true) {
+      try {
+        selection = analyzerSelection(graphicProject, graphicRequest, presetWorkspace);
+        if (selection) assertAnalyzerPreparation(graphicProject, savedProject);
+      } catch {
+        return errorResponse("This change needs an explicit timeline decision.", 422);
+      }
+    }
     const quotedGraphicRequest = canAuthorizeGraphics(graphicProject, graphicRequest)
       ? graphicRequest : "";
     const gradeHistory = grade && savedProject?.editorChat?.messages;
@@ -7361,6 +7371,7 @@ async function handleAi(
         ? input.selectedClipIds.slice(0, 20)
         : [],
       selectedRange: input.range,
+      ...(selection ? { selectedAnalyzerWindows: selection.windows } : {}),
       presetCatalog: transitionPlanning ? designCatalog : {
         ...designCatalog, transitions: [], personalTransitions: [],
       },
@@ -7381,7 +7392,7 @@ async function handleAi(
     };
     analysisControl.diagnosticStage = "credit-reservation";
     const captionStyling =
-      input.captionStyling === true &&
+      !selection && input.captionStyling === true &&
       input.localOnly !== true &&
       !input.selectedClipIds?.length &&
       (!input.range || (input.range.start <= 0 && input.range.end >= duration));
@@ -7394,6 +7405,7 @@ async function handleAi(
         : "No video review is available for this plan. In the summary, attribute picture evidence only to sampled frames. Never claim a source review, playback or listening. Any supplied speech timing or browser measurement is separate evidence.",
     ].join(" ") : "";
     const baseCaptionDirection = [
+      selection ? "selectedAnalyzerWindows are the only editable intervals. Every change must fit one exact window and target that clip. Other scenes are evidence only. Keep the clock and global appearance unchanged. Do not generate media or alter existing graphics. Report unsupported requests for human review." : "",
       inferDirection ? DIRECTION_GUIDANCE : "",
       inferDirection && !grade && !project.referenceStyleBrief?.trim() &&
         graphicSources.some(source => source.nativeId)
@@ -7611,8 +7623,9 @@ async function handleAi(
           // receipt. Never return raw model labels, payloads, or a retry command.
           return json(
             {
-              error:
-                "The edit plan could not pass the executable timeline checks. No edit was applied.",
+              error: selection && validation.reason === "selection_conflict"
+                ? "This change needs an explicit timeline decision."
+                : "The edit plan could not pass the executable timeline checks. No edit was applied.",
               code: "edit_plan_invalid",
               reason: "edit_plan_invalid",
               reference: invocation.id,
@@ -7639,6 +7652,12 @@ async function handleAi(
           captionTreatment?: ReturnType<typeof normalizeAutonomousCaptionTreatment>,
           qualityReview?: EditPlanQualityReview
         ) => {
+          // Recheck the final candidate after coverage repairs, timing alignment,
+          // cue insertion and mixed-track work, before signing or charging.
+          if (selection) {
+            try { assertAnalyzerOperations(selection, changes, captionTreatment); }
+            catch (error) { return rejectPlan(error, changes); }
+          }
           const normalizedProjection = {
             summary,
             ...(editorialCoverage ? { editorialCoverage } : {}),
@@ -7956,6 +7975,7 @@ async function handleAi(
               }));
           }
           validationStage = "executable";
+          if (selection) assertAnalyzerOperations(selection, changes);
           assertExecutableEditPlan(changes);
           validationStage = "trim";
           assertAutonomousTrimSemantics(project, changes);
