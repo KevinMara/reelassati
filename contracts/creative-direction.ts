@@ -9,6 +9,7 @@ import { endingOfferCheck } from "./ending-offer";
 import type { SourceContact } from "./source-contact";
 import type { SourceVisualEvidence } from "./source-visual-evidence";
 import { pairedLabelChanges, type PairedLabelInput } from "./paired-label-changes";
+import { statementIntervals } from "./short-clips";
 
 /** These are competing ways to cut a particular moment, never a classification
  * of the entire project. We keep the original clocks and put competing cues
@@ -136,7 +137,11 @@ function delayedView(rows: SourceObservation[], picture?: SourceVisualEvidence) 
   return { lift, view };
 }
 
-type DetailSource = { assets: readonly Asset[]; packet: readonly SourceEvidence[] };
+type DetailSource = {
+  assets: readonly Asset[];
+  packet: readonly SourceEvidence[];
+  multilingual?: boolean;
+};
 
 // Measure only the fitted picture. An original can still be sampled by the
 // provider, and spoken words cannot locate a face or establish edge clearance.
@@ -416,6 +421,33 @@ function speechContext(
     return [{ ...a, ...span, basis: "adjacent timed words for context" }];
   });
   return seen.size ? result : undefined;
+}
+
+// Never infer a pair from two cuts, a stale caption, a partial passage or
+// an omitted middle row. Forward pointers to the measured material only.
+function statementChecks(
+  clip: EditProject["clips"][number],
+  rows: ReturnType<typeof buildEditorialSpeechEvidence>,
+  duration: number
+) {
+  if (clip.locked || rows.length < 2) return;
+  for (const [i, row] of rows.entries()) {
+    if (row.clipId !== clip.id || row.assetId !== clip.assetId || row.partial ||
+        row.provisionalWords?.length || "cueWords" in row ||
+        ("id" in row && row.id !== "speech:" + i) ||
+        !(row.start >= clip.start && row.end > row.start &&
+          row.end <= Math.min(duration, clip.start + clip.duration) + 1e-6) ||
+        (i && rows[i - 1].end > row.start + 1e-6)) return;
+  }
+  const pairs = statementIntervals(rows.map((row, i) => ({
+    id: "speech:" + i, text: row.text, speaker: row.speaker,
+    start: row.start, end: row.end, words: row.words,
+  })), duration);
+  if (!pairs.length) return;
+  const selected = pairs.length > 3 ? [pairs[0], pairs[Math.floor(pairs.length / 2)], pairs.at(-1)!] : pairs;
+  return selected.map(({ at, pivot, until }) => ({
+    clipId: clip.id, at: round(at), pivot: round(pivot), until: round(until),
+  }));
 }
 
 export function creativeDirection(
@@ -776,6 +808,14 @@ export function creativeDirection(
     : undefined;
   const phoneFraming = detailSource && speakers.size <= 1
     ? phoneFramingChoice(project, detailSource, speech) : undefined;
+  const spoken = options.find(o => o.form === "exchange" || o.form === "explanation");
+  const statementPairs = detailSource && !detailSource.multilingual && spoken && !hold && !project.editStyleTemplate &&
+    !project.referenceStyleBrief?.trim() && !project.analyzerOptimization &&
+    clips.length === 1 && project.clips.length === 1 && audible.includes(clips[0])
+    ? statementChecks(clips[0], measured, project.duration) : undefined;
+  if (spoken && statementPairs) {
+    spoken.cut += " In statementPairs listen from at through until. Check what follows the pivot before using the earlier claim as a hook. Preserve the time qualifiers and the current answer. Verify negations against the sound. A comparison need not be a reversal.";
+  }
   return {
     version: 1,
     mode: project.editStyleTemplate
@@ -793,6 +833,7 @@ export function creativeDirection(
     primaryShots: clips.length,
     speakerLabels: speakers.size,
     continuity: {
+      ...(statementPairs ? { statementPairs } : {}),
       ...(phoneFraming ? { phoneFraming } : {}),
       ...(contacts.length && options.some(o => o.form === "contact")
         ? { sourceContacts: contacts.map(c => ({

@@ -65,7 +65,7 @@ export function StyleRange({
       <span className="flex justify-between gap-3">
         <span className="text-muted-foreground">{label}</span>
         <span className="tabular-nums">
-          {Number(value.toFixed(2))}
+          {Number(value.toFixed(step < 0.01 ? 3 : 2))}
           {unit}
         </span>
       </span>

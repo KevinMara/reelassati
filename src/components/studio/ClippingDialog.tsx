@@ -61,6 +61,16 @@ type OpenShort = (project: EditProject, autoEdit: boolean) => void;
 function shortTitle(value: string) {
   const line = value.replace(/\s+/gu, " ").trim();
   if (line.length <= 100) return line;
+  // Prefer a whole thought to the first few words of the next sentence.
+  if (typeof Intl.Segmenter === "function") {
+    let cleanEnd = 0;
+    for (const { index, segment } of new Intl.Segmenter(undefined, { granularity: "sentence" }).segment(line)) {
+      const end = index + segment.trimEnd().length;
+      if (end > 100) break;
+      if (end >= 50) cleanEnd = end;
+    }
+    if (cleanEnd) return line.slice(0, cleanEnd);
+  }
   const boundary = line.lastIndexOf(" ", 100);
   if (boundary >= 65) return line.slice(0, boundary);
   if (typeof Intl.Segmenter !== "function") {
@@ -527,11 +537,14 @@ function ClipReview({
       duration,
       preset,
       segments: speech?.segments,
+      audioAbsent: (review?.observations?.length || !observations?.length
+        ? review?.audio : report?.result.review?.audio) === "absent",
       observations: observations?.length
         ? observations.map(o => ({
             start: o.start,
             end: o.end,
             text: o.visualEvidence || o.audioEvidence,
+            audioEvidence: o.audioEvidence,
           }))
         : review?.moments.map(m => ({
             start: m.start,

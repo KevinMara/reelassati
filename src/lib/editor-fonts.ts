@@ -7,12 +7,18 @@ import {
 import { normalizeGraphic } from "@contracts/motion-graphics";
 import { effectiveTimelineClips } from "@contracts/timeline-mixer";
 import type { EditProject } from "@contracts/workspace";
+import { projectDisplayCaptions } from "@contracts/speech-cut-boundaries";
+import { captionTypeface } from "./caption-font";
 
 /** One checked copy per exact face across captions and visible authored
  * graphics. Native titles resolve their fonts in their own renderer. */
 export function renderFontIds(project: EditProject) {
   const ids = new Set<string>();
-  const caption = editorFont(project.captionAppearance?.fontId);
+  const appearance = captionTypeface(
+    project.transcript?.length ? projectDisplayCaptions(project) : [],
+    project.captionStyle, project.captionAppearance
+  );
+  const caption = editorFont(appearance?.fontId);
   if (caption) ids.add(caption.id);
   for (const clip of effectiveTimelineClips(project)) {
     if (

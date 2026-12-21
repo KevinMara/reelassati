@@ -1,6 +1,7 @@
 import { it, expect } from "vitest";
 import type { EditProject, TimelineClip } from "./workspace";
 import { creativeDirection } from "./creative-direction";
+import { buildEditorialSpeechEvidence } from "./editorial-evidence";
 import { planningFootage, encodeEditRequest } from "./planning-footage";
 
 function makeProject(picture: string) {
@@ -44,6 +45,46 @@ function makeProject(picture: string) {
     ],
   } as unknown as EditProject;
 }
+it("carries both timed statements through a rate change, even without displayed captions", () => {
+  const p = makeProject("");
+  p.sourceReviews = [];
+  p.clips[0].outPoint = 14;
+  p.sourceSpeech = [{ assetId: "a", segments: [
+    { id: "q", start: 4, end: 5, text: "What did you recommend?", speaker: "Q" },
+    { id: "a", start: 5, end: 7, text: "I used to say, “Use the bridge.", speaker: "A" },
+    { id: "b", start: 7, end: 8, text: "Avoid the road.”", speaker: "A" },
+    { id: "c", start: 8.3, end: 10, text: "But now I say, “Use the road.", speaker: "A" },
+    { id: "d", start: 10, end: 13, text: "The bridge is shut.”", speaker: "A" },
+  ] }];
+  const directions = () => creativeDirection(p, undefined, undefined, [], undefined, undefined, true,
+    { assets: [], packet: [] });
+  const result = directions();
+  expect(result.continuity.statementPairs).toEqual([{ clipId: "take", at: 3.5, pivot: 5.15, until: 7.5 }]);
+  expect(result.options.some(o => o.cut.includes("statementPairs"))).toBe(true);
+  expect(result.options.at(-1)?.form).toBe("preserve");
+  expect(JSON.stringify(result)).not.toContain("Use the road");
+  expect(creativeDirection(p).continuity.statementPairs).toBeUndefined();
+  expect(creativeDirection(p, undefined, undefined, [], undefined, undefined, true,
+    { assets: [], packet: [], multilingual: true }).continuity.statementPairs).toBeUndefined();
+  const uncertain = buildEditorialSpeechEvidence(p);
+  uncertain[2].provisionalWords = [{ wordIndex: 0, reason: "wording" }];
+  expect(creativeDirection(p, undefined, uncertain, [], undefined, undefined, true,
+    { assets: [], packet: [] }).continuity.statementPairs).toBeUndefined();
+  p.sourceSpeech[0].segments[2].speaker = undefined;
+  expect(directions().continuity.statementPairs).toBeUndefined();
+  p.sourceSpeech[0].segments[2].speaker = "A";
+  p.sourceSpeech[0].segments[3].speaker = "B";
+  expect(directions().continuity.statementPairs).toBeUndefined();
+  p.sourceSpeech[0].segments[3].speaker = "A";
+  for (const change of [{locked:true}, {muted:true}, {volume:0}, {outPoint:12}, {inPoint:5.5}]) {
+    const original = p.clips[0];
+    p.clips[0] = { ...original, ...change };
+    expect(directions().continuity.statementPairs).toBeUndefined();
+    p.clips[0] = original;
+  }
+  p.referenceStyleBrief = "Keep the supplied pace.";
+  expect(directions().continuity.statementPairs).toBeUndefined();
+});
 it("picks distinct treatments and projects the retained picture through speed and trim", () => {
   const road = creativeDirection(
     makeProject("Le auto si avvicinano ed escono a sinistra")

@@ -69,6 +69,7 @@ interface WorkspaceContextValue {
   refresh: () => Promise<boolean>;
   renewMediaLinks: () => Promise<void>;
   refreshProjectList: (signal: AbortSignal, purpose?: "library-import") => Promise<WorkspaceDocument | undefined>;
+  watchProjectList: () => () => void;
   retrySave: () => Promise<void>;
   canRetrySave: boolean;
 }
@@ -100,6 +101,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const [unsaved, setUnsaved] = useState(false);
   const unsavedRef = useRef(false);
   const saveChannel = useRef<BroadcastChannel | null>(null);
+  const projectList = useRef<{ pending?: symbol; check?: () => void }>({});
   const currentRef = useRef(workspace);
   const saveChainRef = useRef(Promise.resolve());
   const queuedSnapshots = useRef(new Set<{ workspace: WorkspaceDocument; epoch: number }>());
@@ -130,14 +132,24 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       ? currentRef.current : undefined, []);
 
   useEffect(() => {
-    if (typeof BroadcastChannel === "undefined") return;
+    if (authLoading || !user?.id || typeof BroadcastChannel === "undefined") return;
     const channel = new BroadcastChannel(WORKSPACE_SAVES_CHANNEL);
+    const list = projectList.current;
     saveChannel.current = channel;
+    // Keep only an invalidation, even while the board is unmounted. This
+    // channel never receives its own posts and carries no workspace data.
+    channel.onmessage = event => {
+      if (event.data !== null) return;
+      list.pending = Symbol();
+      list.check?.();
+    };
     return () => {
+      list.pending = undefined;
       saveChannel.current = null;
+      channel.onmessage = null;
       channel.close();
     };
-  }, []);
+  }, [authLoading, user?.id]);
 
   const setWorkspaceUnsaved = useCallback((next: boolean) => {
     unsavedRef.current = next;
@@ -153,6 +165,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const refreshProjectList = useCallback(async (signal: AbortSignal, purpose?: "library-import") => {
+    const pending = projectList.current.pending;
     const mutation = mutationRef.current;
     const context = mediaRefreshContext.current;
     const clean = () =>
@@ -178,6 +191,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         !Number.isSafeInteger(result.workspace.revision) ||
         result.workspace.revision < serverRevisionRef.current
       ) return;
+      // Only a valid read can consume a signal, and only the one it saw.
+      if (pending === projectList.current.pending) projectList.current.pending = undefined;
       if (!purpose && result.workspace.revision === serverRevisionRef.current) {
         acceptMediaLinks(result.workspace);
         return;
@@ -193,7 +208,35 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     }
   }, [acceptMediaLinks]);
 
+  const watchProjectList = useCallback(() => {
+    const list = projectList.current;
+    const lifetime = new AbortController();
+    const { signal } = lifetime;
+    let reading = false;
+    const read = async (visible = false) => {
+      if (signal.aborted || reading || (!visible && !list.pending)) return;
+      const pending = list.pending;
+      reading = true;
+      await refreshProjectList(signal);
+      reading = false;
+      // Coalesce signals during a read. A failed read alone must not loop.
+      if (list.pending && list.pending !== pending) void read();
+    };
+    const check = () => void read();
+    list.check = check;
+    window.addEventListener("online", check, { signal });
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible") void read(true);
+    }, { signal });
+    check();
+    return () => {
+      lifetime.abort();
+      if (list.check === check) list.check = undefined;
+    };
+  }, [refreshProjectList]);
+
   const refresh = useCallback(async () => {
+    const pending = projectList.current.pending;
     mediaRefreshContext.current += 1;
     const epoch = saveLifecycle.current.reset();
     uncertainSave.current = null;
@@ -210,6 +253,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       );
       if (!result) return false;
       if (!saveLifecycle.current.current(epoch)) return false;
+      if (pending === projectList.current.pending) projectList.current.pending = undefined;
       initialRead.current = mutationRef.current === 0;
       mutationRef.current += 1;
       setWorkspace(result.workspace);
@@ -470,6 +514,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       refresh,
       renewMediaLinks,
       refreshProjectList,
+      watchProjectList,
       retrySave,
       canRetrySave: unsaved && !saveConflict && !saving,
     }),
@@ -486,6 +531,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       refresh,
       renewMediaLinks,
       refreshProjectList,
+      watchProjectList,
       retrySave,
       unsaved,
       saveConflict,

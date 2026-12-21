@@ -240,6 +240,13 @@ it.each([
   const {p,measures} = fixture(lines);
   const old = structuredClone(p);
   const result = revealCorrection(p,measures,"");
+  for (const request of ["Fai tu", "Auto", "Tú decides", "You decide, please."]) {
+    expect(revealCorrection(p, measures, request)).toEqual(result);
+    expect(revealCorrection(p, [], request)).toBe(p);
+  }
+  for (const request of ["Fai tu, ma anticipa la risposta", "Auto without captions"]) {
+    expect(revealCorrection(p, measures, request)).toBe(p);
+  }
   const row = result.transcript.at(-1)!;
   const last = row.words!.at(-1)!;
   expect(numberRevealAt(row)).toBe(last.start);

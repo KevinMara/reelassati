@@ -4,7 +4,8 @@ import { captionRuns, captionMotion } from "@contracts/caption-runs";
 import { captionMotionFrame } from "@contracts/caption-motion";
 import type { TranscriptSegment } from "@contracts/workspace";
 import { captionFrameTime, captionOnFrameGrid, captionTextCss } from "@/lib/caption-rendering";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { captionTypeface } from "@/lib/caption-font";
 import { loadEditorFont } from "@/lib/editor-fonts";
 import { useUiText } from "@/lib/i18n/ui";
 import { missingEditorFontCharacters } from "@contracts/editor-fonts";
@@ -25,7 +26,9 @@ export function CaptionLayer({
   /** Center the style specimen independently of its position in the video. */
   sample?: boolean;
 }) {
-  const p = getCaptionPreset(presetId, appearance);
+  const resolved = useMemo(() => captionTypeface(segments, presetId, appearance),
+    [segments, presetId, appearance]);
+  const p = getCaptionPreset(presetId, resolved);
   const ui = useUiText();
   const fontId = p.fontId ?? "";
   const [loaded, setLoaded] = useState("");

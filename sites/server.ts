@@ -105,7 +105,7 @@ import {
   mergeEditorialCoverageRepair,
   EDITORIAL_COVERAGE_REPAIR_DIRECTION,
 } from "../contracts/editorial-coverage-repair";
-import { assertPlannedAutonomousComposition } from "../contracts/autonomous-operation-order";
+import { assertPlannedAutonomousComposition, trimPreservesTimelineClock } from "../contracts/autonomous-operation-order";
 import { AUTO_EDIT_DETAIL_LIMIT } from "../contracts/editor-chat";
 import {
   EditPlanValidationError,
@@ -7477,7 +7477,11 @@ async function handleAi(
               captionStyling && input.graphicRequest === "" ? answerHold : undefined,
               !grade && !reviewedDialogue && !project.transcript.length,
               !grade && !frameRetry && !reviewedDialogue && !caution && !graphicProject.analyzerOptimization
-                ? { assets: presetWorkspace.assets, packet: sourceEvidence }
+                ? {
+                    assets: presetWorkspace.assets,
+                    packet: sourceEvidence,
+                    multilingual: !!planningContext.multilingualClips?.length,
+                  }
                 : undefined
             )
           : undefined;
@@ -8572,15 +8576,43 @@ async function handleAi(
         if (automaticTreatment || preservedScenes.length || changes.some(operation => operation.type === "transition" || isGraphicLinkedSound(operation))) {
           try {
             validationStage = "composition";
-            const review = preflightAutonomousPlan(
+            const checkDraft = (candidate: EditOperation[]) => preflightAutonomousPlan(
               qualityProject,
-              changes,
+              candidate,
               qualityAssets,
               checkpoint,
               { request: graphicRequest },
               preservedScenes,
-              Boolean(automaticTreatment)
+              Boolean(automaticTreatment),
+              automaticTreatment?.continuity.statementPairs
             );
+            let review: AutonomousGraphicReview;
+            try {
+              review = checkDraft(changes);
+            } catch (error) {
+              // Only withdraw an isolated cut. A moving trim, dependent insert
+              // or another structural change needs a separate editorial choice.
+              if (!(error instanceof EditPlanValidationError) ||
+                  error.reason !== "audit_spoken_context_lost") throw error;
+              const cuts = changes.filter(op => op.type === "silence" || op.type === "trim");
+              const keep = changes.filter(op => op !== cuts[0]);
+              if (cuts.length !== 1 || !keep.length ||
+                  (cuts[0].type === "trim" && !trimPreservesTimelineClock(qualityProject, cuts[0])) ||
+                  !keep.every(op => op.type === "style" && op.end <= cuts[0].end &&
+                    (cuts[0].type === "trim" ? op.start >= cuts[0].start : op.end <= cuts[0].start))) throw error;
+              assertExecutableEditPlan(keep);
+              assertPlannedAutonomousComposition(qualityProject, keep);
+              review = checkDraft(keep);
+              changes = keep;
+              const reason = "The proposed cut lost context from the current answer. Both statements remain in the edit.";
+              summary = "Prepared " + changes.length + (changes.length === 1 ? " change. " : " changes. ") + reason;
+              editorialNotes = [{ kind: "decision", text: reason }];
+              if (editorialCoverage) editorialCoverage = reconcileEditorialCoverage({
+                ...editorialCoverage,
+                scenes: editorialCoverage.scenes.map(s => s.operationIds.includes(cuts[0].id)
+                  ? { ...s, purpose: "Keep the earlier statement in context.", reason } : s),
+              }, changes);
+            }
             const missing = review.omittedSounds?.filter(item => item.missingGraphic) ?? [];
             if (missing.length) {
               const ids = new Set(missing.map(item => item.operationId));

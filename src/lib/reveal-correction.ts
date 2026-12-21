@@ -34,7 +34,7 @@ export function revealCorrection(
   wave?: TimelineWaveform
 ): EditProject {
   const assetId = project.clips[0]?.assetId;
-  if (!assetId || request !== "") return project;
+  if (!assetId) return project;
   const pair = measuredPair(project, measurements, request, [{ assetId, input:"original" }]);
   if (!pair) return project;
   const copy = correctionPhrases(project,pair);

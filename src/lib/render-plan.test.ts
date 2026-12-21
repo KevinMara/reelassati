@@ -5,6 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Asset, EditProject } from "@contracts/workspace";
 import { buildRenderPlan } from "./render-plan";
+import { renderFontIds } from "./editor-fonts";
+import { captionTypeface } from "./caption-font";
 
 const assets = [
   {
@@ -59,6 +61,31 @@ const project = {
 } as EditProject;
 
 describe("timeline rendering", () => {
+  it("uses the same bundled Devanagari fallback in the preview and default export, preserving named choices", () => {
+    const mixed = { ...project, transcript: [
+      { id: "hi", start: 0, end: 2, text: "अब मैं कहती हूँ" },
+      { id: "en", start: 2, end: 3, text: "Thank you." },
+    ] };
+    const original = JSON.stringify(mixed);
+    const appearance = captionTypeface(mixed.transcript);
+    expect(appearance?.fontId).toBe("notosansdevanagari-semibold");
+    expect(renderFontIds(mixed)).toEqual([appearance?.fontId]);
+    const { ass, args } = buildRenderPlan(mixed, assets, new Set(["video"]), 720);
+    expect(args.join(" ")).toContain("ass=captions.ass:fontsdir=.:shaping=complex");
+    const ordinary = buildRenderPlan(project, assets, new Set(["video"]), 720);
+    expect(ordinary.args.join(" ")).toContain("subtitles=captions.ass:fontsdir=.");
+    expect(ordinary.args.join(" ")).not.toContain("shaping=complex");
+    expect(ass).toContain("Style: Caption,Noto Sans Devanagari SemiBold,");
+    expect(ass).toContain("अब मैं कहती हूँ");
+    expect(ass).toContain("Thank you.");
+    expect(JSON.stringify(mixed)).toBe(original);
+    const explicit = { fontId: "roboto-bold", size: 5 };
+    expect(captionTypeface(mixed.transcript, "classic", explicit)).toBe(explicit);
+    expect(captionTypeface(mixed.transcript, "classic", {fontId:"default", size: 6}))
+      .toEqual({fontId:appearance?.fontId, size:6});
+    expect(captionTypeface(project.transcript)).toBeUndefined();
+    expect(captionTypeface([...mixed.transcript, { id: "ja", start: 3, end: 4, text: "私" }])).toBeUndefined();
+  });
   it("uses the sample clock before trimming only a verified primed WebM", () => {
     function planFor(inPoint: number, confirmed: boolean) {
       const clip = { ...project.clips[0], inPoint, muted: false };

@@ -151,6 +151,27 @@ Which part should I play again?
 Play the complete ending and check the last word.`;
 const original = [question, answer, later].join("\n\n");
 
+it("offers an observed reply without timed words for explicit selection and keeps the preview editable", async () => {
+  const workspace = initial();
+  const observations = [{ start: 5, end: 9, visualEvidence: "The guest smiles.", audioEvidence: "A spoken reply." }];
+  const review = { assetId: asset.id, reviewedAt: "2026-01-01", audio: "present", observations };
+  workspace.projects = [{ id: "original-project", sourceReviews: [review] }] as never;
+  const ui = dialog(structuredClone(workspace));
+  expect(ui.choices()).toEqual([false]);
+  expect(ui.buttons("Create shorts")[0].props.disabled).toBe(true);
+  expect(ui.notes()).toContain("Preview this passage to check that it makes sense on its own.");
+  elements(ui.rows()[0]).filter(n => n.props.type === "number")[1].props.onChange!({ target: { value: "10.1" } });
+  expect(ui.choices()).toEqual([false]);
+  await ui.save(5);
+  expect(ui.errors()).toEqual([]);
+  expect(ui.state.local.projects[0].clips[0]).toMatchObject({ inPoint: 5, outPoint: 10.1 });
+  review.audio = "absent";
+  expect(dialog(workspace).choices()).toEqual([true]);
+  workspace.projects = [];
+  workspace.analyzerReports = [{ assetId: asset.id, result: { insights: observations } }] as never;
+  expect(dialog(workspace).choices()).toEqual([false]);
+});
+
 it("keeps context-dependent passages available for explicit selection", async () => {
   const ui = dialog();
   await ui.load("1\n00:00:01,000 --> 00:00:22,000\nWe made it home.\n\n2\n00:00:26,000 --> 00:00:29,000\nMerci, and thank you.");
@@ -259,6 +280,13 @@ describe("Create shorts with a same-range imported correction", () => {
     } finally {
       Object.defineProperty(Intl, "Segmenter", { value: segmenter, configurable: true });
     }
+  });
+  it("ends a generated long title at a complete question without rewriting the transcript", async () => {
+    const ui = dialog();
+    const lead = "मैं पहले भी कहती थी मत जाइए। आप भी बोलती थी कि वहाँ मत जाइए?";
+    await ui.load(original.replace("Which setting should I check?", lead));
+    const title = elements(ui.rows()[0]).find(n => n.type === "input" && !n.props.type)!;
+    expect(title.props.value).toBe(lead + " Open the panel.");
   });
   it("uses a single line for the title without joining words or flattening the captions", async () => {
     const ui = dialog();

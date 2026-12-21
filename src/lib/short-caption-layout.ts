@@ -10,6 +10,8 @@ export function freshShortCaptionLayout(project: EditProject, asset: Asset, impo
   const { clips, transcript } = project;
   const [clip] = clips;
   const multiline = transcript.some(cue => /[\r\n]/.test(cue.text));
+  const devanagari = transcript.some(cue => /\p{Script=Devanagari}/u.test(cue.text));
+  const fontId = devanagari ? "notosansdevanagari-semibold" : "roboto-bold";
   const { width, height } = asset;
   if (
     !width || !height || !Number.isFinite(width) || !Number.isFinite(height) ||
@@ -25,17 +27,22 @@ export function freshShortCaptionLayout(project: EditProject, asset: Asset, impo
       (i > 0 && cue.start < transcript[i - 1].end) ||
       !cue.text.trim() || cue.text.length > 120 ||
       (multiline && (cue.words || cue.emphasis || cue.captionSide || cue.numberReveal)) ||
-      missingEditorFontCharacters("roboto-bold", cue.text).length > 0
+      missingEditorFontCharacters(fontId, cue.text).length > 0
     )
   ) return;
 
   // Prefer one or two readable lines. A long imported cue without finer
   // timings must stay intact. Limit its footprint rather than shrinking it
   // into two condensed lines or spreading it over the source picture.
-  for (const [size, maxLines] of [[6.2, 2], [5.6, 2], [5.2, 2], [4.8, 3]]) {
+  const choices = [[6.2, 2], [5.6, 2], [5.2, 2]];
+  if (devanagari && !multiline) choices.push([5.4, 3]);
+  choices.push([4.8, 3]);
+  for (const [size, maxLines] of choices) {
     const appearance = {
       wrap: "phrase-v1" as const,
-      fontId: "roboto-bold", size, margin: 17, maxCharacters: 38,
+      // Vowel signs and conjuncts can use several code points. The same
+      // measured width limit and whole-word check still apply to every line.
+      fontId, size, margin: 17, maxCharacters: devanagari ? 56 : 38,
       position: "top" as const, outline: 0.14,
     };
     const preset = getCaptionPreset("classic", appearance);
@@ -46,12 +53,14 @@ export function freshShortCaptionLayout(project: EditProject, asset: Asset, impo
       return wrapped.split("\n").length <= (multiline ? 2 : maxLines) &&
         wrapped.replace(/\s+/gu, " ") === cue.text.trim().replace(/\s+/gu, " ");
     })) {
-      if (multiline) {
+      if (multiline || devanagari) {
         // Both preview and ASS use the bundled face's measured line height.
         // Leave at least 2.5% of the portrait height above the picture.
         const band = 50 * (1 - (9 / 16) * (height / width));
-        const rows = 2 * size * (9 / 16) * editorFontMetrics(appearance.fontId)!.height;
+        const lines = multiline ? 2 : maxLines;
+        const rows = lines * size * (9 / 16) * editorFontMetrics(fontId)!.height;
         appearance.margin = Math.min(40, Math.floor(band - rows - 2.5));
+        if (appearance.margin < 8) continue;
       }
       return { captionStyle: preset.id, captionAppearance: appearance };
     }

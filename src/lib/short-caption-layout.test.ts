@@ -3,7 +3,8 @@ import type { Asset, TranscriptSegment } from "@contracts/workspace";
 import { captionLines, getCaptionPreset } from "@contracts/editor-presets";
 import { createClippingProject } from "./clipping-project";
 import { freshShortCaptionLayout } from "./short-caption-layout";
-import { captionAssEvents, captionTextCss } from "@/lib/caption-rendering";
+import { renderFontIds } from "./editor-fonts";
+import { captionAssEvents, captionAssStyle, captionTextCss } from "@/lib/caption-rendering";
 import { captionRuns } from "@contracts/caption-runs";
 import { applyAutonomousCaptionTreatment } from "@contracts/editorial-captions";
 
@@ -137,5 +138,67 @@ describe("explicit timed subtitle imports at short creation", () => {
       { ...raw, transcript: [{ ...raw.transcript[0], words: [{ text: "From", start: 0, end: 1 }] }] },
       { ...raw, transcript: [raw.transcript[0], raw.transcript[0]] },
     ]) expect(freshShortCaptionLayout(p, asset, true)).toBeUndefined();
+  });
+});
+
+describe("new Devanagari shorts", () => {
+  const spoken = [
+    "क्या आपने विद्यालय के पुस्तकालय में विज्ञान की नई किताब पढ़ी है?",
+    "चित्र देखकर प्रश्न लिखिए और फिर अपने मित्रों के साथ उत्तर पर विचार कीजिए।",
+    "Thank you.",
+  ].map((text, i) => ({ ...clock[i], text }));
+  const face = "notosansdevanagari-semibold";
+
+  it("uses the same bundled face for Hindi and Latin through reopen, preview and export", () => {
+    const input = JSON.stringify(spoken);
+    const original = fresh(spoken);
+    const saved: typeof original = JSON.parse(JSON.stringify(original));
+    const style = getCaptionPreset(saved.captionStyle, saved.captionAppearance);
+    expect(style).toMatchObject({ fontId: face, position: "top", animation: "none" });
+    expect(renderFontIds(saved)).toEqual([face]);
+    expect(captionTextCss(style).fontFamily).toContain(face);
+    expect(captionAssStyle(saved.captionStyle, 720, 1280, saved.captionAppearance))
+      .toContain("Noto Sans Devanagari SemiBold");
+    const ass = captionAssEvents(saved.transcript, saved.captionStyle, saved.duration, saved.captionAppearance);
+    for (const [i, cue] of saved.transcript.entries()) {
+      expect(cue.text).toBe(spoken[i].text);
+      expect(cue.start).toBeCloseTo(spoken[i].start - 20);
+      expect(cue.end).toBeCloseTo(spoken[i].end - 20);
+      const text = captionLines(cue.text, style);
+      expect(text.replace(/\n/g, " ")).toBe(cue.text);
+      expect(captionRuns(cue, style, cue.start).map(run => run.text).join("")).toBe(text);
+      expect(ass).toContain(text.replace(/\n/g, "\\N"));
+      const n = text.split("\n").length;
+      expect(n).toBeLessThanOrEqual(3);
+      const block = n * style.size * 9 / 16 * captionTextCss(style).lineHeight;
+      expect(style.margin).toBeGreaterThanOrEqual(8);
+      expect(style.margin + block + 2.5).toBeLessThanOrEqual(50 * (1 - 9 / 16 * 360 / 640));
+    }
+    expect(JSON.stringify(spoken)).toBe(input);
+    expect(freshShortCaptionLayout(saved, asset, true)).toBeUndefined();
+  });
+
+  it("leaves explicit choices and unsupported, oversize or mixed-script cues alone", () => {
+    const saved = fresh(spoken);
+    const bare = { ...saved, captionStyle: undefined, captionAppearance: undefined };
+    for (const blocker of [
+      { captionStyle: "classic" }, { captionAppearance: { fontId: "default" } },
+      { captionAppearance: { fontId: "modak-regular" } }, { captionAppearance: { margin: 18 } },
+    ]) expect(freshShortCaptionLayout({ ...bare, ...blocker }, asset, true)).toBeUndefined();
+    for (const text of ["प्रश्न 漢字", "किताब 🎤", "शिक्षा ".repeat(18), "प्रश्न".repeat(12)])
+      expect(fresh([{ ...clock[0], text }]).captionAppearance).toBeUndefined();
+    expect(fresh(clock).captionAppearance?.fontId).toBe("roboto-bold");
+  });
+
+  it("keeps explicit imported lines together and declines a third authored line", () => {
+    const build = (text: string) => createClippingProject({
+      asset, start: 20, end: 30, title: "Test", importedSubtitles: true,
+      sourceSpeech: { assetId: asset.id, segments: [{ ...clock[0], text }] },
+    });
+    const text = "भाषा और विज्ञान\nशिक्षा का अधिकार";
+    const p = build(text);
+    expect(p.captionAppearance?.fontId).toBe(face);
+    expect(captionLines(text, getCaptionPreset(p.captionStyle, p.captionAppearance))).toBe(text);
+    expect(build(text + "\nअंत").captionAppearance).toBeUndefined();
   });
 });

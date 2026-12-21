@@ -22,6 +22,7 @@ SPECS = [
  ('kanit','Kanit-SemiBold.ttf', [('semibold',600)]),
  ('staatliches','Staatliches-Regular.ttf', [('regular',400)]),
  ('modak','Modak-Regular.ttf', [('regular',400)]),
+ ('notosansdevanagari','NotoSansDevanagari[wdth,wght].ttf', [('semibold',600)]),
 ]
 def sha(data): return hashlib.sha256(data).hexdigest()
 def read_url(url):

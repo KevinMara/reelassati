@@ -10,6 +10,7 @@ import {
 import type { CubeLut } from "@contracts/color-lut";
 import { visualCompositeFilters } from "./visual-rendering";
 import { captionAssStyle, captionAssEvents } from "./caption-rendering";
+import { captionTypeface } from "./caption-font";
 import { projectDisplayCaptions } from "@contracts/speech-cut-boundaries";
 import { compareTimelineLayers } from "@/lib/timeline-lanes";
 import type { Asset, EditProject, TimelineClip } from "@contracts/workspace";
@@ -303,7 +304,9 @@ export function buildRenderPlan(
       );
     }
   }
-  const captions = projectDisplayCaptions(project).filter(
+  const display = projectDisplayCaptions(project);
+  const appearance = captionTypeface(display, project.captionStyle, project.captionAppearance);
+  const captions = display.filter(
     s => s.text.trim() && s.end > s.start && s.start < duration
   );
   const graphics = graphicAssEvents(effectiveClips, width, height, duration, frameRate);
@@ -311,16 +314,23 @@ export function buildRenderPlan(
   const hasNative = orderedGraphics.some(c => c.graphic?.native);
   const assFiles: Array<{ filename: string; data: string }> = [];
   const ass =
-    `[Script Info]\nScriptType: v4.00+\nPlayResX: ${width}\nPlayResY: ${height}\nWrapStyle: 0\n[V4+ Styles]\nFormat: Name,Fontname,Fontsize,PrimaryColour,SecondaryColour,OutlineColour,BackColour,Bold,Italic,Underline,StrikeOut,ScaleX,ScaleY,Spacing,Angle,BorderStyle,Outline,Shadow,Alignment,MarginL,MarginR,MarginV,Encoding\nStyle: Default,DejaVu Sans,${Math.round(width / 22)},&H00FFFFFF,&H00FFFFFF,&H00101010,&H80000000,-1,0,0,0,100,100,0,0,1,2,1,2,40,40,${Math.round(height * 0.14)},1\nStyle: Callout,DejaVu Sans,${Math.round(width / 22)},&H00FFFFFF,&H00FFFFFF,&H006F5AD8,&H006F5AD8,-1,0,0,0,100,100,0,0,3,8,0,5,0,0,0,1\n${captionAssStyle(project.captionStyle, width, height, project.captionAppearance)}\n[Events]\nFormat: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text\n` +
+    `[Script Info]\nScriptType: v4.00+\nPlayResX: ${width}\nPlayResY: ${height}\nWrapStyle: 0\n[V4+ Styles]\nFormat: Name,Fontname,Fontsize,PrimaryColour,SecondaryColour,OutlineColour,BackColour,Bold,Italic,Underline,StrikeOut,ScaleX,ScaleY,Spacing,Angle,BorderStyle,Outline,Shadow,Alignment,MarginL,MarginR,MarginV,Encoding\nStyle: Default,DejaVu Sans,${Math.round(width / 22)},&H00FFFFFF,&H00FFFFFF,&H00101010,&H80000000,-1,0,0,0,100,100,0,0,1,2,1,2,40,40,${Math.round(height * 0.14)},1\nStyle: Callout,DejaVu Sans,${Math.round(width / 22)},&H00FFFFFF,&H00FFFFFF,&H006F5AD8,&H006F5AD8,-1,0,0,0,100,100,0,0,3,8,0,5,0,0,0,1\n${captionAssStyle(project.captionStyle, width, height, appearance)}\n[Events]\nFormat: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text\n` +
     captionAssEvents(
       captions,
       project.captionStyle,
       duration,
-      project.captionAppearance,
+      appearance,
       { width, height, frameRate }
     ) +
     "\n" +
     graphics;
+  // The shipped subtitles filter finds every Devanagari glyph but leaves
+  // conjuncts and pre-base vowels in character order. Shape these tracks
+  // through libass explicitly, including independent non-native overlays.
+  const subtitleFilter = (file: string, events: string) =>
+    /\p{Script=Devanagari}/u.test(events)
+      ? `ass=${file}:fontsdir=.:shaping=complex`
+      : `subtitles=${file}:fontsdir=.`;
   let finalAss = ass;
   if (hasNative) {
     const header = ass.slice(
@@ -337,7 +347,7 @@ export function buildRenderPlan(
         captions,
         project.captionStyle,
         duration,
-        project.captionAppearance,
+        appearance,
         { width, height, frameRate }
       );
     let nativeIndex = 0;
@@ -371,13 +381,13 @@ export function buildRenderPlan(
         if (!events) continue;
         const filename = `graphic-${index}.ass`;
         assFiles.push({ filename, data: header + events });
-        filters.push(`[${visual}]subtitles=${filename}:fontsdir=.[${label}]`);
+        filters.push(`[${visual}]${subtitleFilter(filename, events)}[${label}]`);
       }
       visual = label;
     }
   }
   if (captions.length || (!hasNative && graphics)) {
-    filters.push(`[${visual}]subtitles=captions.ass:fontsdir=.[video]`);
+    filters.push(`[${visual}]${subtitleFilter("captions.ass", finalAss)}[video]`);
     visual = "video";
   }
   if (bt709) {

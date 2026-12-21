@@ -1,10 +1,149 @@
 import { describe, expect, it } from "vitest";
-import { discoverShortClips, optionalClosingCard, validShortClipRange } from "./short-clips";
+import { discoverShortClips, optionalClosingCard, reviewShortClips, statementIntervals, validShortClipRange } from "./short-clips";
 import type { TranscriptSegment } from "./workspace";
 
 function line(start: number, end: number, text: string, speaker = "host"): TranscriptSegment {
   return { id: String(start), speaker, start, end, text };
 }
+
+it("does not join a partly attributed sentence or conflicting duplicate across a pivot", () => {
+  const rows = [
+    line(1, 2, "I used to think"),
+    line(2, 3, "the route was safe."),
+    line(3.2, 6, "But now I think that bridge needs work."),
+  ];
+  const pair = [{ at: 1, pivot: 3.2, until: 6 }];
+  expect(statementIntervals(rows, 7)).toEqual(pair);
+  expect(statementIntervals(rows.map(r => ({ ...r, speaker: undefined })), 7)).toEqual(pair);
+  expect(statementIntervals(rows.map((r, i) => i === 1 ? { ...r, speaker: undefined } : r), 7)).toEqual([]);
+  expect(statementIntervals([...rows, { ...rows[0], speaker: "guest" }], 7)).toEqual([]);
+});
+
+describe("a repeated question and a later qualification", () => {
+  const rows = [
+    line(0, 4, "आप कहते हैं कि स्टेशन जाइए।"),
+    line(4, 8, "बाकी लोग कहते हैं स्टेशन मत जाइए।"),
+    line(8, 10, "आप ऐसा क्यों कहते हैं?"),
+    line(10, 12, "मैं भी बोलता था मत जाइए।", "guide"),
+    line(12, 14, "आप भी बोलते थे स्टेशन मत जाइए?"),
+    line(14, 19, "पहले मैं यही कहता था, स्टेशन मत जाइए।", "guide"),
+    line(19, 22, "यही सीखा था हमने।", "guide"),
+    line(22, 30, "लेकिन अब मैं कहता हूँ जाइए।", "guide"),
+    line(30, 52, "एक नई ट्रेन आ गई है।", "guide"),
+    line(52, 56, "अब मैं ये नहीं कहता कि आज जाइए।", "guide"),
+    line(56, 64, "मैं ये कहता हूँ पहले समय देखिए।", "guide"),
+    line(64, 69, "साथ में ये भी कि टिकट खरीदिए।", "guide"),
+  ];
+  it.each(["interview", "general"] as const)("retains both views and the qualification for %s", preset => {
+    for (const segments of [
+      rows,
+      rows.map(row => ({ ...row, speaker: undefined, text: row.text.replace("।", ".") })),
+      [...rows.slice(0, 9), line(52, 64, rows[9].text + " " + rows[10].text, "guide"), rows[11]],
+      [line(0, 10, rows.slice(0, 3).map(u => u.text).join(" ")), ...rows.slice(3)],
+    ]) {
+      const { suggestions, statements } = reviewShortClips({ duration: 95, segments, preset,
+        observations: [{ start: 14, end: 19, text: "The speaker explains the previous route." }] });
+      expect(suggestions.filter(s => !s.needsContext).map(s => [s.start, s.end]))
+        .toEqual([[preset === "interview" ? 0 : 10, 69]]);
+      expect(statements).toEqual([{ start: 10, end: 64 }]);
+      expect(statementIntervals(segments, 95)).toEqual([{ at: 10, pivot: 22, until: 64 }]);
+    }
+    const fragment = discoverShortClips({ duration: 12, preset, segments: rows.slice(2, 4) });
+    expect(fragment[0]).toMatchObject({ start: 8, end: 12, needsContext: true });
+    expect(discoverShortClips({ duration: 95, preset, segments: rows.slice(3) }))
+      .toMatchObject([{ start: 10, end: 69 }]);
+    const grouped = [...rows.slice(0, 6), line(19, 30, rows[6].text + " " + rows[7].text, "guide"), ...rows.slice(8)];
+    expect(statementIntervals(grouped, 95)).toEqual([{ at: 10, pivot: 19, until: 64 }]);
+    for (const segments of [
+      rows.slice(0, 10),
+      [...rows.slice(0, 10), line(56, 61, "मैं ये कहता हूँ पहले", "guide")],
+    ]) {
+      expect(statementIntervals(segments, 95)).toEqual([]);
+      const fragments = discoverShortClips({ duration: 95, segments, preset });
+      expect(fragments.length).toBeGreaterThan(0);
+      expect(fragments.some(c => c.end > 10 && !c.needsContext)).toBe(false);
+    }
+    const missing = [...rows.slice(0, 10), line(56, 61, "मैं ये कहता हूँ पहले", "guide"), rows[11]];
+    expect(discoverShortClips({ duration: 95, segments: missing, preset })
+      .some(c => c.start < 61 && c.end > 10 && !c.needsContext)).toBe(false);
+  });
+  it("keeps a nearby qualification but stops at a speaker change or new question", () => {
+    const other = [
+      line(0, 6, "I used to say go alone."),
+      line(6, 8, "That's what I learned."),
+      line(8, 16, "But now I say bring someone."),
+      line(16, 23, "I'm not saying take the whole team."),
+      line(23, 31, "I'm saying take someone who knows the route."),
+    ];
+    expect(statementIntervals(other, 50)).toEqual([{ at: 0, pivot: 8, until: 31 }]);
+    const separate = [...other.slice(0, 3), line(16, 17, "Now, about school fees."),
+      line(17, 20, "I'm not saying borrowing is wise."), line(20, 32, "I'm saying compare interest rates.")];
+    expect(statementIntervals(separate, 50)).toEqual([{ at: 0, pivot: 8, until: 16 }]);
+    for (const change of [{ speaker: "visitor" }, { text: "What route?" }]) {
+      const input = other.map((s, i) => i === 3 ? { ...s, ...change } : s);
+      expect(statementIntervals(input, 50)).toEqual([{ at: 0, pivot: 8, until: 16 }]);
+    }
+    expect(statementIntervals(rows.map((s, i) => i === 7 ? { ...s, speaker: "host" } : s), 95))
+      .toEqual([]);
+    expect(statementIntervals([line(0, 3, "मैं कहती थी कि चलो।"), line(8, 10, "लेकिन अब मैं कहती हूँ रुको।")], 11))
+      .toEqual([]);
+  });
+});
+
+describe("untimed conversation fragments", () => {
+  const scenes = [
+    { start: 5, end: 9, text: "The guest speaks to the host." },
+    { start: 9.2, end: 11, text: "The interviewer nods." },
+    { start: 11, end: 18, text: "The listener smiles as the speaker gestures." },
+  ];
+  it.each(["interview", "general"] as const)("keeps %s ranges editable and keeps separate actions selected", preset => {
+    const observations = [...scenes, { start: 18, end: 21, text: "The guest opens the results panel." },
+      { start: 21, end: 24, text: "The engine fires.", audioEvidence: "A spoken countdown." }];
+    const input = { duration: 35, preset, observations };
+    const cuts = discoverShortClips(input);
+    expect(cuts.map(c => [c.start, c.end, !!c.needsContext])).toEqual([
+      [5, 9, true], [9.2, 11, true], [11, 18, true], [18, 21, false], [21, 24, false],
+    ]);
+    expect(cuts.map(c => c.excerpt)).toEqual(observations.map(o => o.text));
+    expect(discoverShortClips({ ...input, observations: observations.slice().reverse() })).toEqual(cuts);
+    expect(discoverShortClips({ ...input, limit: 1 })[0]).toEqual(cuts[2]);
+    const timed = discoverShortClips({ ...input, segments: [line(4, 18, "The complete answer.")] });
+    expect(timed[0]).toMatchObject({ start: 4, end: 18 });
+    expect(timed.every(c => !c.needsContext)).toBe(true);
+  });
+  it("stops at a new action, a gap or distant reactions and never relabels a manual range", () => {
+    const input = { duration: 35, preset: "interview" as const };
+    const observations = [scenes[0],
+      { start: 9.1, end: 9.9, text: "The guest turns toward the open window." },
+      { start: 10, end: 13, text: "The host smiles." },
+      { start: 13, end: 14, text: "The host nods." }];
+    const needs = (obs = observations) => discoverShortClips({ ...input, observations: obs }).map(c => !!c.needsContext);
+    expect(needs()).toEqual([true, true, true, false]);
+    expect(needs([scenes[0], observations[2]])).toEqual([true, false]);
+    expect(needs([scenes[0], { start: 9, end: 9.1, text: "The door opens." }, observations[1]])).toEqual([true, false, false]);
+    expect(needs([])).toEqual([false]);
+  });
+  it("only follows a nearby conversational reaction and respects silence and complete sources", () => {
+    const cut = (text: string, audioEvidence = "") => discoverShortClips({
+      preset: "general", duration: 30, observations: [scenes[0], { start: 9, end: 12, text, audioEvidence }],
+    })[1];
+    for (const text of ["A hand turns the metal.", "The guest clicks Save as she speaks.",
+      "A quiet crowd smiles.", "The host silently nods.", "The speaker cable is unplugged.",
+      "The guest is not talking.", "The host opens the menu."])
+      expect(cut(text).needsContext).toBeUndefined();
+    expect(cut("The host nods.", "Music only. No speech.").needsContext).toBeUndefined();
+    const lone = (text: string, audioEvidence = "", duration = 20) => discoverShortClips({
+      preset: "interview", duration, observations: [{ start: 0, end: 10, text, audioEvidence }],
+    })[0];
+    expect(lone("The interviewer nods.").needsContext).toBeUndefined();
+    expect(lone("The speaker gestures to the listener.").needsContext).toBeUndefined();
+    expect(lone("The interviewer nods.", "A spoken reply.").needsContext).toBe(true);
+    expect(lone("The interviewer nods.", "No spoken reply.").needsContext).toBeUndefined();
+    expect(lone("The guest speaks.", "", 10).needsContext).toBeUndefined();
+    expect(lone("L'intervistata parla in camera.").needsContext).toBe(true);
+    expect(lone("La invitada habla a cámara.").needsContext).toBe(true);
+  });
+});
 
 const conditions = [
   line(0, 3.8, "Scegli il percorso in base al tempo."),

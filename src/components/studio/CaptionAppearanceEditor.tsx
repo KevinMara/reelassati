@@ -135,7 +135,7 @@ export function CaptionAppearanceEditor({
         [
           ["size", "Text size", 2, 12, 0.1],
           ["margin", "Safe margin", 2, 40, 1],
-          ["outline", "Outline / label padding", 0, 2, 0.05],
+          ["outline", "Outline / label padding", 0, 2, 0.01],
           ["maxCharacters", "Characters per line", 12, 64, 1],
         ] as const
       ).map(([key, label, min, max, step]) => (

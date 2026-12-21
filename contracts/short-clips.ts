@@ -6,6 +6,8 @@ export interface ShortClipObservation {
   start: number;
   end: number;
   text: string;
+  /** Optional corroboration for a review hint. Never a quote or a clock. */
+  audioEvidence?: string;
 }
 export interface ShortClipCandidate {
   id: string;
@@ -23,6 +25,7 @@ export interface ShortClipDiscoveryInput {
   duration: number;
   segments?: readonly TranscriptSegment[];
   observations?: readonly ShortClipObservation[];
+  audioAbsent?: boolean;
   limit?: number;
 }
 
@@ -41,8 +44,8 @@ export function validShortClipRange(
   );
 }
 
-type Utterance = ShortClipObservation & { speaker?: string };
-type Scored = ShortClipCandidate & { score: number };
+type Utterance = ShortClipObservation & { speaker?: string; uncertainSpeaker?: boolean };
+type Scored = ShortClipCandidate & { score: number; conversation?: "voice" | "reaction" };
 const sentenceBreak = new Intl.Segmenter(undefined, {
   granularity: "sentence",
 });
@@ -77,6 +80,8 @@ function contextNeeded(units: Utterance[], start: number, end: number, gap: numb
   const j = units.findIndex(u => u.end === end);
   if (j >= i && interrupted(units[j], units[j + 1], gap)) return true;
   const first = units[i], prior = units[i - 1];
+  if (j === i + 1 && question.test(first.text) && dependentWhy.test(first.text) &&
+      priorStatement(units[j].text) && units[j].start - first.end <= gap) return true;
   if (!prior || prior.speaker !== first.speaker || question.test(first.text)) return false;
   if (start - prior.end <= settings.interview.gap && consequence.test(first.text) &&
       (!question.test(prior.text) || tagQuestion.test(prior.text))) return true;
@@ -154,8 +159,10 @@ function speechUnits(
       last.text === span.text &&
       last.start === span.start &&
       last.end === span.end
-    )
+    ) {
+      if (last.speaker !== span.speaker) last.uncertainSpeaker = true;
       continue;
+    }
     if (
       last &&
       (span.start < last.end ||
@@ -163,6 +170,7 @@ function speechUnits(
           span.start - last.end < 0.9 &&
           (!last.speaker || !span.speaker || last.speaker === span.speaker)))
     ) {
+      if (last.speaker !== span.speaker) last.uncertainSpeaker = true;
       last.text += " " + span.text;
       last.end = Math.max(last.end, span.end);
     } else out.push({ ...span });
@@ -263,7 +271,7 @@ function speechCandidates(
 }
 
 /** Find the speech interval containing an observation boundary, without scanning the full transcript per scene. */
-function containing(units: Utterance[], time: number) {
+function containing<T extends Utterance>(units: T[], time: number) {
   let lo = 0,
     hi = units.length;
   while (lo < hi) {
@@ -296,6 +304,13 @@ const revisionPairs: ReadonlyArray<readonly [RegExp, Readonly<Record<string, str
 ];
 
 function priorStatement(text: string): ((next: string) => boolean) | undefined {
+  // Hindi has no ASCII word boundary after a Devanagari verb. Require a
+  // first-person report in the past and the same voice in the present.
+  const past = /(?:^|\s)मैं\s+(?:(?:भी|यही|ये|पहले)\s+){0,3}(?:कह|बोल)(त[ीा])\s+थ[ीा](?![\p{L}\p{M}])/u.exec(text);
+  if (past) return next => {
+    const now = /^(?:लेकिन|पर|मगर|किन्तु)\s+अब[,\s]+मैं\s+(?:ये\s+)?(?:कह|बोल)(त[ीा])\s+हूँ?(?![\p{L}\p{M}])/u.exec(next);
+    return !!now && past[1] === now[1];
+  };
   const prior = /\b(i|we)\s+used to (say|advise|recommend|teach|think|believe)\b/iu.exec(text);
   if (prior) return next => {
     const now = /^but now,?\s+(i|we)\s+(?:would\s+)?(\w+)\b/iu.exec(next);
@@ -309,10 +324,31 @@ function priorStatement(text: string): ((next: string) => boolean) | undefined {
   }
 }
 
+// One speaker may explain where the old belief came from before revising
+// it, then explicitly qualify the new advice. A different speaker, a new
+// question or a gap ends this search. Never infer a new word boundary.
+const learnedFrom = /^(?:यही सीखा|यह सीखा|that['’]s what (?:i|we) (?:learned|learnt|was taught)|è (?:quello|ciò) che (?:ho imparato|mi hanno insegnato))/iu;
+const qualification = /^(?:(?:तो )?अब मैं (?:ये |यह )?नहीं (?:कह|बोल)त[ीा]|(?:now,? )?i(?:['’]m| am) not saying\b|(?:ora )?non (?:dico|sto dicendo) che\b)/iu;
+const clarified = /^(?:मैं (?:ये |यह )?(?:कह|बोल)त[ीा] हूँ?|(?:what )?i(?:['’]m| am) saying\b|(?:quello che )?(?:dico|sto dicendo) (?:è |che ))/iu;
+const additional = /^(?:साथ में ये भी कि |i(?:['’]d| would) also (?:say|add)\b|aggiungerei anche che\b)/iu;
+const echo = /^(?:आप भी (?:कह|बोल)त[ीे]|you (?:also )?used to say\b|anche tu dicevi\b)/iu;
+const dependentWhy = /(?:ऐसा क्यों|why (?:do|did) you say that\b|perché (?:lo dici|dici (?:così|questo))\b)/iu;
+const changeOfSubject = /^(?:now[,:]?\s+(?:about|on to|let['’]s talk about)\b|(?:changing|on another) (?:the )?subject\b|(?:ora|adesso)[,:]\s+|cambiando argomento\b|अब (?:बात करते हैं|दूसरी बात))/iu;
+
+// Find a topic repeated in a short challenge and its follow-up question.
+// This avoids dragging an introduction or a different topic into the cut.
+function sharedTopic(a: string, b: string) {
+  const words = (s: string) => s.normalize("NFC").toLowerCase().match(/[\p{L}\p{M}]{5,}/gu) ?? [];
+  const topic = new Set(words(a).filter(w => !/^(?:बोलती|बोलते|कहती|कहते|जाइए|would|should|anche|dicevi)$/u.test(w)));
+  return words(b).some(w => topic.has(w));
+}
+
 // A speaker can revise a quotation that spans multiple sentences.
 function revisedStatements(units: Utterance[], gap: number) {
-  const spans: (Utterance & { statementStart: number })[] = [];
+  const spans: (Utterance & { statementStart: number; pivot: number; contextStart?: number;
+    answerEnd?: number; incomplete: boolean; firstIndex: number; lastIndex: number })[] = [];
   const adjacent = (i: number) => i < units.length &&
+    !units[i - 1].uncertainSpeaker && !units[i].uncertainSpeaker &&
     units[i].start - units[i - 1].end <= gap &&
     units[i].speaker === units[i - 1].speaker && !question.test(units[i].text);
   function throughQuote(i: number) {
@@ -330,20 +366,84 @@ function revisedStatements(units: Utterance[], gap: number) {
     if (question.test(first.text)) continue;
     const revisedBy = priorStatement(first.text.normalize("NFC"));
     if (!revisedBy) continue;
-    const pivot = throughQuote(i) + 1;
+    let pivot = throughQuote(i) + 1;
     if (!pivot || !adjacent(pivot)) continue;
-    if (!revisedBy(units[pivot].text.normalize("NFC"))) continue;
-    const last = throughQuote(pivot);
+    let pivotText = units[pivot].text.normalize("NFC");
+    if (learnedFrom.test(pivotText)) {
+      // When both sentences share one clock, listen from that cue. Never
+      // interpolate a pivot inside it from the relative lengths of the text.
+      const restatement = pivotText.split(/[.!।]\s+/u).slice(1).find(revisedBy);
+      if (restatement) pivotText = restatement;
+      else if (adjacent(pivot + 1)) pivotText = units[++pivot].text.normalize("NFC");
+    }
+    if (!revisedBy(pivotText)) continue;
+    let last = throughQuote(pivot);
     if (last < pivot) continue;
+    let answerEnd: number | undefined;
+    let incomplete = false;
+    for (let j = last + 1; j <= pivot + 8 && adjacent(j); j++) {
+      if (changeOfSubject.test(units[j].text) && !qualification.test(units[j].text)) break;
+      if (!qualification.test(units[j].text)) continue;
+      const together = units[j].text.split(/[.!।]\s+/u).slice(1).some(t => clarified.test(t));
+      // A partial subtitle file may stop at “I'm not saying …” or in the
+      // middle of the restatement. Offer a manual preview without implying
+      // that the unfinished statement is safe to select on its own.
+      const fragment = !together && adjacent(j + 1) && clarified.test(units[j + 1].text) &&
+        !terminal.test(units[j + 1].text) && !adjacent(j + 2);
+      if ((j === units.length - 1 && (!together || !terminal.test(units[j].text))) || fragment) {
+        last = fragment ? j + 1 : j;
+        incomplete = true;
+        break;
+      }
+      if (!together && (!adjacent(j + 1) || !clarified.test(units[j + 1].text))) continue;
+      const answer = together ? j : j + 1;
+      if (!terminal.test(units[answer].text)) continue;
+      last = answer;
+      answerEnd = units[last].end;
+      if (adjacent(last + 1) && additional.test(units[last + 1].text) &&
+          terminal.test(units[last + 1].text)) last++;
+      break;
+    }
     // Include the same nearby question that discovery pairs with the answer.
     // A word decoder may leave an apparent gap inside that question.
     const prior = units[i - 1];
-    const start = prior && question.test(prior.text) && first.start - prior.end <= gap
+    let start = prior && question.test(prior.text) && first.start - prior.end <= gap
       ? prior.start : first.start;
-    spans.push({ start, statementStart: first.start, end: units[last].end, text: "" });
+    let statementStart = first.start;
+    let contextStart: number | undefined;
+    const why = units[i - 3], earlier = units[i - 2];
+    if ((answerEnd || incomplete) && i >= 2 && start === prior.start && echo.test(prior.text) &&
+        priorStatement(earlier.text)?.(pivotText) && earlier.speaker === first.speaker &&
+        !earlier.uncertainSpeaker && !prior.uncertainSpeaker &&
+        prior.start - earlier.end < .9 && first.start - prior.end < .9) {
+      // The speaker already admitted the old view, then the interviewer
+      // repeated it. Prefer the admission when a full question won't fit.
+      start = statementStart = earlier.start;
+    }
+    if (statementStart < first.start && why && question.test(why.text) && dependentWhy.test(why.text) &&
+        !why.uncertainSpeaker && why.speaker === prior.speaker && earlier.start - why.end < .9) {
+      let head = i - 3;
+      while (head > 0 && head > i - 5) {
+        const prev = units[head - 1];
+        if (prev.speaker !== why.speaker || prev.uncertainSpeaker || question.test(prev.text) ||
+            units[head].start - prev.end >= .9 || !sharedTopic(prev.text, prior.text)) break;
+        head--;
+      }
+      if (head < i - 3 || sharedTopic(why.text, prior.text)) contextStart = units[head].start;
+    }
+    spans.push({ start, statementStart, pivot: units[pivot].start, end: units[last].end,
+      contextStart, answerEnd, incomplete, firstIndex: Math.max(0, i - 5), lastIndex: last, text: "" });
     i = last;
   }
   return spans;
+}
+
+/** Reuse the pairs recognized during clipping without suggesting a trim.
+ * The pivot names a timed utterance to check, never a verified word boundary. */
+export function statementIntervals(segments: TranscriptSegment[], duration: number) {
+  return revisedStatements(speechUnits(segments, duration), settings.general.gap)
+    .filter(span => !span.incomplete)
+    .map(({ statementStart, pivot, answerEnd, end }) => ({ at: statementStart, pivot, until: answerEnd ?? end }));
 }
 
 /** An observation of a reaction, answer, or setup can be very short.
@@ -369,6 +469,21 @@ function completeObservation(units: Utterance[],start:number,end:number,preset:S
 }
 
 const tutorialAction = /\b(?:cursor|cursore|clicks?|taps?|press(?:es)?|selects?|drags?|opens?|saves?|clicca|preme|seleziona|trascina|apri|apre|salva|pulsa|hace clic)\b/iu;
+
+// With no word clocks, a shot of someone speaking is a poor automatic
+// boundary. A reaction alone, a voice over an action or a face isn't enough.
+function conversationBeat(text: string, audio = "") {
+  if (/\b(?:silent(?:ly)?|mute[ds]?|music only|no (?:spoken|speech|voice|dialogue|audio)|not (?:speaking|talking)|without speaking|in silenzio|senza (?:parlare|voce)|en silencio|sin hablar)\b/iu.test(text + " " + audio)) return;
+  // Protect demonstrated actions. "Open" alone can also be an adjective.
+  if (/\b(?:cursore?|clicks?|taps?|presses|selects|drags|opens|saves|button|menu|toolbar|pulsante|botón|clicca|preme|seleziona|trascina|apre|salva|pulsa|hace clic)\b/iu.test(text)) return;
+  if (/\b(?:speaks?|speaking|talks?|talking|parla|parlando|habla|hablando) (?:to |a |in |on |into |con |en )?(?:the )?(?:camera|cámara|telecamera|microphone|microfono)\b/iu.test(text)) return "voice";
+  if (!/\b(?:interviewe[er]|guest|host|speaker|listener|intervistat[oa]|intervistatrice|intervistatore|ospite|entrevistad[oa]|entrevistador[ao]?|invitad[oa])\b/iu.test(text)) return;
+  if (/\b(?:speaks|speaking|talks|talking|replies|explains|parla|risponde|habla|responde)\b/iu.test(text)) return "voice";
+  if (!/\b(?:nods?|smiles?|gestures?|turns? (?:to|towards?)|annuisce|sorride|asiente|sonríe)\b/iu.test(text)) return;
+  return /\b(?:spoken (?:reply|answer)|speaks|talks|replies|parla|risponde|habla|responde)\b/iu.test(audio)
+    ? "voice" : "reaction";
+}
+
 const listSetup = /\b(?:examples|ranges|outcomes|esempi|fasce|intervalli|ejemplos|rangos|exemples)\b/u;
 
 // An existing, complete spoken passage can explain several separate pictures.
@@ -467,8 +582,21 @@ export function reviewShortClips(input: ShortClipDiscoveryInput): {
   const revisions = revisedStatements(units, settings[preset].gap);
   // Discovery can include the question. Removing just that question
   // still keeps both statements and doesn't split the change of view.
-  const statements = revisions.map(({ statementStart, end }) => ({ start: statementStart, end }));
+  const statements = revisions.filter(span => !span.incomplete)
+    .map(span => ({ start: span.statementStart, end: span.answerEnd ?? span.end }));
   const scored = speechCandidates(units, preset);
+  // Scoring for a short duration can hide the only complete answer. Offer
+  // its measured range as a separate candidate if it fits the chosen preset.
+  for (const span of revisions) {
+    if (!span.answerEnd) continue;
+    const start = preset === "interview" && span.contextStart !== undefined &&
+      span.answerEnd - span.contextStart <= maximum ? span.contextStart : span.start;
+    const end = span.end - start <= maximum ? span.end : span.answerEnd;
+    if (end - start > maximum) continue;
+    const excerpt = units.slice(span.firstIndex, span.lastIndex + 1)
+      .filter(u => u.start >= start && u.end <= end).map(u => u.text).join(" ");
+    scored.push(candidate("speech", start, end, excerpt, 6));
+  }
   const passages = connectedPassages(units, scored);
   const last = units.at(-1);
   const hasSpeech = scored.length > 0;
@@ -486,17 +614,19 @@ export function reviewShortClips(input: ShortClipDiscoveryInput): {
     const passage = containing(passages, (start + end) / 2);
     if (passage && start >= passage.start - .9 && end <= passage.end + .9 &&
         !tutorialAction.test(text)) continue;
-    if (end - start <= maximum)
-      scored.push(
-        candidate(
-          "observation",
-          start,
-          end,
-          text,
-          (preset === "general" ? 4 : 0.5) -
-            Math.abs(end - start - target) / target
-        )
+    if (end - start <= maximum) {
+      const clip = candidate(
+        "observation",
+        start,
+        end,
+        text,
+        (preset === "general" ? 4 : 0.5) -
+          Math.abs(end - start - target) / target
       );
+      if (!units.length && !input.audioAbsent && (start > 0 || end < duration))
+        clip.conversation = conversationBeat(text, scene.audioEvidence);
+      scored.push(clip);
+    }
   }
   if (!scored.length) {
     // These are preview ranges, never a claim that the footage contains an observed highlight.
@@ -519,14 +649,42 @@ export function reviewShortClips(input: ShortClipDiscoveryInput): {
     return { suggestions, statements };
   }
   // Prefer existing complete cuts. If none fits the preset, leave partial
-  // cuts editable but unchecked. Never lengthen a range to fit a contrast.
-  if (revisions.length) for (const clip of scored)
-    if (containing(revisions, clip.start) || containing(revisions, clip.end))
-      clip.needsContext = true;
+  // cuts editable but unchecked. Never lengthen a range past the preset.
+  if (revisions.length) {
+    const questions = revisions.flatMap(s => s.contextStart === undefined ? [] :
+      [{ start: s.contextStart, end: s.start, text: "" }]);
+    const unfinished = revisions.filter(s => s.incomplete);
+    for (const clip of scored) {
+      const ending = containing(revisions, clip.end);
+      if (containing(revisions, clip.start) || (ending && ending.answerEnd !== clip.end) ||
+          unfinished.some(span => clip.start < span.end && clip.end > span.start) ||
+          containing(questions, clip.end)) clip.needsContext = true;
+    }
+  }
   const ranked = scored.sort(
     (a, b) => Number(!!a.needsContext) - Number(!!b.needsContext) ||
       b.score - a.score || a.start - b.start || a.end - b.end
   );
+  // Apply after ranking so the original clocks, order and limits stand.
+  // Only follow contiguous reactions close to explicit speech.
+  if (!units.length && ranked.some(c => c.conversation === "voice")) {
+    const beats = [...ranked].sort((a, b) => a.start - b.start || a.end - b.end);
+    for (const [i, beat] of beats.entries()) {
+      if (beat.conversation !== "voice") continue;
+      beat.needsContext = true;
+      for (const step of [-1, 1]) {
+        let last = beat;
+        for (let j = i + step; beats[j]?.conversation === "reaction"; j += step) {
+          const next = beats[j];
+          const gap = step > 0 ? next.start - last.end : last.start - next.end;
+          const distance = step > 0 ? next.start - beat.end : beat.start - next.end;
+          if (gap < 0 || gap >= .9 || distance > settings.interview.gap) break;
+          next.needsContext = true;
+          last = next;
+        }
+      }
+    }
+  }
   const chosen: ShortClipCandidate[] = [];
   const regions = new Set<number>();
   // Give distant moments a chance before filling from the same portion of a long recording.

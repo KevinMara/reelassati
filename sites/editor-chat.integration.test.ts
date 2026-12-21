@@ -2729,6 +2729,136 @@ describe("foreground K3 auto-edit planning", () => {
       graphicRequest: string;
     };
 
+  it.each(["tail", "tail only", "between", "former", "explicit", "trim", "lead-in", "first syllable", "lost pivot"])(
+    "keeps the present answer in a delegated edit without retrying the model (%s)", async mode => {
+      const { project } = await input();
+      project.sourceSpeech = [{ assetId: "source", segments: [
+        { id: "s0", start: 4.38, end: 9.28, text: "I used to say the road was open." },
+        { id: "s1", start: 9.44, end: 11.2, text: "But now I say," },
+        { id: "s2", start: 11.2, end: 17.74, text: "“The road is closed.”" },
+      ] }];
+      const original = nextOutput, calls = providerCalls.length, before = balance();
+      const direction = mode === "explicit" ? "Remove the second statement" : "";
+      const cut = ["trim", "lead-in", "first syllable"].includes(mode)
+        ? { type: "trim", start: 0, end: mode === "trim" ? 9.4 : mode === "lead-in" ? 11.2 : 9.46,
+            targetClipIds: ["clip"], parameters: { sourceIn: 0 } }
+        : { type: "silence", start: mode === "former" ? 4.38 : 9.3,
+            end: mode === "former" ? 9.29 : mode === "between" ? 9.43 : mode === "lost pivot" ? 11.2 : 17.75,
+            targetClipIds: ["clip"], parameters: {} };
+      nextOutput = {
+        summary: "Shorten the interview.", changes: mode === "tail only" ? [cut] : [cut, { ...grade, start: 1, end: 3 }],
+        editorialCoverage: [{
+          sceneId: "scene:0", purpose: "Shorten the answer", decision: "improve",
+          reason: "Keep one statement.", evidence: { speechIds: ["speech:0"], observationIndexes: [] },
+          operationIndexes: [0],
+        }],
+      };
+      try {
+        const response = await request("/api/ai/edit-plan", {
+          project, command: "AUTONOMOUS COMPLETE EDIT. " + direction, graphicRequest: direction,
+          contentReview: true, range: { start: 0, end: 30 }, selectedClipIds: [],
+        });
+        const result = await response.json();
+        expect(providerCalls).toHaveLength(calls + 1);
+        if (mode === "tail only") {
+          expect(response.status).toBe(422);
+          expect(result.validation.reason).toBe("audit_spoken_context_lost");
+          expect(result.creditReceipt).toMatchObject({ status: "released", credits: 0 });
+          expect(balance()).toBe(before);
+          return;
+        }
+        expect(response.status, JSON.stringify(result.validation || result.reason)).toBe(200);
+        if (["tail", "trim", "lead-in", "first syllable", "lost pivot"].includes(mode)) {
+          expect(result.changes.map((c: {type: string}) => c.type)).toEqual([grade.type]);
+          expect(result.summary).not.toContain("Shorten");
+          expect(result.editorialCoverage.scenes[0].purpose).toBe("Keep the earlier statement in context.");
+          expect(result.editorialCoverage.scenes[0].issues).toContain("missing-operation");
+        } else {
+          expect(result.changes.map((c: {type: string}) => c.type)).toEqual([cut.type, grade.type]);
+        }
+      } finally {
+        nextOutput = original;
+      }
+    }
+  );
+  it.each([
+    "captions", "delegated", "explicit", "selection", "partial", "reviewed", "frames",
+    "caution", "multilingual", "partial labels",
+  ])("restricts K3 statement checks to trusted full automatic direction (%s)", async mode => {
+    const { project } = await input();
+    // Two quotes run across rows. The question and reaction are separate.
+    const segments = ([
+      [1.6, 4.26, "What did you recommend?"],
+      [4.38, 5.76, "Six months ago I used to say,"],
+      [5.76, 7.82, "“Take the bridge."],
+      [7.82, 9.28, "Avoid the road.”"],
+      [9.44, 11.2, "But now I would say,"],
+      [11.2, 14.84, "“Use the road."],
+      [14.96, 17.74, "The bridge is closed.”"],
+      [17.78, 18.96, "That's amazing."],
+    ] as const).map(([start, end, text], i) => ({ id: "s" + i, start, end, text }));
+    project.sourceSpeech = [{ assetId: "source", segments }];
+    if (mode === "captions") {
+      project.transcript = segments.map(s => ({ ...s, sourceClipId: "clip" }));
+    }
+    if (mode === "multilingual") project.sourceSpeech[0].multilingualReview = true;
+    if (mode === "partial labels") {
+      project.sourceSpeech[0].segments[2].speaker = "A";
+      project.sourceSpeech[0].segments[5].speaker = "B";
+    }
+    if (mode === "caution") {
+      // Only the last row is withheld, leaving an otherwise eligible pair.
+      const rows = [...segments, { id: "last", start: 20, end: 22.5, text: "If" }]
+        .map(row => ({ ...row, words: [{ start: row.start, end: row.end, text: row.text }] }));
+      const receipt = await request("/api/transcripts/local", {
+        assetId: "source", projectId: project.id, segments: rows,
+      });
+      expect(receipt.status).toBe(200);
+      project.sourceSpeech = [{
+        assetId: "source", segments: rows, provenance: (await receipt.json()).provenance,
+        localRecognition: { language: "en", revision: "word-split-v1" },
+      }];
+    }
+    const original = nextOutput, calls = providerCalls.length;
+    nextOutput = {
+      summary: "Hold the shot.",
+      changes: [grade],
+      editorialCoverage: [{
+        sceneId: "scene:0", purpose: "Hold the shot", decision: "preserve",
+        reason: "Keep both answers and the listener's reaction.",
+        evidence: { speechIds: ["speech:1"], observationIndexes: [] }, operationIndexes: [0],
+      }],
+    };
+    const direction = mode === "delegated" ? "Fai tu" : mode === "explicit" ? "Keep the original pacing" : "";
+    try {
+      const response = await request("/api/ai/edit-plan", {
+        project, command: "AUTONOMOUS COMPLETE EDIT. " + direction, graphicRequest: direction,
+        contentReview: true, range: { start: 0, end: mode === "partial" ? 11 : 30 },
+        selectedClipIds: mode === "selection" ? ["clip"] : [],
+        ...(mode === "reviewed" ? { captionStyling: false,
+          reviewedDialogue: { assetId: "source", text: "Keep the earlier wording." } } : {}),
+        ...(mode === "frames" ? { sourceMode: "timed-frames", sourceStills: stillsAt(1, 10, 29) } : {}),
+      });
+      const result = await response.json();
+      expect(response.status, JSON.stringify(result.validation || result.reason)).toBe(200);
+      expect(providerCalls).toHaveLength(calls + 1);
+      const payload = providerCalls[calls];
+      expectAuthorCompatibleK3(payload);
+      expect(payload.stream).toBe(true);
+      const sent = qualityInput(payload).project;
+      expect(sent).not.toHaveProperty("sourceSpeech");
+      if (mode === "caution") expect(sent.untimedSpeech).toMatchObject([{ text: "If" }]);
+      if (mode === "multilingual") expect(sent.multilingualClips).toEqual(["clip"]);
+      const path = "creativeDirection.continuity.statementPairs";
+      if (mode === "captions" || mode === "delegated") {
+        expect(sent).toHaveProperty(path, [{ clipId: "clip", at: 4.38, pivot: 9.44, until: 17.74 }]);
+        expect(JSON.stringify(sent.creativeDirection)).not.toContain("bridge");
+      } else {
+        expect(sent).not.toHaveProperty(path);
+      }
+    } finally { nextOutput = original; }
+  });
+
   it.each([
     { direction: "", end: 30, expected: [1, 1.05, 1] },
     { direction: "Hold the closer framing", end: 30, expected: [1, 1.05] },

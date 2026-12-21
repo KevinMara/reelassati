@@ -1171,6 +1171,20 @@
       "source": "https://raw.githubusercontent.com/google/fonts/7af0d90b4d532ffa4b041937b560c6df4e7b1e95/apache/robotoslab/RobotoSlab%5Bwght%5D.ttf",
       "sourceSha256": "786ae192477447d33c6672c3055fba7cbfe45184c9a79e77a14f15716ca05b16",
       "license": "/fonts/native/robotoslab-LICENSE.txt"
+    },
+    {
+      "id": "notosansdevanagari-semibold",
+      "label": "Noto Sans Devanagari SemiBold",
+      "family": "Noto Sans Devanagari SemiBold",
+      "postscript": "NotoSansDevanagari-SemiBold",
+      "weight": 600,
+      "bold": false,
+      "italic": false,
+      "url": "/fonts/native/notosansdevanagari-semibold.ttf",
+      "sha256": "ae09f52a9d72d2c1dc78debb0875acfa897b3f126688fd1261e2a3ab19f3a7c7",
+      "source": "https://raw.githubusercontent.com/google/fonts/7af0d90b4d532ffa4b041937b560c6df4e7b1e95/ofl/notosansdevanagari/NotoSansDevanagari%5Bwdth,wght%5D.ttf",
+      "sourceSha256": "14ec4af41f27482216d1c2229f417ff9b1425e1babb014e57d1d40d03229853e",
+      "license": "/fonts/native/notosansdevanagari-OFL.txt"
     }
   ]
 }

@@ -465,6 +465,37 @@ function preservedSceneLoss(
   }
 }
 
+// Only the server supplies these for a delegated single-recording edit.
+// A clip may have been split into many pieces by the time the draft plays.
+// Compare the audible source ranges, never the post-ripple time of a piece.
+type StatementCheck = { clipId: string; at: number; pivot: number; until: number };
+function checkSpokenContext(project: EditProject, draft: EditProject, pairs: readonly StatementCheck[]) {
+  const clip = project.clips[0];
+  if (project.clips.length !== 1 || !clip.assetId) return;
+  const audio = effectiveTimelineClips(draft).filter(piece =>
+    piece.assetId === clip.assetId && !piece.muted && (piece.volume ?? 1) > 0 &&
+    !piece.graphic && !piece.transitionHandle
+  );
+  const speed = clip.speed ?? 1;
+  const source = (time: number) => clip.inPoint + (time - clip.start) * speed;
+  for (const pair of pairs) {
+    if (pair.clipId !== clip.id) continue;
+    const at = source(pair.at), pivot = source(pair.pivot), until = source(pair.until);
+    if (!audio.some(piece => Math.min(piece.outPoint, pivot) - Math.max(piece.inPoint, at) > .001 * speed))
+      continue;
+    // Keep both speech edges. Hearing just "But now I would say..." is not
+    // the answer. Preserve split pieces and allow the same small boundary
+    // tolerance as the spoken-word audit. Interior pauses can still be cut.
+    const pad = Math.min(.035, (until - pivot) / 4);
+    const covers = (t: number) => audio.some(piece => piece.inPoint <= t && piece.outPoint >= t);
+    if (!covers(pivot + pad) || !covers(until - pad))
+      throw new EditPlanValidationError(
+        "audit_spoken_context_lost",
+        "The cut retains the earlier statement and loses the beginning or end of the current answer."
+      );
+  }
+}
+
 /** Exercise the complete filtered draft before buying optional media. Existing
  * callers keep their explicit-edit behavior unless an auto-edit intent is set. */
 export function preflightAutonomousPlan(
@@ -474,7 +505,8 @@ export function preflightAutonomousPlan(
   checkpoint: () => void = () => undefined,
   graphicIntent?: AutomaticGraphicPolicy,
   preservedScenes: PreservedSourceScene[] = [],
-  protectContinuity = false
+  protectContinuity = false,
+  statementPairs?: readonly StatementCheck[]
 ): AutonomousGraphicReview {
   const omittedSounds: NonNullable<AutonomousGraphicReview["omittedSounds"]> =
     [];
@@ -559,6 +591,8 @@ export function preflightAutonomousPlan(
       auditReason,
       `The edit plan needs correction: ${problems.slice(0, 3).join("; ")}. No supporting media was generated.`
     );
+  if (protectContinuity && statementPairs?.length)
+    checkSpokenContext(project, draft, statementPairs);
   if (preservedScenes.length) {
     const footage = effectiveTimelineClips(draft).filter(clip =>
       !clip.hidden && !clip.graphic && !clip.transitionHandle &&
