@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { discoverShortClips, validShortClipRange } from "./short-clips";
+import { discoverShortClips, reviewShortClips, statementIntervals, validShortClipRange } from "./short-clips";
 import type { TranscriptSegment } from "./workspace";
 
 function speech(
@@ -19,6 +19,57 @@ const interview = [
 ];
 
 describe("source-clock clip candidates", () => {
+  it.each([
+    ["I used to say follow the path.", "But now I say stay near the sign.",
+      "I am not saying ignore the map.", "And from there look for the lantern.", "I'd also add, bring boots."],
+    ["Prima dicevo di seguire il sentiero.", "Ma ora dico di cercare il cartello.",
+      "Non dico che devi ignorare la mappa.", "E da lì cerca la lanterna.", "Aggiungerei anche che serve acqua."],
+    ["मैं कहती थी रास्ते पर रहिए।", "लेकिन अब मैं कहती हूँ कि संकेत देखिए।",
+      "तो अब मैं नहीं कहती कि नक्शा भूल जाइए।", "और वहाँ से लालटेन ढूँढिए।", "साथ में ये भी कि पानी ले जाइए।"],
+  ])("offers both sides of a separated qualification for review: %s", (prior, now, first, last, extra) => {
+    const segments = [
+      speech(0, 20, prior, "A"), speech(20.1, 38, now, "A"),
+      speech(38.2, 46, first, "A"), speech(48.4, 81, last, "A"), speech(81.2, 86, extra, "A"),
+    ];
+    for (const preset of ["general", "interview"] as const) {
+      const { suggestions, statements } = reviewShortClips({ duration: 95, preset, segments });
+      expect(suggestions.map(c => [c.start, c.end, c.needsContext])).toEqual([[0, 46, true], [48.4, 86, true]]);
+      expect(statements).toEqual([{ start: 0, end: 38 }]);
+      expect(statementIntervals(segments, 95)).toEqual([{ at: 0, pivot: 20.1, until: 38 }]);
+      expect(validShortClipRange(38.2, 48.4, 95)).toBe(true);
+      for (const tail of [
+        speech(48.4, 81, last, "B"), speech(48.4, 81, last + "?", "A"),
+        speech(49.5, 81, last, "A"),
+      ]) {
+        const independent = discoverShortClips({ duration: 95, preset, segments: [...segments.slice(0, 3), tail, segments[4]] });
+        expect(independent.some(c => c.needsContext)).toBe(false);
+      }
+      const shortPause = discoverShortClips({ duration: 95, preset, segments:
+        [...segments.slice(0, 3), speech(46.1, 81, last, "A"), segments[4]] });
+      expect(shortPause.find(c => c.start === 46.1)).toBeDefined();
+      expect(shortPause.find(c => c.start === 46.1)?.needsContext).toBeUndefined();
+      const noAddendum = discoverShortClips({ duration: 95, preset, segments: segments.slice(0, 4) });
+      expect(noAddendum.some(c => c.needsContext)).toBe(false);
+    }
+  });
+
+  it("leaves a complete qualification, new subject and an independent silent action available", () => {
+    const pair = [speech(0, 20, "I used to say go alone."), speech(20.1, 38, "But now I say take a guide.")];
+    const a = "I am not saying stay home.", b = "And from there look for a map.";
+    for (const [first, last] of [
+      [a + " I am saying book ahead.", b], [a, "And the office opens at noon."],
+      [a, "And from there, now let's talk about books."], ["The office opens at noon.", b],
+    ]) {
+      const clips = discoverShortClips({ duration: 95, preset: "general",
+        segments: [...pair, speech(38.2, 46, first), speech(48.4, 81, last), speech(81.2, 86, "I'd also add, bring boots.")] });
+      expect(clips.map(c => [c.start, c.end, !!c.needsContext])).toEqual([[0, 46, false], [48.4, 86, false]]);
+    }
+    const clips = discoverShortClips({ duration: 95, preset: "interview",
+      segments: [speech(0, 8, pair[0].text), speech(8.1, 23, pair[1].text), speech(23.2, 34, a),
+        speech(36.4, 39, b), speech(39.1, 42, "I'd also add, bring boots.")],
+      observations: [{ start: 82, end: 90, text: "A hand lifts the finished piece." }] });
+    expect(clips.map(c => [c.start, c.end, !!c.needsContext])).toEqual([[0, 42, false], [82, 90, false]]);
+  });
   it.each(["interview", "general"] as const)("keeps a revised statement intact in %s", preset => {
     const segments = [
       speech(0, 3, "What did you tell hikers?", "Host"),

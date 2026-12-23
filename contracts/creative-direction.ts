@@ -444,10 +444,22 @@ function statementChecks(
     start: row.start, end: row.end, words: row.words,
   })), duration);
   if (!pairs.length) return;
-  const selected = pairs.length > 3 ? [pairs[0], pairs[Math.floor(pairs.length / 2)], pairs.at(-1)!] : pairs;
-  return selected.map(({ at, pivot, until }) => ({
+  return pairs.map(({ at, pivot, until }) => ({
     clipId: clip.id, at: round(at), pivot: round(pivot), until: round(until),
   }));
+}
+
+// Keep validation independent of the size and visual mode of the provider
+// packet. A pause before one answer does not waive later qualifications.
+export function delegatedStatements(
+  project: EditProject,
+  measured: ReturnType<typeof buildEditorialSpeechEvidence>
+) {
+  if (project.clips.length !== 1 || project.analyzerOptimization || project.editStyleTemplate ||
+      project.referenceStyleBrief?.trim() || !isPrimaryFootage(project.clips[0])) return;
+  const [clip] = effectiveTimelineClips(project);
+  if (!clip || clip.hidden || clip.muted || (clip.volume ?? 1) <= 0) return;
+  return statementChecks(clip, measured, project.duration);
 }
 
 export function creativeDirection(
@@ -809,10 +821,11 @@ export function creativeDirection(
   const phoneFraming = detailSource && speakers.size <= 1
     ? phoneFramingChoice(project, detailSource, speech) : undefined;
   const spoken = options.find(o => o.form === "exchange" || o.form === "explanation");
-  const statementPairs = detailSource && !detailSource.multilingual && spoken && !hold && !project.editStyleTemplate &&
-    !project.referenceStyleBrief?.trim() && !project.analyzerOptimization &&
-    clips.length === 1 && project.clips.length === 1 && audible.includes(clips[0])
-    ? statementChecks(clips[0], measured, project.duration) : undefined;
+  const pairs = detailSource && !detailSource.multilingual && spoken &&
+    clips.length === 1 && audible.includes(clips[0]) ? delegatedStatements(project, measured) : undefined;
+  // Only the prompt is sampled. Local checks cover every measured pair.
+  const statementPairs = pairs && pairs.length > 3
+    ? [pairs[0], pairs[Math.floor(pairs.length / 2)], pairs.at(-1)!] : pairs;
   if (spoken && statementPairs) {
     spoken.cut += " In statementPairs listen from at through until. Check what follows the pivot before using the earlier claim as a hook. Preserve the time qualifiers and the current answer. Verify negations against the sound. A comparison need not be a reversal.";
   }

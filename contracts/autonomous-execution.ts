@@ -9,6 +9,8 @@ import { attachAnswerCard, attachReplacement } from "./replacement-cues";
 import { assertSupportingMedia } from "./supporting-media";
 import { auditAutomatedEdit } from "./automated-edit-audit";
 import type { PreservedSourceScene } from "./editorial-coverage";
+import { audioBaseVolume } from "./audio-mix";
+import { normalizeTranscriptWords } from "./transcript-timing";
 import { effectiveTimelineClips } from "./timeline-mixer";
 import {
   nativeBadgeColorDirection,
@@ -465,7 +467,7 @@ function preservedSceneLoss(
   }
 }
 
-// Only the server supplies these for a delegated single-recording edit.
+// Both preflights derive the pairs from a delegated single-recording edit.
 // A clip may have been split into many pieces by the time the draft plays.
 // Compare the audible source ranges, never the post-ripple time of a piece.
 type StatementCheck = { clipId: string; at: number; pivot: number; until: number };
@@ -476,6 +478,24 @@ function checkSpokenContext(project: EditProject, draft: EditProject, pairs: rea
     piece.assetId === clip.assetId && !piece.muted && (piece.volume ?? 1) > 0 &&
     !piece.graphic && !piece.transitionHandle
   );
+  // A local audio adjustment can mute one word without changing either
+  // edge or the picture. Keep the inspector's first positive gain step,
+  // or the original level if already lower. Do not count duplicate takes twice.
+  const floor = Math.min(.01, audioBaseVolume(clip));
+  const retained = audio.filter(piece => audioBaseVolume(piece) >= floor)
+    .sort((a, b) => a.inPoint - b.inPoint);
+  const speech = project.sourceSpeech?.find(s =>
+    s.assetId === clip.assetId && s.provenance?.humanReview?.status !== "rejected"
+  )?.segments;
+  const lost = (start: number, end: number) => {
+    let through = start, missing = 0;
+    for (const piece of retained) {
+      if (piece.inPoint >= end || through >= end) break;
+      missing += Math.max(0, piece.inPoint - through);
+      through = Math.max(through, piece.outPoint);
+    }
+    return missing + Math.max(0, end - through) > Math.min(.035, (end - start) / 4) + 1e-6;
+  };
   const speed = clip.speed ?? 1;
   const source = (time: number) => clip.inPoint + (time - clip.start) * speed;
   for (const pair of pairs) {
@@ -487,11 +507,22 @@ function checkSpokenContext(project: EditProject, draft: EditProject, pairs: rea
     // the answer. Preserve split pieces and allow the same small boundary
     // tolerance as the spoken-word audit. Interior pauses can still be cut.
     const pad = Math.min(.035, (until - pivot) / 4);
-    const covers = (t: number) => audio.some(piece => piece.inPoint <= t && piece.outPoint >= t);
-    if (!covers(pivot + pad) || !covers(until - pad))
+    const covers = (t: number) => retained.some(piece => piece.inPoint <= t && piece.outPoint >= t);
+    // Spare measured pauses. With a cue clock alone, protect the cue
+    // without guessing which part contains the qualification or negation.
+    const missingSpeech = speech?.some(cue => {
+      if (cue.end <= pivot || cue.start >= until || !cue.text.trim()) return false;
+      const words = normalizeTranscriptWords(cue.text, cue.words);
+      const spans = words?.every(w => w.start >= cue.start && w.end <= cue.end) ? words : [cue];
+      return spans.some(span => {
+        const start = Math.max(pivot, span.start), end = Math.min(until, span.end);
+        return start < end && lost(start, end);
+      });
+    });
+    if (!covers(pivot + pad) || !covers(until - pad) || missingSpeech)
       throw new EditPlanValidationError(
         "audit_spoken_context_lost",
-        "The cut retains the earlier statement and loses the beginning or end of the current answer."
+        "The edit retains the earlier statement and loses part of the current answer."
       );
   }
 }
@@ -591,8 +622,33 @@ export function preflightAutonomousPlan(
       auditReason,
       `The edit plan needs correction: ${problems.slice(0, 3).join("; ")}. No supporting media was generated.`
     );
-  if (protectContinuity && statementPairs?.length)
+  if (protectContinuity && statementPairs?.length) {
     checkSpokenContext(project, draft, statementPairs);
+    // The local waveform check can hold each ripple independently. Restore
+    // cuts on the earlier statement but retain isolated cuts on the answer.
+    // A single cut spanning both disappears as a unit if it is held.
+    const cuts = review.changes.filter(op => op.type === "silence");
+    if (cuts.length) {
+      const fixed = review.changes.filter(op => op.type === "trim" || op.type === "audio");
+      const restored = fixed.length ? executeAutonomousPlan(project, fixed, assets, checkpoint) : project;
+      if (fixed.length) checkSpokenContext(project, restored, statementPairs);
+      if (cuts.length > 1) {
+        for (const pair of statementPairs) {
+          if (!cuts.some(cut => cut.start < pair.pivot && cut.end > pair.at)) continue;
+          const later = cuts.filter(cut => cut.start >= pair.pivot && cut.start < pair.until);
+          const checkRestoration = (remaining: EditOperation[]) =>
+            checkSpokenContext(project, executeAutonomousPlan(project, [...fixed, ...remaining], assets, checkpoint), [pair]);
+          if (later.length) checkRestoration(later);
+          // A cut may start in the old quote and cross into the new one.
+          // A separate cut can give the preceding words back independently.
+          for (const crossing of cuts) {
+            if (crossing.start > pair.at && crossing.start < pair.pivot && crossing.end > pair.pivot)
+              checkRestoration([crossing, ...later]);
+          }
+        }
+      }
+    }
+  }
   if (preservedScenes.length) {
     const footage = effectiveTimelineClips(draft).filter(clip =>
       !clip.hidden && !clip.graphic && !clip.transitionHandle &&

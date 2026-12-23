@@ -331,6 +331,7 @@ const learnedFrom = /^(?:यही सीखा|यह सीखा|that['’]s 
 const qualification = /^(?:(?:तो )?अब मैं (?:ये |यह )?नहीं (?:कह|बोल)त[ीा]|(?:now,? )?i(?:['’]m| am) not saying\b|(?:ora )?non (?:dico|sto dicendo) che\b)/iu;
 const clarified = /^(?:मैं (?:ये |यह )?(?:कह|बोल)त[ीा] हूँ?|(?:what )?i(?:['’]m| am) saying\b|(?:quello che )?(?:dico|sto dicendo) (?:è |che ))/iu;
 const additional = /^(?:साथ में ये भी कि |i(?:['’]d| would) also (?:say|add)\b|aggiungerei anche che\b)/iu;
+const dependentReturn = /^(?:और (?:वहाँ|वहां|यहाँ|यहां) से|and from (?:there|here)|e da (?:lì|qui))[,\s]+/iu;
 const echo = /^(?:आप भी (?:कह|बोल)त[ीे]|you (?:also )?used to say\b|anche tu dicevi\b)/iu;
 const dependentWhy = /(?:ऐसा क्यों|why (?:do|did) you say that\b|perché (?:lo dici|dici (?:così|questo))\b)/iu;
 const changeOfSubject = /^(?:now[,:]?\s+(?:about|on to|let['’]s talk about)\b|(?:changing|on another) (?:the )?subject\b|(?:ora|adesso)[,:]\s+|cambiando argomento\b|अब (?:बात करते हैं|दूसरी बात))/iu;
@@ -344,12 +345,12 @@ function sharedTopic(a: string, b: string) {
 }
 
 // A speaker can revise a quotation that spans multiple sentences.
-function revisedStatements(units: Utterance[], gap: number) {
+function revisedStatements(units: Utterance[], gap: number, reviewEdges?: Set<number>) {
   const spans: (Utterance & { statementStart: number; pivot: number; contextStart?: number;
     answerEnd?: number; incomplete: boolean; firstIndex: number; lastIndex: number })[] = [];
-  const adjacent = (i: number) => i < units.length &&
+  const adjacent = (i: number, maxGap = gap) => i < units.length &&
     !units[i - 1].uncertainSpeaker && !units[i].uncertainSpeaker &&
-    units[i].start - units[i - 1].end <= gap &&
+    units[i].start - units[i - 1].end <= maxGap &&
     units[i].speaker === units[i - 1].speaker && !question.test(units[i].text);
   function throughQuote(i: number) {
     const text = units[i].text;
@@ -385,6 +386,18 @@ function revisedStatements(units: Utterance[], gap: number) {
       if (changeOfSubject.test(units[j].text) && !qualification.test(units[j].text)) break;
       if (!qualification.test(units[j].text)) continue;
       const together = units[j].text.split(/[.!।]\s+/u).slice(1).some(t => clarified.test(t));
+      // A detached “and from there …” before an explicit addendum can
+      // point back to missing speech. Only flag those two cut edges for
+      // review. Keep the earlier pair, original clocks and ranking intact.
+      if (reviewEdges && !together && adjacent(j + 1, settings.interview.gap) &&
+          adjacent(j + 2, .9) && additional.test(units[j + 2].text)) {
+        const tail = units[j + 1];
+        const lead = dependentReturn.exec(tail.text);
+        if (lead && tail.start - units[j].end >= .9 && !changeOfSubject.test(tail.text.slice(lead[0].length))) {
+          reviewEdges.add(units[j].end);
+          reviewEdges.add(tail.start);
+        }
+      }
       // A partial subtitle file may stop at “I'm not saying …” or in the
       // middle of the restatement. Offer a manual preview without implying
       // that the unfinished statement is safe to select on its own.
@@ -579,7 +592,8 @@ export function reviewShortClips(input: ShortClipDiscoveryInput): {
     return { suggestions: [], statements: [] };
   const { target, maximum } = settings[preset];
   const units = speechUnits(input.segments ?? [], duration);
-  const revisions = revisedStatements(units, settings[preset].gap);
+  const reviewEdges = new Set<number>();
+  const revisions = revisedStatements(units, settings[preset].gap, reviewEdges);
   // Discovery can include the question. Removing just that question
   // still keeps both statements and doesn't split the change of view.
   const statements = revisions.filter(span => !span.incomplete)
@@ -701,7 +715,8 @@ export function reviewShortClips(input: ShortClipDiscoveryInput): {
         continue;
       const { id, start, end, evidence, excerpt } = item;
       chosen.push({ id, start, end, evidence, excerpt,
-        ...(item.needsContext || (evidence === "speech" && contextNeeded(units, start, end, settings[preset].gap))
+        ...(item.needsContext || (evidence === "speech" && (reviewEdges.has(start) || reviewEdges.has(end) ||
+          contextNeeded(units, start, end, settings[preset].gap)))
           ? { needsContext: true as const } : {}),
       });
       regions.add(region);

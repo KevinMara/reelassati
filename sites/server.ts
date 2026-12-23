@@ -6,7 +6,7 @@ import { plannerListeningPair } from "../contracts/speech-listening";
 import { plannerStationaryHold } from "../contracts/stationary-hold";
 import { alignPictureBeats, pictureBeats } from "../contracts/picture-beats";
 import { sampledPlate, matchPlateSound, alignPlateSound, PLATE_DIRECTION } from "./sampled-plate";
-import { creativeDirection, DIRECTION_GUIDANCE } from "../contracts/creative-direction";
+import { creativeDirection, delegatedStatements, DIRECTION_GUIDANCE } from "../contracts/creative-direction";
 import { plannerSourceContacts } from "../contracts/source-contact";
 import { cameraCues, CAMERA_COMPARISON, compareAutomaticCamera } from "./automatic-camera";
 import { guardEndingOffer } from "./ending-offer";
@@ -7400,10 +7400,14 @@ async function handleAi(
     // visible placements. Library notes and local speech/silence aren't a review.
     const sampledDirection = frameRetry ? [
       "Picture evidence comes from client-supplied sampled frames. No continuous movie or original audio was supplied. Keep unverified motion and speech intact. Do not invent speech, silence, sound cues, word edges or between-sample events.",
+      inferDirection && !grade && !reviewedDialogue && !project.editStyleTemplate &&
+        !project.referenceStyleBrief?.trim() && !project.analyzerOptimization
+        ? "Before shortening an ending, compare a dim final sample with earlier pictures and timed evidence. Darkness alone cannot establish a fade or dead time."
+        : "",
       !grade && planningContext.scenes.some(scene => scene.observations.some(o => o.visualEvidence))
         ? "Mention sampled frames in the summary. Attribute saved picture observations only to the exact scenes and times supplied. Never claim a complete review."
         : "No video review is available for this plan. In the summary, attribute picture evidence only to sampled frames. Never claim a source review, playback or listening. Any supplied speech timing or browser measurement is separate evidence.",
-    ].join(" ") : "";
+    ].filter(Boolean).join(" ") : "";
     const baseCaptionDirection = [
       selection ? "selectedAnalyzerWindows are the only editable intervals. Every change must fit one exact window and target that clip. Other scenes are evidence only. Keep the clock and global appearance unchanged. Do not generate media or alter existing graphics. Report unsupported requests for human review." : "",
       inferDirection ? DIRECTION_GUIDANCE : "",
@@ -8576,6 +8580,9 @@ async function handleAi(
         if (automaticTreatment || preservedScenes.length || changes.some(operation => operation.type === "transition" || isGraphicLinkedSound(operation))) {
           try {
             validationStage = "composition";
+            const statements = automaticTreatment && !grade && !reviewedDialogue && !caution &&
+                !planningContext.multilingualClips?.length && planningContext.clipTargets[0]?.picture
+              ? delegatedStatements(cueProject, planningContext.speechEvidence) : undefined;
             const checkDraft = (candidate: EditOperation[]) => preflightAutonomousPlan(
               qualityProject,
               candidate,
@@ -8584,7 +8591,7 @@ async function handleAi(
               { request: graphicRequest },
               preservedScenes,
               Boolean(automaticTreatment),
-              automaticTreatment?.continuity.statementPairs
+              statements
             );
             let review: AutonomousGraphicReview;
             try {

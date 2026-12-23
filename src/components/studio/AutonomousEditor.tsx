@@ -45,6 +45,7 @@ import {
   assertGradeOnlyPlan, gradeOnlyTargets, parseGradeOnlyRequest,
   type GradeOnlyRange,
 } from "@contracts/grade-only";
+import { clientStatementPairs } from "@/lib/client-spoken-context";
 import { reviewPauseCuts } from "@/lib/editor-pause-cuts";
 import { prepareVerifiedRepeat, verifiedTakeAuditBase } from "@/lib/verified-repeat";
 import { createVerifiedTakeScope } from "@/lib/verified-take-scope";
@@ -1380,7 +1381,9 @@ export function AutonomousEditor({
         // checked separately against the project in graphicRequestScope.
         { request: style.trim() },
         preservedSourceScenes(result.editorialCoverage, currentPlanningContext, changesToApply),
-        delegatesEditChoices(style)
+        delegatesEditChoices(style),
+        clientStatementPairs(working, changesToApply, currentPlanningContext, style,
+          !selection && !gradeOnly && !reviewedDialogue && !referenceBrief)
       );
       changesToApply = graphicReview.changes;
       if (selection) assertAnalyzerOperations(selection, changesToApply);
@@ -1811,8 +1814,11 @@ export function AutonomousEditor({
           "[Reel edit diagnostic]",
           JSON.stringify(editorRunDiagnostic(diagnosticStage, e))
         );
-      if (signal.aborted || (e instanceof Error && "reason" in e && e.reason === "missing_control")) planCache.clear();
+      const lostStatement = e instanceof Error && "reason" in e && e.reason === "audit_spoken_context_lost";
+      if (lostStatement || signal.aborted || (e instanceof Error && "reason" in e && e.reason === "missing_control"))
+        planCache.clear();
       if (!mounted.current || runController.current !== controller) return;
+      if (lostStatement) setQuote(undefined);
       const stopReceipt = signal.aborted
         ? autonomousStopReceipt(timelineSaveStarted, ui)
         : undefined;
@@ -1826,6 +1832,7 @@ export function AutonomousEditor({
         retryActivity?.id === frameOrigin.id;
       const failureText = stopReceipt?.text ??
         (retryFrames ? "Could not read all the frames on this device. You can try sampled frames again." :
+          lostStatement ? "This cut leaves out part of the comparison between then and now." :
           coverageFailure ? frameCoverageError :
           e instanceof Error && e.message === gradeScopeError ? gradeScopeError : editorFailureMessage(e));
       rateLimitRetryAt = signal.aborted ? undefined : editorRateLimitRetryAt(e);

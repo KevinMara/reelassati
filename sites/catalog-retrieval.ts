@@ -1,3 +1,4 @@
+import { decodeReferenceBrief, editReference } from "../contracts/reference-brief";
 import type { CatalogCandidateContext } from "./shared-media-catalog";
 import type { SharedMediaCatalogItem } from "../contracts/shared-media-catalog";
 import type { CatalogEvidence } from "../contracts/catalog-evidence";
@@ -357,6 +358,87 @@ const clauses = (input: string) =>
     .map(x => x.trim())
     .filter(Boolean);
 
+/** A reference describes a treatment, not the subjects of the new shot.
+ * Route only recognizable style features to the requested media family.
+ * Keep metadata and free-form words out of the general search terms. */
+function referenceHints(
+  brief: string | undefined,
+  omitted: string[],
+  hints: Record<Kind, WeightMap>
+) {
+  const ref = editReference(brief);
+  if (!ref) return 0;
+  const data = decodeReferenceBrief(brief) as {
+    summary?: unknown;
+    observations?: unknown;
+    audio?: { note?: unknown };
+    observationSource?: unknown;
+  };
+  const denied = (pattern: RegExp) => omitted.some(s => pattern.test(s));
+  const color = ref.aspects.includes("Framing and color") &&
+    !denied(/\b(?:color|colour|grade|grading|lut|luts|colore|colori|filtri)\b/);
+  const graphics = ref.aspects.includes("Transitions and graphics") &&
+    !omitted.some(s =>
+      /\b(?:graphics?|overlays?|transitions?|effects?|grafica|grafiche|transizion[ei]|effetti)\b/.test(
+        s.replace(/\b(?:sound effects?|effetti sonori)\b/g, "")
+      )
+    );
+  const audio = ref.aspects.includes("Music mood and sound placement") &&
+    ref.audio?.presence !== "absent" && ref.audio?.reviewPresence !== "absent" &&
+    !denied(/\b(?:music|sound|sounds|sfx|audio|musica|suon[oi]|sonor[oi])\b/);
+  if (!color && !graphics && !audio) return 0;
+  let warm = false, cool = false;
+  const inspect = (value: unknown, channel: "mixed" | "audio") => {
+    if (typeof value !== "string") return;
+    for (const line of clauses(fold(value))) {
+      if (uncertainty.test(line) || negation.test(line)) continue;
+      if (channel !== "audio" && color) {
+        const grade = /\b(?:grade|grading|color|colour|tones?|palette|tonalita|color[ei]|toni)\b/.test(line);
+        if (grade && /\b(?:warm|warmth|cald[aoie])\b/.test(line) &&
+            !denied(/\b(?:warm|warmth|cald[aoie])\b/)) warm = true;
+        if (grade && /\b(?:cool|cold|fredd[aoie])\b/.test(line) &&
+            !denied(/\b(?:cool|cold|fredd[aoie])\b/)) cool = true;
+        if (/\b(?:monochrom(?:e|atic[ao]?)|black and white|bianco e nero)\b/.test(line) &&
+            !denied(/\b(?:monochrom\w*|black|white|bianco|nero)\b/)) {
+          boost(hints.lut, "black", 8);
+          boost(hints.lut, "white", 8);
+        }
+      }
+      if (channel !== "audio" && graphics) {
+        const gate = filmGateTerms(tokens(line));
+        if (gate && !denied(/\b(?:film|gate|gates|pellicola|cornice|mascherino)\b/)) {
+          boost(hints.video, "gate", 8);
+          for (const word of gate)
+            if (gateFeatures.has(word)) boost(hints.video, word, 6);
+        }
+        if (/\b(?:film grain|grana (?:di |della )?pellicola)\b/.test(line) &&
+            !denied(/\b(?:grain|grana)\b/)) boost(hints.video, "grain", 8);
+        if (/\b(?:wipe|wipes|tendina)\b/.test(line) &&
+            !denied(/\b(?:wipe|wipes|tendina)\b/)) boost(hints.video, "wipes", 8);
+      }
+      if (audio) {
+        for (const word of tokens(line)) {
+          const cue = translations.get(word) ?? word;
+          if (/^(?:chime|whoosh|click|swish|beep|bell|bass|rhythmic|ambient)$/.test(cue) &&
+              !omitted.some(s => s.includes(" " + word + " ") || s.includes(" " + cue + " ")))
+            boost(hints.audio, cue, 8);
+        }
+      }
+    }
+  };
+  inspect(data.summary, "mixed");
+  if (data.observationSource === "insights" && Array.isArray(data.observations)) {
+    for (const row of data.observations.slice(0, 120)) {
+      if (!row || row.sourceAssetId !== ref.assetId ||
+          !Number.isFinite(row.start) || !Number.isFinite(row.end) ||
+          row.start < 0 || row.end <= row.start || row.end > ref.duration) continue;
+      inspect(row.note, "mixed");
+    }
+  }
+  if (audio) inspect(data.audio?.note, "audio");
+  return Number(warm) - Number(cool);
+}
+
 export function catalogIntent(
   prompt: string,
   context?: CatalogCandidateContext
@@ -423,7 +505,9 @@ export function catalogIntent(
   // Explicit requests beat selected style, then observations and finally
   // dialogue. Quoted UI labels and ASR words alone never pin a catalogue ID.
   add(prompt, 10, true);
-  for (const s of context?.styleText ?? []) add(s, 8, true);
+  // An observed look may inform ranking. Only the current request can
+  // pin a catalog title or forbid a family.
+  for (const s of context?.styleText ?? []) add(s, 8);
   for (const [i, s] of (context?.sourceText ?? []).entries()) {
     const n = context?.observationCount;
     add(s, n === undefined || i < n ? 5 : 2);
@@ -432,6 +516,14 @@ export function catalogIntent(
     for (const kind of ["lut", "audio", "image", "video"] as const)
       for (const word of cue[kind]?.split(" ") ?? [])
         boost(hints[kind], word, weight * 0.8);
+  const referenceTemperature = referenceHints(context?.referenceBrief, omitted, hints);
+  // A directed temperature outweighs the example. Keep the target's skin,
+  // shadow and highlight checks independent of the reference subject.
+  if (referenceTemperature && Math.max(warm, cool) < 8) {
+    boost(hints.lut, referenceTemperature > 0 ? "warm" : "cool", 8);
+    if (referenceTemperature > 0) warm = 8;
+    else cool = 8;
+  }
   const any = (words: string) => words.split(" ").some(w => flags.has(w));
   const color: ColorIntent = {
     face: any(

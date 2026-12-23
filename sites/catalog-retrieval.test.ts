@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { encodeReferenceBrief } from "../contracts/reference-brief";
 import { DatabaseSync } from "node:sqlite";
 import type { EditProject } from "../contracts/workspace";
 import type { SharedMediaCatalogItem } from "../contracts/shared-media-catalog";
@@ -401,5 +402,119 @@ describe("verified catalog choices", () => {
     } finally {
       db.close();
     }
+  });
+});
+
+describe("stock direction belongs to the current request", () => {
+  const title = "Clean left film gate · sustained";
+  const family = "Film gates";
+  const base = { aspectRatio: "9:16", clips: [], duration: 5 };
+  const lookup = (project: unknown, request = "") =>
+    catalogIntent(request, catalogCandidateContext(project as EditProject));
+  const score = (intent: ReturnType<typeof catalogIntent>) =>
+    candidateScore(intent, "video", title, family, title);
+  const saved = (name: string) => ({
+    ...base,
+    editStyleTemplate: { name, profile: { traits: { color: "warm" } } },
+  });
+  const direction = (...selectedAspects: string[]) => ({
+    ...base,
+    referenceStyleBrief: encodeReferenceBrief({
+      version: 1,
+      source: { assetId: "donor", clock: "source", duration: 12 },
+      selectedAspects,
+      summary: "Car and engine. " + title,
+    }),
+  });
+  it("uses the color trait, independent of title or vehicle words in the display name", () => {
+    const target = lookup(saved("Archive"));
+    expect(target.color.temperature).toBe(1);
+    expect(lookup(saved("Auto " + title))).toEqual(target);
+    expect(lookup(saved("No " + title), title)).toEqual(lookup(saved("Archive"), title));
+  });
+  it("keeps a pacing or captions reference out of stock search", () => {
+    const neutral = lookup(base);
+    for (const keys of [["Cut pacing"], ["Caption treatment"], ["Cut pacing", "Caption treatment"]])
+      expect(lookup(direction(...keys))).toEqual(neutral);
+  });
+  it("uses selected graphic examples as hints without making their labels into instructions", () => {
+    const project = direction("Transitions and graphics");
+    expect(score(lookup(project)).priority).toBe(1);
+    expect(score(lookup(project, title)).priority).toBe(3);
+    expect(score(lookup(project, "Avoid " + title)).priority).toBe(-1);
+    expect(lookup({ ...project, ...saved("Archive") })).toEqual(lookup(saved("Archive")));
+  });
+});
+
+describe("stock hints stay within selected reference aspects", () => {
+  const color = "Framing and color";
+  const effects = "Transitions and graphics";
+  const sound = "Music mood and sound placement";
+  const summary = "Car, traffic, night, skin and sunset. Warm grade. Clean left film gate. Short chime.";
+  function selected(aspects: string[], prompt = "", override = {}) {
+    const project: EditProject = {
+      id: "target", title: "", template: "", status: "draft", platform: "instagram",
+      playhead: 0, createdAt: "", updatedAt: "", transcript: [], proposedChanges: [],
+      qualitySignals: [], revisions: [],
+      aspectRatio: "9:16", clips: [], duration: 5,
+      referenceStyleBrief: encodeReferenceBrief({
+        version: 1, source: { assetId: "donor", clock: "source", duration: 12 },
+        selectedAspects: aspects, summary, audio: { presence: "present" }, ...override,
+      }),
+    };
+    return catalogIntent(prompt, catalogCandidateContext(project));
+  }
+  const clean = selected(["Cut pacing"]);
+  for (const [aspect, lane, target] of [
+    [color, "lut", "warm"], [effects, "video", "gate"], [sound, "audio", "chime"],
+  ] as const) {
+    it("keeps other searches intact when selecting " + aspect, () => {
+      const row = selected([aspect]);
+      expect(row.hints[lane].has(target)).toBe(true);
+      for (const other of ["lut", "image", "video", "audio"] as const)
+        if (lane !== other) expect(row.hints[other]).toEqual(clean.hints[other]);
+      expect(row.lexical).toEqual(clean.lexical);
+      expect(row.color).toEqual({ ...clean.color, temperature: aspect === color ? 1 : 0 });
+      expect(row.explicit).toEqual(clean.explicit);
+      expect(row.omitted).toEqual(clean.omitted);
+    });
+  }
+  it("uses each selected feature once without importing the donor's topic", () => {
+    const row = selected([color, effects, sound]);
+    expect(row.hints.lut).toEqual(selected([color]).hints.lut);
+    expect(row.hints.video).toEqual(selected([effects]).hints.video);
+    expect(row.hints.audio).toEqual(selected([sound]).hints.audio);
+    expect(row.hints.audio.has("engine")).toBe(false);
+    expect(row.lexical).toEqual(clean.lexical);
+    expect(selected([color], "Use a cool grade").color.temperature).toBe(-1);
+  });
+  it("honors exclusions and absent audio without changing target evidence", () => {
+    for (const prompt of ["Avoid warm color. No film gate. No chime.", "Senza colori. Evita la pellicola. Senza suoni."])
+      expect(selected([color, effects, sound], prompt)).toEqual(selected(["Cut pacing"], prompt));
+    expect(selected([sound], "", { audio: { presence: "absent" } })).toEqual(clean);
+    expect(selected([sound], "", { audio: { reviewPresence: "absent" } })).toEqual(clean);
+    expect(selected([effects], "", { summary: "No film gate." })).toEqual(clean);
+    expect(selected([sound], "", { summary: "Uncertain chime." })).toEqual(clean);
+  });
+  it("rejects foreign, invalid and unselected observations and honors real timed cues", () => {
+    const observation = { sourceAssetId: "donor", start: 5, end: 6, note: "Toni caldi. Clic." };
+    const observed = (changes = {}) => selected([color, sound], "", { summary: "",
+      observationSource: "insights", observations: [{ ...observation, ...changes }] });
+    expect(observed().color.temperature).toBe(1);
+    expect(observed().hints.audio.has("click")).toBe(true);
+    for (const patch of [{ sourceAssetId: "other" }, { start: -1 }, { end: 13 }, { end: 4 }])
+      expect(observed(patch)).toEqual(clean);
+    expect(selected([color], "", { summary: "A warm voice and cool car." })).toEqual(clean);
+    expect(selected([color, effects], "", { summary: "", audio: { note: summary } })).toEqual(clean);
+    expect(selected(["Unrecognized aspect"])).toEqual(clean);
+  });
+  it("isolates sound-effect exclusions from visual effects, in either language", () => {
+    for (const prompt of ["No sound effects", "Senza effetti sonori"])
+      expect(selected([effects, sound], prompt)).toEqual(selected([effects], prompt, {
+        summary: "Clean left film gate.",
+      }));
+    expect(selected([effects], "No sound effects").hints.video.has("gate")).toBe(true);
+    expect(selected([effects], "Senza effetti sonori").hints.video.has("gate")).toBe(true);
+    expect(selected([effects, sound], "No visual effects").hints.audio.has("chime")).toBe(true);
   });
 });

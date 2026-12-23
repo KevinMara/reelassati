@@ -1,3 +1,4 @@
+import { answerWindow } from "../contracts/answer-hold";
 import { editorChatRetryAt, editorRateLimitRetryAt, manualEditorRetryRequest } from "../contracts/editor-errors";
 import { catalogSoundPeakSeconds } from "../contracts/edit-planning-context";
 import * as picture from "../contracts/picture-beats";
@@ -1222,6 +1223,7 @@ describe("foreground K3 auto-edit planning", () => {
         expect(messages[0].content).toContain("No video review is available for this plan.");
         expect(messages[0].content).toContain("attribute picture evidence only to sampled frames");
         expect(messages[0].content).toContain("browser measurement is separate evidence");
+        expect(messages[0].content.includes("Darkness alone cannot establish a fade or dead time.")).toBe(!direction);
         expect(JSON.stringify(sent)).not.toContain(recordId);
         if (eligible) {
           expect(sent.sourceSilence).toEqual({
@@ -2728,6 +2730,137 @@ describe("foreground K3 auto-edit planning", () => {
       project: Record<string, unknown>;
       graphicRequest: string;
     };
+
+  it.each(["mute", "sub-step", "ripple", "restored", "restored trim", "word gap", "level", "explicit"])(
+    "protects speech inside the current answer when an earlier statement survives (%s)", async mode => {
+      const { project } = await input();
+      project.sourceSpeech = [{ assetId: "source", segments: [
+        { id: "s0", start: 4.38, end: 9.28, text: "I used to say the road was open." },
+        { id: "s1", start: 9.44, end: 11.2, text: "But now I say," },
+        { id: "s2", start: 11.2, end: 17.74, text: "The road is closed.",
+          ...(mode === "word gap" ? { words: [
+            { text: "The", start: 11.2, end: 12 }, { text: "road", start: 12, end: 13 },
+            { text: "is", start: 13.6, end: 14 }, { text: "closed.", start: 14, end: 17.74 },
+          ] } : {}) },
+      ] }];
+      const original = nextOutput, calls = providerCalls.length, before = balance();
+      const direction = mode === "explicit" ? "Mute from 13.1 to 13.4 seconds." : "";
+      const pause = { type: "silence", start: 4.38, end: 9.44, targetClipIds: ["clip"], parameters: {} };
+      const restore = mode.startsWith("restored");
+      const local = mode === "restored trim"
+        ? { type: "trim", start: 0, end: 11.2, targetClipIds: ["clip"], parameters: { sourceIn: 0 } }
+        : mode === "ripple" ? { ...pause, start: 13.1, end: 13.4 }
+        : { type: "audio", start: 13.1, end: 13.4, targetClipIds: ["clip"],
+            parameters: { volume: mode === "level" ? .25 : mode === "sub-step" ? .001 : 0 } };
+      nextOutput = {
+        summary: "Clean up the interview.",
+        changes: [...(restore ? [pause] : []), local, { ...grade, start: 1, end: 3 }],
+        editorialCoverage: [{
+          sceneId: "scene:0", purpose: "Clean up dialogue", decision: restore || mode === "ripple" ? "improve" : "preserve",
+          reason: "Reduce background noise.", evidence: { speechIds: ["speech:0"], observationIndexes: [] },
+          operationIndexes: [0],
+        }],
+      };
+      try {
+        const response = await request("/api/ai/edit-plan", {
+          project, command: "AUTONOMOUS COMPLETE EDIT. " + direction, graphicRequest: direction,
+          contentReview: true, range: { start: 0, end: 30 }, selectedClipIds: [],
+        });
+        const result = await response.json();
+        expect(providerCalls).toHaveLength(calls + 1);
+        if (restore || mode === "mute" || mode === "sub-step") {
+          expect(response.status).toBe(422);
+          expect(result.validation.reason).toBe("audit_spoken_context_lost");
+          expect(result.creditReceipt).toMatchObject({ status: "released", credits: 0 });
+          expect(balance()).toBe(before);
+        } else {
+          expect(response.status).toBe(200);
+          expect(result.changes.map((c: {type: string}) => c.type))
+            .toEqual(mode === "ripple" ? ["style"] : ["audio", "style"]);
+        }
+      } finally {
+        nextOutput = original;
+      }
+    }
+  );
+
+  it.each([
+    { mode: "two cuts", start: 8, end: 10.1, reject: true },
+    { mode: "two cuts", start: 13.1, end: 13.4, reject: true },
+    { mode: "two cuts", start: 18.1, end: 18.4, reject: false },
+    { mode: "question pause", start: 13.1, end: 13.4, reject: true },
+    { mode: "question pause", start: 18.1, end: 18.4, reject: false },
+    { mode: "four comparisons", start: 10.8, end: 11.17, reject: true },
+    { mode: "four comparisons", start: 12.5, end: 12.87, reject: false },
+  ])("checks the full answer before settlement ($mode at $start)", async ({ mode, start, end, reject }) => {
+    const { project } = await input();
+    const twoCuts = mode === "two cuts";
+    const question = mode === "question pause";
+    const segments = mode === "four comparisons"
+      ? ["bridge", "road", "port", "station"].flatMap((place, i) => [
+          { id: "s" + i, start: 7*i + .1, end: 7*i + 2.01, text: "I used to say the " + place + " was open." },
+          { id: "p" + i, start: 7*i + 2.15, end: 7*i + 3.1, text: "But now I say," },
+          { id: "a" + i, start: 7*i + 3.1, end: 7*i + 5.25, text: "The " + place + " is closed." },
+        ])
+      : [
+          { id: "s0", start: 4.38, end: 9.28, text: "I used to say the road was open." },
+          { id: "s1", start: 9.44, end: 11.2, text: "But now I say," },
+          { id: "s2", start: 11.2, end: 17.74, text: "The road is closed." },
+        ];
+    project.sourceSpeech = [{ assetId: "source", segments }];
+    if (question) {
+      const rows = [{ id: "q", start: .04, end: 2.1, text: "What did you recommend?" }, ...segments]
+        .map(row => {
+          const words = row.text.split(" ");
+          const edge = (i: number) => row.start + (row.end - row.start) * (i / words.length);
+          return { ...row, words: words.map((text, i) => ({
+            text, start: edge(i), end: i + 1 === words.length ? row.end : edge(i + 1),
+          })) };
+        });
+      const receipt = await request("/api/transcripts/local", {
+        assetId: "source", projectId: project.id, segments: rows,
+      });
+      expect(receipt.status).toBe(200);
+      project.sourceSpeech = [{
+        assetId: "source", segments: rows, provenance: (await receipt.json()).provenance,
+        localRecognition: { language: "en", revision: "word-split-v1" },
+      }];
+      expect(answerWindow(project)).toBeDefined();
+    }
+    const original = nextOutput, calls = providerCalls.length, before = balance();
+    const pause = { type: "silence", start: 4.38, end: Math.min(start, 9.44), targetClipIds: ["clip"], parameters: {} };
+    const changes = twoCuts ? [pause, { ...pause, start, end }]
+      : [{ type: "audio", start, end, targetClipIds: ["clip"], parameters: { volume: 0 } }];
+    nextOutput = {
+      summary: "Clean up the interview.",
+      changes: [...changes, { ...grade, start: 1, end: 3 }],
+      editorialCoverage: [{
+        sceneId: "scene:0", purpose: "Clean up dialogue", decision: twoCuts ? "improve" : "preserve",
+        reason: "Reduce background noise.", evidence: { speechIds: ["speech:0"], observationIndexes: [] },
+        operationIndexes: [0],
+      }],
+    };
+    try {
+      const response = await request("/api/ai/edit-plan", {
+        project, command: "AUTONOMOUS COMPLETE EDIT. ", graphicRequest: "",
+        contentReview: true, range: { start: 0, end: 30 }, selectedClipIds: [],
+        ...(question ? { captionStyling: true, answerHold: [answerWindow(project)] } : {}),
+      });
+      const result = await response.json();
+      expect(providerCalls).toHaveLength(calls + 1);
+      if (question) expect(qualityInput(providerCalls[calls]).project).toHaveProperty("answerHold");
+      if (reject) {
+        expect(response.status).toBe(422);
+        expect(result.validation.reason).toBe("audit_spoken_context_lost");
+        expect(result.creditReceipt).toMatchObject({ status: "released", credits: 0 });
+        expect(balance()).toBe(before);
+      } else {
+        expect(response.status).toBe(200);
+        expect(result.changes.map((c: {type: string}) => c.type))
+          .toEqual(twoCuts ? ["silence", "silence", "style"] : ["audio", "style"]);
+      }
+    } finally { nextOutput = original; }
+  });
 
   it.each(["tail", "tail only", "between", "former", "explicit", "trim", "lead-in", "first syllable", "lost pivot"])(
     "keeps the present answer in a delegated edit without retrying the model (%s)", async mode => {

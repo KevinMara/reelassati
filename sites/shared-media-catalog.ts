@@ -329,6 +329,7 @@ export interface CatalogCandidateContext {
   /** Dialogue may suggest a subject. It cannot outweigh observed footage. */
   observationCount?: number;
   styleText: string[];
+  referenceBrief?: string;
   aspectRatio: string;
   includeCatalogMedia?: boolean;
 }
@@ -427,13 +428,13 @@ export function catalogCandidateContext(
   return {
     sourceText: [...observations, ...speech],
     observationCount: observations.size,
-    styleText: [
-      project.referenceStyleBrief ?? "",
-      template?.name ?? "",
-      ...Object.values(template?.profile?.traits ?? {}).filter(
-        t => typeof t === "string" && t !== "unknown" && t !== "none"
-      ),
-    ],
+    // Only the active reference may contribute hints for selected aspects.
+    ...(!template && project.referenceStyleBrief
+      ? { referenceBrief: project.referenceStyleBrief }
+      : {}),
+    styleText: Object.values(template?.profile?.traits ?? {}).filter(
+      t => typeof t === "string" && t !== "unknown" && t !== "none"
+    ),
     aspectRatio: project.aspectRatio,
   };
 }
