@@ -3,6 +3,7 @@ import type {
   EditRevision,
   WorkspaceDocument,
 } from "@contracts/workspace";
+import { twoViewKey, twoViewLayout, twoViewReviews, twoViewSource, type TwoViewRequest } from "./two-view-copy";
 import { shortCanvas } from "./short-canvas";
 import { needsMultilingualReview } from "@contracts/analyzer-speech";
 import { selectedBrand } from "./workspace-scope";
@@ -12,6 +13,7 @@ export class ProjectCopyError extends Error {}
 
 type Options = {
   sourceId: string;
+  layout?: TwoViewRequest;
   owner: string;
   brand: string;
   copyTitle: (name: string) => string;
@@ -27,6 +29,7 @@ type Options = {
  * and beat evidence still resolve. Library files stay with their owner. */
 export async function duplicateSavedProject({
   sourceId,
+  layout,
   owner,
   brand,
   copyTitle,
@@ -34,6 +37,8 @@ export async function duplicateSavedProject({
   updateWorkspace,
 }: Options): Promise<EditProject> {
   const id = `project-${crypto.randomUUID()}`;
+  const secondId = layout && "clip-" + crypto.randomUUID();
+  const revisionId = layout && "revision-" + crypto.randomUUID();
   function requireScope(current: WorkspaceDocument) {
     if (
       current.profile.email.toLowerCase() !== owner ||
@@ -143,6 +148,26 @@ export async function duplicateSavedProject({
         proposedChanges: [],
         qualitySignals: [],
       };
+      if (layout) {
+        const video = twoViewSource(source, current.assets, twoViewReviews(current));
+        if (!video || !secondId || !revisionId ||
+            (layout.side !== "left" && layout.side !== "right") ||
+            !layout.label.trim() || layout.expected !== twoViewKey(source, video) ||
+            source.clips[0].id === secondId || revisionId === first.id ||
+            current.projects.filter(p => p.id === sourceId).length !== 1) {
+          throw new ProjectCopyError("Copy not confirmed. Check Projects before trying again.");
+        }
+        const edited = twoViewLayout(copy, video, layout.side, secondId);
+        // Keep the copied baseline for Undo. No intermediate save, chat or recognition.
+        const after: EditRevision = {
+          ...structuredClone(first), id: revisionId, label: layout.label,
+          clips: structuredClone(edited.clips),
+          captionAppearance: structuredClone(edited.captionAppearance),
+        };
+        return { ...current, projects: [
+          { ...edited, revisions: [first, after], revisionIndex: 1 }, ...current.projects,
+        ] };
+      }
       return { ...current, projects: [copy, ...current.projects] };
     },
     current => ({

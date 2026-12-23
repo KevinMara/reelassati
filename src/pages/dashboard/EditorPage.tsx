@@ -7,6 +7,8 @@ import { normalizeVisual, patchVisual } from "@contracts/clip-visual";
 import { ResizableWorkspace } from "@/components/studio/ResizableWorkspace";
 import { ProjectBrowser } from "@/components/studio/ProjectBrowser";
 import { ProjectTitleInput } from "@/components/studio/ProjectTitleInput";
+import type { TwoViewRequest } from "@/lib/two-view-copy";
+import { numberHoldSuggestion } from "@contracts/speech-cut-boundaries";
 import { duplicateSavedProject, ProjectCopyError } from "@/lib/duplicate-project";
 import { TimelineSections } from "@/components/studio/TimelineSections";
 import { ColorPanel } from "@/components/studio/ColorPanel";
@@ -40,7 +42,7 @@ import { CompactSelect } from "@/components/ui/compact-select";
 import { getCaptionPreset } from "@contracts/editor-presets";
 import { CaptionPosition } from "@/components/studio/CaptionPosition";
 import { AdjustmentReview } from "@/components/studio/AdjustmentDrafts";
-import { matchesAdjustment, prepareTranscriptRevision, sameCaptionContent, useAdjustmentDrafts } from "@/lib/adjustment-drafts";
+import { matchesAdjustment, prepareTranscriptRevision, resolveTranscriptPreview, sameCaptionContent, useAdjustmentDrafts } from "@/lib/adjustment-drafts";
 import { CaptionAppearanceEditor } from "@/components/studio/CaptionAppearanceEditor";
 import {
   captionIssues,
@@ -503,7 +505,10 @@ export default function EditorPage() {
     () => lines?.draft ?? project?.transcript ?? [],
     [lines, project?.transcript]
   );
-  const transcriptConflict = !!lines && !!project && !matchesAdjustment(lines, project);
+  const { transcriptConflict, captionDraft } = useMemo(
+    () => resolveTranscriptPreview(project, lines, leftTool === "captions" && !speechDraft),
+    [project, lines, leftTool, speechDraft]
+  );
   const transcriptionProvenance = project?.transcriptProvenance &&
     (!lines || (!lines.submitted && !transcriptConflict && sameCaptionContent(lines.draft, lines.base)))
     ? project.transcriptProvenance
@@ -740,7 +745,7 @@ export default function EditorPage() {
     setPlaying(true);
   };
 
-  const duplicateProject = async (sourceId: string) => {
+  const duplicateProject = async (sourceId: string, layout?: TwoViewRequest) => {
     if (busyAction || saving || canRetrySave || projectCopy.current) return;
     const view = new AbortController();
     projectCopy.current = view;
@@ -751,7 +756,10 @@ export default function EditorPage() {
         sourceId,
         owner: sectionsOwner,
         brand: sectionsBrand,
-        copyTitle: name => ui("Copy of {{name}}", { name }),
+        layout,
+        copyTitle: name => layout
+          ? ui("Two-view copy") + " · " + name
+          : ui("Copy of {{name}}", { name }),
         getWorkspaceSnapshot,
         updateWorkspace,
       });
@@ -2091,7 +2099,7 @@ export default function EditorPage() {
 
   const saveTranscript = async () => {
     if (!project || !lines || lines.submitted) return;
-    const transcript = prepareTranscriptRevision(lines.draft, project.duration);
+    const transcript = prepareTranscriptRevision(lines.draft, project.duration, lines.base);
     if (!transcript) {
       setLocalError(ui("Correct the caption time ranges before saving."));
       return;
@@ -2783,9 +2791,9 @@ export default function EditorPage() {
     </div>
   );
   const editorLines = speechDraft?.lines ?? transcriptDraft;
+  const numberHold = leftTool === "captions" && !speechDraft && !lines && project
+    ? numberHoldSuggestion(project) : undefined;
   const linePreset = getCaptionPreset(project.captionStyle, project.captionAppearance);
-  const previewPositions = leftTool === "captions" && !speechDraft && !transcriptConflict &&
-    editorLines.some((row, i) => row.captionSide !== project.transcript[i]?.captionSide);
   const speechBusy = saving || Boolean(busyAction) || reelBusy || autoEditing;
   const addSpeechCaptions = async () => {
     if (!speechDraft || speechBusy) return;
@@ -3090,6 +3098,19 @@ export default function EditorPage() {
                     <X className="h-3.5 w-3.5" />
                   </button>
                 </div>
+                {numberHold && segment.id === numberHold.id && index === editorLines.length - 1 && (
+                  <button type="button" className="mb-2 min-h-9 rounded-lg border border-border px-2 py-1 text-start text-xs hover:bg-primary/10"
+                    onClick={() => {
+                      setPlaying(false);
+                      setTranscriptDraft(current => current.map((item, i) =>
+                        i === index && item.id === segment.id && item.end === segment.end
+                          ? { ...item, end: numberHold.end } : item
+                      ));
+                      seekTimeline(numberHold.previewAt);
+                    }}>
+                    {ui("Hold until the number appears · {{time}}", { time: formatTime(numberHold.end) })}
+                  </button>
+                )}
                 {!speechDraft && (
                   <CaptionPosition row={segment} rows={editorLines} preset={linePreset}
                     index={index} change={side => {
@@ -3728,8 +3749,9 @@ export default function EditorPage() {
                             : c
                         ),
                       }
-                    : previewPositions ? { ...project, transcript: editorLines } : project
+                    : project
                 }
+                captionDraft={captionDraft}
                 assets={workspace.assets}
                 time={playhead}
                 playing={playing}

@@ -1,5 +1,7 @@
 import { createContext, useContext, type Dispatch, type SetStateAction } from "react";
 import type { CaptionAppearance } from "@contracts/editor-presets";
+import { numberRevealAt } from "@contracts/number-reveal";
+import { normalizeTranscriptWords } from "@contracts/transcript-timing";
 import type { EditProject, EditRevision, TimelineClip, TranscriptSegment, WorkspaceDocument } from "@contracts/workspace";
 import { editorRunKey } from "@/lib/editor-run-lock";
 
@@ -104,14 +106,55 @@ export function sameCaptionContent(lines: TranscriptSegment[], original: Transcr
   );
 }
 
-export function prepareTranscriptRevision(lines: TranscriptSegment[], duration: number) {
+export function prepareTranscriptRevision(lines: TranscriptSegment[], duration: number, base?: TranscriptSegment[]) {
   if (lines.some(s => !Number.isFinite(s.start) || !Number.isFinite(s.end) ||
       s.start < 0 || s.end <= s.start || Math.max(s.start + 0.1, s.end) > duration)) return;
-  return lines.filter(segment => segment.text.trim()).map(segment => ({
-    ...segment,
-    end: Math.max(segment.start + 0.1, segment.end),
-    text: segment.text.trim(),
-  }));
+  const saved = new Map(base?.map(s => [s.id, s]));
+  const result: TranscriptSegment[] = [];
+  for (const segment of lines) {
+    const text = segment.text.trim();
+    if (!text) continue;
+    const row = { ...segment, text, end: Math.max(segment.start + 0.1, segment.end) };
+    const previous = saved.get(row.id);
+    // Typing an intermediate spelling clears its word map. Recover the
+    // original only when the same cue has been restored in full.
+    if (!row.words && previous?.words && previous.sourceClipId === row.sourceClipId &&
+        previous.text === text) row.words = previous.words;
+    if (row.words && !normalizeTranscriptWords(text, row.words)) delete row.words;
+    if (row.numberReveal && text !== row.numberReveal.text) delete row.numberReveal;
+    if (row.numberReveal && previous && numberRevealAt(previous) != null) {
+      // Do not turn a timed correction into an early answer by clipping its
+      // last word. Explicit timing replaces automatic padding, even when the
+      // new end coincides exactly with the digit's measured end.
+      if (numberRevealAt(row) == null) return;
+      if (previous.end !== row.end || previous.start !== row.start) {
+        row.numberReveal = { text, phase: row.numberReveal.phase };
+      }
+    }
+    result.push(row);
+  }
+  return result;
+}
+
+// Only valid, unsent timing and placement drafts belong on the canvas.
+// Use the same minimum duration, whitespace and blank-row handling as Save.
+export function resolveTranscriptPreview(
+  project: EditProject | undefined,
+  lines: Extract<Adjustment, { kind: "lines" }> | undefined,
+  enabled: boolean
+) {
+  const transcriptConflict = !!lines && !!project && !matchesAdjustment(lines, project);
+  if (!project || !enabled || !lines || lines.submitted || transcriptConflict)
+    return { transcriptConflict };
+  const changed = lines.draft.some((line, i) => {
+    const saved = lines.base[i];
+    return line.start !== saved?.start || line.end !== saved?.end ||
+      line.captionSide !== saved?.captionSide;
+  });
+  return {
+    transcriptConflict,
+    captionDraft: changed ? prepareTranscriptRevision(lines.draft, project.duration, lines.base) : undefined,
+  };
 }
 
 export const AdjustmentAcknowledgement = createContext<(

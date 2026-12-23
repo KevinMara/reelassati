@@ -3,6 +3,7 @@ import { normalizeClipColorLut, type CubeLut } from "@contracts/color-lut";
 import { colorGradeFilter } from "./color-grade";
 import { colorLutFilter } from "./color-lut";
 import { visualRenderFilter } from "./visual-rendering";
+import { twoViewPanelHeight } from "./two-view-panel";
 import {
   terminalVideoPadding,
   type RenderSourceMetadata,
@@ -70,12 +71,21 @@ export function visualLayerSourceFilter(
     grade !== "null" && options.canvasColor && /^#[0-9a-f]{6}$/.test(options.canvasColor)
       ? "0x" + options.canvasColor.slice(1)
       : "black@0";
+  // A two-view mask is drawn on the browser's displayed picture. FFmpeg's
+  // force_original_aspect_ratio uses coded dimensions before setsar=1, so a
+  // 1440x1080 / 4:3 SAR picture otherwise loses its top and bottom rows.
+  const panel = !options.still && width * 16 === height * 9
+    ? twoViewPanelHeight(clip, width, options.metadata?.opaquePicture)
+    : undefined;
+  const contain = panel
+    ? `scale=w='max(1,min(${width},round(${panel}*dar)))':h='max(1,min(${panel},round(${width}/dar)))'`
+    : `scale=${width}:${height}:force_original_aspect_ratio=decrease`;
   const fit =
     clip.fit === "cover"
       ? `scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height}`
       // Pad on the full pixel grid. Subsampled output can round an odd
       // scaled side down, dropping the last row or column of the image.
-      : `scale=${width}:${height}:force_original_aspect_ratio=decrease,format=rgba,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:color=${padColor}`;
+      : `${contain},format=rgba,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:color=${padColor}`;
   const look = normalizeClipColorLut(clip.colorLut);
   let lut = "";
   if (look && look.amount > 0) {

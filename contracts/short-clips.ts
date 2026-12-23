@@ -70,6 +70,15 @@ function interrupted(a: Utterance, b: Utterance | undefined, gap: number) {
 // Keep doubtful ranges editable. A repeated farewell in several languages
 // can be a fine ending to a short without making a complete short by itself.
 const thanksOnly = /^(?:(?:and|y|et|e|και)\s+)?(thank(?: you(?: very much)?|s)|gracias|merci|grazie|ευχαριστώ(?: πολύ)?)$/iu;
+// A host's final wish can refer back to the guest. Keep it editable when
+// it reprises the preceding topic and only a farewell exchange follows.
+const guestWish = /^(?:(?:चलिए[,\s]+)?(?:आशा|उम्मीद) है .*(?:आपके जैसे|आपकी तरह)|(?:(?:well|so)[,\s]+)?(?:i hope|we hope|hopefully)\b.*\blike you\b|(?:spero|speriamo)\b.*\bcome (?:te|lei)\b)/iu;
+function farewell(text: string) {
+  const phrase = text.trim().replace(/[.!?…。！？؟।]+$/u, "").trim();
+  if (/^(?:बहुत ){0,2}धन्यवाद(?: (?:मैम|सर))?$/u.test(phrase)) return "धन्यवाद";
+  return thanksOnly.exec(phrase)?.[1].toLowerCase()
+    .replace(/^thank.+$/u, "thank").replace(/^ευχαριστώ πολύ$/u, "ευχαριστώ");
+}
 // Strong causal links can cross a reflective pause. A closing tag on a
 // statement is weaker evidence for Q&A than a separate interview question.
 const consequence = /^(?:(?:entonces[,\s]+)?por eso|(?:and\s+)?that['’]s why|as a result|(?:ed è )?per questo|c['’]est pourquoi|deshalb)(?![\p{L}\d])/iu;
@@ -80,21 +89,28 @@ function contextNeeded(units: Utterance[], start: number, end: number, gap: numb
   const j = units.findIndex(u => u.end === end);
   if (j >= i && interrupted(units[j], units[j + 1], gap)) return true;
   const first = units[i], prior = units[i - 1];
+  if (prior && j === units.length - 1 && j >= i + 2 && start - prior.end <= gap &&
+      !question.test(prior.text) && guestWish.test(first.text) && sharedTopic(first.text, prior.text) &&
+      units.slice(i + 1).every(u => farewell(u.text))) return true;
   if (j === i + 1 && question.test(first.text) && dependentWhy.test(first.text) &&
       priorStatement(units[j].text) && units[j].start - first.end <= gap) return true;
-  if (!prior || prior.speaker !== first.speaker || question.test(first.text)) return false;
+  if (!prior || question.test(first.text)) return false;
+  // A bilingual sign-off is still a sign-off across host and guest turns.
+  // Keep a direct reply to a question available without this warning.
+  if (end === units.at(-1)?.end && end - start <= 6 && !question.test(prior.text)) {
+    const parts = units.slice(i).flatMap(u => u.text.normalize("NFC")
+      .split(/[,.!?…;。！？।\n]+/u).map(s => s.trim()).filter(Boolean));
+    const phrases = parts.map(farewell);
+    if (phrases.every(Boolean) && new Set(phrases).size >= 2) return true;
+  }
+  if (prior.speaker !== first.speaker) return false;
   if (start - prior.end <= settings.interview.gap && consequence.test(first.text) &&
       (!question.test(prior.text) || tagQuestion.test(prior.text))) return true;
   if (question.test(prior.text)) return false;
   if (start - prior.end <= gap &&
       (interrupted(prior, first, gap) || continuation.test(first.text)))
     return true;
-  if (end !== units.at(-1)?.end || end - start > 6) return false;
-  const parts = units.slice(i).flatMap(u => u.text.normalize("NFC")
-    .split(/[,.!?…;。！？\n]+/u).map(s => s.trim()).filter(Boolean));
-  const phrases = parts.map(s => thanksOnly.exec(s)?.[1].toLowerCase()
-    .replace(/^thank.+$/u, "thank").replace(/^ευχαριστώ πολύ$/u, "ευχαριστώ"));
-  return phrases.every(Boolean) && new Set(phrases).size >= 2;
+  return false;
 }
 
 /** Split a multi-sentence segment only when the actual words establish the cuts. */
@@ -347,7 +363,8 @@ function sharedTopic(a: string, b: string) {
 // A speaker can revise a quotation that spans multiple sentences.
 function revisedStatements(units: Utterance[], gap: number, reviewEdges?: Set<number>) {
   const spans: (Utterance & { statementStart: number; pivot: number; contextStart?: number;
-    answerEnd?: number; incomplete: boolean; firstIndex: number; lastIndex: number })[] = [];
+    answerEnd?: number; beforeGap?: { start: number; end: number; qualifier: Utterance };
+    incomplete: boolean; firstIndex: number; lastIndex: number })[] = [];
   const adjacent = (i: number, maxGap = gap) => i < units.length &&
     !units[i - 1].uncertainSpeaker && !units[i].uncertainSpeaker &&
     units[i].start - units[i - 1].end <= maxGap &&
@@ -381,6 +398,7 @@ function revisedStatements(units: Utterance[], gap: number, reviewEdges?: Set<nu
     let last = throughQuote(pivot);
     if (last < pivot) continue;
     let answerEnd: number | undefined;
+    let qualifierIndex: number | undefined;
     let incomplete = false;
     for (let j = last + 1; j <= pivot + 8 && adjacent(j); j++) {
       if (changeOfSubject.test(units[j].text) && !qualification.test(units[j].text)) break;
@@ -396,6 +414,10 @@ function revisedStatements(units: Utterance[], gap: number, reviewEdges?: Set<nu
         if (lead && tail.start - units[j].end >= .9 && !changeOfSubject.test(tail.text.slice(lead[0].length))) {
           reviewEdges.add(units[j].end);
           reviewEdges.add(tail.start);
+          // A complete explanation may precede the doubtful qualification.
+          // Never shorten the detected change of view itself.
+          if (j > last + 1 && terminal.test(units[j - 1].text))
+            qualifierIndex = j;
         }
       }
       // A partial subtitle file may stop at “I'm not saying …” or in the
@@ -425,15 +447,18 @@ function revisedStatements(units: Utterance[], gap: number, reviewEdges?: Set<nu
     let statementStart = first.start;
     let contextStart: number | undefined;
     const why = units[i - 3], earlier = units[i - 2];
-    if ((answerEnd || incomplete) && i >= 2 && start === prior.start && echo.test(prior.text) &&
+    let admission: number | undefined;
+    if ((answerEnd || incomplete || qualifierIndex !== undefined) &&
+        i >= 2 && start === prior.start && echo.test(prior.text) &&
         priorStatement(earlier.text)?.(pivotText) && earlier.speaker === first.speaker &&
         !earlier.uncertainSpeaker && !prior.uncertainSpeaker &&
         prior.start - earlier.end < .9 && first.start - prior.end < .9) {
       // The speaker already admitted the old view, then the interviewer
       // repeated it. Prefer the admission when a full question won't fit.
-      start = statementStart = earlier.start;
+      admission = earlier.start;
+      if (answerEnd || incomplete) start = statementStart = admission;
     }
-    if (statementStart < first.start && why && question.test(why.text) && dependentWhy.test(why.text) &&
+    if (admission !== undefined && why && question.test(why.text) && dependentWhy.test(why.text) &&
         !why.uncertainSpeaker && why.speaker === prior.speaker && earlier.start - why.end < .9) {
       let head = i - 3;
       while (head > 0 && head > i - 5) {
@@ -444,8 +469,15 @@ function revisedStatements(units: Utterance[], gap: number, reviewEdges?: Set<nu
       }
       if (head < i - 3 || sharedTopic(why.text, prior.text)) contextStart = units[head].start;
     }
-    spans.push({ start, statementStart, pivot: units[pivot].start, end: units[last].end,
-      contextStart, answerEnd, incomplete, firstIndex: Math.max(0, i - 5), lastIndex: last, text: "" });
+    // Require the question and its echoed subject before proposing a shorter
+    // answer. Preserve the measured comparison interval for manual review.
+    const beforeGap = !answerEnd && !incomplete && admission !== undefined &&
+      contextStart !== undefined && qualifierIndex !== undefined
+      ? { start: admission, end: units[qualifierIndex - 1].end, qualifier: units[qualifierIndex] }
+      : undefined;
+    spans.push({ start, statementStart, pivot: units[pivot].start, end: units[last].end, beforeGap,
+      contextStart, answerEnd, incomplete, firstIndex: Math.max(0, i - 5),
+      lastIndex: beforeGap && qualifierIndex !== undefined ? qualifierIndex - 1 : last, text: "" });
     i = last;
   }
   return spans;
@@ -602,11 +634,17 @@ export function reviewShortClips(input: ShortClipDiscoveryInput): {
   // Scoring for a short duration can hide the only complete answer. Offer
   // its measured range as a separate candidate if it fits the chosen preset.
   for (const span of revisions) {
-    if (!span.answerEnd) continue;
+    const answerEnd = span.answerEnd ?? span.beforeGap?.end;
+    if (!answerEnd) continue;
     const start = preset === "interview" && span.contextStart !== undefined &&
-      span.answerEnd - span.contextStart <= maximum ? span.contextStart : span.start;
-    const end = span.end - start <= maximum ? span.end : span.answerEnd;
+      answerEnd - span.contextStart <= maximum ? span.contextStart : span.beforeGap?.start ?? span.start;
+    const end = span.answerEnd && span.end - start <= maximum ? span.end : answerEnd;
     if (end - start > maximum) continue;
+    if (span.beforeGap) {
+      const q = span.beforeGap.qualifier;
+      if (q.end - q.start <= maximum)
+        scored.push({ ...candidate("speech", q.start, q.end, q.text, 6), needsContext: true });
+    }
     const excerpt = units.slice(span.firstIndex, span.lastIndex + 1)
       .filter(u => u.start >= start && u.end <= end).map(u => u.text).join(" ");
     scored.push(candidate("speech", start, end, excerpt, 6));

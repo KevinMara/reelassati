@@ -1,3 +1,5 @@
+import { twoViewUi } from "./locales/ui-two-view";
+import { numberHoldUi } from "./locales/ui-number-hold";
 import { brandSettingsUi } from "./locales/ui-brand-settings";
 import { serviceSettingsUi } from "./locales/ui-service-settings";
 import { nativeRevealUi } from "./locales/ui-native-reveal";
@@ -165,6 +167,8 @@ export function loadUiLocale(
       ...catalogImportUi[code],
       ...exportRecoveryUi[code],
       ...clippingUi[code],
+      ...twoViewUi[code],
+      ...numberHoldUi[code],
       ...referenceAspectUi[code],
       ...sharedCatalogUi[code],
       ...editorRedesignUi[code],

@@ -1,4 +1,4 @@
-import { projectDisplayCaptions } from "./speech-cut-boundaries";
+import { numberHoldSuggestion, projectDisplayCaptions } from "./speech-cut-boundaries";
 import { captionRuns } from "./caption-runs";
 import { captionMotionFrame } from "./caption-motion";
 import { getCaptionPreset } from "./editor-presets";
@@ -354,6 +354,36 @@ it.each(["none", "active-word"] as const)("keeps a corrected digit readable afte
   expect(runs.map(r => r.text).join("")).toBe(last.text);
   expect(runs.some(r => r.active)).toBe(false);
   expect(rows).toEqual(frozen);
+});
+
+it("offers the board change as a draft without replacing the automatic reading time", () => {
+  const { p, measures } = fixture();
+  p.captionAppearance = { animation: "none" };
+  const original = revealCorrection(p, measures, "");
+  const before = structuredClone(original);
+  const automatic = projectDisplayCaptions(original).at(-1)!;
+  const hold = numberHoldSuggestion(original)!;
+  expect(hold.end).toBe(7.2);
+  expect(hold.previewAt).toBeGreaterThan(automatic.end);
+  expect(hold.previewAt).toBeLessThan(hold.end);
+  expect(original).toEqual(before);
+  const edited = structuredClone(original);
+  edited.transcript.at(-1)!.end = hold.end;
+  expect(numberHoldSuggestion(edited)).toBeUndefined();
+  expect(projectDisplayCaptions(edited).at(-1)).toEqual({ ...automatic, end: 7.2 });
+  expect(edited.sourceSpeech).toEqual(before.sourceSpeech);
+  for (const change of [
+    (q: EditProject) => { q.clips[0].locked = true; },
+    (q: EditProject) => { q.sourceReviews![0].visualProtection!.observedText![0].end = 6.7; },
+    (q: EditProject) => { q.sourceReviews![0].visualProtection!.observedText![1].confidence = .2; },
+    (q: EditProject) => { q.clips.push({ ...q.clips[0], id: "title", track: "overlay", start: 7 }); },
+    (q: EditProject) => { q.clips[0].duration = q.clips[0].outPoint = 7; },
+    (q: EditProject) => { q.transcript.at(-1)!.end += .01; },
+  ]) {
+    const changed = structuredClone(original);
+    change(changed);
+    expect(numberHoldSuggestion(changed)).toBeUndefined();
+  }
 });
 
 it("leaves a short corrected answer alone if reading time could change another beat", () => {

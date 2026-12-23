@@ -19,6 +19,54 @@ const interview = [
 ];
 
 describe("source-clock clip candidates", () => {
+  it.each(["interview", "general"] as const)("keeps the explained reversal before an uncertain qualification in %s", preset => {
+    const segments = [
+      speech(0, 1, "Who are you?", "H"), speech(1.2, 5, "I teach navigation.", "G"),
+      speech(5.2, 10, "You recommend the glacier route.", "H"),
+      speech(10.2, 14, "Others avoid the glacier.", "H"), speech(14.3, 16, "Why do you say that?", "H"),
+      speech(16.5, 18, "I used to say avoid it.", "G"), speech(18.2, 21, "You used to say avoid the glacier?", "H"),
+      speech(21.1, 25, "I used to say avoid it.", "G"), speech(25.2, 32, "But now I say take a guide.", "G"),
+      speech(32.3, 42, "Guides know the safe routes.", "G"), speech(42.2, 54, "They test the ice first.", "G"),
+      speech(54.2, 57, "I'm not saying rush out.", "G"), speech(59.2, 62, "And from there check the map.", "G"),
+      speech(62.3, 65, "I'd also add, bring boots.", "G"),
+    ];
+    const input = { duration: 70, preset, segments };
+    const { suggestions, statements } = reviewShortClips(input);
+    const start = preset === "interview" ? 5.2 : 16.5;
+    // The short introductory Q&A is complete on its own. Only an intro
+    // that trails into the next question would split the exchange.
+    if (preset === "interview") expect(suggestions[0]).toMatchObject({ start: 0, end: 5 });
+    expect(suggestions.slice(-3).map(c => [c.start, c.end, !!c.needsContext])).toEqual([
+      [start, 54, false], [54.2, 57, true], [59.2, 65, true],
+    ]);
+    expect(suggestions.some(c => c.end > 5 && c.end < 54 && !c.needsContext)).toBe(false);
+    expect(discoverShortClips({ ...input, limit: 1 })).toEqual([suggestions.at(-3)]);
+    expect(statements).toEqual([{ start: 21.1, end: 32 }]);
+    expect(statementIntervals(segments, 70)).toEqual([{ at: 21.1, pivot: 25.2, until: 32 }]);
+    for (const other of [
+      segments.map((s, i) => i === 4 ? { ...s, text: "When did it open?" } : s),
+      segments.map((s, i) => i === 5 ? { ...s, speaker: "B" } : s),
+      segments.map((s, i) => i === 10 ? { ...s, text: "Now, about our next course." } : s),
+    ]) expect(discoverShortClips({ ...input, segments: other }).some(c =>
+      c.start === start && c.end === 54 && !c.needsContext)).toBe(false);
+  });
+  it.each([
+    ["Try the glacier route.", "I hope more guides like you will use the glacier route.", "Thanks."],
+    ["Provate il sentiero.", "Spero che altre guide come te scelgano il sentiero.", "Grazie."],
+    ["बच्चों को पढ़ाइए।", "चलिए आशा है आपके जैसे और लोग बच्चों को पढ़ाएँगे।", "बहुत बहुत धन्यवाद मैम।"],
+  ])("offers an addressed recap for review while preserving a standalone close after %s", (prior, recap, thanks) => {
+    for (const preset of ["interview", "general"] as const) {
+      const last = (line: string, before = prior, reply = "Thank you.") => discoverShortClips({
+        duration: 72, preset, segments: [speech(0, 57, before, "G"), speech(58, 68, line, "H"),
+          speech(68.1, 69, thanks, "H"), speech(69.1, 70, reply, "G")],
+      }).at(-1)!;
+      expect(last(recap)).toMatchObject({ start: 58, end: 70, needsContext: true });
+      expect(last(prior)).toMatchObject({ start: 58, end: 70 });
+      expect(last(prior).needsContext).toBeUndefined();
+      expect(last(recap, "Spring begins tomorrow.").needsContext).toBeUndefined();
+      expect(last(recap, prior, "We start tomorrow.").needsContext).toBeUndefined();
+    }
+  });
   it.each([
     ["I used to say follow the path.", "But now I say stay near the sign.",
       "I am not saying ignore the map.", "And from there look for the lantern.", "I'd also add, bring boots."],
@@ -192,6 +240,14 @@ describe("source-clock clip candidates", () => {
       duration: 40, preset, segments: [speech(1, 22, before), speech(26, 29, text)],
     }).at(-1)!;
     expect(last("Merci, and thank you.")).toMatchObject({ start: 26, end: 29, needsContext: true });
+    expect(last("बहुत बहुत धन्यवाद मैम। Thank you. Thank you.").needsContext).toBe(true);
+    const hosts = (prior: string) => discoverShortClips({ duration: 40, preset, segments: [
+      speech(1, 22, prior, "guest"), speech(26, 29, "बहुत बहुत धन्यवाद मैम। Thank you.", "host"),
+    ] }).at(-1)!;
+    expect(hosts("We made it home.").needsContext).toBe(true);
+    expect(hosts("What did they say?").needsContext).toBeUndefined();
+    expect(last("धन्यवाद। बहुत धन्यवाद मैम।").needsContext).toBeUndefined();
+    expect(last("बहुत बहुत धन्यवाद मैम। Thank you for the invitation.").needsContext).toBeUndefined();
     for (const ending of ["Thank you.", "Thank you, thanks.", "Gracias, gracias.", "Merci, and thank you for the lift.", "Tack.", "До встречи."])
       expect(last(ending).needsContext).toBeUndefined();
     expect(last("Merci, and thank you.", "How did you say it?").needsContext).toBeUndefined();

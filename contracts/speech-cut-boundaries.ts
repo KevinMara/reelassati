@@ -393,6 +393,39 @@ function settleCorrection(project: EditProject, rows: TranscriptSegment[]) {
   return [...rows.slice(0, -1), { ...row, end: goal }];
 }
 
+/** Offer a longer hold as an editable draft. A recorded change is an upper
+ * bound for the text. Never retime the recording, the reveal or the words. */
+export function numberHoldSuggestion(project: EditProject) {
+  const row = project.transcript.at(-1);
+  const proof = row?.numberReveal?.confirmationAt;
+  if (!row || proof == null || !Number.isFinite(proof)) return;
+  // Reuse the automatic checks on timing, review state, independent word
+  // evidence, locked picture, original speech, and competing captions.
+  const shown = settleCorrection(project, project.transcript);
+  if (shown === project.transcript) return;
+  const until = shown.at(-1)!.end;
+  const clip = project.clips.find(c => c.id === row.sourceClipId);
+  if (!clip?.assetId || proof < clip.inPoint || proof >= clip.outPoint) return;
+  const end = clip.start + proof - clip.inPoint;
+  if (end <= until || end - row.end > 1.5 || end >= clip.start + clip.duration) return;
+  const visual = project.sourceReviews?.find(r => r.assetId === clip.assetId)?.visualProtection;
+  const digits = visual?.observedText?.filter(t =>
+    t.confidence >= .8 && /^\d{1,3}$/.test(t.text)
+  );
+  const finalWord = row.words!.at(-1)!;
+  if (visual?.coverage !== "complete" || !digits?.some(t =>
+      Number(t.text) === Number(finalWord.text) && Math.abs(t.start - proof) <= .05 && t.end > proof
+    ) || !digits.some(t =>
+      Number(t.text) !== Number(finalWord.text) && Math.abs(t.end - proof) <= .05 &&
+      t.start <= row.end - clip.start + clip.inPoint
+    )) return;
+  // A new picture or graphic in the extra interval invalidates the option.
+  if (project.clips.some(c => c !== clip && c.track !== "audio" &&
+      c.start < end && c.start + c.duration > row.end &&
+      !(c.answerPictureId === clip.id && c.graphic?.kind === "callout"))) return;
+  return { id: row.id, end, previewAt: (until + end) / 2 };
+}
+
 /** Present legacy, machine-generated retakes consistently in preview and export.
  * A saved row must still match its original source words and mapped interior
  * clocks. Manual edits, missing source evidence and independent timings win. */

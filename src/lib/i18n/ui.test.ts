@@ -16,6 +16,20 @@ function placeholders(text: string) {
 }
 
 describe("interface localization", () => {
+  it("uses the same translated portrait controls and proof time in both catalogs", async () => {
+    for (const code of INTERFACE_LANGUAGE_CODES) {
+      if (code === "en") continue;
+      const catalog = await loadUiLocale(code);
+      for (const key of ["Two-view copy", "Left half on top", "Right half on top",
+        "Drag the slider to check both halves. Watch for faces or text crossing the middle.",
+        "Hold until the number appears · {{time}}"]) {
+        expect(catalog[key], code).toBeTruthy();
+        expect(catalog[key], code).not.toBe(key);
+        expect(uiLocales[code][key], code).toBe(catalog[key]);
+        expect(placeholders(catalog[key]), code).toEqual(placeholders(key));
+      }
+    }
+  });
   it("shows a localized next step for a cut-short edit plan after reopening", async () => {
     const message = editorFailureMessage({ status: 422, reason: "edit_plan_output_limit" });
     const key = editorFailureMessage(message);

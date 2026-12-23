@@ -1654,3 +1654,152 @@ describe("bounded auto-edit graphic decisions", () => {
     expect(result.omitted[0].issues[0].reason).toBe("unknown-source-layout");
   });
 });
+
+describe("private and rejected wording stays out of automatic graphic operations", () => {
+  const note = "Nota: manca 5-8";
+  const tag = "Intervallo non mostrato nel video";
+  const card = (text: string, secondaryText?: string) =>
+    operation(graphic({ graphic: normalizeGraphic({
+      ...graphic().graphic, text, secondaryText, size: 5, animation: "none",
+    })! }));
+  const review = (request: string, title = note, second?: string) =>
+    filterAutonomousGraphics(project(), [card(title, second)], [asset], { request });
+  for (const prompt of [
+    'Add a title for this clip. Keep “Nota: manca 5–8” in chat only.',
+    'Aggiungi un titolo. Lascia «Nota: manca 5-8» solo in chat.',
+    'Add a title. Do not show "Nota: manca 5-8" on screen.',
+    'Aggiungi un titolo. Non mostrare "Nota: manca 5-8".',
+    "Add a title, but don't include 'Nota: manca 5-8'.",
+  ]) {
+    it(prompt, () => {
+      const row = review(prompt);
+      expect(row.changes).toHaveLength(0);
+      expect(row.omitted[0].issues.map(issue => issue.reason)).toContain("unsupported-source-copy");
+    });
+  }
+  it("protects the second field independently and even if the source contains those words", () => {
+    const prompt = 'Add a title “Short title”. Keep “Short title” in chat only.';
+    expect(review(prompt, "Short title").changes).toHaveLength(0);
+    expect(review('Add a title “Short title”. Keep “'+tag+'” in chat.', "Short title", tag).changes).toHaveLength(0);
+  });
+  it("does not grant an unsigned editorial note a title exception", () => {
+    expect(review("Add a title").changes).toHaveLength(0);
+    expect(review("Aggiungi un titolo").changes).toHaveLength(0);
+  });
+  it("keeps explicit copy, an ordinary creative title and independent quoted instructions", () => {
+    for (const [request, title] of [
+      ['Add the title “Nota: manca 5-8”', note],
+      ['Add the title “Not approved”', "Not approved"],
+      ['Add the title “Keep in chat”', "Keep in chat"],
+      ['Add a title', "A new beginning"],
+      ['Aggiungi il titolo Nota: manca 5-8', note],
+      ['Add the title “Approach” and keep “Landing” in chat only.', "Approach"],
+      ['Aggiungi il titolo “Inizio”, lascia “Fine” solo in chat.', "Inizio"],
+      ['Add the title “Good news”. Keep “No” in chat only.', "Good news"],
+      ['Add the title “Approach”, but do not show “Landing”.', "Approach"],
+    ]) expect(review(request, title).changes, request).toHaveLength(1);
+  });
+});
+
+describe("separate quoted title requests and chat-only wording by command", () => {
+  const authorize = (request: string, text: string, secondaryText?: string) =>
+    filterAutonomousGraphics(project(), [
+      operation(graphic({
+        graphic: normalizeGraphic({
+          ...graphic().graphic, text, secondaryText, size: 6, animation: "none",
+        })!,
+      })),
+    ], [asset], { request });
+  const allowed = (request: string, text = "Flight", second?: string) =>
+    expect(authorize(request, text, second).changes, request).toHaveLength(1);
+  const rejected = (request: string, text: string, second?: string) => {
+    const row = authorize(request, text, second);
+    expect(row.changes, request).toHaveLength(0);
+    expect(row.omitted[0]?.issues[0]?.detail, request).toBe(
+      "The request withheld this wording from the picture."
+    );
+  };
+
+  it.each([
+    "Use the title “Flight” we picked in chat.",
+    "Use the title “Flight” we picked in the chat.",
+    "As agreed in chat, add the title “Flight”.",
+    "Usa il titolo «Flight» deciso in chat.",
+    "Add the title “Flight” as discussed in our private notes.",
+    "Use the title “Flight” as we said in chat yesterday.",
+    "Come deciso in chat, usa il titolo «Flight»."
+  ])("allows context in %s", request => allowed(request));
+  it.each([
+    "Use the title “Flight”, do not show “Landing”.",
+    "Do not show “Landing”, use the title “Flight”.",
+    "Use the title “Flight”, keep “Landing” in chat.",
+    "Keep “Landing” in chat, use the title “Flight”.",
+    "Keep “Landing” only in chat and use the title “Flight”.",
+    "Don't show “Landing” but add the title “Flight”.",
+    "Add the title “Flight” and don't include “Landing”.",
+    "Use the title “Flight”, not “Landing”.",
+    "Not “Landing”, use the title “Flight”.",
+    "Use the title “Flight” we picked in chat, keep “Landing” in chat only.",
+    "Keep “Landing” in chat, use the title “Flight” we picked in chat.",
+    "Use the title “Flight” we picked in chat, please do not include “Landing”.",
+    "Chat only: “Landing”. Use the title “Flight”.",
+    "Usa il titolo «Flight», non mostrare «Landing».",
+    "Non mostrare «Landing», usa il titolo «Flight».",
+    "Lascia «Landing» solo in chat, aggiungi il titolo «Flight».",
+    "Usa il titolo «Flight», lascia «Landing» solo in chat.",
+    "Lascia «Landing» in chat e usa il titolo «Flight».",
+    "Usa il titolo «Flight» scelto in chat, non aggiungere «Landing».",
+    "Non usare «Landing», ma inserisci il titolo «Flight».",
+    "Keep “Landing” in chat only, then use the title “Flight”.",
+    "Use the title ‘Flight’, keep ‘Landing’ in chat only.",
+    "Use the title “Flight”, don’t put “Landing” on screen.",
+    "Don't display 'Landing', use the title 'Flight'.",
+    "Use the title “Flight”, avoid writing “Landing”.",
+    "Use the title “Flight”. Keep “Landing” and “Delay” in chat."
+  ])("keeps the approved field alone in %s", request => {
+    allowed(request);
+    rejected(request, "Landing");
+    rejected(request, "Flight", "Landing");
+  });
+  it.each([
+    "Use the title “Flight” and subtitle “Landing” we picked in chat.",
+    "Usa il titolo «Flight» e sottotitolo «Landing» come deciso in chat.",
+    "Use the title “Flight” and subtitle “Landing”, keep “Delay” in chat only.",
+    "Don't show “Delay”, use the title “Flight” and subtitle “Landing”."
+  ])("allows both requested fields in %s", request =>
+    allowed(request, "Flight", "Landing")
+  );
+  it.each([
+    "Use the title “Flight”. Do not show the subtitle “Landing”.",
+    "Use the title “Flight”, keep the subtitle “Landing” private.",
+    "Use the title “Flight”, leave “Landing” in the chat.",
+    "Usa il titolo «Flight». Tieni «Landing» nella chat.",
+    "Use the title “Flight”. Never display “Landing”.",
+    "Use the title “Flight”, keep “Landing” out of the video."
+  ])("rejects a withheld secondary field in %s", request =>
+    rejected(request, "Flight", "Landing")
+  );
+  it("keeps punctuation and commands inside the copy", () => {
+    allowed('Use the title “Wait, do not go!”', "Wait, do not go!");
+    allowed('Use the title “Chat only”', "Chat only");
+    allowed('Use the title “Flight”. Keep “Flight plan” in chat.', "Flight");
+    rejected('Use the title “Flight”. Keep “Short title” in chat.', "Flight", "Short title");
+  });
+  it("applies the same decision to an extra editable native text field", () => {
+    const card = normalizeGraphic({
+      kind: "text", text: "Flight", secondaryText: "Landing",
+      native: { id: "motion-88060f541d96", values: { "text-3": "Delay" } },
+    })!;
+    expect(automaticGraphicIntent('Use the title “Flight” with “Landing” and “Delay”.', card)).toBe("requested");
+    expect(automaticGraphicIntent('Use the title “Flight” with “Landing”, keep “Delay” in chat.', card)).toBe("withheld");
+  });
+  it("a chat-only CTA cannot borrow permission from a supplied profile", () => {
+    const card = normalizeGraphic({
+      kind: "text", text: "Follow along", secondaryText: "@reel.studio",
+      native: { id: "motion-d6bd54f0d64c" },
+    })!;
+    expect(automaticGraphicIntent(
+      'Add the TikTok profile @reel.studio. Keep “Follow along” in chat.', card
+    )).toBe("withheld");
+  });
+});

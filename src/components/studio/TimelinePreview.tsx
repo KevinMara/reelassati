@@ -357,6 +357,7 @@ function MediaLayer({
 
 export function TimelinePreview({
   project: sourceProject,
+  captionDraft,
   assets: sourceAssets,
   time: requestedTime,
   playing,
@@ -378,6 +379,7 @@ export function TimelinePreview({
   onCanvasFit,
 }: {
   project: EditProject;
+  captionDraft?: EditProject["transcript"];
   assets: Asset[];
   time: number;
   playing: boolean;
@@ -513,7 +515,10 @@ export function TimelinePreview({
     return () => observer.disconnect();
   }, [aspect, onCanvasFit]);
   useEffect(() => () => stopGesture.current?.(), []);
-  const captions = useMemo(() => projectDisplayCaptions(project), [project]);
+  const captions = useMemo(
+    () => projectDisplayCaptions(captionDraft ? { ...project, transcript: captionDraft } : project),
+    [project, captionDraft]
+  );
   const effectiveClips = useMemo(
     () => effectiveTimelineClips(project),
     [project]

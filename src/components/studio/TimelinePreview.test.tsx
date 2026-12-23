@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { Asset, EditProject, TimelineClip } from "@contracts/workspace";
+import { resolveTranscriptPreview } from "@/lib/adjustment-drafts";
 import { TimelinePreview } from "./TimelinePreview";
 
 vi.mock("@/lib/i18n/ui", () => ({
@@ -49,6 +50,99 @@ const render = (clips: TimelineClip[], time: number) =>
       playing={true}
     />
   );
+
+describe("manual caption preview", () => {
+  const text = "parte dal binario 7";
+  const line = {
+    id: "chat-caption-a", sourceClipId: "take", start: 7.12, end: 8.4, text,
+    words: [
+      { text: "parte", start: 7.12, end: 7.4 },
+      { text: "dal", start: 7.4, end: 7.6 },
+      { text: "binario", start: 7.6, end: 8.04 },
+      { text: "7", start: 8.04, end: 8.4 },
+    ],
+    numberReveal: { text, phase: 0.32, confirmationAt: 9.6 },
+  };
+  const project = {
+    id: "captions", duration: 11.52, frameRate: 30, aspectRatio: "1:1",
+    clips: [clip("take", { duration: 11.52, outPoint: 11.52 })],
+    transcript: [line], captionStyle: "classic",
+    sourceSpeech: [{ assetId: asset.id, segments: [line] }],
+    sourceReviews: [{ assetId: asset.id, captions: "absent",
+      visualProtection: { observedText: [{ start: 9.6, text: "07" }] } }],
+  } as unknown as EditProject;
+  const draft = { kind: "lines" as const, scope: "p", base: project.transcript,
+    draft: [{ ...line, end: 9.6 }] };
+  const show = (frame: number, captionDraft?: EditProject["transcript"]) =>
+    renderToStaticMarkup(<TimelinePreview project={project} captionDraft={captionDraft}
+      assets={[asset]} time={frame / 30} playing={false} />);
+
+  it("previews an end-only change through the last requested frame without moving the spoken reveal", () => {
+    const saved = structuredClone(project);
+    const { captionDraft } = resolveTranscriptPreview(project, draft, true);
+    expect(show(260)).toContain(text);
+    expect(show(261)).not.toContain(text);
+    expect(show(244, captionDraft)).toContain("visibility:hidden");
+    expect(show(245, captionDraft)).toContain(text);
+    expect(show(261, captionDraft)).toContain(text);
+    expect(show(287, captionDraft)).toContain(text);
+    expect(show(288, captionDraft)).not.toContain(text);
+    expect(show(287)).not.toContain(text);
+    expect(project).toEqual(saved);
+  });
+
+  it("moves the start independently and uses the save-time minimum duration and placement", () => {
+    const preview = (change: Partial<EditProject["transcript"][number]>) =>
+      resolveTranscriptPreview(project, { ...draft, draft: [{ ...line, ...change }] }, true).captionDraft;
+    const early = preview({ start: 7 });
+    expect(show(209, early)).not.toContain("parte");
+    expect(show(210, early)).toContain("parte");
+    expect(show(210)).not.toContain("parte");
+    expect(preview({ end: 7.13 })).toBeUndefined();
+    expect(preview({ end: 8.30 })).toBeUndefined();
+    expect(preview({ start: 8.05 })).toBeUndefined();
+    const retyped = preview({ words: undefined, end: 9.6 });
+    expect(retyped?.[0].words).toEqual(line.words);
+    expect(show(244, retyped)).toContain("visibility:hidden");
+    expect(show(245, retyped)).toContain(text);
+    expect(preview({ words: undefined, end: 8.3 })).toBeUndefined();
+    const rewritten = preview({ text: "Other", end: 7.13 })![0];
+    expect(rewritten.end).toBeCloseTo(7.22);
+    expect(rewritten.numberReveal).toBeUndefined();
+    expect(rewritten.words).toBeUndefined();
+    expect(preview({ captionSide: "left" })?.[0].captionSide).toBe("left");
+    expect(preview({ text: "Other" })).toBeUndefined();
+  });
+
+  it("respects a manual reset exactly to the word boundary without losing the reveal", () => {
+    const extended = { ...line, end: 9.6 };
+    const restored = resolveTranscriptPreview({ ...project, transcript: [extended] }, {
+      ...draft, base: [extended], draft: [line],
+    }, true).captionDraft;
+    expect(restored?.[0].numberReveal).toEqual({ text, phase: 0.32 });
+    expect(restored?.[0].words).toEqual(line.words);
+    expect(show(244, restored)).toContain("visibility:hidden");
+    expect(show(245, restored)).toContain(text);
+    expect(show(251, restored)).toContain(text);
+    expect(show(252, restored)).not.toContain(text);
+  });
+
+  it("uses saved captions for disabled, submitted, invalid or conflicting drafts", () => {
+    expect(resolveTranscriptPreview(project, draft, false).captionDraft).toBeUndefined();
+    expect(resolveTranscriptPreview(project, undefined, true).captionDraft).toBeUndefined();
+    expect(resolveTranscriptPreview(project, { ...draft, submitted: "sent" }, true).captionDraft).toBeUndefined();
+    for (const end of [0, NaN, 12]) {
+      const bad = { ...draft, draft: [{ ...line, end }] };
+      expect(resolveTranscriptPreview(project, bad, true).captionDraft).toBeUndefined();
+    }
+    const changed = { ...project, transcript: [{ ...line, text: "New" }] };
+    for (const enabled of [true, false]) {
+      const result = resolveTranscriptPreview(changed, draft, enabled);
+      expect(result.transcriptConflict).toBe(true);
+      expect(result.captionDraft).toBeUndefined();
+    }
+  });
+});
 
 describe("timeline media composition", () => {
   it("holds the final project picture at exact and frame-rounded endpoints", () => {

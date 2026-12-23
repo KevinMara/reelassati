@@ -3,6 +3,8 @@ import { Copy, Folder, FolderPlus, Film, Plus, Search } from "lucide-react";
 import type { Asset, EditProject } from "@contracts/workspace";
 import { useWorkspace } from "@/providers/workspace";
 import { getUiLocale, useUiText } from "@/lib/i18n/ui";
+import { TwoViewCopy } from "./TwoViewCopy";
+import { twoViewReviews, twoViewSource, type TwoViewRequest } from "@/lib/two-view-copy";
 import { TimelinePreview } from "./TimelinePreview";
 import { ClippingDialog } from "./ClippingDialog";
 import { CompactSelect } from "@/components/ui/compact-select";
@@ -72,7 +74,7 @@ export function ProjectBrowser({
   onCreate(): void;
   onCreateSequence(id: string): void;
   onOpenShort(project: EditProject, autoEdit: boolean): void;
-  onDuplicate?(projectId: string): void;
+  onDuplicate?(projectId: string, layout?: TwoViewRequest): void;
   busy: boolean;
 }) {
   const { workspace, updateWorkspace, watchProjectList, loading, saving, canRetrySave } =
@@ -90,6 +92,9 @@ export function ProjectBrowser({
     return watchProjectList();
   }, [watchProjectList, loading, saving, busy]);
 
+  const { projects: savedProjects, analyzerReports } = workspace;
+  const reviewIndex = useMemo(() => twoViewReviews({ projects: savedProjects, analyzerReports }),
+    [savedProjects, analyzerReports]);
   const folders = workspace.projectFolders ?? [];
   const projects = useMemo(
     () =>
@@ -259,7 +264,9 @@ export function ProjectBrowser({
         </p>
       )}
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-        {projects.map(p => (
+        {projects.map(p => {
+          const source = onDuplicate && twoViewSource(p, workspace.assets, reviewIndex);
+          return (
           <article
             key={p.id}
             className="group overflow-hidden rounded-2xl border border-border bg-surface transition-colors hover:border-primary/40"
@@ -319,9 +326,15 @@ export function ProjectBrowser({
                   {ui("Duplicate project")}
                 </button>
               )}
+              {onDuplicate && source && (
+                <TwoViewCopy project={p} asset={source}
+                  disabled={Boolean(busy || saving || canRetrySave)}
+                  onCopy={onDuplicate} />
+              )}
             </div>
           </article>
-        ))}
+          );
+        })}
       </div>
       {!projects.length && (
         <p className="rounded-xl border border-dashed border-border p-8 text-center text-sm text-muted-foreground">

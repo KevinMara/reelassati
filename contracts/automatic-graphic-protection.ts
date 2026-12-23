@@ -37,7 +37,7 @@ import {
 } from "./native-graphics";
 
 export type AutomaticGraphicIntent =
-  "automatic" | "source-design" | "editorial-cue" | "requested" | "replace";
+  "automatic" | "source-design" | "editorial-cue" | "requested" | "replace" | "withheld";
 export type AutomaticGraphicPolicy =
   AutomaticGraphicIntent | { request: string };
 export type GraphicProtectionReason =
@@ -206,6 +206,41 @@ function timedSpeechPhrases(
   return phrases;
 }
 
+/** Scope prohibitions to their own command. Keep punctuation, command words
+ * and chat references inside a quoted title out of the instruction parser. */
+function graphicCopyClauses(text: string) {
+  const quotes: string[] = [];
+  const marked = text.replace(/[\uE000\uE001]/gu, "").replace(
+    /["“«]([^"”»]+)["”»]|‘([^’]+)’|(?<!\S)'([^']+)'/gu,
+    (match: string) => {
+      quotes.push(match);
+      return " \uE000" + (quotes.length - 1) + "\uE001 ";
+    }
+  );
+  // A list of quoted fields stays together. A fresh command in either order
+  // starts a new clause, including "don't show A, use the title B".
+  const separator =
+    /[!?;\n]|\.(?=\s|$)|(?:,|\b(?:and|but|then|instead|e|ma|poi|invece)\b)\s*(?=(?:(?:and|but|then|instead|e|ma|poi|invece|please|per favore)\s+)*(?:add|insert|put|place|create|make|design|use|show|write|replace|keep|leave|do not|don['’]t|not|never|avoid|aggiungi|inserisci|metti|posiziona|crea|usa|realizza|mostra|scrivi|sostituisci|tieni|lascia|non|evita)\b)/u;
+  return marked.split(separator).map(part => {
+    const copy: string[] = [];
+    const body = part.replace(/\uE000(\d+)\uE001/gu, (_, index) => {
+      const quote = quotes[Number(index)];
+      copy.push(copyKey(quote.slice(1, -1)));
+      return quote;
+    });
+    const instruction = part.replace(/\uE000\d+\uE001/gu, "\uE000").replace(/\s+/gu, " ");
+    // "We picked this in chat" gives context. "Keep this in chat" gives a
+    // destination. An explicit "chat only" also works without a verb.
+    const chatOnly =
+      /\b(?:chat[- ]only|only in (?:the )?chat|solo (?:in |nella )?chat|(?:private notes?|note private)\s*:)/u.test(instruction) ||
+      /\b(?:keep|leave|tieni|lascia)\b.*\uE000 (?:private|privat[oa]|in (?:the )?chat|nella chat|in (?:my |our )?private notes?|out of (?:the )?(?:video|title|picture))\b/u.test(instruction);
+    const denied =
+      /\b(?:do not|don['’]t|never|avoid|non|evita di) (?:add(?:ing)?|include|display|show|use|write|insert|put|place|render|including|showing|using|writing|mostrare|aggiungere|inserire|usare|mettere|scrivere|visualizzare)\b.*\uE000/u.test(instruction) ||
+      /\b(?:not|non|without|senza) \uE000/u.test(instruction);
+    return { body, instruction, copy, withheld: chatOnly || denied };
+  });
+}
+
 /** Only the human's actual request belongs here, never the generated planner
  * command, source text, prior analyzer suggestions or a generic reference style.
  * Unsupported language remains automatic; the UI can pass an explicit intent. */
@@ -250,17 +285,19 @@ export function automaticGraphicIntent(
   const native = nativeGraphicTemplate(candidate?.native?.id);
   const namesTemplate = (part: string) =>
     !!native && ` ${copyKey(part)} `.includes(` ${copyKey(native.name)} `);
-  const sentences = text
-    // A handle/domain or decimal is not a sentence boundary.
-    .split(/[!?;\n]|\.(?=\s|$)/u)
-    .filter(part => {
-      // "Add the title “Not approved”" is affirmative. "Don't add the
-      // title “Approved”" is not. Permission still requires exact copy below.
-      const instruction = part.replace(/["“«][^"”»]+["”»]|(?:^|\s)'[^']+'/gu, " ");
-      return actions.test(instruction) &&
-        (graphic.test(part) || general.test(part) || namesTemplate(part)) &&
-        !/\b(?:no|not|never|without|avoid|don['’]t|non|senza|evita|nessun[ao]|pas|sans|sin|nunca|kein|keine|ohne|nao)\b/u.test(instruction);
-    });
+  const clauses = graphicCopyClauses(text);
+  const sentences = clauses
+    .filter(({ body, instruction, withheld }) =>
+      !withheld &&
+      actions.test(instruction) &&
+      (graphic.test(body) || general.test(body) || namesTemplate(body)) &&
+      !/\b(?:no|not|never|without|avoid|don['’]t|non|senza|evita|nessun[ao]|pas|sans|sin|nunca|kein|keine|ohne|nao)\b/u.test(instruction))
+    .map(clause => clause.body);
+  const withheld = candidate && clauses.some(clause =>
+    clause.withheld && [
+      candidate.text, candidate.secondaryText ?? "", ...nativeGraphicExtraCopy(candidate),
+    ].some(field => field.trim() && clause.copy.includes(copyKey(field)))
+  );
   // Social templates use a handle, not a spoken title. Accept only an exact
   // handle supplied in an affirmative request for that platform/template.
   // This grants copy permission only; source-overlap checks still apply.
@@ -315,9 +352,10 @@ export function automaticGraphicIntent(
       supplied.includes(handles[0]) &&
       otherCopy.every(copy => quoted.includes(copy))
     )
-      return "requested";
+      return withheld ? "withheld" : "requested";
     return "automatic";
   }
+  if (withheld) return "withheld";
   if (candidate && ["text", "callout"].includes(candidate.kind) &&
       !candidate.secondaryText?.trim() && !nativeGraphicExtraCopy(candidate).some(copy => copy.trim())) {
     const role = copyKey(candidate.text);
@@ -328,9 +366,7 @@ export function automaticGraphicIntent(
   }
   if (!sentences.length) return "automatic";
   if (candidate) {
-    const suppliedCopy = [
-      ...request.matchAll(/["“«]([^"”»]+)["”»]|(?:^|\s)'([^']+)'/gu),
-    ].map(match => copyKey(match[1] ?? match[2]));
+    const suppliedCopy = clauses.flatMap(clause => clause.copy);
     const textKinds = [
       "text",
       "callout",
@@ -345,6 +381,12 @@ export function automaticGraphicIntent(
     ]
       .map(copyKey)
       .filter(Boolean);
+    // A request for a title leaves ordinary creative titles available.
+    // Unrequested annotations about missing footage still need a witness.
+    if (!suppliedCopy.length && displayed.some(part =>
+      !sentences.some(sentence => (" " + copyKey(sentence) + " ").includes(" " + part + " ")) &&
+      /^(?:editor(?: s)? note|nota (?:di montaggio|editoriale)|(?:nota|note) (?:manc\w*|missing|absent|unverified)|(?:intervallo|parte|range|section) (?:non mostrat\w*|not shown))\b/u.test(part)
+    )) return "source-design";
     if (sentences.some(namesTemplate) && displayed.length && !suppliedCopy.length)
       return "source-design";
     // Exact human-supplied wording scopes the exception. Asking for the title
@@ -677,6 +719,11 @@ export function automaticGraphicProblems(
 ): GraphicProtectionIssue[] {
   const graphic = normalizeGraphic(graphicClip.graphic);
   if (!graphic || graphicClip.hidden) return [];
+  if (intent === "withheld")
+    return [{
+      reason: "unsupported-source-copy",
+      detail: "The request withheld this wording from the picture.",
+    }];
   const canvas = {
     width: 1000,
     height:
