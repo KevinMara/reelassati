@@ -1,17 +1,27 @@
 import {
   MAX_COHORT_BYTES,
   comparePostOutcomes,
+  comparisonOutcome,
   cohortTemplate,
   type CohortMetric,
   type CohortReport,
 } from "@contracts/post-outcomes";
 import type { SocialPostMetrics } from "@contracts/social-analytics";
-import { useState, useRef } from "react";
+import { useContext, useState, useRef } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { editorialExperiment } from "@contracts/editorial-experiments";
 import { getUiLocale, useUiText } from "@/lib/i18n/ui";
 import { StudioSelect } from "@/components/ui/studio-select";
-import { ExperimentNote, ExperimentTitle } from "./ExperimentNote";
+import {
+  ExperimentEvidence,
+  ExperimentNote,
+  ExperimentTitle,
+} from "./ExperimentNote";
+import {
+  ComparisonSession,
+  useComparisonLinks,
+  useComparisonResult,
+} from "./comparison-handoff";
 
 function download(posts: readonly SocialPostMetrics[]) {
   const blob = new Blob(["\uFEFF", cohortTemplate(posts)], {
@@ -81,12 +91,21 @@ export function PostComparison({
   const input = useRef<HTMLInputElement>(null);
   const comparison = report?.comparisons[index];
   const [params] = useSearchParams();
-  // Carry only the chosen direction. A local CSV and its measured numbers
-  // belong to the page where the creator opened it.
-  const incoming = coach ? editorialExperiment(params.get("experiment")) : undefined;
+  const session = useContext(ComparisonSession);
+  const links = useComparisonLinks();
+  const [includeOutcome, setIncludeOutcome] = useState(true);
+  const [dismissed, setDismissed] = useState(false);
+  const incoming = coach
+    ? editorialExperiment(params.get("experiment"))
+    : undefined;
+  const carried = useComparisonResult(incoming);
   const experiment = comparison?.experiment ?? incoming ?? "opening";
+  const selected = comparison ? comparisonOutcome(comparison) : carried;
+  const outcome = includeOutcome ? selected : undefined;
 
   async function load(file: File) {
+    session?.clear();
+    setDismissed(false);
     setReading(true);
     setInvalid(false);
     setReport(undefined);
@@ -108,7 +127,7 @@ export function PostComparison({
   return (
     <details
       className="mt-4 rounded-xl border border-border bg-surface p-4 text-sm"
-      open={incoming ? true : undefined}
+      open={coach || undefined}
     >
       <summary className="cursor-pointer font-semibold">
         {ui("Compare similar posts")}
@@ -156,6 +175,7 @@ export function PostComparison({
               type="button"
               className="text-xs text-primary hover:underline"
               onClick={() => {
+                session?.clear();
                 setReport(undefined);
                 setInvalid(false);
                 setIndex(0);
@@ -245,42 +265,76 @@ export function PostComparison({
               {ui("Shares")} ·{" "}
               {comparison.rawShares?.toLocaleString(locale) ?? "—"}
             </p>
-            <p className="text-xs text-muted-foreground">
-              {ui("Differences suggest a test. They do not prove a cause.")}
-            </p>
+            {!outcome && (
+              <p className="text-xs text-muted-foreground">
+                {ui("Differences suggest a test. They do not prove a cause.")}
+              </p>
+            )}
           </>
         )}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-3">
-          {incoming && !comparison ? (
-            <ExperimentNote experiment={incoming} disabled={reading} />
-          ) : (
-            <span className="text-sm font-medium">
-              <ExperimentTitle experiment={experiment} />
-            </span>
-          )}
-          <div className="flex flex-wrap gap-4 text-xs font-medium text-primary">
-            <Link
-              className="hover:underline"
-              to={`/dashboard/script?experiment=${experiment}`}
-            >
-              {ui("Script")}
-            </Link>
-            <Link
-              className="hover:underline"
-              to={`/dashboard/analyze?experiment=${experiment}`}
-            >
-              {ui("Analyze video")}
-            </Link>
-            {!coach && (
+        {selected && (
+          <label className="flex items-start gap-2 text-xs">
+            <input
+              type="checkbox"
+              className="mt-0.5 shrink-0"
+              checked={includeOutcome}
+              onChange={event => setIncludeOutcome(event.target.checked)}
+            />
+            {ui("Include the comparison in the next brief")}
+          </label>
+        )}
+        {!dismissed && !reading && (
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-3">
+            {incoming && !comparison ? (
+              <ExperimentNote
+                experiment={incoming}
+                disabled={reading}
+                outcome={outcome}
+                onRemove={() => setDismissed(true)}
+              />
+            ) : (
+              <span className="text-sm font-medium">
+                <ExperimentTitle experiment={experiment} />
+                <ExperimentEvidence
+                  experiment={experiment}
+                  outcome={outcome}
+                  hasTable={!!comparison}
+                />
+              </span>
+            )}
+            <div className="flex flex-wrap gap-4 text-xs font-medium text-primary">
               <Link
                 className="hover:underline"
-                to={`/dashboard/coaching?experiment=${experiment}`}
+                {...links(
+                  `/dashboard/script?experiment=${experiment}`,
+                  outcome
+                )}
               >
-                {ui("Weekly coach")}
+                {ui("Script")}
               </Link>
-            )}
+              <Link
+                className="hover:underline"
+                {...links(
+                  `/dashboard/analyze?experiment=${experiment}`,
+                  outcome
+                )}
+              >
+                {ui("Analyze video")}
+              </Link>
+              {!coach && (
+                <Link
+                  className="hover:underline"
+                  {...links(
+                    `/dashboard/coaching?experiment=${experiment}`,
+                    outcome
+                  )}
+                >
+                  {ui("Weekly coach")}
+                </Link>
+              )}
+            </div>
           </div>
-        </div>
+        )}
       </div>
     </details>
   );

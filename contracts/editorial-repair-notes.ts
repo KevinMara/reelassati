@@ -1,4 +1,8 @@
 // Shared with the UI so rendering a saved note never loads the planning algorithms.
+export const SCREEN_FIT_NOTE =
+  "Widened the proposed framing to keep both ends of the recorded text visible.";
+export const CAPTION_BAND_NOTE =
+  "Adjusted the framing to leave space for the captions.";
 export const ORIGINAL_FRAME_NOTE =
   "Kept the original framing because the proposed zoom had no matching cue in this shot.";
 export const MARGIN_NOTE =
@@ -27,6 +31,8 @@ export const STYLE_CALLOUT_NOTE =
   "The editable labels use the saved typeface and colors. Each follows the matching caption, and the answer waits for the visible change.";
 
 export const EDITORIAL_REPAIR_NOTES: readonly string[] = [
+  SCREEN_FIT_NOTE,
+  CAPTION_BAND_NOTE,
   CAMERA_CONTINUITY_NOTE,
   ORIGINAL_FRAME_NOTE,
   MARGIN_NOTE,

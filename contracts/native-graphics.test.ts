@@ -8,12 +8,12 @@ import {
   nativeTextValue,
 } from "./native-graphics";
 import { GRAPHIC_PRESETS } from "./editor-presets";
-import { automaticGraphicIntent } from "./automatic-graphic-protection";
+import { automaticGraphicIntent, automaticGraphicProblems } from "./automatic-graphic-protection";
 import { instantiateGraphicPreset } from "./graphic-design-evidence";
 import { editorPresetCatalog, resolveEditorPresetOperation } from "./editor-preset-catalog";
 import { normalizeEditorChatState } from "./editor-chat-state";
 import { graphicReadabilityProblems } from "./graphic-readability";
-import type { TimelineClip } from "./workspace";
+import type { EditProject, TimelineClip } from "./workspace";
 import { editSourceAssetIds } from "./media-attribution";
 
 const template = NATIVE_GRAPHIC_TEMPLATES.find(
@@ -105,7 +105,13 @@ describe("editable native graphic contract", () => {
     expect(automaticGraphicIntent(request, saved)).toBe("requested");
     expect(automaticGraphicIntent(request.replace("06", "05"), saved)).toBe("automatic");
     expect(automaticGraphicIntent(request.replace("Chiudi", "Annulla"), saved)).toBe("automatic");
-    expect(automaticGraphicIntent("Never " + request, saved)).toBe("automatic");
+    // A veto must survive the full placement check, even for known preset copy.
+    const veto = automaticGraphicIntent("Never " + request, saved);
+    expect(veto).toBe("withheld");
+    const alert = { id: "alert", track: "overlay", start: 0, duration: 4, inPoint: 0, outPoint: 4, graphic: saved } as TimelineClip;
+    const project = { aspectRatio: "9:16", duration: 4, clips: [alert] } as EditProject;
+    expect(automaticGraphicProblems(project, alert, [], veto))
+      .toContainEqual(expect.objectContaining({ reason: "unsupported-source-copy" }));
     expect(() => instantiateGraphicPreset(preset.graphic, {text:"Other",native:{values}})).toThrow(/conflicting/i);
   });
   it("requires real copy for each displayed field and preserves it through save and reload", () => {

@@ -1,4 +1,6 @@
 import { resolveSavedProject } from "@/lib/auth-next";
+import { ComparisonProvider } from "@/components/analytics/ComparisonProvider";
+import { selectedBrand } from "@/lib/workspace-scope";
 import { loadEditorModule, recoverSavedEditorEntry, savedEditorTab } from "@/lib/editor-entry";
 import { pairedRoutes } from "@/lib/paired-routes";
 import { getUiLocale, translateUi, useUiText } from "@/lib/i18n/ui";
@@ -852,6 +854,7 @@ export default function Dashboard() {
         </header>
 
         <main className="studio-main flex-1 min-w-0 w-full">
+          <ComparisonProvider key={JSON.stringify([user.id, workspace.profile.email, selectedBrand(user.email)])}>
           <Suspense fallback={<StudioPageFallback />}>
             <RouteLoadBoundary
               route={path + location.search}
@@ -916,6 +919,7 @@ export default function Dashboard() {
               )}
             </RouteLoadBoundary>
           </Suspense>
+          </ComparisonProvider>
         </main>
       </div>
     </div>

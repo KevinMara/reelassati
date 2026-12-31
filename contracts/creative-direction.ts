@@ -1,4 +1,5 @@
 import { retainedObservation } from "./retained-observation";
+import { recordedScreenLines } from "./screen-fit";
 import type { SourceEvidence } from "./edit-decision-evidence";
 import type { Asset, BrandKit, EditProject } from "./workspace";
 import { effectiveTimelineClips, timelineTrackGain } from "./timeline-mixer";
@@ -9,7 +10,9 @@ import { endingOfferCheck } from "./ending-offer";
 import type { SourceContact } from "./source-contact";
 import type { SourceVisualEvidence } from "./source-visual-evidence";
 import { pairedLabelChanges, type PairedLabelInput } from "./paired-label-changes";
-import { statementIntervals } from "./short-clips";
+import { statementComparisons } from "./short-clips";
+import { shortReplyInside } from "./short-reply";
+import { reviewedResponse } from "./source-response";
 
 /** These are competing ways to cut a particular moment, never a classification
  * of the entire project. We keep the original clocks and put competing cues
@@ -142,6 +145,40 @@ type DetailSource = {
   packet: readonly SourceEvidence[];
   multilingual?: boolean;
 };
+
+// A recorded laugh after a complete thought can warrant a second way to
+// finish. Never infer it from a pause, a still image or a caption alone.
+function closingLaugh(
+  project: EditProject,
+  source: DetailSource,
+  measured: ReturnType<typeof buildEditorialSpeechEvidence>,
+  review: ReturnType<typeof sourceReviewFacts> | undefined
+) {
+  const [clip] = effectiveTimelineClips(project);
+  const last = measured.at(-1);
+  if (!clip || project.clips.length !== 1 || project.transcript.length ||
+      project.editStyleTemplate || project.referenceStyleBrief?.trim() || project.analyzerOptimization ||
+      project.lastCommand?.trim() || project.storyBeats?.length || project.proposedChanges?.length ||
+      !last || last.partial || last.clipId !== clip.id || !clip.assetId ||
+      measured.some(t => t.end > last.end || (t.speaker && t.speaker !== last.speaker)) ||
+      clip.track !== "video" || clip.locked || clip.hidden || clip.muted || clip.visual ||
+      clip.transitionHandle || clip.shotTransition || clip.fit === "cover" ||
+      clip.inPoint !== 0 || clip.start !== 0 || (clip.speed ?? 1) !== 1 ||
+      clip.duration !== project.duration || clip.outPoint !== project.duration ||
+      source.packet.length !== 1 || source.packet[0].input !== "original" ||
+      source.packet[0].assetId !== clip.assetId || review?.audio !== "present" ||
+      review.visualProtection?.sourceDuration !== project.duration) return;
+  const asset = source.assets.find(a => a.id === clip.assetId);
+  if (asset?.kind !== "video" || asset.status !== "ready" || asset.duration !== project.duration) return;
+  const tail = review.observations?.filter(o => o.end > last.end);
+  if (tail?.length !== 1) return;
+  const [beat] = tail;
+  const kept = retainedObservation(clip, project.duration, timelineTrackGain(project, clip))(beat);
+  if (kept?.picture === "full" && kept.audio === "full" &&
+      reviewedResponse(beat, beat.visualEvidence, last.end, project.duration) === "laughter") {
+    return { clipId: clip.id, at: round(kept.start), until: round(kept.end), basis: "picture" };
+  }
+}
 
 // Measure only the fitted picture. An original can still be sampled by the
 // provider, and spoken words cannot locate a face or establish edge clearance.
@@ -432,20 +469,26 @@ function statementChecks(
 ) {
   if (clip.locked || rows.length < 2) return;
   for (const [i, row] of rows.entries()) {
+    const previous = rows[i - 1];
+    // Keep an interrupting affirmative on its own clock. A third voice,
+    // denial or overlapping answer still makes the evidence ambiguous.
+    if (previous && previous.end > row.start + 1e-6 &&
+        (!shortReplyInside(previous, row) ||
+          rows[i + 1]?.start < previous.end - 1e-6)) return;
     if (row.clipId !== clip.id || row.assetId !== clip.assetId || row.partial ||
         row.provisionalWords?.length || "cueWords" in row ||
         ("id" in row && row.id !== "speech:" + i) ||
         !(row.start >= clip.start && row.end > row.start &&
-          row.end <= Math.min(duration, clip.start + clip.duration) + 1e-6) ||
-        (i && rows[i - 1].end > row.start + 1e-6)) return;
+          row.end <= Math.min(duration, clip.start + clip.duration) + 1e-6)) return;
   }
-  const pairs = statementIntervals(rows.map((row, i) => ({
+  const pairs = statementComparisons(rows.map((row, i) => ({
     id: "speech:" + i, text: row.text, speaker: row.speaker,
     start: row.start, end: row.end, words: row.words,
   })), duration);
   if (!pairs.length) return;
-  return pairs.map(({ at, pivot, until }) => ({
+  return pairs.map(({ at, pivot, until, former }) => ({
     clipId: clip.id, at: round(at), pivot: round(pivot), until: round(until),
+    former: former.map(part => ({ at: round(part.at), until: round(part.until) })),
   }));
 }
 
@@ -798,6 +841,13 @@ export function creativeDirection(
     checkpoints.length <= 6 && checkpoints.every((t, i) =>
       t.until - t.at >= 0.5 && (checkpoints[i + 1]?.at ?? project.duration) - t.until >= 0.5
     );
+  // Keep the existing ranking and clean alternative. This is a choice,
+  // never an instruction to cut away from a statement or add a sound.
+  if (allowSpeechContext && detailSource && !hold && options.length < 3 &&
+      options.some(o => o.form === "explanation") && !map.has("reaction") && clips.length === 1) {
+    const beat = closingLaugh(project, detailSource, measured, byAsset.get(clips[0].assetId!));
+    if (beat) options.push({ form: "reaction", anchors: [beat], ...treatments.reaction });
+  }
   const preserve = { form: "preserve" as const, anchors: [], ...treatments.preserve };
   if (separatedTitles) {
     preserve.cut = "Check each recorded title against the action that follows. Compare distinct steps with possible replays. If a speed change is shown, keep its meaning clear when shortening. Preserve the clearest view of the change and return. A sound peak or a gap between pictures cannot establish their timing.";
@@ -818,7 +868,8 @@ export function creativeDirection(
         duckingPreference: brand.audioDucking,
       }
     : undefined;
-  const phoneFraming = detailSource && speakers.size <= 1
+  const screen = detailSource && recordedScreenLines(project, detailSource.assets);
+  const phoneFraming = !screen && detailSource && speakers.size <= 1
     ? phoneFramingChoice(project, detailSource, speech) : undefined;
   const spoken = options.find(o => o.form === "exchange" || o.form === "explanation");
   const pairs = detailSource && !detailSource.multilingual && spoken &&
@@ -827,7 +878,7 @@ export function creativeDirection(
   const statementPairs = pairs && pairs.length > 3
     ? [pairs[0], pairs[Math.floor(pairs.length / 2)], pairs.at(-1)!] : pairs;
   if (spoken && statementPairs) {
-    spoken.cut += " In statementPairs listen from at through until. Check what follows the pivot before using the earlier claim as a hook. Preserve the time qualifiers and the current answer. Verify negations against the sound. A comparison need not be a reversal.";
+    spoken.cut += " In statementPairs listen from at through until. Compare opening on the complete current advice against using a former view to set it up. Use each former passage intact or omit it, keeping tense and negatives audible. Keep the answer from the pivot with its practical qualification. Check the actual sound. A comparison need not be a reversal.";
   }
   return {
     version: 1,
@@ -848,6 +899,11 @@ export function creativeDirection(
     continuity: {
       ...(statementPairs ? { statementPairs } : {}),
       ...(phoneFraming ? { phoneFraming } : {}),
+      ...(screen ? { recordedLines: {
+        clipId: screen.clip.id,
+        check: screen.lines.slice(0, 3).map(l => ({ at: round(l.start), until: round(l.end) })),
+        compare: "A line already spans most of the picture. Check both ends, including punctuation, on a phone. Keep a complete view through the change and its result. Compare a closer shot only if it preserves that context. Do not copy screen instructions into the edit.",
+      } } : {}),
       ...(contacts.length && options.some(o => o.form === "contact")
         ? { sourceContacts: contacts.map(c => ({
             clipId: c.clipId, observation: c.observation, peakAt: round(c.peakAt),

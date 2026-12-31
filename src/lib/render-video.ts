@@ -3,6 +3,7 @@ import { FFmpeg, FFFSType } from "@ffmpeg/ffmpeg";
 import { withFfmpegLease } from "./ffmpeg-lease";
 import { beginNativeGraphicExport } from "./native-graphic-activity";
 import type { Asset, EditProject } from "@contracts/workspace";
+import { analyzerMediaDigest } from "./analyzer-media";
 import { loadRenderSource } from "./render-source-asset";
 import {
   adjacentNativeGraphicRuns,
@@ -19,6 +20,7 @@ import { effectiveTimelineClips } from "@contracts/timeline-mixer";
 import { materializeNativeTransition } from "@contracts/native-transition-materialize";
 import { probeExportMetadata } from "./export-probe";
 import { exportAudioCheckFilter, exportAudioPeak } from "./export-audio-check";
+import { renderWithMeasuredAac } from "./render-aac";
 import {
   probeRenderSource,
   type RenderSourceMetadata,
@@ -62,6 +64,8 @@ async function renderVideoWithLease(
     onProgress: (percent: number, stage: string) => void;
     /** Internal silent transition preview; uses the same native export path. */
     nativePreviewOnly?: string;
+    /** Measure only the selected source on an eligible Library export. */
+    analyzerSourceId?: string;
     loadAsset?: (id: string, signal: AbortSignal) => Promise<Uint8Array>;
     loadLut?: (
       reference: ClipColorLut,
@@ -76,6 +80,7 @@ async function renderVideoWithLease(
   frameRate: ExportFrameRate;
   format: ExportFormat;
   audioPeakDbfs?: number;
+  analyzerSourceSha256?: string;
 }> {
   // Encoder clocks can repeat or restart. Keep the highest value per export
   // but still announce stage changes, including two assets at the same value.
@@ -152,6 +157,7 @@ async function renderVideoWithLease(
       const bytes = await fetchEditorFont(id, options.signal);
       await ffmpeg.writeFile(`${id}.ttf`, bytes);
     }
+    let analyzerSourceSha256: string | undefined;
     const sourceBlobs: Array<{ name: string; data: Blob }> = [];
     const audioIds = new Set<string>();
     const sourceMetadata = new Map<string, RenderSourceMetadata>();
@@ -167,16 +173,26 @@ async function renderVideoWithLease(
               .buffer,
           ])
         : await loadRenderSource(asset, options.signal);
+      if (asset.id === options.analyzerSourceId)
+        analyzerSourceSha256 = await analyzerMediaDigest(data, options.signal);
       sourceBlobs.push({ name: `input-${i}`, data });
     }
     if (sourceBlobs.length) {
       await ffmpeg.createDir("/sources");
       await ffmpeg.mount(FFFSType.WORKERFS, { blobs: sourceBlobs }, "/sources");
     }
+    const effectiveClips = effectiveTimelineClips(project);
+    const audioFromZero = new Set(effectiveClips.filter(c => !c.muted && (c.volume ?? 1) > 0 &&
+      c.inPoint === 0 && (c.speed ?? 1) === 1).map(c => c.assetId));
     for (const [i, asset] of firstPlan.inputs.entries()) {
       options.signal.throwIfAborted();
       const metadata = await probeRenderSource(
-        ffmpeg, `/sources/input-${i}`, firstPlan.seekRequest
+        ffmpeg, `/sources/input-${i}`, firstPlan.seekRequest, audioFromZero.has(asset.id),
+        asset.kind === "video" ? {
+          clips: effectiveClips.filter(c => c.assetId === asset.id && c.track !== "audio" &&
+            c.track !== "captions" && !c.graphic && !c.hidden),
+          frameRate: firstPlan.frameRate,
+        } : undefined
       );
       options.signal.throwIfAborted();
       sourceMetadata.set(asset.id, metadata);
@@ -190,7 +206,7 @@ async function renderVideoWithLease(
       firstPlan.inputs.map((asset, i) => [asset.id, `/sources/input-${i}`])
     );
     const nativeRecipes = nativeTransitionRecipes(project);
-    const nativeClips = effectiveTimelineClips(project)
+    const nativeClips = effectiveClips
       .filter(c => c.graphic?.native && !c.hidden && c.start < project.duration)
       .map(c => ({
         ...c,
@@ -389,7 +405,10 @@ async function renderVideoWithLease(
     await ffmpeg.writeFile("captions.ass", plan.ass);
     for (const file of plan.assFiles)
       await ffmpeg.writeFile(file.filename, file.data);
-    const renderProgress = ({ time }: { time: number }) =>
+    const renderProgress = ({ time }: { time: number }) => {
+      // Before the first output packet the WASM clock can be the 64-bit
+      // no-timestamp sentinel. Clamping it would report 95% for the whole film.
+      if (!Number.isSafeInteger(time) || time < 0) return;
       report(
         Math.max(
           renderingStart,
@@ -403,8 +422,9 @@ async function renderVideoWithLease(
         ),
         "Rendering your video"
       );
-    const mountedArgs = (part: typeof plan) =>
-      part.args.map(arg => {
+    };
+    const mountedArgs = (part: typeof plan, args = part.args) =>
+      args.map(arg => {
         const match = /^input-(\d+)$/.exec(arg);
         if (!match) return arg;
         const filename = filenames.get(part.inputs[Number(match[1])].id);
@@ -453,12 +473,20 @@ async function renderVideoWithLease(
         );
       }
     } else {
-      ffmpeg.on("progress", renderProgress);
-      try {
-        code = await ffmpeg.exec(mountedArgs(plan));
-      } finally {
-        ffmpeg.off("progress", renderProgress);
-      }
+      report(renderingStart, "Rendering your video");
+      code = await renderWithMeasuredAac(
+        ffmpeg,
+        options.signal,
+        plan.aacTrial && mountedArgs(plan, plan.aacTrial.encode),
+        async reuse => {
+          ffmpeg.on("progress", renderProgress);
+          try {
+            return await ffmpeg.exec(mountedArgs(plan, reuse ? plan.aacTrial?.reuse : plan.args));
+          } finally {
+            ffmpeg.off("progress", renderProgress);
+          }
+        }
+      );
     }
     options.signal.throwIfAborted();
     if (code !== 0)
@@ -547,6 +575,7 @@ async function renderVideoWithLease(
       frameRate: plan.frameRate,
       format: plan.format,
       audioPeakDbfs: exportAudioPeak(audioStats),
+      ...(analyzerSourceSha256 ? { analyzerSourceSha256 } : {}),
     };
   } finally {
     reporting = false;

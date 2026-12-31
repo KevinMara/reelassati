@@ -1,3 +1,4 @@
+import { EDITOR_CHAT_SAVE_LIMIT } from "@contracts/editor-errors";
 import type { InterfaceLanguage } from "@contracts/interface-language";
 import { videoOnlyUi } from "./ui-video-only";
 import {
@@ -22,6 +23,37 @@ import { frameRetryUi } from "./ui-frame-retry";
 import { colorRangeUi } from "./ui-color-range";
 import { editorialStockUi } from "./ui-editorial-stock";
 import { PAUSE_HELD, SPEECH_TRIM_HELD, VISUAL_PAUSE_HELD } from "@contracts/editor-errors";
+
+const savedChatLimit: Record<InterfaceLanguage, string> = {
+  en: EDITOR_CHAT_SAVE_LIMIT,
+  it: "Hai raggiunto il limite della chat salvata. Accorcia il testo o i riferimenti, oppure completa le modifiche in sospeso.",
+  es: "Has alcanzado el límite del chat guardado. Acorta el texto o las referencias, o termina las ediciones pendientes.",
+  fr: "La conversation enregistrée a atteint sa limite. Raccourcissez le texte ou les références, ou terminez les modifications en attente.",
+  de: "Der gespeicherte Chat ist voll. Kürze den Text oder die Referenzen oder schließe ausstehende Änderungen ab.",
+  pt: "Você atingiu o limite do chat salvo. Encurte o texto ou as referências ou conclua as edições pendentes.",
+  nl: "De opgeslagen chat is vol. Kort de tekst of de referenties in of rond de openstaande bewerkingen af.",
+  pl: "Osiągnięto limit zapisanego czatu. Skróć tekst lub materiały referencyjne albo dokończ oczekujące zmiany.",
+  ro: "Ai atins limita conversației salvate. Scurtează textul sau referințele ori finalizează modificările în așteptare.",
+  tr: "Kayıtlı sohbetin sınırına ulaştınız. Metni veya referansları kısaltın ya da bekleyen düzenlemeleri tamamlayın.",
+  uk: "Досягнуто ліміту збереженого чату. Скоротіть текст або довідкові матеріали чи завершіть незакінчені правки.",
+  ru: "Достигнут лимит сохранённого чата. Сократите текст или справочные материалы либо завершите ожидающие правки.",
+  ar: "بلغت المحادثة المحفوظة حدّها الأقصى. اختصر النص أو المراجع أو أكمل التعديلات المعلّقة.",
+  hi: "सहेजी गई चैट की सीमा पूरी हो गई है। टेक्स्ट या संदर्भ सामग्री छोटी करें या बाकी एडिट पूरे करें।",
+  ja: "保存済みチャットが上限に達しました。本文や参考資料を短くするか、保留中の編集を完了してください。",
+  ko: "저장된 채팅이 한도에 도달했습니다. 본문이나 참고 자료를 줄이거나 대기 중인 편집을 완료하세요.",
+  zh: "已达到聊天记录的存储上限。请缩短正文或参考资料，或完成待处理的编辑。",
+  vi: "Đoạn chat đã lưu đã đạt giới hạn. Hãy rút ngắn nội dung hoặc tài liệu tham khảo, hoặc hoàn tất các chỉnh sửa đang chờ.",
+  da: "Den gemte chat er fuld. Forkort teksten eller referencerne, eller færdiggør ventende ændringer.",
+  sv: "Den sparade chatten är full. Korta ned texten eller referenserna eller slutför väntande redigeringar.",
+  no: "Den lagrede chatten er full. Forkort teksten eller referansene, eller fullfør ventende redigeringer.",
+  fi: "Tallennettu keskustelu on täynnä. Lyhennä tekstiä tai viitteitä tai viimeistele keskeneräiset muokkaukset.",
+  cs: "Uložený chat dosáhl limitu. Zkraťte text či podklady nebo dokončete čekající úpravy.",
+  hu: "A mentett beszélgetés elérte a méretkorlátot. Rövidítsd le a szöveget vagy a referenciaanyagokat, vagy fejezd be a függőben lévő szerkesztéseket.",
+  el: "Η αποθηκευμένη συνομιλία έφτασε το όριο. Συντομεύστε το κείμενο ή τις αναφορές ή ολοκληρώστε τις εκκρεμείς επεξεργασίες.",
+  he: "הצ׳אט השמור הגיע למגבלה. אפשר לקצר את הטקסט או את חומרי העזר או לסיים את העריכות הממתינות.",
+  id: "Batas percakapan tersimpan tercapai. Persingkat teks atau referensi, atau selesaikan pengeditan yang tertunda.",
+  th: "แชตที่บันทึกไว้เต็มแล้ว โปรดย่อข้อความหรือข้อมูลอ้างอิง หรือแก้ไขงานที่ค้างอยู่ให้เสร็จ",
+};
 
 const shotPeek: Record<string, string> = {
   en: "Hold to see this shot without color or motion edits",
@@ -629,6 +661,37 @@ const speechCutCopy: Record<string, [string, string, string]> = {
     "คำอยู่ใกล้กันมาก การตัดนี้อาจทำให้เสียงขาดกลางพยางค์",
     "ฟังตัวอย่างรอยตัดจากเสียงต้นฉบับ",
   ],
+};
+
+const keptRecording: Record<string, string> = {
+  en: "Kept the original sound to avoid cutting it off or masking it.",
+  it: "Ho mantenuto il suono originale per evitare di interromperlo o coprirlo.",
+  es: "Conservé el sonido original para evitar cortarlo o taparlo.",
+  fr: "J’ai conservé le son d’origine pour éviter de le couper ou de le masquer.",
+  de: "Der Originalton bleibt erhalten, damit er nicht abgeschnitten oder überdeckt wird.",
+  pt: "Mantive o som original para evitar cortá-lo ou encobri-lo.",
+  nl: "Het originele geluid is behouden om te voorkomen dat het wordt afgekapt of overstemd.",
+  pl: "Zachowano oryginalny dźwięk, aby go nie urwać ani nie zagłuszyć.",
+  ro: "Am păstrat sunetul original pentru a evita întreruperea sau acoperirea lui.",
+  tr: "Kesilmemesi veya bastırılmaması için orijinal sesi korudum.",
+  uk: "Збережено оригінальний звук, щоб не обірвати й не заглушити його.",
+  ru: "Исходный звук сохранён, чтобы не обрезать и не заглушить его.",
+  ar: "أبقيت الصوت الأصلي لتجنب قطعه أو طمسه.",
+  hi: "मूल आवाज़ को बरकरार रखा गया है ताकि वह बीच में न कटे या दब न जाए।",
+  ja: "元の音が途中で切れたり、ほかの音にかき消されたりしないように残しました。",
+  ko: "원래 소리가 끊기거나 다른 소리에 묻히지 않도록 그대로 두었습니다.",
+  zh: "保留了原声，以免声音被截断或盖住。",
+  vi: "Đã giữ âm thanh gốc để tránh cắt ngang hoặc làm át âm thanh đó.",
+  da: "Den oprindelige lyd er bevaret, så den ikke bliver afbrudt eller overdøvet.",
+  sv: "Originalljudet har behållits så att det inte klipps av eller överröstas.",
+  no: "Originallyden er beholdt slik at den ikke blir avbrutt eller overdøvet.",
+  fi: "Alkuperäinen ääni säilytettiin, jotta se ei katkea tai peity muiden äänien alle.",
+  cs: "Původní zvuk zůstal zachován, aby nedošlo k jeho přerušení nebo přehlušení.",
+  hu: "Az eredeti hang megmaradt, hogy ne szakadjon félbe, és más hang ne nyomja el.",
+  el: "Διατηρήθηκε ο αρχικός ήχος για να μην κοπεί ή καλυφθεί.",
+  he: "הצליל המקורי נשמר כדי שלא ייקטע או ייבלע בצלילים אחרים.",
+  id: "Suara asli dipertahankan agar tidak terpotong atau tertutup suara lain.",
+  th: "เก็บเสียงต้นฉบับไว้เพื่อไม่ให้เสียงขาดหายหรือถูกเสียงอื่นกลบ",
 };
 
 const keptPicture: Record<string, string> = {
@@ -1546,6 +1609,36 @@ const invisibleGraphicAtCue: Record<string, string> = {
   id: "Tidak ada grafis yang terlihat saat isyarat suara: {labels}.",
   th: "ไม่มีกราฟิกที่มองเห็นได้ในจังหวะของเสียง: {labels}",
 };
+const missingGraphicAction: Record<string, string> = {
+  en: "Skipped {labels} because the expected graphic action was missing at that time.",
+  it: "Ho omesso {labels} perché in quel momento mancava l’azione grafica prevista.",
+  es: "Se omitió {labels} porque en ese momento faltaba la acción gráfica prevista.",
+  fr: "J’ai ignoré {labels} car l’animation prévue était absente à ce moment-là.",
+  de: "{labels} wurde ausgelassen, weil die erwartete Grafikanimation zu diesem Zeitpunkt fehlte.",
+  pt: "Ignorei {labels} porque a ação gráfica prevista não ocorreu naquele momento.",
+  nl: "Ik heb {labels} overgeslagen omdat de verwachte animatie op dat moment ontbrak.",
+  pl: "Pominięto {labels}, ponieważ w tym momencie zabrakło oczekiwanej animacji.",
+  ro: "Am omis {labels} pentru că animația așteptată lipsea în acel moment.",
+  tr: "O anda beklenen grafik hareketi görülmediği için {labels} atlandı.",
+  uk: "Пропущено {labels}, оскільки в той момент не було очікуваної анімації.",
+  ru: "Пропущено {labels}, поскольку в этот момент не было ожидаемой анимации.",
+  ar: "تم تخطي {labels} لأن حركة الرسم المتوقعة لم تظهر في تلك اللحظة.",
+  hi: "उस समय ग्राफ़िक में अपेक्षित बदलाव नहीं दिखा, इसलिए {labels} को छोड़ दिया गया।",
+  ja: "その時点で予定していたグラフィックの動きがなかったため、{labels} をスキップしました。",
+  ko: "해당 시점에 예상한 그래픽 동작이 없어 {labels} 항목을 건너뛰었습니다.",
+  zh: "由于当时未出现预期的图形动作，已跳过 {labels}。",
+  vi: "Đã bỏ qua {labels} vì chuyển động đồ họa dự kiến không xuất hiện vào lúc đó.",
+  da: "Sprang {labels} over, fordi den forventede animation manglede på det tidspunkt.",
+  sv: "Hoppade över {labels} eftersom den förväntade animeringen saknades vid den tidpunkten.",
+  no: "Hoppet over {labels} fordi den forventede animasjonen manglet på det tidspunktet.",
+  fi: "{labels} ohitettiin, koska odotettu animaatio puuttui sillä hetkellä.",
+  cs: "Položky {labels} byly vynechány, protože v daný okamžik chyběla očekávaná animace.",
+  hu: "A(z) {labels} kimaradt, mert abban a pillanatban hiányzott a várt animáció.",
+  el: "Παραλείφθηκε το {labels} επειδή εκείνη τη στιγμή έλειπε η αναμενόμενη κίνηση του γραφικού.",
+  he: "דילגתי על {labels} כי התנועה הצפויה של הגרפיקה לא הופיעה באותו רגע.",
+  id: "{labels} dilewati karena gerakan grafis yang diharapkan tidak muncul pada saat itu.",
+  th: "ข้าม {labels} เนื่องจากไม่มีการเคลื่อนไหวของกราฟิกที่คาดไว้ในขณะนั้น",
+};
 const missingGraphicSounds: Record<string, string> = {
   en: "Sound cues left out because their graphic is missing: {labels}.",
   it: "Effetti sonori omessi perché manca la grafica associata: {labels}.",
@@ -1776,6 +1869,7 @@ export const editorReceiptUi = Object.fromEntries(
       ...editorCoverageUi[language],
       ...videoOnlyUi[language],
       ...canvasColorUi[language],
+      [EDITOR_CHAT_SAVE_LIMIT]: savedChatLimit[language as InterfaceLanguage],
       "Hold to see this shot without color or motion edits": shotPeek[language],
       [briefFailure.en]: briefFailure[language],
       [cameraContinuity.en]: cameraContinuity[language],
@@ -1804,6 +1898,7 @@ export const editorReceiptUi = Object.fromEntries(
       [incompleteCredits.en[1]]: incompleteCredits[language][1],
       [PAUSE_HELD]: keptPause[language],
       [VISUAL_PAUSE_HELD]: keptPicture[language],
+      [keptRecording.en]: keptRecording[language],
       [SPEECH_TRIM_HELD]: speechCutCopy[language][0],
       [cutPreview.en]: cutPreview[language],
       [speechCutCopy.en[1]]: speechCutCopy[language][1],
@@ -1816,6 +1911,7 @@ export const editorReceiptUi = Object.fromEntries(
       "Skipped sound cues: {count}.": skippedSounds[language],
       "Sound cues left out because their graphic is missing: {labels}.": missingGraphicSounds[language],
       [invisibleGraphicAtCue.en]: invisibleGraphicAtCue[language],
+      [missingGraphicAction.en]: missingGraphicAction[language],
       "Show details": detailCopy[language][0],
       "Show less": detailCopy[language][1],
       steps: detailCopy[language][2],

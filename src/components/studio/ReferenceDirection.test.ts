@@ -92,3 +92,16 @@ it("discards a late capture on unmount and propagates save errors without repeat
   await f.save("measured");
   expect(f.writes).toEqual(["measured"]);
 });
+
+it("replaces a previously selected Style only on the chosen project when the direct reference saves", async () => {
+  const f = fixture();
+  const prior = { id: "native" };
+  Object.assign(f.data.projects[0], { editStyleTemplate: prior, referenceStyleBrief: undefined });
+  Object.assign(f.data.projects[1], { editStyleTemplate: prior });
+  await f.save("Direct cut rhythm");
+  const [active, other] = JSON.parse(JSON.stringify(f.getWorkspaceSnapshot())).projects;
+  expect(active.referenceStyleBrief).toBe("Direct cut rhythm");
+  expect(active).not.toHaveProperty("editStyleTemplate");
+  expect(other.editStyleTemplate).toEqual(prior);
+  expect(f.data.projects[0].editStyleTemplate).toBe(prior);
+});

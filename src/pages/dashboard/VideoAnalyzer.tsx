@@ -1,6 +1,10 @@
 import { useUiText } from "@/lib/i18n/ui";
+import { compareAnalyzerMoments, savedAnalyzerReturn } from "@contracts/analyzer-return";
+import { AnalyzerMomentReview } from "@/components/studio/AnalyzerMomentReview";
 import { AnalyzerWorkspace } from "@/components/studio/AnalyzerWorkspace";
 import { ExperimentNote } from "@/components/analytics/ExperimentNote";
+import { currentAnalyzerSource } from "@/lib/analyzer-project";
+import { useComparisonResult } from "@/components/analytics/comparison-handoff";
 import { editorialExperiment, type EditorialExperiment } from "@contracts/editorial-experiments";
 import { videoReviewFailureMessage } from "@contracts/video-analysis-errors";
 import {
@@ -135,7 +139,7 @@ function AnalyzerSession({ owner, brand, initial, experiment }: {
 }) {
   const ui = useUiText();
   const { i18n } = useTranslation("ui");
-  const { workspace, capabilities, loading, updateWorkspace } = useWorkspace();
+  const { workspace, capabilities, loading, updateWorkspace, refreshProjectList } = useWorkspace();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [sourceMode, setSourceMode] = useState<SourceMode>("upload");
   const [file, setFile] = useState<File | null>(null);
@@ -146,7 +150,14 @@ function AnalyzerSession({ owner, brand, initial, experiment }: {
     owner: string;
     brand: string;
   }>();
-  const [platform, setPlatform] = useState<Platform>("tiktok");
+  const incoming = useComparisonResult(experiment);
+  const [platform, setPlatform] = useState<Platform>(() => {
+    const linked = initial && !experiment && savedAnalyzerReturn(
+      initial, initial.analyzerReturn, workspace, { ownerEmail: owner, brandId: brand }
+    );
+    const target = incoming?.platform ?? (linked && linked.platform);
+    return ANALYSIS_PLATFORMS.find(item => item.value === target)?.value ?? "tiktok";
+  });
   const [focus, setFocus] = useState("");
   const [uploadProgress, setUploadProgress] = useState(0);
   const [analyzing, setAnalyzing] = useState(false);
@@ -162,12 +173,14 @@ function AnalyzerSession({ owner, brand, initial, experiment }: {
   const controller = useRef<AbortController | null>(null);
   const generation = useRef(0);
   const analyzedScope = useRef<UploadRequestScope | null>(null);
+  const openingProject = useRef<AbortController | null>(null);
   const recoverable = unavailable?.owner === owner && unavailable.brand === brand
     ? unavailable.post
     : undefined;
   useEffect(
     () => () => {
       generation.current++;
+      openingProject.current?.abort();
       controller.current?.abort();
       analyzedScope.current = null;
     },
@@ -176,6 +189,7 @@ function AnalyzerSession({ owner, brand, initial, experiment }: {
 
   const invalidateSourceAuthorization = () => {
     generation.current++;
+    openingProject.current?.abort();
     controller.current?.abort();
     setAnalyzing(false);
     setError(null);
@@ -558,6 +572,13 @@ function AnalyzerSession({ owner, brand, initial, experiment }: {
   const matchingReport = workspace.analyzerReports?.find(
     report => report.assetId === reportAsset?.id && report.platform === platform
   );
+  const comparisons = useMemo(() =>
+    !experiment && reportAsset && result
+      ? compareAnalyzerMoments(reportAsset, platform, result.provenance.recordId,
+          workspace, { ownerEmail: owner, brandId: brand })
+      : undefined,
+    [experiment, reportAsset, result, platform, workspace, owner, brand]
+  );
   const sourceSpeech = useMemo(
     () =>
       reportAsset
@@ -660,10 +681,11 @@ function AnalyzerSession({ owner, brand, initial, experiment }: {
     await saveLocalEvidence({ sourceSpeech: speech }, signal);
   };
   const createAnalyzedProject = async (optimization?: AnalyzerOptimization, speech?: SourceSpeech) => {
-    if (!analyzedAsset?.duration || !analyzedScope.current || creatingProject)
+    if (!reportAsset?.duration || !analyzedScope.current || creatingProject || openingProject.current)
       return;
-    const source = analyzedAsset;
-    const duration = analyzedAsset.duration;
+    const reading = new AbortController();
+    openingProject.current = reading;
+    const duration = reportAsset.duration;
     const scope = analyzedScope.current;
     const generationId = generation.current;
     const projectId = crypto.randomUUID();
@@ -672,9 +694,23 @@ function AnalyzerSession({ owner, brand, initial, experiment }: {
     setError(null);
     try {
       await verifyUploadRequestScope(scope);
+      // Another tab may have saved an unrelated script while this report was
+      // open. Stage only on the latest acknowledged copy, never stale state.
+      const fresh = await refreshProjectList(reading.signal, "analyzer-project");
+      if (reading.signal.aborted || generation.current !== generationId ||
+          analyzedScope.current !== scope) return;
+      if (!fresh) throw new Error(ui("The workspace review could not be refreshed."));
+      const source = currentAnalyzerSource(fresh, reportAsset, matchingReport,
+        result?.provenance.recordId, optimization ? { platform, speech } : undefined);
+      if (!source) {
+        invalidateSourceAuthorization();
+        setError(ui("The analysis changed. Reopen the saved report."));
+        return;
+      }
       await updateWorkspace(current => {
         if (
-          generationId !== generation.current ||
+          current !== fresh || generationId !== generation.current || reading.signal.aborted ||
+          analyzedScope.current !== scope ||
           current.profile.email.toLowerCase() !== scope.ownerEmail ||
           selectedBrand(scope.ownerEmail) !== scope.brandId ||
           !current.assets.some(asset => asset.id === source.id)
@@ -732,7 +768,7 @@ function AnalyzerSession({ owner, brand, initial, experiment }: {
           ],
         };
       });
-      if (generationId === generation.current) {
+      if (generationId === generation.current && analyzedScope.current === scope) {
         setSelectedProjectId(projectId);
         setQueued(false);
         return projectId;
@@ -745,6 +781,7 @@ function AnalyzerSession({ owner, brand, initial, experiment }: {
             : "The edit project could not be created."
         );
     } finally {
+      if (openingProject.current === reading) openingProject.current = null;
       setCreatingProject(false);
     }
   };
@@ -762,7 +799,8 @@ function AnalyzerSession({ owner, brand, initial, experiment }: {
         </p>
         {/* Once a report is open, its Optimize section owns this control. */}
         {experiment && !(result && reportAsset) && (
-          <ExperimentNote experiment={experiment} disabled={analyzing} optimizationOnly />
+          <ExperimentNote experiment={experiment} disabled={analyzing} optimizationOnly
+            outcome={incoming?.platform === platform ? incoming : undefined} />
         )}
       </div>
 
@@ -1156,6 +1194,7 @@ function AnalyzerSession({ owner, brand, initial, experiment }: {
             animate={{ opacity: 1, y: 0 }}
             className="space-y-4"
           >
+            {comparisons && <AnalyzerMomentReview comparisons={comparisons} />}
             {reportAsset && (
               <AnalyzerWorkspace
                 key={JSON.stringify([owner, brand, reportAsset.id, platform, result.provenance.recordId])}

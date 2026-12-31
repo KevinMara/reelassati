@@ -151,7 +151,7 @@ beforeEach(async () => {
             )
           : value.data;
         return {
-          body: new Blob([data]).stream(),
+          body: new Blob([data.slice()]).stream(),
           size: value.data.length,
           httpEtag: '"test"',
           customMetadata: value.metadata,
@@ -709,6 +709,65 @@ describe("shared catalog verified publication", () => {
     const literal = await search(inset);
     expect(literal.total).toBe(1);
     expect(literal.items[0].name).toBe("Pellicola apertura interna");
+  });
+  it("retries an empty sound search with bilingual traffic terms and retains filters and literal hits", async () => {
+    const add = (name: string, text: string) => {
+      const hash = digest(new TextEncoder().encode(name));
+      const sound = normalizeSharedCatalogItem({
+        id: `stock-${hash.slice(0, 24)}`,
+        name,
+        kind: "audio",
+        group: "Streets",
+        designId: "design-" + hash.slice(0, 24),
+        tags: ["street"],
+        variant: "Original",
+        duration: 10,
+        waveform: Array(64).fill(0.5),
+        license: "platform-licensed",
+        credits: 0,
+        media: {
+          file: `media/${hash}.wav`,
+          sha256: hash,
+          bytes: 16,
+          contentType: "audio/wav",
+        },
+      });
+      sqlite
+        .prepare(
+          "INSERT INTO shared_media_catalog VALUES (?,?,?,?,?,?,?,1,1,'ready','test')"
+        )
+        .run(
+          sound.id,
+          sound.name,
+          sound.group,
+          sound.designId,
+          sound.kind,
+          text,
+          JSON.stringify(sound)
+        );
+    };
+    add("A", "car passing across a city street");
+    add("B", "distant car passing");
+    add("C", "car horn");
+    add("D", "tire screech");
+    const find = (query: string, page = 1, group = "Streets", kind = "audio") =>
+      searchSharedCatalog(env, { query, group, kind, page, pageSize: 1 });
+    const request = "Auto di passaggio";
+    expect((await find(request)).total).toBe(2);
+    expect((await find(request, 2)).items[0].name).toBe("B");
+    expect(
+      (await find("Un’auto di passaggio su una strada di città")).total
+    ).toBe(1);
+    expect((await find("Cars passing by")).total).toBe(2);
+    expect((await find("Clacson")).items[0].name).toBe("C");
+    expect((await find("Sgommata")).items[0].name).toBe("D");
+    expect((await find("Auto di passaggio 018")).total).toBe(0);
+    expect((await find("Auto di passaggio senza suoni")).total).toBe(0);
+    expect((await find(request, 1, "Other")).total).toBe(0);
+    expect((await find(request, 1, "Streets", "video")).total).toBe(0);
+    add("Literal", "auto di passaggio");
+    expect((await find(request)).total).toBe(1);
+    expect((await find(request)).items[0].name).toBe("Literal");
   });
   it("reserves candidate slots for current reviewed sounds before design and group balancing", async () => {
     const seed = (index: number, name: string, designId = `sound-${index}`) => {

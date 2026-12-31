@@ -715,8 +715,9 @@ async function applyHistoricalDebit(
       crypto.randomUUID(),
       ownerEmail,
       -amount,
-      -included,
-      -topUp,
+      // Keep untouched buckets at positive zero on SQLite adapters that preserve -0.
+      0 - included,
+      0 - topUp,
       operationKey,
       description,
       now,

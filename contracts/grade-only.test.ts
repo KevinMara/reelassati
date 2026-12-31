@@ -1,5 +1,6 @@
 import { it } from "vitest";
 import assert from "node:assert/strict";
+import { normalizeVisual } from "./clip-visual";
 import { applyEditOperation } from "./edit-timeline";
 import { assertGradeOnlyPlan, assertGradeOnlyProject, gradeOnlyTargets, parseGradeOnlyRequest } from "./grade-only";
 import type { EditOperation, EditProject, TimelineClip } from "./workspace";
@@ -87,4 +88,34 @@ it("permits only the aligned split peer and keeps linked sound, gain and source 
     assert.deepEqual(c.audioMix, linked.audioMix);
   });
   assertGradeOnlyPlan(pair, { start: 0, end: 12 }, [{ ...op, start: 0, end: 12 }]);
+});
+
+it("requires a displayed frame in each graded picture, preserving valid subframe endpoints", () => {
+  const valid = (start: number, end: number, frameRate: EditProject["frameRate"] = undefined) =>
+    gradeOnlyTargets({ ...project(picture), frameRate }, { start, end });
+  assert.throws(() => valid(8.155001, 8.156001));
+  assert.deepEqual(valid(7, 7.001), ["p"]);
+  assert.throws(() => valid(6.999, 7, 30)); // end exclusive
+  assert.deepEqual(valid(8.157, 8.161, 25), ["p"]);
+  assert.throws(() => valid(8.157, 8.161, 30));
+  assert.deepEqual(valid(8.149, 8.151, 60), ["p"]);
+  assert.throws(() => valid(8.149, 8.151, 30));
+  const two = project(
+    { ...picture, duration: 7.01, outPoint: 7.01 },
+    { ...picture, id: "next", start: 7.01, inPoint: 7.01, duration: 4.99 }
+  );
+  assert.throws(() => gradeOnlyTargets(two, { start: 7.001, end: 9 }));
+});
+
+it("leaves unselected visual clocks byte-for-byte unchanged", () => {
+  for (const locked of [false, true]) {
+    const other: TimelineClip = { ...picture, id: "inset", track: "overlay",
+      duration: 1, outPoint: 1, locked, lane: 2, visual: normalizeVisual({ mask: "circle" }) };
+    const source = project(picture, other);
+    check([op], source);
+    const edited = applyEditOperation(source, op);
+    const saved = edited.clips.find(c => c.id === other.id);
+    assert.equal(JSON.stringify(saved), JSON.stringify(other));
+    assert.equal(edited.clips.length, 4);
+  }
 });

@@ -118,7 +118,10 @@ export function balanceSoloScore(
   const evidence = project.sourceSpeech?.filter(s => s.assetId === asset.id);
   if (
     evidence?.length !== 1 ||
-    !isMeasuredSourceSilence(evidence[0], asset.id, asset.duration)
+    !isMeasuredSourceSilence(evidence[0], asset.id, asset.duration) ||
+    // A conflicting review or recognition record makes a solo mix uncertain.
+    evidence[0].localRecognition ||
+    project.sourceReviews?.some(r => r.assetId === asset.id && r.audio !== "absent")
   )
     return;
 
@@ -140,8 +143,7 @@ export function balanceSoloScore(
     return;
   if (registeredAmbience && p.assetId?.startsWith("shared:")) {
     if (project.transcript?.length || project.analyzerOptimization || project.proposedChanges?.length ||
-        evidence[0].localRecognition || evidence[0].provenance?.marking?.status !== "verified" ||
-        project.sourceReviews?.some(r => r.assetId === asset.id && r.audio !== "absent") ||
+        evidence[0].provenance?.marking?.status !== "verified" ||
         !isPrimaryFootage(clip) || clip.linkId || (clip.speed ?? 1) !== 1 ||
         op.end !== project.duration || op.targetClipIds.length !== 1 || op.targetClipIds[0] !== clip.id ||
         changes.some(c => c.status !== "proposed" || c.provenance || c.reviewedAt ||

@@ -96,19 +96,22 @@ describe("saved Library videos", () => {
     "prepares the exact server bytes as a native, revocable link (%s, %s)",
     async (blob, name, filename, label) => {
       const controller = new AbortController();
+      const progress = vi.fn();
       fetchBlob.mockResolvedValue(blob);
       const link = await prepareLibraryVideoDownload(
         { ...asset, name, size: blob.size, contentType: blob.type },
         scope,
         controller.signal,
-        () => true
+        () => true,
+        progress
       );
       try {
         expect(fetchBlob).toHaveBeenCalledExactlyOnceWith(
           expect.objectContaining({ id: asset.id, size: blob.size }),
           controller.signal,
           scope,
-          expect.any(Function)
+          expect.any(Function),
+          progress
         );
         expect(link.name).toBe(filename);
         expect(await resolveObjectURL(link.url)?.arrayBuffer()).toEqual(

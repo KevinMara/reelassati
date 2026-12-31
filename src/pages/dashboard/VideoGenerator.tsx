@@ -35,13 +35,11 @@ import { EditAssetLink } from "@/components/studio/EditAssetLink";
 import { writeClipboardText } from "@/lib/clipboard";
 import posthog from "@/lib/posthog";
 import { videoCreditCost } from "@contracts/billing";
-import { withoutTextProvenanceMarker } from "@contracts/compliance";
 import { useAuth } from "@/hooks/useAuth";
 import { selectedBrand } from "@/lib/workspace-scope";
-import { scriptNarrationOutline } from "@/lib/one-take-guide";
 import {
+  scriptForVideo,
   scriptShotDirection,
-  scriptVisualPlan,
 } from "@/lib/script-visual-plan";
 
 const RATIOS = [
@@ -173,9 +171,10 @@ function VideoDirector({ requestedScript }: { requestedScript?: ScriptDraft }) {
   const requestedTemplate = getTemplateById(
     searchParams.get("template")?.trim() ?? ""
   );
-  const [plan] = useState(() => scriptVisualPlan(requestedScript));
-  const [outline] = useState(() => plan ? undefined : scriptNarrationOutline(requestedScript));
-  const fromDraft = Boolean(plan?.guide || outline);
+  const [{ plan, outline, heldOpening, referenceText }] = useState(() =>
+    scriptForVideo(requestedScript)
+  );
+  const fromDraft = Boolean(requestedScript && (!plan || plan.guide));
   // Keep the proposal separate until the creator chooses the shot.
   const initialTemplate = requestedTemplate ?? (fromDraft ? undefined : VIDEO_PROMPT_TEMPLATES[0]);
   const initialSubject =
@@ -195,15 +194,12 @@ function VideoDirector({ requestedScript }: { requestedScript?: ScriptDraft }) {
     action: requestedScript && !fromDraft
       ? "Create a coherent sequence that supports the supplied script"
       : "",
-    dialogue: fromDraft ? "" :
-      plan?.opening ??
-      withoutTextProvenanceMarker(
-        requestedScript?.fullScript.slice(0, 1_200) ?? ""
-      ),
+    dialogue: fromDraft ? "" : plan?.opening ?? "",
   }));
   const [ratio, setRatio] = useState<"16:9" | "9:16" | "1:1">(
     initialTemplate?.defaultRatio ?? "9:16"
   );
+  const aspectChosen = useRef(false);
   const [duration, setDuration] = useState(
     initialTemplate?.defaultDuration ?? 5
   );
@@ -255,14 +251,8 @@ function VideoDirector({ requestedScript }: { requestedScript?: ScriptDraft }) {
   const scene = useMemo(() => buildScene(direction), [direction]);
   const enhancedPrompt = useMemo(() => {
     if (!scene) return "";
-    const styled =
-      template?.buildPrompt(scene, {
-        characterDesc: direction.subject || undefined,
-        location: direction.location || undefined,
-        cameraStyle: direction.camera || undefined,
-        dialogue: direction.dialogue || undefined,
-        mood: direction.mood || undefined,
-      }) ?? scene;
+    // buildScene already contains every field, including the spoken line.
+    const styled = template?.buildPrompt(scene) ?? scene;
     const nextDirection = `${styled} Deliver one coherent ${duration}-second video in ${ratio}.`;
     if (clipMode !== "continue" || !continuitySourceJob) {
       return nextDirection;
@@ -275,11 +265,6 @@ function VideoDirector({ requestedScript }: { requestedScript?: ScriptDraft }) {
   }, [
     clipMode,
     continuitySourceJob,
-    direction.camera,
-    direction.dialogue,
-    direction.location,
-    direction.mood,
-    direction.subject,
     duration,
     ratio,
     scene,
@@ -399,10 +384,9 @@ function VideoDirector({ requestedScript }: { requestedScript?: ScriptDraft }) {
     const next = getTemplateById(id);
     setSelectedTemplate(id);
     invalidateRightsAttestations();
-    if (next) {
-      setRatio(next.defaultRatio);
-      setDuration(next.defaultDuration);
-    }
+    // A style supplies the look. Keep the chosen shot length, credit
+    // estimate and any format selected by the creator.
+    if (next && !aspectChosen.current && clipMode === "new") setRatio(next.defaultRatio);
   };
 
   const handleGenerate = async () => {
@@ -626,6 +610,19 @@ function VideoDirector({ requestedScript }: { requestedScript?: ScriptDraft }) {
               <WandSparkles className="h-5 w-5 text-primary" />
             </div>
 
+            {heldOpening && clipMode === "new" && (
+              <p role="status" className="mb-4 text-xs leading-relaxed">
+                {ui("Review the generated hook, body, and ending. Check factual claims, then save the script or continue refining it.")}
+              </p>
+            )}
+            {referenceText && clipMode === "new" && (
+              <section className="mb-4 space-y-3 rounded-lg border border-border p-3 text-xs">
+                <h3 className="font-medium">{ui("Draft")} · {ui("Spoken")}</h3>
+                <p className="max-h-64 overflow-auto whitespace-pre-wrap break-words leading-relaxed">
+                  {referenceText}
+                </p>
+              </section>
+            )}
             {outline && clipMode === "new" && (
               <section className="mb-4 space-y-3 rounded-lg border border-border p-3 text-xs">
                 <h3 className="font-medium">
@@ -674,7 +671,7 @@ function VideoDirector({ requestedScript }: { requestedScript?: ScriptDraft }) {
                   </p>
                 )}
                 <p className="my-2 text-foreground/65">
-                  {plan.edited
+                  {plan.edited && plan.shots[0]?.start !== 0
                     ? ui(
                         "The spoken script has changed. These generated options remain available; revise the beat plan before using it with the edited narration."
                       )
@@ -849,8 +846,9 @@ function VideoDirector({ requestedScript }: { requestedScript?: ScriptDraft }) {
                   >
                     {ui("Dialogue")}
                   </label>
-                  <input
+                  <textarea
                     id="director-dialogue"
+                    rows={3}
                     value={direction.dialogue}
                     onChange={event =>
                       updateDirection("dialogue", event.target.value)
@@ -1098,6 +1096,7 @@ function VideoDirector({ requestedScript }: { requestedScript?: ScriptDraft }) {
                     key={item.id}
                     type="button"
                     onClick={() => {
+                      aspectChosen.current = true;
                       if (item.id === ratio) return;
                       setRatio(item.id);
                       invalidateRightsAttestations();
@@ -1136,7 +1135,7 @@ function VideoDirector({ requestedScript }: { requestedScript?: ScriptDraft }) {
                 }}
                 className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm"
               >
-                {DURATIONS.map(seconds => (
+                {DURATIONS.filter(seconds => clipMode === "new" || seconds >= 4).map(seconds => (
                   <option key={seconds} value={seconds}>
                     {seconds} {ui("seconds")}
                   </option>

@@ -4,7 +4,8 @@ import {
   type ScriptWritingPack,
 } from "@contracts/script-writing-pack";
 import type { ScriptDraft } from "@contracts/workspace";
-import { oneTakeGuide } from "./one-take-guide";
+import { oneTakeGuide, scriptNarrationOutline } from "./one-take-guide";
+import { reviewScriptHooks } from "./script-hook-review";
 
 type Shot = ScriptWritingPack["beats"][number];
 const words = (value: string) =>
@@ -55,7 +56,15 @@ export function sameScriptSelection(draft: ScriptDraft, saved?: ScriptDraft) {
   );
 }
 
-export function scriptVisualPlan(script?: ScriptDraft) {
+interface ScriptPlan {
+  opening: string;
+  edited: boolean;
+  shots: Shot[];
+  screenText?: string;
+  guide?: ReturnType<typeof oneTakeGuide>;
+}
+
+export function scriptVisualPlan(script?: ScriptDraft): ScriptPlan | undefined {
   if (
     !script ||
     typeof script.hook !== "string" ||
@@ -71,6 +80,59 @@ export function scriptVisualPlan(script?: ScriptDraft) {
       shots: [guide.shot], screenText: undefined, guide,
     };
   }
+  return scriptBeatPlan(pack, script);
+}
+
+export function scriptOpeningNeedsReview(script?: ScriptDraft) {
+  if (!script || typeof script.hook !== "string" || typeof script.fullScript !== "string")
+    return false;
+  const pack = outline(script);
+  return !!pack && reviewScriptHooks(pack, script.hook, script.fullScript).selectedHeld;
+}
+
+// A changed body invalidates the old pictures. The saved spoken copy can
+// still support a new timing estimate. Do not copy an unused ending into it.
+export function scriptForVideo(script?: ScriptDraft) {
+  const plan = scriptVisualPlan(script);
+  const heldOpening = !plan && scriptOpeningNeedsReview(script);
+  let narration: ReturnType<typeof scriptNarrationOutline>;
+  let referenceText = "";
+  if (script && !plan && !heldOpening) {
+    const text = withoutTextProvenanceMarker(script.fullScript ?? "").trim();
+    if (outline(script)) {
+      const endingSpoken = words(text) !== words([script.hook, script.body].join(" "));
+      narration = scriptNarrationOutline({
+        ...script,
+        writingPack: undefined,
+        cta: endingSpoken ? script.cta : "",
+      });
+    } else {
+      narration = scriptNarrationOutline(script);
+    }
+    // Keep an unstructured or overlong draft visible in full for selection.
+    // Cutting the text at a character limit could drop a qualification.
+    if (!narration && text) {
+      if (text.length <= 1_200 && Number.isInteger(script.duration) &&
+          script.duration >= 3 && script.duration <= 15) {
+        narration = {
+          narration: text,
+          duration: script.duration,
+          beats: [{ field: "body", start: 0, end: script.duration, spoken: text }],
+        };
+      } else {
+        referenceText = text;
+      }
+    }
+  }
+  return { plan, heldOpening, outline: narration, referenceText };
+}
+
+export function scriptBeatPlan(
+  pack: ScriptWritingPack,
+  script: Pick<ScriptDraft, "hook" | "body" | "cta" | "fullScript">,
+  review = reviewScriptHooks(pack, script.hook, script.fullScript)
+) {
+  if (review.selectedHeld) return;
   const opening = withoutTextProvenanceMarker(script.hook).trim();
   const current = words(script.fullScript);
   const target = words(opening);
@@ -86,7 +148,6 @@ export function scriptVisualPlan(script?: ScriptDraft) {
   let shots = pack.beats;
   if (edited) {
     // Reuse only whole downstream proposals after a known opening swap.
-    // Never invent a visual for the new promise or rewrite the stored plan.
     // The editable CTA can be unused. Require the exact same spoken
     // ending after a ranked opening in both versions.
     const body = words(script.body ?? "");
@@ -108,6 +169,15 @@ export function scriptVisualPlan(script?: ScriptDraft) {
       start--;
     }
     shots = shots.slice(start);
+    // Only an isolated opening has a reliable replacement window. Older
+    // packs can carry over a single shared setup, never a hook-specific shot.
+    const first = pack.beats[0];
+    const visual = chosen.visual ?? (
+      pack.beats.every(beat => beat.visual === first.visual) ? first.visual : undefined
+    );
+    if (start === 1 && visual && words(first.spoken) + " " + tail === original) {
+      shots.unshift({ ...first, spoken: opening, screenText: chosen.screenText, visual });
+    }
   }
   return { opening, edited, shots, screenText: chosen?.screenText };
 }

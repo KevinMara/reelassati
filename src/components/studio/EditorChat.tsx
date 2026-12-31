@@ -1,8 +1,11 @@
 import { composerToken, rankComposerCommands } from "@/lib/composer-commands";
+import { MUTE_PREVIEW, MUTE_RANGE_ERROR, timedMuteIntent } from "@contracts/timed-mute";
+import { missingClipSelection, muteSelectionOnly, needsClipSelection } from "@contracts/editor-chat-targets";
 import { ConciseResponse } from "./ConciseResponse";
 import { EditorialNotes } from "./EditorialNotes";
 import { useEditorRetryClock } from "./useEditorRetryClock";
 import { EditorialCoverage, StyleExampleSources } from "./EditorialCoverage";
+import { editorMessageSelection } from "@contracts/editor-chat-state";
 import { editorFailureMessage } from "@contracts/editor-errors";
 import { editorChatReceipt, editorCreditReceipt } from "@/lib/editor-chat-receipt";
 import { displayAutoEditInput } from "@/lib/auto-edit-direction";
@@ -18,6 +21,7 @@ import { editorStepCount } from "@/lib/i18n/editor-steps";
 import {
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type ReactNode,
@@ -59,6 +63,8 @@ import {
 } from "@contracts/editor-chat";
 import {
   editorChatRunStatus,
+  EDITOR_CHAT_CLIP_HINT,
+  EDITOR_CHAT_CLIP_LIMIT,
   EDITOR_CHAT_PROMPT_LIMIT,
   EDITOR_INPUT_LIMIT_HINT,
 } from "@contracts/editor-chat";
@@ -71,9 +77,27 @@ import type { EditProject } from "@contracts/workspace";
 import { useEditorChat } from "./useEditorChat";
 import { canChooseChatAction } from "@/lib/editor-chat-safety";
 import {
+  editorChatBlockedReason,
+  editorChatClipLabels,
+  editorChatClipSelection,
+  editorChatInterval,
   editorChatTargetContext,
-  type EditorChatTimeTarget,
+  editorChatTime,
 } from "@/lib/editor-chat-target";
+import {
+  changedTimeline,
+  draftWithTarget,
+  editorReferenceLabel,
+  editorReferenceProblem,
+  emptyDraft,
+  hasDraft,
+  linkHint,
+  newComposer,
+  recoverDraft,
+  textLimit,
+  type EditorComposer,
+  type EditorDraft,
+} from "@/lib/editor-chat-draft";
 import { useWorkspace } from "@/providers/workspace";
 import { cn } from "@/lib/utils";
 import { CompactSelect } from "@/components/ui/compact-select";
@@ -96,6 +120,7 @@ type Props = {
   project: EditProject;
   playhead: number;
   selectedClipId?: string | null;
+  selectedClipIds?: readonly string[];
   seed?: {
     text: string;
     id: number;
@@ -108,6 +133,7 @@ type Props = {
   onAutoEdit: (retryActivityId?: string) => void;
   onBusyChange?: (busy: boolean) => void;
   externalBusy?: boolean;
+  busyElsewhere?: boolean;
   hasAutoActivity?: boolean;
   onActivityHost?: (element: HTMLDivElement | null) => void;
   resultTools?: ReactNode;
@@ -150,8 +176,16 @@ function fitComposer(node: HTMLTextAreaElement) {
   if (node.value) node.style.height = `${Math.min(node.scrollHeight, 160)}px`;
 }
 
+function submittedRanges(message: EditorChatMessage) {
+  const request = message.request;
+  const { range, ranges } = editorMessageSelection(
+    request && (request.range !== undefined || request.ranges !== undefined) ? request : message
+  );
+  return ranges ?? (range ? [range] : []);
+}
+
 function seconds(value: number) {
-  return `${value.toFixed(1)}s`;
+  return `${editorChatTime(value)}s`;
 }
 function referenceKey(ref: EditorChatReference) {
   return "assetId" in ref
@@ -291,11 +325,13 @@ export function EditorChat({
   project,
   playhead,
   selectedClipId,
+  selectedClipIds,
   seed,
   onSeek,
   onAutoEdit,
   onBusyChange,
   externalBusy = false,
+  busyElsewhere = false,
   hasAutoActivity = false,
   onActivityHost,
   resultTools,
@@ -303,39 +339,63 @@ export function EditorChat({
   findingSections,
 }: Props) {
   const ui = useUiText();
-  const chat = useEditorChat(project, { onSeek, externalBusy });
+  const chat = useEditorChat(project, { onSeek, externalBusy, busyElsewhere });
   useEffect(() => {
     onBusyChange?.(chat.busy);
   }, [chat.busy, onBusyChange]);
   const { workspace } = useWorkspace();
-  const [prompt, setPrompt] = useState("");
-  const [taskPreset, setTaskPreset] = useState<EditorTaskPresetId>();
-  const [executionMode, setExecutionMode] = useState<"plan" | "execute">(
-    "execute"
-  );
-  const [excludedClip, setExcludedClip] = useState<string>();
+  const [composer, setComposer] = useState(() => newComposer(project.id));
+  const { scope, draft, held, attaching: attachBusy, error: localError } = composer;
+  const { prompt, references, timeTarget, taskPreset, executionMode, effort, clipIds } = draft;
+
+  // A completion from an old project must not write into a new composer,
+  // even when the editor has since returned to the original project.
+  function updateComposer(change: (current: EditorComposer) => EditorComposer) {
+    setComposer(current => current.scope === scope ? change(current) : current);
+  }
+  function editDraft(change: Partial<EditorDraft>) {
+    updateComposer(current => ({
+      ...current, draft: { ...current.draft, ...change }, error: "", hint: "",
+    }));
+  }
+  function setLocalError(error: string) {
+    updateComposer(current => ({ ...current, error, hint: "" }));
+  }
+  function setHint(hint: string) {
+    updateComposer(current => ({ ...current, hint, error: "" }));
+  }
+  const [excludedClips, setExcludedClips] = useState<string[]>([]);
   const [expanded, setExpanded] = useState(false);
   const [caret, setCaret] = useState(0);
   const [commandIndex, setCommandIndex] = useState(0);
   const [dismissedToken, setDismissedToken] = useState<string>();
-  const [timeTarget, setTimeTarget] = useState<EditorChatTimeTarget>();
-  const contextClip =
-    !timeTarget && selectedClipId !== excludedClip
-      ? project.clips.find(c => c.id === selectedClipId)
-      : undefined;
-  const [references, setReferences] = useState<EditorChatReference[]>([]);
-  const targetContext = editorChatTargetContext(timeTarget, contextClip?.id);
+  const selection = editorChatClipSelection(
+    project.clips,
+    selectedClipIds ?? (selectedClipId ? [selectedClipId] : []),
+    excludedClips
+  );
+  if (selection.excluded.length !== excludedClips.length)
+    setExcludedClips(selection.excluded);
+  const contextClips = timeTarget ? [] : clipIds
+    ? project.clips.filter(clip => clipIds.includes(clip.id))
+    : selection.clips;
+  const lostSelection = clipIds !== undefined && contextClips.length !== clipIds.length;
+  const clipNames = useMemo(() => editorChatClipLabels(project.clips, ui), [project.clips, ui]);
+  const tooManyClips = contextClips.length > EDITOR_CHAT_CLIP_LIMIT;
+  const targetContext = editorChatTargetContext(
+    timeTarget,
+    contextClips.map(clip => clip.id)
+  );
   const range = targetContext.range;
-  const referenceItems = targetContext.sectionReference
+  const referenceItems = (targetContext.sectionReference
     ? [...references, targetContext.sectionReference]
-    : references;
-  const [attachBusy, setAttachBusy] = useState(false);
-  const [localError, setLocalError] = useState("");
+    : references).map(editorReferenceLabel);
+  const referenceProblem = editorReferenceProblem(referenceItems);
+  const targetProblem = lostSelection || (range && range.end > project.duration + 1e-10);
   const [dragging, setDragging] = useState(false);
   const [referenceUrl, setReferenceUrl] = useState("");
   const [urlOpen, setUrlOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [effort, setEffort] = useState<"balanced" | "max">("max");
   const [rangeOpen, setRangeOpen] = useState(false);
   const [rangeDraft, setRangeDraft] = useState({
     start: 0,
@@ -355,32 +415,30 @@ export function EditorChat({
   const followLatest = useRef(true);
   const [lastSeed, setLastSeed] = useState<number>();
   const dragDepth = useRef(0);
-  const [previousProjectId, setPreviousProjectId] = useState(project.id);
 
-  if (previousProjectId !== project.id) {
-    setPreviousProjectId(project.id);
-    setPrompt("");
-    setTaskPreset(undefined);
-    setExcludedClip(undefined);
-    setReferences([]);
-    setTimeTarget(undefined);
-    setLocalError("");
+  if (scope.projectId !== project.id) {
+    setComposer(newComposer(project.id));
+    setExcludedClips([]);
+    setReferenceUrl("");
+    setUrlOpen(false);
+    setRangeOpen(false);
     setLastSeed(undefined);
     setSelectedActions(new Set());
     setBudgetInput(null);
   } else if (seed && seed.id !== lastSeed) {
     setLastSeed(seed.id);
-    if (seed.text) setPrompt(seed.text);
-    setTimeTarget(
-      seed.range
+    editDraft({
+      ...(seed.text ? { prompt: seed.text } : {}),
+      clipIds: undefined,
+      timeTarget: seed.range
         ? {
             range: seed.range,
             section: seed.section,
             ranges: seed.ranges,
             sections: seed.sections,
           }
-        : undefined
-    );
+        : undefined,
+    });
   }
   useEffect(() => {
     if (seed) input.current?.focus();
@@ -423,7 +481,9 @@ export function EditorChat({
   }
   function renderSubmittedInstructions(message: EditorChatMessage) {
     const rows = (message.inputDetails ?? []).map(detail =>
-      displayAutoEditInput(detail, ui)
+      detail.label === "Selected clip"
+        ? { label: ui("Selected clip"), value: detail.value }
+        : displayAutoEditInput(detail, ui)
     );
     const request = message.request;
     const add = (label: string, value: string) =>
@@ -464,22 +524,15 @@ export function EditorChat({
     if (request?.task === "story-sections")
       add("Reel modes", ui("Find sections"));
 
-    const ranges =
-      Array.isArray(request?.ranges) && request.ranges.length
-        ? request.ranges
-        : [request?.range ?? message.range];
-    const times = ranges
-      .filter(
-        (range): range is TimeRange =>
-          !!range && Number.isFinite(range.start) && Number.isFinite(range.end)
-      )
-      .map(range => `${range.start.toFixed(1)}–${range.end.toFixed(1)}s`);
+    const times = submittedRanges(message).map(editorChatInterval);
     if (times.length) add("Time range", times.join(", "));
 
-    if (Array.isArray(request?.selectedClipIds)) {
+    if (Array.isArray(request?.selectedClipIds) &&
+        !message.inputDetails?.some(detail => detail.label === "Selected clip")) {
+      // Older messages have no snapshot. Never expose a deleted clip's ID.
       const clips = request.selectedClipIds
         .filter((id): id is string => typeof id === "string")
-        .map(id => project.clips.find(clip => clip.id === id)?.label ?? id);
+        .map(id => project.clips.find(clip => clip.id === id)?.label ?? ui("Unavailable"));
       if (clips.length) add("Selected clip", clips.join(", "));
     }
 
@@ -525,42 +578,45 @@ export function EditorChat({
     );
   }
   function addReferences(incoming: EditorChatReference[]) {
-    setReferences(current => {
-      const found = new Set(current.map(referenceKey));
-      return [
-        ...current,
-        ...incoming.filter(
-          ref => !found.has(referenceKey(ref)) && !!found.add(referenceKey(ref))
-        ),
-      ];
+    updateComposer(current => {
+      const existing = current.draft.references;
+      const found = new Set(existing.map(referenceKey));
+      const added = incoming.filter(
+        ref => !found.has(referenceKey(ref)) && !!found.add(referenceKey(ref))
+      );
+      return {
+        ...current, error: "", hint: "",
+        draft: { ...current.draft, references: [...existing, ...added] },
+      };
     });
   }
   async function attach(files: File[]) {
     if (!files.length) return;
     if (attachBusy) {
-      setLocalError(
-        ui("Let the current files finish uploading before adding more.")
-      );
+      setHint("Let the current files finish uploading before adding more.");
       return;
     }
-    if (references.length + files.length > 8) {
-      setLocalError(
-        ui("Attach up to 8 references per message. Remove one to make room.")
-      );
+    const problem = editorReferenceProblem(referenceItems, files.length);
+    if (problem) {
+      setHint(problem);
       return;
     }
-    setLocalError("");
-    setAttachBusy(true);
+    updateComposer(current => ({ ...current, error: "", hint: "", attaching: true }));
     try {
       addReferences(await chat.attachFiles(files));
     } catch (error) {
+      if (error instanceof Error && (error.message === textLimit ||
+        (error.name === "PdfReferenceError" && "code" in error && error.code === "text-limit"))) {
+        setHint(textLimit);
+        return;
+      }
       setLocalError(
         error instanceof Error
           ? error.message
           : "This file could not be attached. Try again."
       );
     } finally {
-      setAttachBusy(false);
+      updateComposer(current => ({ ...current, attaching: false }));
     }
   }
   function supportedDrop(event: DragEvent) {
@@ -584,7 +640,7 @@ export function EditorChat({
   function addLink() {
     try {
       const parsed = new URL(referenceUrl.trim());
-      if (parsed.protocol !== "https:" || parsed.username || parsed.password)
+      if (editorReferenceProblem([{ url: parsed.href }]))
         throw new Error();
       addReferences([{ url: parsed.href }]);
       setReferenceUrl("");
@@ -592,7 +648,7 @@ export function EditorChat({
       setLocalError("");
       input.current?.focus();
     } catch {
-      setLocalError(ui("Enter a complete public https:// reference link."));
+      setHint(linkHint);
     }
   }
   function restoreReferenceTriggerFocus(event: Event) {
@@ -617,78 +673,42 @@ export function EditorChat({
       setWorkingChoice(undefined);
     }
   }
+  function openDraft(item: EditorDraft) {
+    if (attachBusy) return;
+    updateComposer(current => {
+      const rest = current.held.filter(other => other !== item);
+      if (hasDraft(current.draft))
+        rest.push(draftWithTarget(current.draft, targetContext.selectedClipIds));
+      return { ...current, draft: item, held: rest, error: "", hint: "" };
+    });
+    input.current?.focus();
+  }
   async function send(event?: FormEvent) {
     event?.preventDefault();
-    const text = prompt.trim();
-    if (!text || attachBusy || workingChoice) return;
-    if (text.length > EDITOR_CHAT_PROMPT_LIMIT) return;
-    if (references.length > 8) {
-      setLocalError(
-        ui("Attach up to 8 references per message. Remove one to make room.")
-      );
-      return;
-    }
-    const textReferences = references.filter(
-      (ref): ref is { name: string; text: string } => "text" in ref
-    );
-    if (
-      textReferences.some(ref => ref.text.length > 16000) ||
-      textReferences.reduce((sum, ref) => sum + ref.text.length, 0) > 40000
-    ) {
-      setLocalError(
-        ui(
-          "Shorten text references to 16,000 characters each and 40,000 total before sending."
-        )
-      );
-      return;
-    }
-    setLocalError("");
+    if (cannotSend) return;
+    const sent = draftWithTarget(draft, targetContext.selectedClipIds);
+    updateComposer(current => ({ ...current, draft: emptyDraft(sent), error: "", hint: "" }));
     followLatest.current = true;
-    const sentRefs = referenceItems;
-    const sentAttachments = references;
-    const sentTarget = timeTarget;
-    const sentPreset = taskPreset;
-    setPrompt("");
-    setReferences([]);
-    setTimeTarget(undefined);
-    setTaskPreset(undefined);
-    const restoreDraft = () => {
-      // A save can fail after the user has already typed their next addition.
-      // Keep both instructions, with the rejected one first, for explicit retry.
-      setPrompt(current =>
-        !current || current === text ? text : `${text}\n\n${current}`
-      );
-      addReferences(sentAttachments);
-      setTimeTarget(current => current ?? sentTarget);
-      setTaskPreset(current => current ?? sentPreset);
-    };
     try {
       const submitted = await chat.send(
-        text,
-        sentRefs,
+        prompt.trim(),
+        referenceItems,
         targetContext.range,
         targetContext.selectedClipIds,
         {
-          taskPreset: sentPreset,
+          taskPreset,
           executionMode,
           effort,
           ranges: targetContext.ranges,
         }
       );
-      if (!submitted) {
-        restoreDraft();
-      }
+      if (!submitted) updateComposer(current => recoverDraft(current, sent));
     } catch (error) {
-      restoreDraft();
-      setLocalError(
-        error instanceof Error
-          ? error.message
-          : "Your message could not be sent. Please try again."
-      );
+      updateComposer(current => recoverDraft(current, sent, editorFailureMessage(error)));
     }
   }
   function starter(id: EditorTaskPresetId) {
-    setTaskPreset(id);
+    editDraft({ taskPreset: id });
     input.current?.focus();
   }
   const token = composerToken(prompt, caret);
@@ -736,7 +756,7 @@ export function EditorChat({
   function chooseCommand(index: number) {
     const command = commands[index];
     if (!command || !token) return;
-    setPrompt(prompt.slice(0, token.start) + prompt.slice(token.end));
+    editDraft({ prompt: prompt.slice(0, token.start) + prompt.slice(token.end) });
     setCaret(token.start);
     setDismissedToken(tokenKey);
     setCommandIndex(0);
@@ -749,7 +769,7 @@ export function EditorChat({
         setRangeDraft({ start, end: Math.min(project.duration, start + 5) });
         setRangeOpen(true);
       }
-    } else if (command.id === "plan") setExecutionMode("plan");
+    } else if (command.id === "plan") editDraft({ executionMode: "plan" });
     else {
       const preset = EDITOR_TASK_PRESETS.find(p => p.id === command.id);
       if (preset) starter(preset.id);
@@ -762,8 +782,16 @@ export function EditorChat({
     attachBusy ||
     findingSections ||
     !!workingChoice;
-  const error = localError || chat.error;
+  const requiresSelection = needsClipSelection({ prompt, ...targetContext });
+  const hint = targetProblem ? changedTimeline : requiresSelection ? missingClipSelection : referenceProblem || composer.hint;
+  const error = hint || localError || chat.error;
+  const mute = executionMode !== "plan" && !taskPreset
+    ? !range && !targetContext.ranges?.length && targetContext.selectedClipIds?.length && muteSelectionOnly(prompt)
+      ? "selection" : timedMuteIntent(prompt, project.duration)
+    : undefined;
   const promptTooLong = prompt.trim().length > EDITOR_CHAT_PROMPT_LIMIT;
+  const cannotSend = !prompt.trim() || promptTooLong || tooManyClips || !!targetProblem ||
+    !!referenceProblem || requiresSelection || mute === null || attachBusy || !!workingChoice || !!findingSections;
 
   return (
     <section
@@ -812,9 +840,7 @@ export function EditorChat({
               type="button"
               aria-pressed={executionMode === "plan"}
               onClick={() => {
-                setExecutionMode(current =>
-                  current === "plan" ? "execute" : "plan"
-                );
+                editDraft({ executionMode: executionMode === "plan" ? "execute" : "plan" });
                 input.current?.focus();
               }}
               className={cn(
@@ -976,17 +1002,17 @@ export function EditorChat({
                             : ""}
                         </p>
                       )}
-                      {message.range && (
+                      {submittedRanges(message).map(span => (
                         <button
+                          key={span.start}
                           type="button"
-                          onClick={() => onSeek(message.range!.start)}
-                          className="mt-2 inline-flex items-center gap-1 text-[10px] text-primary"
+                          onClick={() => onSeek(span.start)}
+                          className="me-2 mt-2 inline-flex items-center gap-1 text-[10px] text-primary"
                         >
                           <Clock3 className="size-3" />
-                          {seconds(message.range.start)}–
-                          {seconds(message.range.end)}
+                          <span dir="ltr">{editorChatInterval(span)}</span>
                         </button>
-                      )}
+                      ))}
                     </div>
                   ) : (
                     <div>
@@ -1231,7 +1257,7 @@ export function EditorChat({
                         <div className="mt-3 rounded-xl border border-amber-500/20 bg-amber-500/5 p-3 text-xs leading-relaxed text-foreground/70">
                           {message.plan.blockedReasons.map(reason => (
                             <p key={reason} className="not-first:mt-2">
-                              {reason}
+                              {editorChatBlockedReason(reason, ui)}
                             </p>
                           ))}
                         </div>
@@ -1310,18 +1336,46 @@ export function EditorChat({
           expanded ? "flex min-h-0 flex-1 flex-col" : "shrink-0"
         )}
       >
-        {(promptTooLong || error) && (
+        {!!held.length && (
+          <div className="mb-2 max-h-24 space-y-1 overflow-y-auto" aria-live="polite">
+            {held.map((item, index) => (
+              <div key={index} className="flex items-center gap-2 rounded-lg bg-primary/5 px-2 py-1 text-xs">
+                <span className="shrink-0 font-medium">{ui("Draft")}</span>
+                <span className="min-w-0 flex-1 truncate" title={item.prompt}>
+                  {item.prompt || ui("Your instructions")}
+                </span>
+                <button type="button" disabled={attachBusy} className="p-1 text-primary disabled:opacity-40"
+                  aria-label={`${ui("Open")} · ${ui("Draft")} ${index + 1}`}
+                  onClick={() => openDraft(item)}>{ui("Open")}</button>
+                <button type="button" className="p-1 text-muted-foreground"
+                  aria-label={`${ui("Delete")} · ${ui("Draft")} ${index + 1}`}
+                  onClick={() => updateComposer(current => ({
+                    ...current, held: current.held.filter(other => other !== item),
+                  }))}>{ui("Delete")}</button>
+              </div>
+            ))}
+          </div>
+        )}
+        {mute && <p role="status" className="mb-2 text-xs text-muted-foreground">
+          {mute === "selection" ? ui("Mute audio") + " · 0 " + ui("credits") : ui(MUTE_PREVIEW, mute)}
+        </p>}
+        {mute === null && !error && <p role="alert" className="mb-2 text-xs text-destructive">
+          {ui(MUTE_RANGE_ERROR)}
+        </p>}
+        {(tooManyClips || promptTooLong || error) && (
           <p
             role="alert"
             className="mb-2 flex items-start gap-1.5 rounded-lg bg-destructive/10 p-2 text-xs text-destructive"
           >
             <CircleAlert className="mt-0.5 size-3.5 shrink-0" />
-            {promptTooLong
+            {tooManyClips
+              ? ui(EDITOR_CHAT_CLIP_HINT, { limit: EDITOR_CHAT_CLIP_LIMIT })
+              : promptTooLong
               ? ui(EDITOR_INPUT_LIMIT_HINT, {
                   field: ui("Your instructions"),
                   limit: EDITOR_CHAT_PROMPT_LIMIT,
                 })
-              : ui(editorFailureMessage(error))}
+              : ui(hint || editorFailureMessage(error))}
           </p>
         )}
         <form
@@ -1331,19 +1385,19 @@ export function EditorChat({
             expanded && "min-h-0 flex-1"
           )}
         >
-          {(range || contextClip || taskPreset || executionMode === "plan") && (
-            <div className="mb-1 flex flex-wrap items-center gap-1.5 text-[10px] text-primary">
+          {(range || clipIds || contextClips.length > 0 || taskPreset || executionMode === "plan") && (
+            <div className="mb-1 flex max-h-28 flex-wrap items-center gap-1.5 overflow-y-auto text-[10px] text-primary">
               {range && (
-                <span className="inline-flex items-center gap-1 rounded-md bg-primary/10 py-1 pl-1.5 pr-1">
-                  <Clock3 className="size-3" />
-                  {(targetContext.ranges ?? [range])
-                    .map(r => `${seconds(r.start)}–${seconds(r.end)}`)
-                    .join(" · ")}
+                <span className="inline-flex max-w-full items-center gap-1 rounded-md bg-primary/10 ps-1.5">
+                  <Clock3 className="size-3 shrink-0" />
+                  <span dir="ltr" className="min-w-0 tabular-nums [overflow-wrap:anywhere]">
+                    {(targetContext.ranges ?? [range]).map(editorChatInterval).join(" · ")}
+                  </span>
                   <button
                     type="button"
                     aria-label={ui("Remove time range")}
-                    onClick={() => setTimeTarget(undefined)}
-                    className="rounded p-0.5 hover:bg-primary/10"
+                    onClick={() => editDraft({ timeTarget: undefined })}
+                    className="grid size-6 shrink-0 place-items-center rounded hover:bg-primary/10"
                   >
                     <X className="size-3" />
                   </button>
@@ -1355,7 +1409,7 @@ export function EditorChat({
                   <button
                     type="button"
                     aria-label={ui("Exit planning mode")}
-                    onClick={() => setExecutionMode("execute")}
+                    onClick={() => editDraft({ executionMode: "execute" })}
                   >
                     <X className="size-3" />
                   </button>
@@ -1368,34 +1422,47 @@ export function EditorChat({
                   <button
                     type="button"
                     aria-label={ui("Remove task preset")}
-                    onClick={() => setTaskPreset(undefined)}
+                    onClick={() => editDraft({ taskPreset: undefined })}
                   >
                     <X className="size-3" />
                   </button>
                 </span>
               )}
-              {contextClip && (
-                <span className="inline-flex max-w-full items-center gap-1 rounded-md bg-primary/10 px-2 py-1 text-xs">
-                  <span className="truncate" title={contextClip.label}>
-                    {ui("Target:")}{" "}
-                    {contextClip.graphic?.text || contextClip.label}
+              {clipIds && (
+                <span className="inline-flex items-center gap-1 rounded-md bg-primary/10 ps-2 text-xs">
+                  {ui("Draft")} · {ui("Target:")} {ui(clipIds.length ? "Selected clip" : "Timeline")}
+                  <button type="button" className="p-1 underline"
+                    onClick={() => editDraft({ clipIds: undefined })}>{ui("Reset")}</button>
+                </span>
+              )}
+              {contextClips.map(clip => {
+                const label = clipNames.get(clip.id)!;
+                const span = editorChatInterval({ start: clip.start, end: clip.start + clip.duration });
+                return (
+                  <span key={clip.id} className="inline-flex max-w-full items-center gap-1 rounded-md bg-primary/10 ps-2 text-xs">
+                    <span className="truncate" title={label}><span className="sr-only">{ui("Target:")} </span>{label}</span>
+                    <span dir="ltr" className="max-w-[65%] shrink-0 tabular-nums [overflow-wrap:anywhere]">{span}</span>
+                    <button
+                      type="button"
+                      aria-label={`${ui("Remove clip from chat context")} · ${label} · ${span}`}
+                      onClick={() => {
+                        if (clipIds) editDraft({ clipIds: clipIds.filter(id => id !== clip.id) });
+                        else setExcludedClips(current => [...current, clip.id]);
+                      }}
+                      className="grid size-6 shrink-0 place-items-center rounded hover:bg-primary/10"
+                    >
+                      <X className="size-3" />
+                    </button>
                   </span>
-                  <button
-                    type="button"
-                    aria-label={ui("Remove clip from chat context")}
-                    onClick={() => setExcludedClip(contextClip.id)}
-                  >
-                    <X className="size-3" />
-                  </button>
-                </span>
-              )}
+                );
+              })}
             </div>
           )}
           {!!referenceItems.length && (
             <div className="mb-2 flex max-h-24 flex-wrap gap-1.5 overflow-y-auto">
               {referenceItems.map((ref, index) => (
                 <span
-                  key={referenceKey(ref)}
+                  key={`${index}-${referenceKey(ref)}`}
                   className="inline-flex max-w-full items-center gap-1 rounded-lg border border-border bg-surface px-2 py-1 text-[10px] text-foreground/70"
                 >
                   <Paperclip className="size-3 shrink-0" />
@@ -1406,11 +1473,9 @@ export function EditorChat({
                     type="button"
                     aria-label={ui("Remove {{name}}", { name: refLabel(ref) })}
                     onClick={() => {
-                      if (index === references.length) setTimeTarget(undefined);
+                      if (index === references.length) editDraft({ timeTarget: undefined });
                       else
-                        setReferences(current =>
-                          current.filter((_, i) => i !== index)
-                        );
+                        editDraft({ references: references.filter((_, i) => i !== index) });
                     }}
                     className="rounded p-0.5 hover:bg-foreground/10"
                   >
@@ -1451,86 +1516,88 @@ export function EditorChat({
               ))}
             </div>
           )}
-          <button
-            type="button"
-            aria-label={ui(expanded ? "Collapse composer" : "Expand composer")}
-            onClick={() => {
-              setExpanded(v => !v);
-              input.current?.focus();
-            }}
-            className="absolute right-1.5 top-1.5 z-10 flex size-6 items-center justify-center rounded text-foreground/45 hover:bg-foreground/5 hover:text-foreground"
-          >
-            {expanded ? <Minimize2 size={12} /> : <Maximize2 size={12} />}
-          </button>
-          <textarea
-            ref={input}
-            data-expanded={expanded}
-            aria-controls={
-              commands.length ? "reel-composer-commands" : undefined
-            }
-            aria-activedescendant={
-              commands[activeCommand]
-                ? `reel-command-${commands[activeCommand].id}`
-                : undefined
-            }
-            aria-label={ui("Message Reel")}
-            placeholder={
-              taskPreset
-                ? ui(editorTaskPreset(taskPreset)?.hint ?? "")
-                : executionMode === "plan"
-                  ? ui(
-                      "Describe the result. Reel will make a plan for you to review…"
-                    )
-                  : ui("Ask Reel to edit your video…")
-            }
-            value={prompt}
-            onChange={event => {
-              setPrompt(event.target.value);
-              setCaret(event.target.selectionStart);
-              setCommandIndex(0);
-              setDismissedToken(undefined);
-            }}
-            onSelect={event => setCaret(event.currentTarget.selectionStart)}
-            rows={2}
-            onKeyDown={event => {
-              if (commands.length && !event.nativeEvent.isComposing) {
-                if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-                  event.preventDefault();
-                  setCommandIndex(
-                    (activeCommand +
-                      (event.key === "ArrowDown" ? 1 : commands.length - 1)) %
-                      commands.length
-                  );
-                  return;
-                }
-                if (event.key === "Escape") {
-                  event.preventDefault();
-                  setDismissedToken(tokenKey);
-                  return;
+          <div className={cn("flex min-w-0 items-start", expanded && "min-h-12 flex-1")}>
+            <button
+              type="button"
+              aria-label={ui(expanded ? "Collapse composer" : "Expand composer")}
+              onClick={() => {
+                setExpanded(v => !v);
+                input.current?.focus();
+              }}
+              className="order-last flex size-6 shrink-0 items-center justify-center rounded text-foreground/45 hover:bg-foreground/5 hover:text-foreground"
+            >
+              {expanded ? <Minimize2 size={12} /> : <Maximize2 size={12} />}
+            </button>
+            <textarea
+              ref={input}
+              data-expanded={expanded}
+              aria-controls={
+                commands.length ? "reel-composer-commands" : undefined
+              }
+              aria-activedescendant={
+                commands[activeCommand]
+                  ? `reel-command-${commands[activeCommand].id}`
+                  : undefined
+              }
+              aria-label={ui("Message Reel")}
+              placeholder={
+                taskPreset
+                  ? ui(editorTaskPreset(taskPreset)?.hint ?? "")
+                  : executionMode === "plan"
+                    ? ui(
+                        "Describe the result. Reel will make a plan for you to review…"
+                      )
+                    : ui("Ask Reel to edit your video…")
+              }
+              value={prompt}
+              onChange={event => {
+                editDraft({ prompt: event.target.value });
+                setCaret(event.target.selectionStart);
+                setCommandIndex(0);
+                setDismissedToken(undefined);
+              }}
+              onSelect={event => setCaret(event.currentTarget.selectionStart)}
+              rows={2}
+              onKeyDown={event => {
+                if (commands.length && !event.nativeEvent.isComposing) {
+                  if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+                    event.preventDefault();
+                    setCommandIndex(
+                      (activeCommand +
+                        (event.key === "ArrowDown" ? 1 : commands.length - 1)) %
+                        commands.length
+                    );
+                    return;
+                  }
+                  if (event.key === "Escape") {
+                    event.preventDefault();
+                    setDismissedToken(tokenKey);
+                    return;
+                  }
+                  if (
+                    (event.key === "Enter" && !event.shiftKey) ||
+                    event.key === "Tab"
+                  ) {
+                    event.preventDefault();
+                    chooseCommand(activeCommand);
+                    return;
+                  }
                 }
                 if (
-                  (event.key === "Enter" && !event.shiftKey) ||
-                  event.key === "Tab"
+                  event.key === "Enter" &&
+                  !event.shiftKey &&
+                  !event.nativeEvent.isComposing
                 ) {
                   event.preventDefault();
-                  chooseCommand(activeCommand);
-                  return;
+                  void send();
                 }
-              }
-              if (
-                event.key === "Enter" &&
-                !event.shiftKey &&
-                !event.nativeEvent.isComposing
-              ) {
-                event.preventDefault();
-                void send();
-              }
-            }}
-            className={cn(
-              "block w-full resize-none border-0 bg-transparent pr-6 font-sans text-xs font-normal leading-5 tracking-normal outline-none placeholder:text-foreground/40",
-              expanded ? "min-h-0 flex-1" : "max-h-32 min-h-10"
-            )}
-          />
+              }}
+              className={cn(
+                "block min-w-0 flex-1 resize-none border-0 bg-transparent font-sans text-xs font-normal leading-5 tracking-normal outline-none placeholder:text-foreground/40",
+                expanded ? "h-full" : "max-h-32 min-h-10"
+              )}
+            />
+          </div>
           <div className="relative flex items-center gap-1 sm:gap-1.5">
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
@@ -1603,7 +1670,7 @@ export function EditorChat({
             </DropdownMenu>
             <ReelModeMenu
               onPlan={() => {
-                setExecutionMode("plan");
+                editDraft({ executionMode: "plan" });
                 input.current?.focus();
               }}
               onPreset={starter}
@@ -1643,7 +1710,7 @@ export function EditorChat({
                       type="number"
                       min={0}
                       max={project.duration}
-                      step={0.1}
+                      step="any"
                       aria-label={ui(
                         edge === "start" ? "Range start" : "Range end"
                       )}
@@ -1668,7 +1735,7 @@ export function EditorChat({
                     rangeDraft.start >= rangeDraft.end
                   }
                   onClick={() => {
-                    setTimeTarget({ range: rangeDraft });
+                    editDraft({ timeTarget: { range: rangeDraft }, clipIds: undefined });
                     setRangeOpen(false);
                     input.current?.focus();
                   }}
@@ -1750,7 +1817,7 @@ export function EditorChat({
                   aria-label={ui("Reel effort")}
                   value={effort}
                   onValueChange={value =>
-                    setEffort(value === "balanced" ? "balanced" : "max")
+                    editDraft({ effort: value === "balanced" ? "balanced" : "max" })
                   }
                   options={[
                     { value: "balanced", label: ui("Balanced") },
@@ -1852,12 +1919,7 @@ export function EditorChat({
             {(!chat.busy || prompt.trim()) && (
               <button
                 type="submit"
-                disabled={
-                  !prompt.trim() ||
-                  attachBusy ||
-                  !!workingChoice ||
-                  findingSections
-                }
+                disabled={cannotSend}
                 aria-label={ui("Send to Reel")}
                 title={ui("Send to Reel")}
                 className="ai-magic flex size-8 shrink-0 items-center justify-center rounded-lg bg-primary text-primary-foreground disabled:cursor-not-allowed disabled:opacity-35"

@@ -4,6 +4,8 @@ import type { ScriptDraft } from "@contracts/workspace";
 import {
   updateScriptDraft,
   sameScriptSelection,
+  scriptForVideo,
+  scriptOpeningNeedsReview,
   scriptVisualPlan,
   scriptShotDirection,
 } from "./script-visual-plan";
@@ -107,6 +109,38 @@ describe("script field edits", () => {
 });
 
 describe("saved script handoff", () => {
+  it("transfers fresh speech estimates without reusing stale visuals or adding an unused CTA", () => {
+    const draft = example();
+    const updated = {
+      ...draft, hook: "Bueno, mi nombre es John.",
+      body: "Yo nací en los Estados Unidos. Mi madre nació en Totora, Bolivia.",
+      cta: "Dime de dónde eres.",
+    };
+    const revised = [updated.hook, updated.body].join("\n\n");
+    const current = scriptForVideo({ ...updated,
+      fullScript: appendTextProvenanceMarker(revised, "sample_token_123456789"),
+    });
+    expect(current.plan).toBeUndefined();
+    expect(current.outline?.narration).toBe(revised.replace("\n\n", " "));
+    expect(current.outline?.beats.map(b => b.spoken)).toEqual([updated.hook, updated.body]);
+    const withCta = scriptForVideo(updateScriptDraft(updated, "cta", updated.cta));
+    expect(withCta.outline?.beats.at(-1)?.spoken).toBe(updated.cta);
+    expect(scriptForVideo(draft).plan?.shots).toEqual(draft.writingPack!.beats);
+  });
+
+  it("keeps all lines of an older script and never trims a final condition to fit one clip", () => {
+    const draft = { ...example(), writingPack: undefined };
+    const line = "Un altro giorno.\nNon oggi.";
+    const short = scriptForVideo({ ...draft, fullScript: line });
+    expect(short.outline?.narration).toBe(line);
+    expect(short.outline?.beats).toHaveLength(1);
+    for (const [fullScript, duration] of [[line, 30], ["Parola ".repeat(174) + line, 15]] as const) {
+      const current = scriptForVideo({ ...draft, fullScript, duration });
+      expect(current.outline).toBeUndefined();
+      expect(current.referenceText).toBe(fullScript);
+    }
+  });
+
   it.each([
     ["it", "Premi il tasto.", "Esempio 2", "Condividi il risultato."],
     ["ja", "もう一度。", "どうやって？", "もう一度。"],
@@ -186,6 +220,65 @@ describe("saved script handoff", () => {
     });
     expect(scriptShotDirection(plan!.shots[1], 5)).toBeUndefined();
     expect(scriptShotDirection(plan!.shots[1], 8)?.dialogue).toBe(draft.cta);
+  });
+
+  it("replaces only an isolated opening using the selected shot, then restores the original", () => {
+    const draft = example();
+    const pack = draft.writingPack!;
+    const choice = pack.hooks[2];
+    choice.visual = "Confronta i due pulsanti.";
+    choice.payoffBeat = 2;
+    const baseline = structuredClone(pack);
+    const changed = updateScriptDraft(draft, "hook", choice.spoken);
+    const renamed = updateScriptDraft(changed, "title", "Seconda prova");
+    const reopened: ScriptDraft = JSON.parse(JSON.stringify(renamed));
+    const plan = scriptVisualPlan(reopened)!;
+    expect(plan.shots).toEqual([
+      { start: 0, end: 3, spoken: choice.spoken, screenText: choice.screenText, visual: choice.visual },
+      ...baseline.beats.slice(1),
+    ]);
+    expect(scriptShotDirection(plan.shots[0], 3)).toEqual({
+      action: choice.visual, dialogue: choice.spoken,
+    });
+    expect(sameScriptSelection(renamed, reopened)).toBe(true);
+    expect(scriptVisualPlan(updateScriptDraft(reopened, "hook", draft.hook))?.shots)
+      .toEqual(baseline.beats);
+    expect(scriptVisualPlan(updateScriptDraft(reopened, "body", "Altro."))).toBeUndefined();
+    expect(pack).toEqual(baseline);
+    reopened.writingPack!.hooks[2].visual = "Altro.";
+    expect(sameScriptSelection(renamed, reopened)).toBe(false);
+  });
+
+  it("keeps a shared camera setup, matching new words and untouched proof, without voicing an unused CTA", () => {
+    const draft = example();
+    const pack = draft.writingPack!;
+    draft.body = "Yo nací en los Estados Unidos, pero mi madre es boliviana, nacida en Totora, Bolivia.";
+    draft.language = "es";
+    const lines = [draft.hook, "Yo nací en los Estados Unidos,", "pero mi madre es boliviana, nacida en Totora, Bolivia."];
+    pack.beats.forEach((beat, i) => {
+      beat.visual = "Plano continuo del hablante.";
+      beat.spoken = lines[i];
+    });
+    draft.fullScript = pack.scriptText = lines.join(" ");
+    const bad = pack.hooks[1], good = pack.hooks[2];
+    bad.spoken = "Yo nací en Totora, Bolivia.";
+    good.spoken = good.screenText = "Mi madre es boliviana.";
+    const held = updateScriptDraft(draft, "hook", bad.spoken);
+    expect(held.hook).toBe(bad.spoken);
+    expect(scriptOpeningNeedsReview(held)).toBe(true);
+    expect(scriptVisualPlan(held)).toBeUndefined();
+    expect(scriptForVideo(held)).toEqual({
+      heldOpening: true, plan: undefined, outline: undefined, referenceText: "",
+    });
+    const changed = updateScriptDraft(held, "hook", good.spoken);
+    const reopened: ScriptDraft = JSON.parse(JSON.stringify(changed));
+    expect(scriptOpeningNeedsReview(reopened)).toBe(false);
+    expect(reopened.fullScript).toBe(good.spoken + "\n\n" + draft.body);
+    expect(reopened.cta).toBe(draft.cta);
+    expect(scriptVisualPlan(reopened)?.shots).toEqual([
+      { ...pack.beats[0], spoken: good.spoken, screenText: good.screenText },
+      ...pack.beats.slice(1),
+    ]);
   });
 
   it("drops the entire beat when it straddles the previous opening", () => {

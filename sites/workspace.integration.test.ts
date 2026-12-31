@@ -1,15 +1,17 @@
 import { beforeAll, afterAll, describe, expect, it, vi } from "vitest";
 import { DatabaseSync } from "node:sqlite";
 import worker from "./server";
-import { createEmptyWorkspace, type EditProject } from "../contracts/workspace";
+import { createEmptyWorkspace, type EditProject, type WorkspaceDocument } from "../contracts/workspace";
 import {
   captureEditStyle,
   normalizeEditStyleTemplate,
+  savedStyleCaptionTreatment,
 } from "../contracts/edit-style-template";
 import { publishAutonomousSteps } from "../src/lib/autonomous-live-publish";
 import { restoreEditorRevision } from "../src/lib/editor-history";
 import { currentEditBrief } from "../src/lib/current-edit-brief";
 import { captureEditBlueprint } from "../contracts/edit-template-blueprint";
+import { saveWorkspaceStyle, selectProjectEditingStyle } from "../src/components/styles/style-workspace";
 
 const sqlite = new DatabaseSync(":memory:");
 class Statement {
@@ -253,6 +255,228 @@ describe("real SQLite workspace separation", () => {
     expect(reopened.assets.find((asset: { id: string }) => asset.id === dispatch.id)?.name).toBe("Render test.mp4");
   });
 
+
+  describe("versioned Style MP4 saves", () => {
+    async function fixture(key: string) {
+      const owner = `detached-${key}@example.com`;
+      const read = async () => (await (await request("/api/workspace", "default", "GET", undefined, owner))
+        .json() as { workspace: WorkspaceDocument }).workspace;
+      const save = async (workspace: WorkspaceDocument) => {
+        expect((await request("/api/workspace", "default", "PUT", { workspace }, owner)).status).toBe(200);
+      };
+      const source = `owned-${key}`;
+      const project: EditProject = {
+        id: "timeline", title: "Timeline", template: "blank", status: "editing", platform: "instagram",
+        aspectRatio: "9:16", duration: 2, playhead: 0, createdAt: "", updatedAt: "",
+        transcript: [], proposedChanges: [], qualitySignals: [], revisions: [],
+        clips: [{ id: "picture", assetId: source, track: "video", label: "Camera", start: 0,
+          duration: 2, inPoint: 0, outPoint: 2, color: "#123456", locked: false, brightness: 0.1 }],
+      };
+      const workspace = await read();
+      sqlite.prepare(`INSERT INTO assets
+        (id, owner_email, name, kind, content_type, bytes, r2_key, created_at, brand_id)
+        VALUES (?, ?, 'Camera.mp4', 'video', 'video/mp4', 16, ?, '', 'default')`
+      ).run(source, owner, "original/" + source);
+      workspace.editStyleTemplates = [normalizeEditStyleTemplate({
+        id: "private-version", name: "Original", source: "edit",
+        profile: captureEditStyle(project), blueprint: captureEditBlueprint(project),
+      })!];
+      await save(workspace);
+      const path = "/api/styles/private-version/preview";
+      const progress = async () => (await request(path, "default", "GET", undefined, owner)).json();
+      const start = async () => {
+        const queued = await request(path, "default", "POST", undefined, owner);
+        expect(queued.status).toBe(202);
+        const { dispatch, recovery } = await queued.json() as { dispatch: { id: string; ticket: string }; recovery: string };
+        const token = "6".repeat(64);
+        const call = (action: string, method: string, body?: Uint8Array<ArrayBuffer>) => worker.fetch(
+          new Request(`https://studio.example/api/internal/style-preview/${dispatch.id}/${action}`, {
+            method, body: action === "claim" ? JSON.stringify({ executionTicket: token }) : body,
+            headers: { Authorization: `Bearer ${action === "claim" ? dispatch.ticket : token}`,
+              "Content-Type": body ? "video/mp4" : "application/json",
+              ...(body ? { "Content-Length": String(body.length) } : {}) },
+          }), env as never
+        );
+        expect((await call("claim", "POST")).status).toBe(200);
+        const container = new Uint8Array([0, 0, 0, 16, 102, 116, 121, 112, 105, 115, 111, 109, 0, 0, 0, 0]);
+        const recover = async (account = owner, brand = "default") =>
+          (await request(path, brand, "DELETE", { ...dispatch, recovery }, account)).json();
+        const report = (percent: unknown, ticket = token) => worker.fetch(
+          new Request(`https://studio.example/api/internal/style-preview/${dispatch.id}/progress`, {
+            method: "POST", body: JSON.stringify({ percent }),
+            headers: { Authorization: `Bearer ${ticket}`, "Content-Type": "application/json" },
+          }), env as never
+        );
+        return { id: dispatch.id, recover, report, oldTicket: dispatch.ticket,
+          result: () => call("result", "PUT", container), fail: () => call("failure", "POST") };
+      };
+      return { read, save, source, start, progress, first: await start() };
+    }
+
+    it("persists only measured monotone progress under the current worker claim", async () => {
+      const { first, progress, read } = await fixture("progress");
+      const before = await read();
+      const lease = () => sqlite.prepare("SELECT expires_at FROM style_preview_renders WHERE id = ?").get(first.id);
+      const original = lease();
+      expect(await progress()).toEqual({ status: "rendering", jobId: first.id });
+      expect((await first.report(50, first.oldTicket)).status).toBe(404);
+      for (const invalid of [0, -1, 100, 101, 42.5, "52", null]) {
+        expect((await first.report(invalid)).status).toBe(400);
+      }
+      for (const value of [27, 62, 18, 62]) expect((await first.report(value)).status).toBe(204);
+      expect(await progress()).toEqual({ status: "rendering", jobId: first.id, percent: 62 });
+      expect(lease()).toEqual(original);
+      const current = await read();
+      expect(current.revision).toBe(before.revision);
+      expect(current.editStyleTemplates).toEqual(before.editStyleTemplates);
+      expect(current.assets.map(a => a.id)).toEqual(before.assets.map(a => a.id));
+      const put = env.BUCKET.put.mockImplementationOnce(async () => {
+        expect(await progress()).toEqual({ status: "saving", jobId: first.id, percent: 62 });
+        expect((await first.report(92)).status).toBe(409);
+        return null;
+      });
+      expect((await first.result()).status).toBe(204);
+      expect((await first.report(92)).status).toBe(409);
+      expect(put).toHaveBeenCalled();
+      expect(await progress()).toMatchObject({ status: "ready", asset: { id: first.id } });
+      expect(await progress()).not.toHaveProperty("percent");
+    });
+
+    it("isolates failed, replaced, expired and changed previews from stale progress", async () => {
+      const { first, start, progress, read, save } = await fixture("progress-retry");
+      await first.report(75);
+      await first.fail();
+      expect(await progress()).toEqual({ jobId: first.id, status: "failed" });
+      expect((await first.report(80)).status).toBe(409);
+      const retry = await start();
+      expect(await progress()).toEqual({ jobId: retry.id, status: "rendering" });
+      await retry.report(34);
+      expect(await progress()).toEqual({ jobId: retry.id, status: "rendering", percent: 34 });
+      sqlite.prepare("UPDATE style_preview_renders SET expires_at = 0 WHERE id = ?").run(retry.id);
+      expect((await retry.report(59)).status).toBe(404);
+      expect(await progress()).toEqual({ jobId: retry.id, status: "failed" });
+      const w = await read();
+      w.editStyleTemplates![0].blueprint!.clips[0].saturation = 0.6;
+      await save(w);
+      expect(await progress()).toEqual({ status: "missing" });
+    });
+
+    it("reconciles an accepted launch only for the same owner, workspace, draft, sources and job", async () => {
+      const { read, save, first, source } = await fixture("receipt");
+      expect(await first.recover()).toMatchObject({ status: "rendering", jobId: first.id });
+      expect(await first.recover("other@example.com")).toEqual({ status: "released" });
+      expect(await first.recover(undefined, "another")).not.toMatchObject({ jobId: first.id });
+      const draft = await read();
+      draft.editStyleTemplates![0].name = "Another draft";
+      await save(draft);
+      expect(await first.recover()).toEqual({ status: "released" });
+      const restored = await read();
+      restored.editStyleTemplates![0].name = "Original";
+      await save(restored);
+      sqlite.prepare("UPDATE assets SET r2_key = 'replaced' WHERE id = ?").run(source);
+      expect(await first.recover()).toEqual({ status: "released" });
+      sqlite.prepare("UPDATE assets SET r2_key = ? WHERE id = ?").run("original/" + source, source);
+      expect((await first.result()).status).toBe(204);
+      expect(await first.recover()).toMatchObject({ status: "ready", jobId: first.id, asset: { id: first.id } });
+    });
+
+    it("does not mistake a replacement in progress for the interrupted request", async () => {
+      const { first, start, progress } = await fixture("retry");
+      expect((await first.fail()).status).toBe(204);
+      const next = await start();
+      expect(await progress()).toMatchObject({ status: "rendering" });
+      expect(await first.recover()).toEqual({ status: "released" });
+      expect(await next.recover()).toMatchObject({ status: "rendering", jobId: next.id });
+    });
+
+    it.each(["removed", "changed"])("drops the stale upload when the design is %s during storage", async kind => {
+      const { read, save, first, source } = await fixture(kind);
+      env.BUCKET.put.mockImplementationOnce(async () => {
+        const current = await read();
+        if (kind === "removed") current.editStyleTemplates = [];
+        else current.editStyleTemplates![0].blueprint!.clips[0].brightness = 0.2;
+        await save(current);
+        return null;
+      });
+      expect((await first.result()).status).toBe(422);
+      expect(env.BUCKET.delete).toHaveBeenCalledWith("style-previews/" + first.id + ".mp4");
+      const reopened = await read();
+      expect(reopened.assets.map(a => a.id)).toEqual([source]);
+      expect(reopened.editStyleTemplates?.[0]?.referenceAssetId).toBeUndefined();
+      if (kind === "changed") expect(reopened.editStyleTemplates![0].blueprint!.clips[0].brightness).toBe(0.2);
+    });
+
+    it("keeps a successful re-upload when the expired first save finishes late", async () => {
+      const { read, start, first, source, progress } = await fixture("expired");
+      let replacement = "";
+      env.BUCKET.put.mockImplementationOnce(async () => {
+        sqlite.prepare("UPDATE style_preview_renders SET expires_at = 0 WHERE id = ?").run(first.id);
+        const next = await start();
+        replacement = next.id;
+        expect((await next.result()).status).toBe(204);
+        return null;
+      });
+      expect((await first.result()).status).toBe(422);
+      expect(replacement).not.toBe("");
+      expect(env.BUCKET.delete).toHaveBeenCalledWith("style-previews/" + first.id + ".mp4");
+      expect(env.BUCKET.delete).not.toHaveBeenCalledWith("style-previews/" + replacement + ".mp4");
+      const reopened = await read();
+      expect(reopened.assets.map(a => a.id).sort()).toEqual([source, replacement].sort());
+      expect(reopened.editStyleTemplates![0].referenceAssetId).toBe(replacement);
+      expect(await progress()).toMatchObject({ status: "ready", asset: { id: replacement } });
+    });
+
+    it("keeps the approved title and settings through an independent save and a lost commit response", async () => {
+      const { read, save, first, progress } = await fixture("lost");
+      const originalBatch = DB.batch;
+      const batch = vi.spyOn(DB, "batch").mockImplementation(async statements => {
+        const result = await originalBatch(statements);
+        if (statements.some(s => s.sql.includes("INSERT INTO assets"))) throw new Error("Reply lost");
+        return result;
+      });
+      try {
+        env.BUCKET.put.mockImplementationOnce(async () => {
+          const current = await read();
+          current.editStyleTemplates![0].name = "Final title";
+          current.brandKit.name = "Retained";
+          await save(current);
+          return null;
+        });
+        expect((await first.result()).status).toBe(204);
+        expect((await first.result()).status).toBe(204);
+        const reopened = await read();
+        expect(reopened.brandKit.name).toBe("Retained");
+        expect(reopened.editStyleTemplates![0].referenceAssetId).toBe(first.id);
+        expect(await progress()).toMatchObject({ status: "ready", asset: { id: first.id, name: "Final title.mp4" } });
+        expect(env.BUCKET.delete).not.toHaveBeenCalledWith("style-previews/" + first.id + ".mp4");
+      } finally { batch.mockRestore(); }
+    });
+
+    it("forgets a stale generated link while preserving direct references and earlier Library versions", async () => {
+      const { read, save, source, first, progress, start } = await fixture("reference");
+      expect((await first.result()).status).toBe(204);
+      const previous = await read();
+      expect(previous.editStyleTemplates![0].referenceAssetId).toBe(first.id);
+      previous.editStyleTemplates![0].blueprint!.clips[0].brightness = 0.25;
+      await save(previous);
+      expect((await read()).editStyleTemplates![0].referenceAssetId).toBeUndefined();
+      expect(await progress()).toMatchObject({ status: "missing" });
+      const second = await start();
+      expect((await second.result()).status).toBe(204);
+      const revised = await read();
+      expect(revised.editStyleTemplates![0].referenceAssetId).toBe(second.id);
+      expect(revised.assets.map(a => a.id)).toContain(first.id);
+      await save(revised);
+      sqlite.prepare("DELETE FROM assets WHERE id = ?").run(second.id);
+      expect(await progress()).toMatchObject({ status: "missing" });
+      const direct = await read();
+      direct.editStyleTemplates![0].referenceAssetId = source;
+      await save(direct);
+      expect(await progress()).toMatchObject({ status: "ready", asset: { id: source } });
+      expect((await read()).editStyleTemplates![0].referenceAssetId).toBe(source);
+    });
+  });
+
   it("acknowledges a lost save response once and rejects changed or superseded replays", async () => {
     const owner = "save-recovery@example.com";
     const initial = await request(
@@ -315,6 +539,57 @@ describe("real SQLite workspace separation", () => {
       await request("/api/workspace", "default", "GET", undefined, owner)
     ).json()) as { workspace: typeof workspace };
     expect(latest.workspace.brandKit.name).toBe("Newer save");
+  });
+
+  it("keeps a caption switch off through a Styles save, server reload and project selection, then honors its revision", async () => {
+    const owner = "style-captions@example.com";
+    const read = async () => {
+      const response = await request("/api/workspace", "default", "GET", undefined, owner);
+      expect(response.status).toBe(200);
+      return (await response.json()).workspace as WorkspaceDocument;
+    };
+    const persist = async (workspace: WorkspaceDocument) => {
+      const response = await request("/api/workspace", "default", "PUT", { workspace }, owner);
+      expect(response.status).toBe(200);
+      return read();
+    };
+    const donor: EditProject = {
+      id: "original", title: "Caption study", template: "blank", status: "editing",
+      platform: "instagram", aspectRatio: "16:9", duration: 10, playhead: 0,
+      createdAt: "", updatedAt: "", proposedChanges: [], qualitySignals: [], revisions: [],
+      captionStyle: "classic", captionAppearance: { fontId: "roboto-bold", size: 6.1 },
+      transcript: [{ id: "speech", text: "Original words", start: 0, end: 2 }],
+      clips: [{ id: "video", assetId: "original-asset", track: "video", start: 0,
+        duration: 10, inPoint: 0, outPoint: 10, label: "Footage", locked: false, color: "#123456" }],
+    };
+    const template = {
+      id: "native", name: "Look", source: "edit" as const,
+      profile: captureEditStyle(donor), blueprint: captureEditBlueprint(donor),
+    };
+    const first = await read();
+    first.projects = [{ ...donor, id: "new", referenceStyleBrief: "Earlier example" }];
+    first.editStyleTemplates = [template];
+    const draft = structuredClone(template);
+    draft.profile.captionTreatment = undefined;
+    const saved = await persist(saveWorkspaceStyle(first, { kind: "editing", value: draft }, "update"));
+    const selected = await persist(selectProjectEditingStyle(saved, template.id, "new"));
+    const active = selected.projects[0].editStyleTemplate!;
+    expect(active.profile.disabledTreatments).toEqual(["captions"]);
+    expect(active.blueprint).toEqual(template.blueprint);
+    expect(selected.projects[0].referenceStyleBrief).toBeUndefined();
+    expect(savedStyleCaptionTreatment(active)).toBeUndefined();
+
+    const edited = structuredClone(active);
+    edited.profile.captionTreatment = { preset: "classic", appearance: {
+      wrap: "phrase-v1", fontId: "notosansdevanagari-semibold", size: 5.4, position: "top",
+    } };
+    const changed = await persist(saveWorkspaceStyle(selected, { kind: "editing", value: edited }, "update"));
+    expect(savedStyleCaptionTreatment(changed.projects[0].editStyleTemplate)).toBeUndefined();
+    const reselected = await persist(selectProjectEditingStyle(changed, template.id, "new"));
+    const revised = reselected.projects[0].editStyleTemplate!;
+    expect(savedStyleCaptionTreatment(revised)).toMatchObject(edited.profile.captionTreatment);
+    expect(revised.blueprint).toEqual(template.blueprint);
+    expect(revised.profile.disabledTreatments).toBeUndefined();
   });
 
   it("persists multiple style examples, folders and project selection through server save/reload", async () => {

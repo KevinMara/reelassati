@@ -1,7 +1,7 @@
 import { projectFromEditBlueprint } from "@contracts/edit-template-blueprint";
 import { needsMultilingualReview, sourceRecognitionStamp } from "@contracts/analyzer-speech";
 import { freshShortCaptionLayout } from "./short-caption-layout";
-import { preferredRecordingSpeech, type SourceSpeech } from "@contracts/source-speech";
+import { preferredRecordingSpeech, usableSubtitleImport, type SourceSpeech } from "@contracts/source-speech";
 import { mapTranscriptTime } from "@contracts/transcript-timing";
 import {
   normalizeReview,
@@ -34,6 +34,7 @@ export function clippingSpeech(
     ),
   ];
   if (!custom) return preferredRecordingSpeech(assetId, sources);
+  if (custom.assetId === assetId && usableSubtitleImport(custom)) return custom;
   const id = custom.provenance?.recordId?.trim();
   const copies = id ? sources.filter(s => s.provenance?.recordId?.trim() === id) : [];
   // An explicit choice can be refused, never auto-replaced by another take.

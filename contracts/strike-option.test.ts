@@ -1,5 +1,7 @@
 import { applyEditOperation, rippleRemove } from "./edit-timeline";
-import { readReplacementCue, verifiedReplacementLinks } from "./replacement-cues";
+import { readReplacementCue, replacementExportClips, verifiedReplacementLinks } from "./replacement-cues";
+import { exportFrameRates } from "./export-settings";
+import { buildRenderPlan } from "../src/lib/render-plan";
 import { moveClipGroup, deleteClipGroup, replaceTimelineClip, pasteClipGroup, splitClipGroup } from "../src/lib/editor-manual";
 import { appendEditorRevisions, restoreEditorRevision } from "../src/lib/editor-history";
 import { expect, it } from "vitest";
@@ -321,8 +323,9 @@ it("tracks the measured occurrence after a non-frame ripple and undoes each edit
     expect(restoreEditorRevision(undone, 1).clips).toEqual(change.clips);
   }
   const fresh = rippleRemove(draft, 1.2, 1.35);
-  expect(hit(fresh).start).toBeCloseTo(start - .15, 6);
-  expect(hit(move(fresh, at(fresh, parent.id))).start).toBeCloseTo(start + .25, 6);
+  // The actual event moves by 150 ms. Its first visible tick moves by five frames.
+  expect(hit(fresh).start).toBeCloseTo(140 / 30, 6);
+  expect(hit(move(fresh, at(fresh, parent.id))).start).toBeCloseTo(152 / 30, 6);
   const through = rippleRemove(draft, start - .1, start + .1);
   expect(through.clips.some(c => c.assetId === hit(draft).assetId)).toBe(false);
   expect(hit(draft).start).toBe(start);
@@ -413,4 +416,109 @@ it("checks catalog identity and accepted operation provenance on state recovery"
   for (const list of [assets.filter(a => a.id !== "owned"), assets.filter(a => a.id !== "board"),
     assets.map(a => a.id === "owned" ? { ...a, variantGroupId: "other" } : a)])
     expect(hit(verifiedReplacementLinks(draft, list)).replacementLink).toBeUndefined();
+});
+
+it("recomputes the first visible frame after fractional moves, including a return to the original clock", () => {
+  const { draft, parent, move, start } = linkedConfirmation(true);
+  for (const delta of [.01, .018, -.01, -.037, .033, .2]) {
+    const next = move(draft, parent, delta);
+    const picture = at(next, parent.id);
+    const event = picture.start + 6.04 - picture.inPoint;
+    expect(hit(next).start).toBeCloseTo(Math.ceil(event * 30 - 1e-8) / 30, 6);
+    expect(hit(next).replacementLink).toEqual(hit(draft).replacementLink);
+    const reopened = JSON.parse(JSON.stringify(next));
+    const reset = move(reopened, at(reopened, parent.id), -delta);
+    expect(hit(reset).start).toBeCloseTo(start, 6);
+    expect(hit(reset).replacementLink).toEqual(hit(draft).replacementLink);
+  }
+  const changed = replaceTimelineClip(draft, parent.id, {
+    ...parent, speed: 1.5, duration: (parent.outPoint - parent.inPoint) / 1.5,
+  });
+  const shifted = parent.start + (6.04 - parent.inPoint) / 1.5;
+  expect(hit(changed).start).toBeCloseTo(Math.ceil(shifted * 30 - 1e-8) / 30, 6);
+});
+
+it("retains a verified ripple link across another move and leaves an independently timed sound detached", () => {
+  const { draft, parent, move, assets } = linkedConfirmation(true);
+  draft.proposedChanges[0].provenance = {
+    operation: "edit-planning", marking: { status: "verified" },
+  } as EditOperation["provenance"];
+  const cut = rippleRemove(draft, 1.2, 1.35);
+  const reopened = verifiedReplacementLinks(JSON.parse(JSON.stringify(cut)), assets);
+  expect(hit(reopened).replacementLink?.pictureId).toBe(parent.id);
+  const shifted = move(reopened, at(reopened, parent.id), .4);
+  expect(hit(shifted).start).toBeCloseTo(152 / 30, 6);
+  const separate = move(reopened, hit(reopened), -.013);
+  const manual = hit(separate).start;
+  expect(hit(separate).replacementLink).toBeUndefined();
+  expect(hit(move(separate, at(separate, parent.id), .4)).start).toBe(manual);
+});
+
+it.each(exportFrameRates)("samples a linked confirmation on the %i fps delivery clock without editing the timeline", frameRate => {
+  const { draft, assets, parent } = linkedConfirmation(true);
+  draft.frameRate = 30;
+  draft.aspectRatio = "1:1";
+  const frozen = structuredClone(draft);
+  expect(draft.clips.some(c => c.graphic)).toBe(false);
+  const event = parent.start + 6.04 - parent.inPoint;
+  const first = Math.ceil(event * frameRate - 1e-8) / frameRate;
+  const override = replacementExportClips(draft, draft.clips, assets, frameRate);
+  expect(override.find(c => c.id === "op0")?.start).toBeCloseTo(first, 6);
+  expect(override.filter(c => c.id !== "op0")).toEqual(draft.clips.filter(c => c.id !== "op0"));
+  const plan = buildRenderPlan(draft, assets, new Set(["board", "owned"]), { resolution: 720, frameRate });
+  const graph = plan.args[plan.args.indexOf("-filter_complex") + 1];
+  expect(graph).toContain("adelay=" + Math.round(first * 48000) + "S:all=1");
+  expect(draft).toEqual(frozen);
+});
+
+it("respects clocks and exclusions when switching the export rate", () => {
+  const { draft, assets, parent } = linkedConfirmation(true);
+  draft.frameRate = 30;
+  const timing = (p: EditProject, a = assets) =>
+    replacementExportClips(p, p.clips, a, 25).find(c => c.id === "op0")!.start;
+  expect(timing(draft)).not.toBeCloseTo(hit(draft).start, 3);
+  const changes = [
+    (q: EditProject) => { hit(q).locked = true; },
+    (q: EditProject) => { hit(q).muted = true; },
+    (q: EditProject) => { hit(q).start += .019; },
+    (q: EditProject) => { hit(q).inPoint = .1; },
+    (q: EditProject) => { hit(q).speed = 2; },
+    (q: EditProject) => { at(q, parent.id).hidden = true; },
+    (q: EditProject) => { at(q, parent.id).locked = true; },
+    (q: EditProject) => { delete hit(q).replacementLink; },
+    (q: EditProject) => { q.sourceReviews![0].reviewedAt = "stale"; },
+    (q: EditProject) => { q.proposedChanges[0].parameters!.sourceIn = .01; },
+    (q: EditProject) => { q.proposedChanges[0].parameters!.syncGraphicLabel = "Chosen cue"; },
+    (q: EditProject) => { q.clips.push({ ...parent, id: "another" }); },
+    (q: EditProject) => { q.duration = 4.82; },
+  ];
+  for (const change of changes) {
+    const next = structuredClone(draft);
+    change(next);
+    expect(timing(next)).toBe(hit(next).start);
+  }
+  expect(timing(draft, assets.filter(a => a.id !== "owned"))).toBe(hit(draft).start);
+  const noLink = structuredClone(draft);
+  delete hit(noLink).replacementLink;
+  expect(replacementExportClips(noLink, noLink.clips, assets, 25)).toBe(noLink.clips);
+});
+
+it.each([25, 60])("keeps a contiguous audio join intact on a %i fps delivery clock", rate => {
+  const { draft, assets } = linkedConfirmation(true);
+  draft.frameRate = 30;
+  const sound = hit(draft);
+  const projected = replacementExportClips(draft, draft.clips, assets, rate).find(c => c.id === sound.id)!;
+  const change = projected.start - sound.start;
+  expect(Math.abs(change)).toBeGreaterThan(.005);
+  const neighbor = { ...sound, id: "separate", locked: true,
+    start: sound.start + (change > 0 ? sound.duration : -sound.duration),
+    replacementLink: undefined };
+  draft.clips.push(neighbor);
+  const before = structuredClone(draft);
+  expect(replacementExportClips(draft, draft.clips, assets, rate)).toEqual(before.clips);
+  expect(draft).toEqual(before);
+  neighbor.lane = (sound.lane ?? 1) + 1;
+  const separate = replacementExportClips(draft, draft.clips, assets, rate);
+  expect(separate.find(c => c.id === sound.id)).toEqual(projected);
+  expect(separate.find(c => c.id === neighbor.id)).toBe(neighbor);
 });

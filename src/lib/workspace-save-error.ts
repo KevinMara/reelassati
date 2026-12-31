@@ -1,3 +1,11 @@
+/** A confirmed stale write of one newly uploaded export. The file is
+ * already in Library and the isolated optimistic change has been undone. */
+export class LibraryExportConflict extends Error {
+  constructor() {
+    super("A newer workspace copy exists.");
+  }
+}
+
 export function workspaceSaveError(cause: unknown): string {
   const status =
     typeof cause === "object" && cause !== null && "status" in cause

@@ -143,6 +143,47 @@ describe("Reel authorization and actual cost planning", () => {
     expect(plan.totalCredits).toBe(5);
     expect(plan.blockedReasons).toEqual([]);
   });
+  it("uses the same saved trait scope in the model data, directions, shortlist and layer application", () => {
+    const prompt = "Use only the color treatment from the saved Style.";
+    const donor = {
+      ...project, captionStyle: "classic", captionAppearance: { fontId: "roboto-bold" },
+      clips: [
+        { ...project.clips[0], temperature: 0.35, fit: "cover" as const, fadeIn: 0.3 },
+        { ...project.clips[1], track: "overlay" as const, graphic: normalizeGraphic({
+          kind: "text", text: "Old title", color: "#ABC123",
+        }) },
+      ],
+    };
+    const template = {
+      id: "saved", name: "Use my old captions", source: "edit" as const,
+      profile: captureEditStyle(donor), blueprint: captureEditBlueprint(donor),
+    };
+    const normalizeOperations = vi.fn(raw => raw as EditOperation[]);
+    const selected = context({ project: { ...project, editStyleTemplate: template },
+      request: { ...context().request, prompt }, normalizeOperations });
+    const data = editorChatModelContext(selected).project;
+    expect(data.editingStyle?.grade?.temperature).toBe(0.35);
+    expect(data.editingStyle?.captionTreatment).toBeUndefined();
+    expect(data.savedGraphicSources).toEqual([]);
+    expect(data.styleAdaptation).not.toMatch(/roboto-bold|#ABC123|fadeIn|cover/);
+    normalizeEditorChatPlan({
+      summary: "Apply the color",
+      actions: [{ ...base, kind: "edit", requestExcerpt: prompt, operation: {
+        ...operation({ type: "style" }), parameters: { templateClipId: "layer-0" },
+      } }],
+    }, selected);
+    expect((normalizeOperations.mock.calls[0][0] as EditOperation[])[0].parameters).toEqual({
+      templateClipId: "layer-0", temperature: 0.35,
+    });
+    const direct = editorChatModelContext({
+      ...selected, project: { ...selected.project, referenceStyleBrief: "Direct reference" },
+    }).project;
+    expect(direct.referenceStyleBrief).toBe("Direct reference");
+    expect(direct.editingStyle).toBeUndefined();
+    expect(direct.styleAdaptation).toBeUndefined();
+    expect(direct.savedGraphicSources).toBeUndefined();
+  });
+
   it("resolves the selected style example instead of the base layer with the same index", () => {
     const baseline = captureEditBlueprint(project);
     baseline.clips[0].brightness = -0.2;

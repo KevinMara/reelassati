@@ -1,5 +1,6 @@
 import { studioSignIn } from "@/lib/auth-next";
-import { lazy, Suspense, useEffect } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect } from "react";
+import { releaseEntryScreen } from "@/components/entry/entry-screen";
 import { Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { AdjustmentProvider } from "@/providers/adjustments";
 import { AuthProvider } from "@/hooks/useAuth";
@@ -127,6 +128,7 @@ function ScrollManager() {
 
 export default function App() {
   const { pathname, search } = useLocation();
+  useLayoutEffect(() => releaseEntryScreen(pathname), [pathname]);
 
   return (
     <AuthProvider>

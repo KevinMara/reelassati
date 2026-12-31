@@ -1,4 +1,6 @@
 import type { EditProject, TimelineClip } from "./workspace";
+import { gradeAudioSplits, normalizeGradeAudioSplits } from "./grade-audio-splits";
+import type { EditStyleScope } from "./edit-style-scope";
 import { nativeGraphicTemplate } from "./native-graphics";
 import { exportFrameRates, type ExportFrameRate } from "./export-settings";
 import { effectiveTimelineClips } from "./timeline-mixer";
@@ -16,6 +18,7 @@ export type EditTemplateBlueprint = Pick<
   | "captionAppearance"
   | "trackSettings"
   | "storyBeats"
+  | "gradeAudioSplits"
 > & { version: 1 };
 
 export function projectFromEditBlueprint(
@@ -60,6 +63,7 @@ export function captureEditBlueprint(
   const blueprint = normalizeEditBlueprint({
     version: 1,
     ...Object.fromEntries(fields.map(k => [k, project[k]])),
+    gradeAudioSplits: gradeAudioSplits(project),
   });
   if (!blueprint) throw new Error("This edit cannot be saved as a template.");
   return blueprint;
@@ -117,11 +121,13 @@ export function normalizeEditBlueprint(
           safe(item, depth + 1)
       );
     };
+    const splits = normalizeGradeAudioSplits(row.gradeAudioSplits, row.clips);
     const picked = {
       version: 1,
       ...Object.fromEntries(
         fields.filter(k => row[k] !== undefined).map(k => [k, row[k]])
       ),
+      ...(splits.length ? { gradeAudioSplits: splits } : {}),
     };
     if (!safe(picked)) return;
     const json = JSON.stringify(picked);
@@ -164,9 +170,21 @@ function graphicDesign(clip: TimelineClip) {
   return design;
 }
 /** A saved design reuses transition treatment, never its old media clock. */
-function visualDesign(clip: TimelineClip) {
+function visualDesign(clip: TimelineClip, scope?: EditStyleScope) {
   if (!clip.visual) return;
-  const design = structuredClone(clip.visual);
+  const design: Partial<NonNullable<TimelineClip["visual"]>> = structuredClone(clip.visual);
+  if (scope) {
+    if (!scope.framing) {
+      for (const key of Object.keys(design) as (keyof typeof design)[])
+        if (key !== "keyframes" && key !== "entrance" && key !== "exit") delete design[key];
+    }
+    if (!scope.motion) delete design.keyframes;
+    if (!scope.transitions) {
+      delete design.entrance;
+      delete design.exit;
+    }
+    if (!Object.keys(design).length) return;
+  }
   for (const effect of [design.entrance, design.exit]) {
     if (!effect) continue;
     delete effect.at;
@@ -177,7 +195,7 @@ function visualDesign(clip: TimelineClip) {
 /** Keep the original layer numbers even when a graphic is absent from the
  * rendered example. Hidden video can still carry audio, so this check applies
  * only to graphic layers. The editable archive remains complete. */
-export function savedDesignLayers(blueprint: Omit<EditTemplateBlueprint, "version">) {
+export function savedDesignLayers(blueprint: Omit<EditTemplateBlueprint, "version">, scope?: EditStyleScope) {
   const settings = blueprint.trackSettings;
   const clips = Array.isArray(settings) && settings.some(row => row?.soloPicture)
     ? effectiveTimelineClips({
@@ -185,40 +203,53 @@ export function savedDesignLayers(blueprint: Omit<EditTemplateBlueprint, "versio
         trackSettings: settings.filter(Boolean),
       })
     : blueprint.clips;
-  return clips.map(clip =>
-    clip.graphic && (clip.hidden || clip.start >= blueprint.duration || clip.duration <= 0)
-      ? undefined
-      : clip
-  );
+  return clips.map(clip => {
+    if (clip.graphic && (clip.hidden || clip.start >= blueprint.duration || clip.duration <= 0)) return;
+    if (!scope) return clip;
+    if (clip.graphic) return scope.graphics ? clip : undefined;
+    if (clip.track === "captions") return;
+    if (clip.track === "audio") return scope.sound ? clip : undefined;
+    return scope.framing || scope.motion || scope.transitions || scope.color || scope.sound || scope.pacing
+      ? clip : undefined;
+  });
+}
+
+function selectedLook(clip: TimelineClip, scope?: EditStyleScope) {
+  const grade = scope?.editedGrade && !clip.graphic && clip.track === "video" ? scope.editedGrade : undefined;
+  const values = Object.fromEntries(lookKeys
+    .filter(k => clip[k] !== undefined && (!scope ||
+      (k === "fit" ? scope.framing : k === "fadeIn" || k === "fadeOut" ? scope.transitions : scope.color && !grade)))
+    .map(k => [k, clip[k]]));
+  return grade ? { ...values, ...grade } : values;
 }
 
 /** Only design data enters the model. Source dialogue, facts, names and asset identifiers stay in the archive. */
-export function blueprintDesign(blueprint: EditTemplateBlueprint) {
+export function blueprintDesign(blueprint: EditTemplateBlueprint, scope?: EditStyleScope) {
   return {
-    aspectRatio: blueprint.aspectRatio,
-    frameRate: blueprint.frameRate,
-    duration: blueprint.duration,
-    captionStyle: blueprint.captionStyle,
-    captionAppearance: blueprint.captionAppearance,
-    trackSettings: blueprint.trackSettings,
-    layers: savedDesignLayers(blueprint).flatMap((clip, i) => !clip ? [] : [{
+    aspectRatio: !scope || scope.framing ? blueprint.aspectRatio : undefined,
+    frameRate: !scope || scope.pacing ? blueprint.frameRate : undefined,
+    duration: !scope || scope.pacing ? blueprint.duration : undefined,
+    // A transfer uses the edited profile's one caption treatment. The private
+    // archive may still contain an older version or an unused default preset.
+    captionStyle: scope ? undefined : blueprint.captionStyle,
+    captionAppearance: scope ? undefined : blueprint.captionAppearance,
+    trackSettings: !scope || scope.sound ? blueprint.trackSettings : undefined,
+    layers: savedDesignLayers(blueprint, scope).flatMap((clip, i) => !clip ? [] : [{
       templateClipId: `layer-${i}`,
       track: clip.track,
       lane: clip.lane,
-      start: clip.start,
-      duration: clip.duration,
-      speed: clip.speed,
-      visual: visualDesign(clip),
-      graphicDuration: clip.graphicDuration,
+      start: !scope || scope.pacing || clip.graphic ? clip.start : undefined,
+      duration: !scope || scope.pacing || clip.graphic ? clip.duration : undefined,
+      speed: !scope || scope.pacing ? clip.speed : undefined,
+      visual: visualDesign(clip, scope),
+      graphicDuration: clip.graphic ? clip.graphicDuration : undefined,
       ...(clip.graphic ? { graphic: graphicDesign(clip) } : {}),
       ...(clip.graphic?.native ? { nativeTextFields: nativeGraphicTemplate(clip.graphic.native.id)?.controls
         .filter(c => c.type === "text" && !c.linkedCopy)
         .map(c => ({ key: c.key, slot: c.textSlot ?? 0, label: c.displayLabel ?? c.label })) } : {}),
-      audioMix: clip.audioMix,
-      volume: clip.volume,
-      ...Object.fromEntries(
-        lookKeys.filter(k => clip[k] !== undefined).map(k => [k, clip[k]])
-      ),
+      audioMix: !scope || scope.sound ? clip.audioMix : undefined,
+      volume: !scope || scope.sound ? clip.volume : undefined,
+      ...selectedLook(clip, scope),
     }]),
   };
 }
@@ -226,19 +257,20 @@ export function blueprintDesign(blueprint: EditTemplateBlueprint) {
 export function resolveBlueprintOperations(
   changes: unknown,
   blueprint?: EditTemplateBlueprint,
-  operationOffset = 0
+  operationOffset = 0,
+  scope?: EditStyleScope
 ): unknown {
   if (!blueprint || !Array.isArray(changes)) return changes;
-  const layers = savedDesignLayers(blueprint);
+  const layers = savedDesignLayers(blueprint, scope);
   return changes.map((value, index) => {
     const op = object(value),
       params = object(op.parameters);
     const match = /^layer-(\d+)$/.exec(String(params.templateClipId));
     const clip = match ? layers[Number(match[1])] : undefined;
-    if (!clip && match && blueprint.clips[Number(match[1])]?.graphic)
+    if (!clip && match && blueprint.clips[Number(match[1])])
       throw new EditPlanValidationError(
         "reference_unavailable",
-        "The selected graphic is not visible in the saved style.",
+        "The selected layer is hidden or outside the saved style selection.",
         operationOffset + index
       );
     if (!clip) return value;
@@ -274,18 +306,34 @@ export function resolveBlueprintOperations(
       };
     }
     if (op.type === "style" && !clip.graphic) {
-      const framing = object(params.visual);
+      const framing = !scope || scope.framing ? object(params.visual) : {};
+      const visual = visualDesign(clip, scope);
+      const controls = { ...params };
+      if (scope) {
+        // A layer link cannot bring a second preset or disabled categories with it.
+        delete controls.presetId;
+        if (!scope.motion) delete controls.scaleMove;
+        if (!scope.framing) delete controls.fit;
+        if (!scope.transitions) {
+          delete controls.fadeIn;
+          delete controls.fadeOut;
+        }
+        if (!scope.color) {
+          delete controls.colorLut;
+          for (const key of lookKeys)
+            if (key !== "fadeIn" && key !== "fadeOut" && key !== "fit") delete controls[key];
+        }
+        if (!scope.framing || !scope.transitions || !scope.motion) delete controls.visual;
+      }
       return {
         ...op,
         parameters: {
-          ...params,
-          ...Object.fromEntries(
-            lookKeys.filter(k => clip[k] !== undefined).map(k => [k, clip[k]])
-          ),
-          ...(clip.visual
+          ...controls,
+          ...selectedLook(clip, scope),
+          ...(visual
             ? {
                 visual: {
-                  ...visualDesign(clip),
+                  ...visual,
                   ...Object.fromEntries(
                     ["x", "y", "scale", "crop"]
                       .filter(k => framing[k] !== undefined)

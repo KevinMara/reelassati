@@ -4,6 +4,7 @@ import { copyInputsCurrent, createPlanningCopies } from "./planning-copies";
 import { canSampleTimeline, planningStills } from "./planning-stills";
 import { pausedPicture, TIMELINE_MEDIA_LIMITS } from "./timeline-media";
 import { ANALYSIS_PROXY_BYTES } from "./analysis-proxy";
+import { encodeEditRequest, STILL_MAX } from "@contracts/planning-footage";
 
 const scope = {
   projectId: "p",
@@ -247,6 +248,51 @@ it("preserves original budgets and clip IDs, suppresses pixel inferences, and le
     )
   ).toEqual([]);
   expect(read).toHaveBeenCalledTimes(2);
+});
+
+it("keeps the original strip, adding two pairs from the same clock only when all fit", async () => {
+  const cache = createPlanningCopies(), revoke = vi.spyOn(URL, "revokeObjectURL");
+  cache.remember(asset, scope, file, 148.04);
+  const copy = cache.reader(scope), signal = new AbortController().signal;
+  const samples = [.16, 1.99, 146.06, 147.83].map(sourceTime => ({ sourceTime, url: image }));
+  const read = vi.fn(async (_: Asset, times: readonly number[]) =>
+    times.map((sourceTime, i) => ({ sourceTime, url: image, boundaryFrames: i === 2 ? samples : undefined })));
+  const normal = await planningStills(project, [asset], signal, read, undefined, undefined, copy);
+  expect(read).toHaveBeenCalledOnce();
+  expect(revoke).toHaveBeenCalledOnce();
+  expect(normal).toHaveLength(3);
+  expect(normal[2].boundaryFrames).toEqual(samples);
+  const body = (graphicRequest = "", extra = {}) => encodeEditRequest({
+    project, sourceStills: normal, graphicRequest, ...extra,
+  }, "test");
+  const pair = JSON.parse(body("Fai tu!", { speechRestarts: [{ sourceTime: 9 }] }));
+  expect(pair.sourceStills.map((s: { sourceTime: number }) => s.sourceTime))
+    .toEqual([.16, 1.99, ...normal.map(f => f.sourceTime), 146.06, 147.83]);
+  expect(pair.speechRestarts).toEqual([{ sourceTime: 9 }]);
+  expect(body()).not.toContain("boundaryFrames");
+  expect(JSON.parse(body("Do not touch the opening")).sourceStills).toHaveLength(3);
+  expect(JSON.parse(body("", { sourceMode: "timed-frames" })).sourceStills).toHaveLength(3);
+  const size = new TextEncoder().encode(body("", { padding: "" })).length;
+  const tight = { padding: "z".repeat(2_000_001 - size) };
+  expect(JSON.parse(body("", tight)).sourceStills).toHaveLength(3);
+  for (const [i, value] of [[0, 3], [1, NaN], [3, 145]] as const) {
+    const saved = samples[i].sourceTime;
+    samples[i].sourceTime = value;
+    expect(JSON.parse(body()).sourceStills).toHaveLength(3);
+    samples[i].sourceTime = saved;
+  }
+  samples[1].url = image.padEnd(STILL_MAX + 1, "x");
+  expect(JSON.parse(body()).sourceStills).toHaveLength(3);
+  samples[1].url = image;
+  for (const edit of [{ referenceStyleBrief: "Close" }, { clips: [{ ...project.clips[0], inPoint: 1 }] },
+    { clips: [{ ...project.clips[0], locked: true }] }]) {
+    const frames = await planningStills({ ...project, ...edit }, [asset], signal, read, undefined, undefined, copy);
+    expect(frames).toHaveLength(3);
+    expect(frames[2].boundaryFrames).toBeUndefined();
+  }
+  const ordinary = await planningStills(project, [asset], signal, read, undefined, undefined, copy, false);
+  expect(ordinary[2].boundaryFrames).toBeUndefined();
+  cache.clear();
 });
 
 it("cleans up a broken local decode or cancellation without a second source read", async () => {

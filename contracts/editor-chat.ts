@@ -5,6 +5,9 @@ import type { EditorTaskPresetId } from "./editor-chat-presets";
 
 export const EDITOR_ASSISTANT_NAME = "Reel";
 export const EDITOR_CHAT_PROMPT_LIMIT = 6000;
+export const EDITOR_CHAT_CLIP_LIMIT = 20;
+export const EDITOR_CHAT_CLIP_HINT =
+  "Select up to {{limit}} clips or choose a time range.";
 export const AUTO_EDIT_DETAIL_LIMIT = 12000;
 export const EDITOR_INPUT_LIMIT_HINT =
   "Shorten “{{field}}” to {{limit}} characters or fewer.";

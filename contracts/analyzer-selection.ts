@@ -10,16 +10,37 @@ function conflict(index?: number, type?: EditOperation["type"]): never {
   throw new EditPlanValidationError("selection_conflict", manual, index, type);
 }
 
-// A saved Build/Retry may outlive its handoff. Never turn its selected request
-// into an unrestricted optimization. Replacing the brief with a new direction
-// (including a blank one) starts a normal Auto-edit.
-export function selectedAnalyzerDirection(project: EditProject, direction: string) {
-  return (/analyzer optimization brief/i.test(direction) && /^SELECTED EDITORIAL ACTIONS:/im.test(direction)) ||
-    Boolean(project.analyzerOptimization?.selection &&
-      (/analyzer optimization brief/i.test(direction) || direction.trim() === project.analyzerOptimization.brief.trim()));
+// Recognize even a partially saved row so a damaged Retry fails closed.
+// These markers never provide times, instructions or selection authority.
+const selectedKey = /"analyzerSelection"\s*:/;
+const priority = /^(?:HIGH|MEDIUM|LOW)\s+\d/i;
+const timedRow = /(?:^|\s)\d[\d.]*[–-]\d[\d.]*s\s*\{\s*"(?:action|observation)"\s*:/i;
+const broadHeading = /^\s*PRIORITIZED EDITORIAL ACTIONS:/im;
+const same = (left: unknown, right: unknown) => JSON.stringify(left) === JSON.stringify(right);
+
+function actionRows(text: string) {
+  return text.split(/\r\n?|\n/).map(line => line.trim())
+    .filter(line => priority.test(line) || timedRow.test(line) || selectedKey.test(line));
 }
 
-const same = (left: unknown, right: unknown) => JSON.stringify(left) === JSON.stringify(right);
+export function selectedAnalyzerDirection(project: EditProject, direction: string) {
+  const text = direction.trim();
+  if (!text) return false;
+  const handoff = project.analyzerOptimization;
+  const brief = typeof handoff?.brief === "string" ? handoff.brief : "";
+  if (selectedKey.test(text) || /^\s*SELECTED\s+EDITORIAL\s+ACTIONS\b/im.test(text)) return true;
+  if (handoff?.selection && (text === brief.trim() ||
+      /^\s*(?:analyzer\s+optimization\s+brief\b|(?:Exact source ID|SOURCE CONTEXT ONLY):)/im.test(text))) return true;
+  if (/Goal:\s*apply ONLY the specified editorial test or selected actions/i.test(text) &&
+      !/^\s*EDITORIAL TEST\b/im.test(text)) return true;
+  // Legacy selected and broad Optimize rows shared one format. Preserve broad
+  // reviews, including a renamed heading on a known unselected handoff.
+  const rows = actionRows(text);
+  if (!handoff?.selection && (broadHeading.test(text) ||
+      (broadHeading.test(brief) && same(rows, actionRows(brief))))) return false;
+  return rows.some(row => timedRow.test(row) || /^(?:HIGH|MEDIUM|LOW)\s+\d+[.–-]/i.test(row) ||
+    Boolean(handoff?.selection && brief.includes(row)));
+}
 
 export function assertAnalyzerPreparation(original: EditProject, working?: EditProject) {
   const inputs = (p: EditProject) => [p.id, p.platform, p.analyzerOptimization, p.clips, p.trackSettings,
@@ -29,12 +50,17 @@ export function assertAnalyzerPreparation(original: EditProject, working?: EditP
 
 // Resolve the saved action identities, then map only their complete occurrences.
 // The whole project remains available as evidence, including gaps and other tracks.
-export function analyzerSelection(project: EditProject, direction: string, sources: Sources) {
-  if (!selectedAnalyzerDirection(project, direction)) return;
+export function analyzerSelection(project: EditProject, direction: string, sources: Sources, command?: string) {
+  const selected = selectedAnalyzerDirection(project, direction);
+  // A partial request can lose its editable direction while the compiled
+  // command still asks for selected edits. Neither copy may widen the other.
+  if (command && selectedAnalyzerDirection(project, command) &&
+      (!selected || !same(actionRows(command), actionRows(direction)))) conflict();
+  if (!selected) return;
   const handoff = eligibleAnalyzerOptimization(project.analyzerOptimization, sources.assets);
   const selection = handoff?.selection;
   if (!handoff || !selection?.recordId || selection.platform !== project.platform ||
-      !Array.isArray(selection.actions) || !selection.actions.length ||
+      !Array.isArray(selection.actions) || !selection.actions.length || selection.actions.some(a => !a?.id) ||
       new Set(selection.actions.map(a => a.id)).size !== selection.actions.length ||
       !Number.isFinite(project.duration) || project.duration <= 0) conflict();
   const source = sources.assets.find(a => a.id === handoff.assetId);
@@ -54,19 +80,17 @@ export function analyzerSelection(project: EditProject, direction: string, sourc
         !(0 <= row.start && row.start < row.end && row.end <= handoff.sourceDuration)) conflict();
     return action;
   });
-  // The saved Retry may outlive a different selection on the same footage.
-  // Compare exact lines from the original writer, including condensed briefs.
-  // No timing or proposal text is inferred from an editable request.
-  if (![false, true].some(compact => {
-    const block = analyzerActionLines(actions, true, compact).join("\n\n");
-    const has = (text: string) => {
-      const start = text.indexOf(block);
-      if (start < 0) return false;
-      const tail = text.slice(start + block.length);
-      return !/^\s*(HIGH|MEDIUM|LOW) \d/i.test(tail);
-    };
-    return has(handoff.brief) && has(direction);
-  })) conflict();
+  // Compare every row in both directions. A translated heading is harmless,
+  // but no prefix, duplicate, reordered, rewritten or stale subset can pass.
+  // Only a previously saved unkeyed handoff can use the legacy wire format.
+  const saved = actionRows(handoff.brief);
+  const origin = selectedKey.test(handoff.brief) ? {
+    assetId: handoff.assetId, duration: handoff.sourceDuration,
+    platform: selection.platform, reportRecordId: selection.recordId,
+  } : undefined;
+  if (!same(saved, actionRows(direction)) || ![false, true].some(compact =>
+    same(saved, analyzerActionLines(actions, true, compact, origin).slice(1))
+  )) conflict();
   const clips = effectiveTimelineClips(project).filter(c =>
     c.assetId === source.id && c.track === "video" && isPrimaryFootage(c));
   const windows = actions.map(row => {

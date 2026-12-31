@@ -966,6 +966,38 @@ const savedReportLabels: Record<string, string> = {
 for (const [language, label] of Object.entries(savedReportLabels))
   analyzerUi[language]["Saved analysis"] = label;
 
+const changedAnalysis: Record<Exclude<InterfaceLanguage, "en">, string> = {
+  it: "L’analisi è cambiata. Riapri il report salvato.",
+  es: "El análisis ha cambiado. Vuelve a abrir el informe guardado.",
+  fr: "L’analyse a changé. Rouvrez le rapport enregistré.",
+  de: "Die Analyse hat sich geändert. Öffne den gespeicherten Bericht erneut.",
+  pt: "A análise mudou. Abra novamente o relatório salvo.",
+  nl: "De analyse is gewijzigd. Open het opgeslagen rapport opnieuw.",
+  pl: "Analiza się zmieniła. Otwórz ponownie zapisany raport.",
+  ro: "Analiza s-a schimbat. Redeschide raportul salvat.",
+  tr: "Analiz değişti. Kaydedilen raporu yeniden açın.",
+  uk: "Аналіз змінився. Відкрийте збережений звіт ще раз.",
+  ru: "Анализ изменился. Откройте сохранённый отчёт ещё раз.",
+  ar: "تغيّر التحليل. أعد فتح التقرير المحفوظ.",
+  hi: "विश्लेषण बदल गया है। सहेजी गई रिपोर्ट फिर से खोलें।",
+  ja: "分析内容が変わりました。保存済みのレポートを開き直してください。",
+  ko: "분석 결과가 변경되었습니다. 저장한 보고서를 다시 여세요.",
+  zh: "分析已更改。请重新打开已保存的报告。",
+  vi: "Kết quả phân tích đã thay đổi. Hãy mở lại báo cáo đã lưu.",
+  da: "Analysen har ændret sig. Åbn den gemte rapport igen.",
+  sv: "Analysen har ändrats. Öppna den sparade rapporten igen.",
+  no: "Analysen er endret. Åpne den lagrede rapporten på nytt.",
+  fi: "Analyysi on muuttunut. Avaa tallennettu raportti uudelleen.",
+  cs: "Analýza se změnila. Znovu otevřete uložený přehled.",
+  hu: "Az elemzés megváltozott. Nyisd meg újra a mentett jelentést.",
+  el: "Η ανάλυση άλλαξε. Ανοίξτε ξανά την αποθηκευμένη αναφορά.",
+  he: "הניתוח השתנה. יש לפתוח מחדש את הדוח השמור.",
+  id: "Analisis telah berubah. Buka kembali laporan yang disimpan.",
+  th: "ผลการวิเคราะห์เปลี่ยนไป โปรดเปิดรายงานที่บันทึกไว้อีกครั้ง",
+};
+for (const [language, label] of Object.entries(changedAnalysis))
+  analyzerUi[language]["The analysis changed. Reopen the saved report."] = label;
+
 const storyRoles: Record<string, string[]> = {
   it: [
     "Contesto",

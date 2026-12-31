@@ -104,12 +104,129 @@ it("checks a comparison between the planner's sampled examples", () => {
   expect(() => check(7.5)).not.toThrow();
 });
 
+it.each([
+  { name: "low track", level: .01, track: .1, reject: true },
+  { name: "automation", level: .01, keys: [.1, .1], reject: true },
+  { name: "track and automation", level: .02, track: .5, keys: [.5, .5], reject: true },
+  { name: "interior dip", level: .02, keys: [1, .1, 1], reject: true },
+  { name: "ramp below the floor for 58 ms", level: .02, keys: [.35, 1], reject: true },
+  { name: "ramp below the floor for 19 ms", level: .02, keys: [.46, 1], reject: false },
+  { name: "first inspector step", level: .01, reject: false },
+  { name: "first effective step", level: .02, track: .5, reject: false },
+  { name: "ordinary duck on a quiet lane", level: .25, track: .025, reject: false },
+  { name: "modest change to a quiet source", prior: .02, level: .01, track: .2, reject: false },
+  { name: "lift below the first step", prior: .001, level: .002, track: .1, reject: false },
+  { name: "intentionally silent envelope", level: .01, keys: [0, 0], reject: false },
+  { name: "explicit attenuation", level: .01, track: .1, explicit: true, reject: false },
+])("rechecks composed gain in a reused plan ($name)", ({ level, track, keys, prior, reject, explicit }) => {
+  const project = original();
+  project.clips[0].volume = prior ?? 1;
+  if (track != null) project.trackSettings = [{ kind: "video", number: 1, gain: track }];
+  if (keys) project.clips[0].audioMix = {
+    pan: 0,
+    gainKeys: keys.map((gain, i) => ({ at: 13 + .25 * i / (keys.length - 1), gain })),
+  };
+  const cache = createAutonomousPlanCache();
+  const changes = [{ ...mute, parameters: { volume: level } }];
+  cache.write("same", project, { changes, summary: "Balance the interview" } as AutonomousPlanResult);
+  const { working, result } = cache.read("same")!;
+  const request = explicit ? "Set volume from 13 to 13.25 seconds to 1%." : "";
+  const pairs = clientStatementPairs(working, result.changes, buildEditPlanningContext(working, assets), request, true);
+  const run = () => preflightAutonomousPlan(working, result.changes, assets, undefined, { request }, [], !explicit, pairs);
+  if (reject) expect(run).toThrowError(expect.objectContaining({ reason: "audit_spoken_context_lost" }));
+  else expect(run().changes).toEqual(changes);
+  expect(cache.read("same")?.working).toEqual(project);
+});
+
+it.each([
+  ["gap after quote", 9.28, 9.44, false],
+  ["whole quotation", 4.38, 9.28, false],
+  ["past tense", 4.38, 5.76, true],
+  ["first warning", 5.76, 7.82, true],
+  ["last negative", 7.99, 8.242, true],
+  ["last clause", 7.82, 9.28, true],
+] as const)("keeps a quoted view intact or omits it as a unit (%s)", (_, start, end, stop) => {
+  const project = original();
+  project.sourceSpeech![0].segments.splice(0, 1,
+    { id: "lead", start: 4.38, end: 5.76, text: "Last winter I used to say," },
+    { id: "one", start: 5.76, end: 7.82, text: "“Stay on the bridge." },
+    { id: "two", start: 7.82, end: 9.28, text: "Don't take the road.”" }
+  );
+  const context = buildEditPlanningContext(project, assets);
+  for (const request of ["", "Fai tu!", "Mute only the selected sound."]) {
+    for (const type of ["silence", "audio"] as const) {
+      const op = { ...mute, type, start, end, parameters: type === "audio" ? { volume: 0 } : {} };
+      const pairs = clientStatementPairs(project, [op], context, request, true);
+      const verify = () => preflightAutonomousPlan(project, [op], assets, undefined, { request }, [], true, pairs);
+      if (stop && !request.startsWith("Mute"))
+        expect(verify).toThrowError(expect.objectContaining({ reason: "audit_spoken_context_lost" }));
+      else expect(verify).not.toThrow();
+    }
+  }
+});
+
+it("rechecks the former claim when separate ripple cuts can be restored independently", async () => {
+  const project = original();
+  const cuts: EditOperation[] = [
+    { ...mute, id: "lead", type: "silence", start: 4.38, end: 6.3, parameters: {} },
+    { ...mute, id: "rest", type: "silence", start: 6.3, end: 9.28, parameters: {} },
+  ];
+  const peaks = new Float32Array(1900);
+  peaks.fill(.1, 455, 607);
+  const context = buildEditPlanningContext(project, assets);
+  const review = await reviewPauseCuts(project, cuts, assets, new AbortController().signal, "",
+    async () => ({ duration: 19, peaks }));
+  expect(review.held).toEqual([cuts[0]]);
+  expect(review.changes).toEqual([cuts[1]]);
+  for (const ops of [review.changes, cuts]) {
+    const pairs = clientStatementPairs(project, ops, context, "", true);
+    expect(() => preflightAutonomousPlan(project, ops, assets, undefined, { request: "" }, [], true, pairs))
+      .toThrowError(expect.objectContaining({ reason: "audit_spoken_context_lost" }));
+  }
+});
+
+it("keeps measured word gaps editable inside the old view even on a shifted clip", () => {
+  const p = original();
+  p.clips[0].inPoint = 2;
+  p.duration = p.clips[0].duration = 17;
+  const first = p.sourceSpeech![0].segments[0];
+  first.text = "I used to say don’t go.";
+  first.words = ["I", "used", "to", "say", "don’t", "go."].map((text, i) => ({
+    text, start: [4.38, 5, 6, 6.5, 8.4, 8.8][i], end: [5, 6, 6.5, 7, 8.8, 9.28][i],
+  }));
+  const context = buildEditPlanningContext(p, assets);
+  const check = (start: number) => {
+    const op = { ...mute, start, end: start + .4 };
+    const pairs = clientStatementPairs(p, [op], context, "", true);
+    return preflightAutonomousPlan(p, [op], assets, undefined, { request: "" }, [], true, pairs);
+  };
+  expect(() => check(5.2)).not.toThrow();
+  expect(() => check(6.4)).toThrowError(expect.objectContaining({ reason: "audit_spoken_context_lost" }));
+});
+
+it.each([
+  [9.44, 11.2, true],
+  [9.44, 17.74, false],
+  [11.2, 17.74, false],
+  [0, 4.38, false],
+  [17.75, 19, false],
+] as const)("checks a standalone pivot from %s to %s", (sourceIn, sourceOut, reject) => {
+  const project = original();
+  const cut = { ...mute, type: "trim" as const, start: 0, end: sourceOut - sourceIn, parameters: { sourceIn } };
+  const context = buildEditPlanningContext(project, assets);
+  const pairs = clientStatementPairs(project, [cut], context, "Fai tu!", true);
+  const verify = () => preflightAutonomousPlan(project, [cut], assets, undefined, { request: "Fai tu!" }, [], true, pairs);
+  if (reject) expect(verify).toThrowError(expect.objectContaining({ reason: "audit_spoken_context_lost" }));
+  else expect(verify).not.toThrow();
+});
+
 it("preserves explicit directions, other review modes and existing style choices", () => {
   const p = original();
   const context = buildEditPlanningContext(p, assets);
   const pairs = (request = "", fullReview = true, project = p) =>
     clientStatementPairs(project, [mute], context, request, fullReview);
-  expect(pairs()).toEqual([{ clipId: "take", at: 4.38, pivot: 9.44, until: 17.74 }]);
+  expect(pairs()).toEqual([{ clipId: "take", at: 4.38, pivot: 9.44, until: 17.74,
+    former: [{ at: 4.38, until: 9.28 }] }]);
   expect(pairs("Mute 13 to 13.25 seconds")).toBeUndefined();
   expect(pairs("", false)).toBeUndefined();
   expect(pairs("", true, { ...p, referenceStyleBrief: "Keep the pace" })).toBeUndefined();

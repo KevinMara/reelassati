@@ -24,18 +24,19 @@ it.skipIf(!chrome)(
         contents: `
       import {createRoot} from "react-dom/client";
       import {MemoryRouter, Routes, Route} from "react-router-dom";
+      import {ComparisonProvider} from "./src/components/analytics/ComparisonProvider";
       import {PostComparison} from "./src/components/analytics/PostComparison";
       import {AnalyzerWorkspace} from "./src/components/studio/AnalyzerWorkspace";
       const shot={start:0,end:2,role:"hook",roleReason:"Question",label:"Introduction",attention:80,clarity:80,processingLoad:30,stimulation:20,confidence:.8,visualEvidence:"The presenter holds a tool.",audioEvidence:"No verified audio.",strength:"Tool visible.",improvement:"Unrelated instruction",rationale:"More contrast."};
       const action={id:"start",start:0,end:2,label:"First scene",observation:"Crowded introduction",action:"Simplify the opening.",reason:"One focus.",priority:"high",confidence:.85};
       const report={provenance:{recordId:"comparison-report"},summary:"A demonstration",insights:[shot,{...shot,start:2,end:6,role:"payoff"}],
         recommendations:[{...action,action:"Simplify the opening. ".repeat(600)},{...action,id:"finish",start:2,end:6,action:"Keep the result longer."}]};
-      createRoot(document.querySelector("main")).render(<MemoryRouter><Routes>
+      createRoot(document.querySelector("main")).render(<MemoryRouter><ComparisonProvider><Routes>
         <Route path="/" element={<PostComparison/>}/>
         <Route path="/dashboard/coaching" element={<PostComparison key="coach" coach/>}/>
         <Route path="/dashboard/analyze" element={<AnalyzerWorkspace asset={{id:"source",duration:6,name:"demo"}} result={report} platform="instagram" onCreateProject={async({brief})=>{window.saved=brief;return "edit";}}/>}/>
         <Route path="/dashboard/edit" element={<p>Editor</p>}/>
-      </Routes></MemoryRouter>);
+      </Routes></ComparisonProvider></MemoryRouter>);
     `,
       },
       tsconfig: "tsconfig.app.json",
@@ -78,10 +79,15 @@ it.skipIf(!chrome)(
     });
     try {
       const page = await browser.newPage();
+      const failures: string[] = [];
+      page.on("pageerror", error => failures.push(String(error)));
       await page.setOfflineMode(true);
       await page.setContent("<main></main>");
       await page.addScriptTag({ content: built.outputFiles[0].text });
-      await page.waitForSelector("summary");
+      await page.waitForSelector("summary", { timeout: 5000 }).catch(error => {
+        expect(failures).toEqual([]);
+        throw error;
+      });
       await page.click("summary");
       const csv =
         cohortTemplate() +
@@ -161,6 +167,8 @@ it.skipIf(!chrome)(
           element => (element as HTMLTextAreaElement).value
         );
       expect(await brief()).toContain("EDITORIAL TEST at 2.00–6.00s");
+      expect(await brief()).toContain("Prior organic post vs matched medians at 24 h");
+      expect(await brief()).toContain("shares per 1,000 reached lower");
       expect(await brief()).not.toContain("private-owner");
       await button("Remove");
       await page.waitForSelector("input[type=checkbox]");
@@ -179,6 +187,7 @@ it.skipIf(!chrome)(
       expect(selected).toContain("Keep the result longer.");
       expect(selected).not.toContain("Simplify the opening.");
       expect(selected).not.toContain("EDITORIAL TEST");
+      expect(selected).not.toContain("Prior organic post");
       await button("Optimize this video");
       await page.waitForFunction(
         () => document.querySelector("main")?.textContent === "Editor"
@@ -186,6 +195,7 @@ it.skipIf(!chrome)(
       expect(
         await page.evaluate(() => (window as Window & { saved?: string }).saved)
       ).toBe(selected);
+      expect(failures).toEqual([]);
     } finally {
       await browser.close();
     }

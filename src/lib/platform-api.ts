@@ -574,18 +574,25 @@ function supportRequestJson<T>(
 
 let acceptsCompressedWorkspace = false;
 
+export interface StylePreview {
+  status: "missing" | "queued" | "rendering" | "saving" | "ready" | "failed";
+  jobId?: string;
+  percent?: number;
+  asset?: Asset;
+}
+
 export const platformApi = {
   stylePreview: async (
     id: string,
     options: UploadRequestOptions,
     start = false
-  ) => {
+  ): Promise<StylePreview> => {
     const path = `/api/styles/${encodeURIComponent(id)}/preview`;
-    const { dispatch, ...result } = await requestJson<{
-      status: "missing" | "queued" | "rendering" | "saving" | "ready" | "failed";
-      asset?: Asset;
+    const scope = options.scope ?? await captureUploadRequestScope();
+    const { dispatch, recovery, ...result } = await requestJson<StylePreview & {
       dispatch?: { id: string; ticket: string };
-    }>(path, { method: start ? "POST" : "GET", signal: options.signal }, false, options.scope);
+      recovery?: string;
+    }>(path, { method: start ? "POST" : "GET", signal: options.signal }, false, scope);
     if (!dispatch) return result;
     try {
       const accepted = await fetch("https://www.reelassati.app/api/style-preview", {
@@ -593,13 +600,25 @@ export const platformApi = {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(dispatch),
         credentials: "omit",
+        keepalive: true,
         redirect: "error",
         signal: options.signal,
       });
       if (accepted.status !== 202) throw new Error("The style preview could not start.");
-      return { ...result, status: "rendering" as const };
+      return { ...result, status: "rendering", jobId: dispatch.id };
     } catch (error) {
-      await requestJson(path, { method: "DELETE", body: JSON.stringify(dispatch) }, false, options.scope).catch(() => undefined);
+      const confirmed = await requestJson<{
+        status: "released" | "rendering" | "saving" | "ready";
+        jobId?: string;
+        asset?: Asset;
+      }>(path, { method: "DELETE", body: JSON.stringify({ ...dispatch, recovery }) }, false, scope)
+        .catch(() => undefined);
+      if (recovery && !options.signal?.aborted && confirmed?.jobId === dispatch.id) {
+        if (confirmed.status === "rendering" || confirmed.status === "saving")
+          return { status: confirmed.status, jobId: dispatch.id };
+        if (confirmed.status === "ready" && confirmed.asset?.id === dispatch.id)
+          return { status: confirmed.status, jobId: dispatch.id, asset: confirmed.asset };
+      }
       throw error;
     }
   },
@@ -1572,6 +1591,7 @@ export const platformApi = {
         schemaVersion?: typeof import("@contracts/video-analysis").VIDEO_ANALYSIS_SCHEMA_VERSION;
         scoreScope?: "audiovisual-editorial-only";
         preparation?: import("@contracts/analyzer-report").AutonomousReviewOrigin;
+        directInput?: import("@contracts/analyzer-return").AnalyzerInput;
         summary: string;
         editingStyle?: import("@contracts/edit-style-template").EditStyleProfile;
         hook: { score: number | null; note: string };

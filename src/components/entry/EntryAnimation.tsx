@@ -8,6 +8,7 @@ import {
 } from "react";
 import { motion } from "framer-motion";
 import { SESSION_KEY } from "./entry-constants";
+import { releaseEntryScreen } from "./entry-screen";
 import "./entry-animation.css";
 
 export interface EntryAnimationProps {
@@ -23,11 +24,20 @@ const LOCKUP_FADE_DURATION_MS = 360;
 
 export function hasEntryPlayed(): boolean {
   if (typeof window === "undefined") return false;
-  return sessionStorage.getItem(SESSION_KEY) === "1";
+  try {
+    return sessionStorage.getItem(SESSION_KEY) === "1";
+  } catch {
+    return true;
+  }
 }
 
 export function markEntryPlayed(): void {
-  if (typeof window !== "undefined") sessionStorage.setItem(SESSION_KEY, "1");
+  if (typeof window === "undefined") return;
+  try {
+    sessionStorage.setItem(SESSION_KEY, "1");
+  } catch {
+    // Denied tab storage must never leave the entry screen on top.
+  }
 }
 
 function ThemeMarkImage({ className = "" }: { className?: string }) {
@@ -172,10 +182,7 @@ export default function EntryAnimation({
     onCompleteRef.current = onComplete;
   }, [onComplete]);
 
-  useLayoutEffect(() => {
-    document.documentElement.classList.remove("entry-route-pending");
-    document.getElementById("entry-boot-screen")?.remove();
-  }, []);
+  useLayoutEffect(() => releaseEntryScreen(), []);
 
   const finish = useCallback(() => {
     document.documentElement.style.overflow = "";

@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import {
   ArrowUpRight,
@@ -30,6 +30,11 @@ import { LookStyleFields } from "@/components/styles/LookStyleFields";
 import { StyleSelect } from "@/components/styles/StyleFields";
 import { StyleExamples } from "@/components/styles/StyleExamples";
 import {
+  checkedStyleDraft,
+  copyStyleDraft,
+  reconcileStyleDraft,
+  styleCopyAvailable,
+  styleCopySources,
   newWorkspaceStyle,
   removeWorkspaceStyle,
   saveWorkspaceStyle,
@@ -71,11 +76,16 @@ function StylesWorkspace({ owner, brand }: { owner: string; brand: string }) {
     workspace,
     getWorkspaceSnapshot,
     updateWorkspace,
+    watchProjectList,
+    loading,
     saving,
     capabilities,
   } = useWorkspace();
-  const [draft, setDraft] = useState<WorkspaceStyle | null>(null);
-  const [baseline, setBaseline] = useState("");
+  const [form, setForm] = useState<{
+    opened: WorkspaceStyle;
+    edited: WorkspaceStyle;
+    sources?: Map<string, string>;
+  } | null>(null);
   const [mode, setMode] = useState<"create" | "update">("create");
   const [query, setQuery] = useState("");
   const [projectId, setProjectId] = useState("");
@@ -89,7 +99,7 @@ function StylesWorkspace({ owner, brand }: { owner: string; brand: string }) {
   const [message, setMessage] = useState("");
   const [failed, setFailed] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const library = workspaceStyles(workspace);
+  const library = useMemo(() => workspaceStyles(workspace), [workspace]);
   const metadataOptions = (key: "folder" | "contentType" | "language") =>
     [
       ...new Set(
@@ -110,8 +120,36 @@ function StylesWorkspace({ owner, brand }: { owner: string; brand: string }) {
     contentType: contentFilter,
     language: languageFilter,
   });
-  const dirty = draft !== null && JSON.stringify(draft) !== baseline;
+  const dirty = !!form && form.edited !== form.opened &&
+    JSON.stringify(form.edited) !== JSON.stringify(form.opened);
   const blocked = busy || saving || uploading;
+  // Clean forms follow the latest library. Pin the version the user actually
+  // saw on their first edit or when they opened a delete confirmation.
+  const baseline = form && (mode === "create" || dirty || confirmDelete
+    ? form.opened
+    : library.find(style => styleKey(style) === styleKey(form.opened)) ?? null);
+  const draft = dirty ? form.edited : baseline;
+  const stale = mode === "update" && baseline && draft &&
+    !reconcileStyleDraft(library, baseline, draft);
+  const copyAvailable = stale && dirty && form.sources &&
+    styleCopyAvailable(workspace.assets, draft, form.sources);
+
+  function setDraft(edited: WorkspaceStyle) {
+    if (!baseline) return;
+    setForm({
+      opened: baseline,
+      edited,
+      sources: styleCopySources(
+        getWorkspaceSnapshot().assets, edited, dirty ? form.sources : undefined
+      ),
+    });
+  }
+
+  useEffect(() => {
+    if (loading || blocked) return;
+    return watchProjectList("library-view");
+  }, [watchProjectList, loading, blocked]);
+
   const canPersist =
     capabilities.persistence &&
     (draft?.kind !== "editing" || capabilities.editStyleTemplates);
@@ -125,15 +163,16 @@ function StylesWorkspace({ owner, brand }: { owner: string; brand: string }) {
     const next = style
       ? structuredClone(style)
       : newWorkspaceStyle("editing", crypto.randomUUID());
-    setDraft(next);
-    setBaseline(JSON.stringify(next));
+    setForm({ opened: next, edited: next });
     setMode(style ? "update" : "create");
     setMessage("");
     setConfirmDelete(false);
   }
 
   async function persist(
-    change: (current: WorkspaceDocument) => WorkspaceDocument
+    captured: WorkspaceStyle,
+    change: (current: WorkspaceDocument, checked: WorkspaceStyle) => WorkspaceDocument,
+    copyId?: string
   ) {
     const scope = await captureUploadRequestScope();
     if (scope.ownerEmail !== owner || scope.brandId !== brand)
@@ -150,7 +189,13 @@ function StylesWorkspace({ owner, brand }: { owner: string; brand: string }) {
         throw new Error(
           ui("The destination workspace changed. Start the import again.")
         );
-      return change(current);
+      if (!baseline) throw new Error(ui("Save failed"));
+      const checked = copyId && form?.sources
+        ? copyStyleDraft(current, captured, form.sources, copyId)
+        : mode === "update"
+          ? checkedStyleDraft(current, baseline, captured)
+          : captured;
+      return change(current, checked);
     });
   }
 
@@ -171,25 +216,28 @@ function StylesWorkspace({ owner, brand }: { owner: string; brand: string }) {
     }
   }
 
-  async function save() {
-    if (!draft || !canPersist) return;
+  async function save(asNew = false) {
+    if (!draft || !canPersist || (asNew ? !copyAvailable : stale)) return;
+    const copyId = asNew ? crypto.randomUUID() : undefined;
     const captured = structuredClone(draft);
+    const target = copyId ?? captured.value.id;
     await run(async () => {
       let expected: WorkspaceStyle | undefined;
-      const result = await persist(current => {
-        const next = saveWorkspaceStyle(current, captured, mode);
+      const result = await persist(captured, (current, checked) => {
+        const next = saveWorkspaceStyle(current, checked, asNew ? "create" : mode);
         expected = workspaceStyles(next).find(
-          style => styleKey(style) === styleKey(captured)
+          style => style.kind === captured.kind && style.value.id === target
         );
         return next;
-      });
+      }, copyId);
       const saved = workspaceStyles(result).find(
-        style => styleKey(style) === styleKey(captured)
+        style => style.kind === captured.kind && style.value.id === target
       );
       if (!saved || JSON.stringify(saved) !== JSON.stringify(expected))
         throw new Error(ui("Save failed"));
-      setDraft(saved);
-      setBaseline(JSON.stringify(saved));
+      setForm({ opened: saved, edited: saved });
+      setConfirmDelete(false);
+      if (asNew) setProjectId("");
       setMode("update");
       setMessage(ui("Style saved"));
     });
@@ -199,8 +247,8 @@ function StylesWorkspace({ owner, brand }: { owner: string; brand: string }) {
     if (!draft) return;
     const captured = structuredClone(draft);
     await run(async () => {
-      const result = await persist(current =>
-        removeWorkspaceStyle(current, captured)
+      const result = await persist(captured, (current, checked) =>
+        removeWorkspaceStyle(current, checked)
       );
       if (
         workspaceStyles(result).some(
@@ -208,21 +256,20 @@ function StylesWorkspace({ owner, brand }: { owner: string; brand: string }) {
         )
       )
         throw new Error(ui("Save failed"));
-      setDraft(null);
-      setBaseline("");
+      setForm(null);
       setConfirmDelete(false);
       setMessage(ui("Style deleted"));
     });
   }
 
   async function openInEditor() {
-    if (!draft || dirty || mode !== "update" || !chosenProject) return;
+    if (!draft || !baseline || dirty || stale || mode !== "update" || !chosenProject) return;
     const captured = draft;
     const target = chosenProject.id;
     if (captured.kind === "editing") {
       await run(async () => {
-        const result = await persist(current =>
-          selectProjectEditingStyle(current, captured.value.id, target)
+        const result = await persist(captured, (current, checked) =>
+          selectProjectEditingStyle(current, checked.value.id, target)
         );
         if (
           result.projects.find(project => project.id === target)
@@ -233,10 +280,14 @@ function StylesWorkspace({ owner, brand }: { owner: string; brand: string }) {
           `/dashboard/edit?project=${encodeURIComponent(target)}&panel=styles`
         );
       });
-    } else
-      navigate(
-        `/dashboard/edit?project=${encodeURIComponent(target)}&panel=styles&savedStyle=${encodeURIComponent(captured.value.id)}`
-      );
+    } else {
+      await run(async () => {
+        checkedStyleDraft(getWorkspaceSnapshot(), baseline, captured);
+        navigate(
+          `/dashboard/edit?project=${encodeURIComponent(target)}&panel=styles&savedStyle=${encodeURIComponent(captured.value.id)}`
+        );
+      });
+    }
   }
 
   return (
@@ -437,9 +488,12 @@ function StylesWorkspace({ owner, brand }: { owner: string; brand: string }) {
                 {mode === "update" && (
                   <button
                     type="button"
-                    disabled={blocked || !canPersist}
+                    disabled={blocked || !canPersist || (!!stale && !confirmDelete)}
                     aria-label={ui("Delete style")}
-                    onClick={() => setConfirmDelete(value => !value)}
+                    onClick={() => {
+                      if (!confirmDelete) setDraft(draft);
+                      setConfirmDelete(value => !value);
+                    }}
                     className="rounded-md p-2 text-muted-foreground hover:bg-destructive/10 hover:text-destructive disabled:opacity-50"
                   >
                     <Trash2 size={16} />
@@ -567,7 +621,7 @@ function StylesWorkspace({ owner, brand }: { owner: string; brand: string }) {
                       assets={workspace.assets}
                     />
                   )}
-                  {mode === "update" && draft.kind === "editing" && draft.value.blueprint && (
+                  {mode === "update" && !stale && draft.kind === "editing" && draft.value.blueprint && (
                     <SavedStyleMp4
                       key={`mp4-${draft.value.id}`}
                       id={draft.value.id}
@@ -635,11 +689,30 @@ function StylesWorkspace({ owner, brand }: { owner: string; brand: string }) {
                       }
                     />
                   )}
+                  {stale && dirty && canPersist && (
+                    <div className="flex flex-wrap items-center gap-3 rounded-lg border border-border p-3 text-sm">
+                      <p role="status" className="min-w-0 flex-1 basis-52">
+                        {ui("The original style changed or was removed.")}
+                        {!copyAvailable && ` ${ui("A source file is unavailable.")}`}
+                      </p>
+                      {copyAvailable && (
+                        <button
+                          type="button"
+                          onClick={() => void save(true)}
+                          disabled={!draft.value.name.trim()}
+                          className="rounded-lg border border-border px-4 py-2.5 font-medium disabled:opacity-40"
+                        >
+                          {ui("Save as a new style")}
+                        </button>
+                      )}
+                    </div>
+                  )}
                   <div className="flex items-center justify-end gap-2 border-t border-border pt-4">
                     <button
                       type="button"
                       onClick={() => {
-                        setDraft(JSON.parse(baseline) as WorkspaceStyle);
+                        if (baseline) setDraft(baseline);
+                        setConfirmDelete(false);
                         setMessage("");
                       }}
                       disabled={!dirty}
@@ -652,7 +725,7 @@ function StylesWorkspace({ owner, brand }: { owner: string; brand: string }) {
                       disabled={
                         !draft.value.name.trim() ||
                         !canPersist ||
-                        (mode === "update" && !dirty)
+                        (mode === "update" && (!dirty || !!stale))
                       }
                       className="inline-flex items-center gap-2 rounded-lg bg-primary px-4 py-2.5 text-sm font-medium text-primary-foreground disabled:opacity-40"
                     >
@@ -703,6 +776,7 @@ function StylesWorkspace({ owner, brand }: { owner: string; brand: string }) {
                         disabled={
                           blocked ||
                           dirty ||
+                          !!stale ||
                           !chosenProject ||
                           (draft.kind === "editing" && !canPersist)
                         }

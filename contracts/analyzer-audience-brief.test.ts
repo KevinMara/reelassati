@@ -150,6 +150,24 @@ describe("owner-directed Optimize", () => {
     expect(brief).toContain("PRIORITIZED EDITORIAL ACTIONS:");
     expect(brief).toContain("No invented before/after scores");
   });
+  it("retains every compact action and a single selection key without exposing report IDs", () => {
+    const recommendations = Array.from({ length: 10 }, (_, i) => ({
+      ...action, id: "issue-" + i, action: "Correct label " + i + " only.",
+      observation: "Observation ".repeat(110), reason: "Rationale ".repeat(110),
+    }));
+    const ids = recommendations.map(row => row.id);
+    const handoff = buildAnalyzerOptimization({
+      ...dense, recommendations, selectedRecommendationIds: ids, reportRecordId: "private-report",
+    });
+    const reopened = JSON.parse(JSON.stringify(handoff)) as typeof handoff;
+    expect(reopened.selection?.actions.map(row => row.id)).toEqual(ids);
+    expect(oversizedAutoEditField(reopened.brief, "")).toBeUndefined();
+    expect(reopened.brief.match(/"analyzerSelection":"[a-f0-9]{64}"/g)).toHaveLength(1);
+    expect(reopened.brief).not.toContain("private-report");
+    expect(reopened.brief).not.toContain("Observation Observation");
+    for (const row of recommendations) expect(reopened.brief).toContain(row.action);
+    expect(reopened.brief).toContain("No invented before/after scores");
+  });
   it("keeps Build disabled for an impossible selection instead of silently executing a subset", () => {
     const recommendations = Array.from({ length: 10 }, (_, i) => ({
       ...action, id: "issue-" + i, action: "Keep " + "the full label ".repeat(94) + i,

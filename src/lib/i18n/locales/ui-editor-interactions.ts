@@ -1,5 +1,7 @@
 import type { InterfaceLanguage } from "@contracts/interface-language";
-import { EDITOR_INPUT_LIMIT_HINT } from "@contracts/editor-chat";
+import { EDITOR_CHAT_CLIP_HINT, EDITOR_INPUT_LIMIT_HINT } from "@contracts/editor-chat";
+import { clipSelectionConflict } from "@contracts/editor-chat-targets";
+import { analyzerReturnEntries } from "./ui-analyzer-return";
 import { autoEditProgressEntries } from "./ui-auto-edit-progress";
 
 export const editorInteractionKeys = [
@@ -137,6 +139,66 @@ const panLabels: Partial<Record<InterfaceLanguage, string>> = {
   th: "กด Alt ค้างไว้แล้วลากเพื่อเลื่อนมุมมอง การซูมไม่เปลี่ยนกรอบภาพที่ส่งออก",
 };
 const overlapCutKey = "Select all overlapping words to cut them together.";
+const editorClipConflictLabels: Record<InterfaceLanguage, string> = {
+  en: clipSelectionConflict,
+  it: "Questa modifica riguarda una clip fuori dalla selezione.",
+  es: "Este cambio afecta a un clip fuera de la selección.",
+  fr: "Cette modification concerne un clip hors de votre sélection.",
+  de: "Diese Änderung betrifft einen Clip außerhalb deiner Auswahl.",
+  pt: "Esta alteração afeta um clipe fora da seleção.",
+  nl: "Deze wijziging betreft een clip buiten je selectie.",
+  pl: "Ta zmiana dotyczy klipu spoza zaznaczenia.",
+  ro: "Această modificare vizează un clip din afara selecției.",
+  tr: "Bu değişiklik, seçiminin dışındaki bir klibi etkiliyor.",
+  uk: "Ця зміна стосується кліпу за межами вибраних.",
+  ru: "Это изменение затрагивает клип за пределами выделения.",
+  ar: "يستهدف هذا التغيير مقطعًا خارج نطاق التحديد.",
+  hi: "यह बदलाव आपके चयन से बाहर की क्लिप पर लागू होता है।",
+  ja: "この変更の対象は選択範囲外のクリップです。",
+  ko: "이 변경 사항은 선택 범위 밖의 클립에 적용됩니다.",
+  zh: "此更改针对所选范围之外的片段。",
+  vi: "Thay đổi này tác động đến một đoạn phim ngoài vùng chọn.",
+  da: "Denne ændring gælder et klip uden for dit valg.",
+  sv: "Den här ändringen gäller ett klipp utanför markeringen.",
+  no: "Denne endringen gjelder et klipp utenfor utvalget ditt.",
+  fi: "Tämä muutos kohdistuu valinnan ulkopuoliseen leikkeeseen.",
+  cs: "Tato změna se týká klipu mimo výběr.",
+  hu: "Ez a módosítás egy kijelölésen kívüli klipet érint.",
+  el: "Αυτή η αλλαγή αφορά ένα κλιπ εκτός της επιλογής σας.",
+  he: "השינוי הזה מתייחס לקליפ מחוץ לבחירה שלך.",
+  id: "Perubahan ini berlaku pada klip di luar pilihan Anda.",
+  th: "การเปลี่ยนแปลงนี้มีผลกับคลิปที่อยู่นอกส่วนที่คุณเลือก",
+};
+const editorClipLimitLabels: Record<InterfaceLanguage, string> = {
+  en: EDITOR_CHAT_CLIP_HINT,
+  it: "Seleziona fino a {{limit}} clip o scegli un intervallo di tempo.",
+  es: "Selecciona hasta {{limit}} clips o elige un intervalo de tiempo.",
+  fr: "Sélectionnez jusqu’à {{limit}} clips ou choisissez une plage de temps.",
+  de: "Wähle bis zu {{limit}} Clips oder einen Zeitbereich aus.",
+  pt: "Seleciona até {{limit}} clipes ou escolhe um intervalo de tempo.",
+  nl: "Selecteer maximaal {{limit}} clips of kies een tijdsbereik.",
+  pl: "Wybierz maksymalnie {{limit}} klipów lub wskaż zakres czasu.",
+  ro: "Selectează cel mult {{limit}} clipuri sau alege un interval de timp.",
+  tr: "En fazla {{limit}} klip seç veya bir zaman aralığı belirle.",
+  uk: "Виберіть до {{limit}} кліпів або вкажіть часовий проміжок.",
+  ru: "Выберите до {{limit}} клипов или укажите временной интервал.",
+  ar: "حدّد ما يصل إلى {{limit}} مقطعًا أو اختر نطاقًا زمنيًا.",
+  hi: "अधिकतम {{limit}} क्लिप चुनें या समय सीमा तय करें।",
+  ja: "クリップを{{limit}}個まで選択するか、時間範囲を指定してください。",
+  ko: "클립을 최대 {{limit}}개 선택하거나 시간 범위를 지정하세요.",
+  zh: "最多选择 {{limit}} 个片段，或指定一个时间范围。",
+  vi: "Chọn tối đa {{limit}} đoạn phim hoặc chọn một khoảng thời gian.",
+  da: "Vælg op til {{limit}} klip eller et tidsinterval.",
+  sv: "Välj högst {{limit}} klipp eller ett tidsintervall.",
+  no: "Velg opptil {{limit}} klipp eller et tidsintervall.",
+  fi: "Valitse enintään {{limit}} leikettä tai valitse aikaväli.",
+  cs: "Vyberte nejvýše {{limit}} klipů nebo zvolte časový úsek.",
+  hu: "Válassz legfeljebb {{limit}} klipet vagy adj meg egy időtartományt.",
+  el: "Επιλέξτε έως {{limit}} κλιπ ή ορίστε ένα χρονικό διάστημα.",
+  he: "ניתן לבחור עד {{limit}} קליפים או לבחור טווח זמן.",
+  id: "Pilih hingga {{limit}} klip atau tentukan rentang waktu.",
+  th: "เลือกได้สูงสุด {{limit}} คลิป หรือเลือกช่วงเวลา",
+};
 const editorInputLimitLabels: Record<InterfaceLanguage, string> = {
   en: EDITOR_INPUT_LIMIT_HINT,
   it: "Accorcia «{{field}}» a un massimo di {{limit}} caratteri.",
@@ -245,12 +307,15 @@ export const editorInteractionUi = Object.fromEntries(
     return [
       language,
       Object.fromEntries([
+        ...analyzerReturnEntries(language as InterfaceLanguage),
         ...autoEditProgressEntries(language as Exclude<InterfaceLanguage, "en">),
         [draftReview.en[0], draftReview[language as InterfaceLanguage][0]],
         [draftReview.en[1], draftReview[language as InterfaceLanguage][1]],
         [panKey, panLabels[language as InterfaceLanguage]],
         [overlapCutKey, overlapCutLabels[language as InterfaceLanguage]],
         [EDITOR_INPUT_LIMIT_HINT, editorInputLimitLabels[language as InterfaceLanguage]],
+        [EDITOR_CHAT_CLIP_HINT, editorClipLimitLabels[language as InterfaceLanguage]],
+        [clipSelectionConflict, editorClipConflictLabels[language as InterfaceLanguage]],
         ...editorInteractionKeys.map((key, index) => [key, values[index]]),
         ...inspectorKeys.map((key, index) => [key, inspectorValues[index]]),
       ]),

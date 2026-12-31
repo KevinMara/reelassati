@@ -70,6 +70,21 @@ describe("bounded planned script writing pack", () => {
     expect(normalized.clock).toBe("planned");
     expect(normalized.alternateCtas).toEqual(value.alternateCtas);
   });
+  it("retains a bounded opening visual and a later planned payoff without changing old packs", () => {
+    const value = pack();
+    expect(normalizeScriptWritingPack(value, 30)?.hooks[9]).toEqual(value.hooks[0]);
+    Object.assign(value.hooks[0], { visual: "Show the timer.", payoffBeat: 2 });
+    expect(normalizeScriptWritingPack(value, 30)?.hooks[9]).toEqual(value.hooks[0]);
+    for (const payoffBeat of [0, 1, 1.5, 4, Infinity, "2", null]) {
+      Object.assign(value.hooks[0], { payoffBeat });
+      expect(normalizeScriptWritingPack(value, 30)).toBeUndefined();
+    }
+    for (const visual of [" ", "x".repeat(321), 2]) {
+      Object.assign(value.hooks[0], { visual, payoffBeat: 3 });
+      expect(normalizeScriptWritingPack(value, 30)).toBeUndefined();
+    }
+  });
+
   it("binds original narration from the server and ignores provider scoring or unknown keys", () => {
     const value = pack();
     const raw = {

@@ -514,7 +514,13 @@ describe("platform-wide functional invariants", () => {
     expect(script).toContain('saveEdits("video")');
     expect(script).toContain("Make voiceover");
     expect(video).toContain('searchParams.get("script")');
-    expect(video).toContain("requestedScript?.fullScript.slice(0, 1_200)");
+    expect(video).toContain("scriptForVideo(requestedScript)");
+    expect(video).not.toContain("fullScript.slice(");
+    expect(video).toContain("template?.buildPrompt(scene)");
+    expect(video).toMatch(/<textarea\s+id="director-dialogue"/);
+    expect(video).not.toContain("setDuration(next.defaultDuration)");
+    expect(video).toContain("!aspectChosen.current");
+    expect(video).toContain('clipMode === "new" || seconds >= 4');
     expect(voice).toContain('searchParams.get("script")');
     expect(voice).toContain("requestedScript?.fullScript ??");
     expect(library).toContain("/dashboard/script?script=");

@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { Asset, EditProject, TimelineClip } from "@contracts/workspace";
 import { insertChatAsset } from "./editor-chat-execution";
+import { effectiveTimelineClips } from "@contracts/timeline-mixer";
+import { clipLaneKind } from "@contracts/timeline-layers";
 import { bindPlannedGraphicSounds } from "@contracts/graphic-sound-cues";
 import {
   catalogAudioPlacement,
@@ -11,6 +13,7 @@ import {
   moveClipGroup,
   pasteClipGroup,
   replaceTimelineClip,
+  toggleTimelineLane,
 } from "./editor-manual";
 
 const parent = {
@@ -63,6 +66,24 @@ describe("graphic-linked catalog sound editing", () => {
     expect(at(inserted, "chat-clip-" + sound.id).graphicCue).toEqual(sound.graphicCue);
     expect(insertChatAsset(inserted, asset, sound.id, 0)).toBe(inserted);
     expect(() => insertChatAsset(fixture(), asset, sound.id, sound.start, sound.duration, sound.volume, sound.graphicCue)).toThrow(/existing graphic/);
+  });
+  it("follows explicit graphic visibility during playback without rewriting mixer choices", () => {
+    const original = fresh();
+    const lane = { kind: clipLaneKind(parent), number: 1 };
+    const hidden = toggleTimelineLane(original, lane, "hidden");
+    const audible = (project: EditProject) => effectiveTimelineClips(project)
+      .filter(c => c.track === "audio" && !c.muted).map(c => c.id);
+    expect(audible(hidden)).toEqual([unrelated.id]);
+    expect(at(hidden, sound.id)).toEqual(at(original, sound.id));
+    expect(audible(toggleTimelineLane(hidden, lane, "hidden")))
+      .toEqual([sound.id, unrelated.id]);
+    expect(audible(fixture({ ...parent, muted: true }, sound, unrelated))).toEqual([unrelated.id]);
+    const separatelyMuted = fixture(parent, { ...sound, muted: true }, unrelated);
+    expect(audible(separatelyMuted)).toEqual([unrelated.id]);
+    const video = { ...parent, id: "background", track: "video", graphic: undefined } as TimelineClip;
+    const solo = fixture(parent, sound, unrelated, video);
+    solo.trackSettings = [{ kind: "video", number: 1, soloPicture: true }];
+    expect(audible(solo)).toEqual([sound.id, unrelated.id]);
   });
   it("moves each explicitly linked sound once and preserves a separately placed occurrence of the same asset", () => {
     const result = moveClipGroup(

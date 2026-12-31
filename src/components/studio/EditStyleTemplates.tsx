@@ -1,6 +1,7 @@
 import { workspaceSaveError } from "@/lib/workspace-save-error";
 import {
   getStyleSaveProgress,
+  savedStyleArchive,
   setStyleSaveProgress,
   styleSaveKey,
 } from "@/lib/style-save-progress";
@@ -9,7 +10,6 @@ import { BookmarkPlus, Trash2 } from "lucide-react";
 import { useUiText } from "@/lib/i18n/ui";
 import { useWorkspace } from "@/providers/workspace";
 import {
-  platformApi,
   captureUploadRequestScope,
   verifyUploadRequestScope,
 } from "@/lib/platform-api";
@@ -114,7 +114,7 @@ export function SaveEditStyleTemplate({
     abort.current?.abort();
     const controller = new AbortController();
     abort.current = controller;
-    setStyleSaveProgress(jobKey, { phase: "saving", percent: 0 });
+    setStyleSaveProgress(jobKey, { phase: "saving" });
     const projectSnapshot = project ? structuredClone(project) : undefined;
     const snapshot = structuredClone(profile),
       templateName = name.trim();
@@ -175,22 +175,16 @@ export function SaveEditStyleTemplate({
       if (!saved.editStyleTemplates?.some(t => t.id === candidate.id))
         throw new Error(ui("Save failed"));
       setName("");
-      if (projectSnapshot && capabilities.uploads) {
-        try {
-          await platformApi.stylePreview(candidate.id, { scope, signal: controller.signal }, true);
-        } catch {
-          setStyleSaveProgress(jobKey, { phase: "saved", percent: 100 });
-          setMessage(`${ui("Style saved")} · MP4 · ${ui("Save failed")}`);
-          return;
-        }
-      }
       setMessage(ui("Style saved"));
-      setStyleSaveProgress(jobKey, { phase: "saved", percent: 100 });
-      onSaved?.();
+      const preview = await savedStyleArchive(
+        jobKey, candidate.id, onSaved,
+        projectSnapshot && capabilities.uploads ? { scope, signal: controller.signal } : undefined
+      );
+      if (preview?.phase === "saved" && preview.status === "failed")
+        setMessage(`${ui("Style saved")} · MP4 · ${ui("Save failed")}`);
     } catch (error) {
       setStyleSaveProgress(jobKey, {
         phase: "failed",
-        percent: 0,
         error: error instanceof Error ? error.message : ui("Save failed"),
       });
       setFailed(true);

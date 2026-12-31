@@ -19,6 +19,8 @@ import {
   catalogIntent,
   candidateScore,
   filmGateTerms,
+  filmGateRefills,
+  roadSoundTerms,
   labelMatch,
   type CatalogIntent,
   type ColorIntent,
@@ -277,6 +279,12 @@ export async function searchSharedCatalog(
       if (!terms.includes("gate")) terms.push("gate");
       result = await matches(terms);
     }
+  }
+  if (!result.total && options.kind === "audio") {
+    // Translating the whole query keeps modifiers and numeric labels intact.
+    const sound = roadSoundTerms(options.query ?? "");
+    if (sound && sound.join(" ") !== words.join(" "))
+      result = await matches(sound);
   }
   const { where, parameters, total } = result;
   const rows = await env.DB.prepare(
@@ -576,6 +584,7 @@ export interface CatalogCandidatePool {
   candidates: SharedMediaCatalogItem[];
   reserve: SharedMediaCatalogItem[];
   pinned: Set<string>;
+  replacementFamilies?: ReadonlyMap<string, string>;
   color: ColorIntent;
 }
 
@@ -649,6 +658,7 @@ export async function sharedCatalogPool(
     candidates: [...known.values()],
     reserve,
     pinned,
+    replacementFamilies: filmGateRefills(intent, [...known.values(), ...reserve]),
     color: intent.color,
   };
 }

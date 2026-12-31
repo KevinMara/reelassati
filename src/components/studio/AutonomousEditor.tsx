@@ -1,7 +1,12 @@
 import { delegatesEditChoices } from "@contracts/automatic-direction";
+import { MUTE_PREVIEW, MUTE_RANGE_ERROR, MUTE_SAVED, timedMuteIntent } from "@contracts/timed-mute";
+import { localMuteEdit } from "@/lib/local-mute-edit";
+import { missingClipSelection, muteSelectionOnly, needsClipSelection } from "@contracts/editor-chat-targets";
+import { editorChatClipLabels } from "@/lib/editor-chat-target";
 import { beginGradeRun } from "@/lib/grade-correction";
 import { savedGradeCorrection } from "@contracts/grade-correction";
 import { measureRecordedRhythm, measureRecordedDetails } from "@contracts/source-rhythm";
+import { recordedAudioHolds } from "@/lib/recorded-audio-protection";
 import { measureSourceContacts } from "@contracts/source-contact";
 import { cachedTimelineWaveform, TIMELINE_MEDIA_LIMITS, type TimelineWaveform } from "@/lib/timeline-media";
 import { confirmedEndingNotes } from "@contracts/ending-offer";
@@ -31,6 +36,8 @@ import {
 } from "@contracts/editor-chat-state";
 import { revealCorrection } from "@/lib/reveal-correction";
 import { applyAutonomousCaptionTreatment } from "@contracts/editorial-captions";
+import { projectWithActiveStyle } from "@contracts/edit-style-template";
+import { prepareStyleCaptions } from "@/lib/style-caption-transfer";
 import { placeFreshAutomaticCaptions } from "@contracts/automatic-caption-placement";
 import { withCaptionSides } from "@contracts/caption-side";
 import { automaticCaptionProtection } from "@contracts/automatic-caption-protection";
@@ -139,6 +146,7 @@ import type {
 import { AI_CREDIT_COSTS, timedCreditCost } from "@contracts/billing";
 import {
   AUTO_EDIT_DETAIL_LIMIT,
+  EDITOR_ASSISTANT_NAME,
   EDITOR_INPUT_LIMIT_HINT,
   oversizedAutoEditField,
 } from "@contracts/editor-chat";
@@ -226,12 +234,13 @@ export async function saveReferenceDirection(
 ) {
   const target = (w: WorkspaceDocument) => {
     const project = w.projects.find(p => p.id === projectId);
-    if (!current() || !project || project.editStyleTemplate ||
+    if (!current() || !project ||
         w.profile.email.toLowerCase() !== ownerEmail || selectedBrand(ownerEmail) !== brandId)
       throw new Error("The reference project changed before saving.");
     return project;
   };
-  const previous = target(getWorkspaceSnapshot()).referenceStyleBrief;
+  const selection = (p: EditProject) => JSON.stringify([p.referenceStyleBrief, p.editStyleTemplate]);
+  const previous = selection(target(getWorkspaceSnapshot()));
   const scope = await captureUploadRequestScope();
   if (!current()) return;
   if (scope.ownerEmail !== ownerEmail || scope.brandId !== brandId)
@@ -239,18 +248,23 @@ export async function saveReferenceDirection(
   await verifyUploadRequestScope(scope);
   if (!current()) return;
   await updateWorkspace(w => {
-    if (target(w).referenceStyleBrief !== previous)
+    if (selection(target(w)) !== previous)
       throw new Error("The reference project changed before saving.");
     return {
       ...w,
       projects: w.projects.map(p => p.id === projectId
-        ? { ...p, referenceStyleBrief: brief || undefined } : p),
+        ? {
+            ...p,
+            referenceStyleBrief: brief || undefined,
+            ...(brief.trim() || p.referenceStyleBrief?.trim() ? { editStyleTemplate: undefined } : {}),
+          }
+        : p),
     };
   });
 }
 
 export function AutonomousEditor({
-  project,
+  project: savedProject,
   onFinished,
   open,
   onOpenChange,
@@ -259,8 +273,10 @@ export function AutonomousEditor({
   activityHost,
   saveCorrection,
   retryActivityId,
+  selectedClipIds = [],
 }: {
   activityHost: HTMLElement | null;
+  selectedClipIds?: string[];
   saveCorrection?: SaveCorrection;
   retryActivityId?: string;
   onBusyChange: (busy: boolean) => void;
@@ -271,6 +287,7 @@ export function AutonomousEditor({
   onFinished: (summary: string) => void;
 }) {
   const ui = useUiText();
+  const project = projectWithActiveStyle(savedProject);
   const { workspace, getWorkspaceSnapshot, updateWorkspace, capabilities } =
     useWorkspace();
   const referenceOwner = workspace.profile.email.toLowerCase();
@@ -292,6 +309,13 @@ export function AutonomousEditor({
   const selectedActions = selectedAnalyzerDirection(project, style);
   const grade = gradeScope(project, style);
   const gradeOnly = grade?.range;
+  const clipMute = muteSelectionOnly(style) && selectedClipIds.length > 0;
+  // The full-project review range does not select clips. Only the local
+  // mute control can take a live selection from the timeline in this dialog.
+  const requiresSelection = !clipMute && needsClipSelection({ prompt: style, selectedClipIds: [] });
+  const mute = requiresSelection ? null : clipMute ? "selection" : timedMuteIntent(style, savedProject.duration);
+  const muteLabels = clipMute ? editorChatClipLabels(savedProject.clips, ui) : undefined;
+  const muteTitle = muteLabels && selectedClipIds.map(id => muteLabels.get(id)).join(" · ");
   const retryInput = retryActivityId
     ? project.editorChat?.messages.find(
         message => message.role === "user" && message.id === `${retryActivityId}-input`
@@ -303,7 +327,7 @@ export function AutonomousEditor({
   )?.text) || autoEditRetryDirection(retryInputs?.[0]);
   // The dialog stays mounted across closes and workspace refreshes. Use the
   // same project value for the command, eligibility checks and disclosure.
-  const referenceBrief = project.editStyleTemplate ? "" : (project.referenceStyleBrief ?? "");
+  const referenceBrief = project.referenceStyleBrief ?? "";
   const [referenceBusy, setReferenceBusy] = useState(false);
   const [referenceWrite, setReferenceWrite] = useState<{
     key: string; brief: string; error?: string;
@@ -605,7 +629,60 @@ export function AutonomousEditor({
   // Discard the choice on dismissal, account/brand switch or another retry.
   if (frameChoice && frameChoice !== frameRetryKey) setFrameChoice(undefined);
 
+  async function runLocalMute() {
+    if (!mute || busy || matching || referenceBusy || writing || runController.current ||
+        !claimBuild(runKey, 0)) return;
+    const controller = new AbortController();
+    runController.current = controller;
+    setBusy(true);
+    onBusyChange(true);
+    setFinished(false);
+    setCompletedSteps([]);
+    setFailure("");
+    setStatus(ui("Saving"));
+    try {
+      const summary = mute === "selection"
+        ? [ui("Mute audio"), muteTitle?.slice(0, 360)].join(" · ") : ui(MUTE_SAVED, mute);
+      const edit = localMuteEdit({
+        original: savedProject, id: createUuid(), prompt: style, summary, interval: mute,
+        selectedClipIds: clipMute ? selectedClipIds : undefined,
+      });
+      await updateWorkspace(current => {
+        const ownerEmail = current.profile.email.toLowerCase();
+        assertAutonomousRunCurrent(
+          { ownerEmail: referenceOwner, brandId: referenceBrand, projectId: project.id },
+          { ownerEmail, brandId: selectedBrand(ownerEmail), projectId: project.id,
+            projectExists: current.projects.some(p => p.id === project.id) },
+          controller.signal
+        );
+        return edit.update(current);
+      }, edit.undoRejected);
+      if (!mounted.current || controller.signal.aborted) return;
+      planCache.clear();
+      setQuote(undefined);
+      setStatus(summary);
+      setCompletedSteps([summary]);
+      setFinished(true);
+      onFinished(summary);
+    } catch (error) {
+      if (mounted.current && !controller.signal.aborted) {
+        setStatus("");
+        setFailure(ui(editorFailureMessage(error)));
+      }
+    } finally {
+      activeEditorProjects.delete(runKey);
+      if (runController.current === controller) {
+        runController.current = null;
+        if (mounted.current) {
+          setBusy(false);
+          onBusyChange(false);
+        }
+      }
+    }
+  }
+
   async function run(quoteOnly = false) {
+    if (mute !== undefined) return;
     if (sampled && (quoteOnly || !canReadFrames)) return;
     if (oversizedField || dialogueBlocked || grade === null) return;
     if (matching || referenceBusy || writing || runController.current) return;
@@ -903,7 +980,7 @@ export function AutonomousEditor({
       const keyFor = (current: WorkspaceDocument, base: EditProject) =>
         autonomousPlanCacheKey({
           scope,
-          project: base,
+          project: projectWithActiveStyle(base),
           assets: current.assets,
           brandKit: current.brandKit,
           savedReports: current.analyzerReports,
@@ -923,9 +1000,11 @@ export function AutonomousEditor({
       let verifiedRepeat = cached?.verifiedRepeat ?? false;
       let unverifiedPictures: string[] = [];
       let result: AutonomousPlanResult;
+      let recordingHolds: string[] = [];
       if (cached && inputsStillCurrent()) {
         working = cached.working;
         result = cached.result;
+        recordingHolds = cached.recordingHolds ?? [];
         if (verifiedRepeat === "takes")
           takeScope = createVerifiedTakeScope(expectedProject, working, runWorkspace.assets, expectedReports);
       } else {
@@ -1134,21 +1213,6 @@ export function AutonomousEditor({
           working.aspectRatio = blueprint.aspectRatio;
           working.frameRate = blueprint.frameRate;
         }
-        const captionTreatment = blueprint?.captionStyle
-          ? {
-              preset: blueprint.captionStyle,
-              appearance: blueprint.captionAppearance,
-            }
-          : working.editStyleTemplate?.profile.captionTreatment;
-        const protection = automaticCaptionProtection(working, unverifiedPictures);
-        if (!selection && !gradeOnly && captionTreatment && (working.transcript.length
-          ? !working.transcript.some(protection.overlaps)
-          : !protection.active)) {
-          working.captionStyle = captionTreatment.preset;
-          working.captionAppearance = structuredClone(
-            captionTreatment.appearance
-          );
-        }
         checkpoint();
         // Plan against the actual retained occurrences. All subsequent audio,
         // pictures and cue times refer to this edit. A directed range wins.
@@ -1191,7 +1255,7 @@ export function AutonomousEditor({
             : "",
           useFrames
             ? planningStills(working, runWorkspace.assets, signal, undefined, "timed-frames", gradeOnly, copy)
-            : planningStills(working, runWorkspace.assets, signal, undefined, undefined, undefined, copy),
+            : planningStills(working, runWorkspace.assets, signal, undefined, undefined, undefined, copy, automaticChoices && !selection),
           automaticChoices && automaticDuration && durationMode === "none" && !reviewedDialogue &&
               !referenceBrief && !chosenCaptions && !project.transcript.length && project.clips.length === 1
             ? measureAnswerHold(working, runWorkspace.assets, signal, a =>
@@ -1240,9 +1304,14 @@ export function AutonomousEditor({
         checkCopyInputs();
         if (selection) assertAnalyzerPreparation(project, working);
         activeSourceRequest = "planning";
+        // Keep the prepared track in the quote cache. The planner sees the
+        // resolved look, then Build checks all admitted words against it.
+        const planningProject = captions && !selection && !gradeOnly
+          ? prepareStyleCaptions(working, style, unverifiedPictures).project
+          : working;
         result = await platformApi.generateEditPlan(
           {
-            project: working,
+            project: planningProject,
             ...(useFrames ? { sourceMode: "timed-frames" as const } : {}),
             ...(measuredLabelChanges.length ? { measuredLabelChanges } : {}),
             ...(contactPeaks.length ? { contactPeaks } : {}),
@@ -1290,8 +1359,14 @@ export function AutonomousEditor({
           if (asset) working = revealCorrection(working, measuredLabelChanges, style.trim(),
             readyWaves.get(asset.id) ?? cachedTimelineWaveform(asset));
         }
+        // Freeze local omissions with the untouched response. A matching Build
+        // can reuse its quote even after waveform eviction, without replanning.
+        if (recordedRhythm && automaticDuration && durationMode === "none" &&
+            !selection && !chosenCaptions && !verifiedRepeat && !result.stockMedia?.length)
+          recordingHolds = recordedAudioHolds(working, runWorkspace.assets, style, result.changes,
+            a => readyWaves.get(a.id) ?? cachedTimelineWaveform(a));
         if (useFrames) savedSteps.push(ui("K3 planned from sampled frames."));
-        else if (inputsStillCurrent()) planCache.write(cacheKey, working, result, verifiedRepeat);
+        else if (inputsStillCurrent()) planCache.write(cacheKey, working, result, verifiedRepeat, recordingHolds);
       }
       checkpoint();
       if (selection) {
@@ -1314,10 +1389,16 @@ export function AutonomousEditor({
       // list. A deferred caption must not come back after save and reopen.
       const rejectedCaptions: EditOperation[] = [];
       const admittedChanges = result.changes.filter(op => {
+        if (recordingHolds.includes(op.id)) return false;
         if (op.type !== "caption" || (captions && !protectedCaptions.overlaps(op))) return true;
         rejectedCaptions.push(op);
         return false;
       });
+      const savedCaptions = captions && !selection && !gradeOnly
+        ? prepareStyleCaptions(working, style, unverifiedPictures, admittedChanges)
+        : undefined;
+      if (savedCaptions) working = savedCaptions.project;
+      const adjustment = savedCaptions?.adjustment;
       if (!selection && captions && (!useFrames || !unverifiedPictures.length ||
         (working.transcript.length > 0 && !working.transcript.some(protectedCaptions.overlaps))))
         working = applyAutonomousCaptionTreatment(
@@ -1388,6 +1469,7 @@ export function AutonomousEditor({
       changesToApply = graphicReview.changes;
       if (selection) assertAnalyzerOperations(selection, changesToApply);
       if (gradeOnly) checkGrade(project, gradeOnly, changesToApply);
+      if (recordingHolds.length) graphicReview.omittedRecordingChanges = recordingHolds;
       if (pauses.held.length) {
         graphicReview.omittedPauses = pauses.held.filter(op => op.type === "silence" && !pauses.pictureHolds?.has(op.id)).map(op => op.id);
         if (pauses.pictureHolds?.size) graphicReview.omittedPictureCuts = [...pauses.pictureHolds];
@@ -1408,6 +1490,10 @@ export function AutonomousEditor({
         ],
         decisionEvidence?.sources
       );
+      // A local omission is valid only for the same recording and timeline,
+      // including while a network proposal or a local check was pending.
+      if (recordingHolds.length && !inputsStillCurrent())
+        throw new Error(ui("Your edit changed. Please try again with the current timeline."));
       let receiptReview = autonomousReceiptReview(
         graphicReview,
         result.qualityReview?.withdrawn,
@@ -1437,19 +1523,21 @@ export function AutonomousEditor({
           receiptReview,
           ui,
           editorialCoverage,
-          result.stockReview
+          result.stockReview,
+          adjustment
         );
         const previewStatus =
-          previewReceipt.status === "partial"
+          previewReceipt.status === "partial" || adjustment
             ? previewReceipt.details.join(" ")
             : ui("Your edit plan is ready.");
         await saveActivity(
           previewStatus,
           "ready",
           undefined,
-          pauses.held.length || receiptReview.omittedSounds?.some(c => c.missingGraphic) ? undefined : result.summary,
+          adjustment || recordingHolds.length || pauses.held.length ||
+            receiptReview.omittedSounds?.some(c => c.missingGraphic) ? undefined : result.summary,
           previewReceipt.details,
-          pauses.held.length ? endingNotes : result.editorialNotes,
+          adjustment || recordingHolds.length || pauses.held.length ? endingNotes : result.editorialNotes,
           editorialCoverage,
           result.styleExampleUse
         );
@@ -1464,10 +1552,12 @@ export function AutonomousEditor({
         ...(receiptReview.omittedPauses ?? []),
         ...(receiptReview.omittedPictureCuts ?? []),
         ...(receiptReview.omittedSpeechTrims ?? []),
+        ...recordingHolds,
       ]);
-      if (withheld.size && !changesToApply.length && !preparationCategories.length) {
+      if ((withheld.size || (adjustment && working.aspectRatio === project.aspectRatio &&
+        working.frameRate === project.frameRate)) && !changesToApply.length && !preparationCategories.length) {
         editorialCoverage = captionReceiptCoverage(editorialCoverage, blockedText, rejectedCaptions);
-        const receipt = autonomousResultReceipt("", [], receiptReview, ui, editorialCoverage, result.stockReview);
+        const receipt = autonomousResultReceipt("", [], receiptReview, ui, editorialCoverage, result.stockReview, adjustment);
         decisionEvidence = appliedEvidence(decisionEvidence, working.clips, [], []);
         await saveActivity(receipt.summary, receipt.status, [], undefined, receipt.details, endingNotes, editorialCoverage);
         setFinished(true);
@@ -1753,14 +1843,16 @@ export function AutonomousEditor({
       // When the saved scene evidence is incomplete a generated description
       // may attribute a sampled decision to an unavailable video review.
       // Keep the factual steps, applied categories and coverage warning.
-      const withholdDraft = omittedCaption || (useFrames && editorialCoverage?.status === "partial");
+      const withholdDraft = adjustment || recordingHolds.length || omittedCaption ||
+        (useFrames && editorialCoverage?.status === "partial");
       const receipt = autonomousResultReceipt(
         correction || withholdDraft ? "" : result.summary,
         [...appliedOperations, ...preparationCategories],
         receiptReview,
         ui,
         editorialCoverage,
-        result.stockReview
+        result.stockReview,
+        adjustment
       );
       steps.push({
         label:
@@ -1861,7 +1953,7 @@ export function AutonomousEditor({
       }
     }
   }
-  const activity = busy && !finished && !failure && (
+  const activity = mute === undefined && busy && !finished && !failure && (
     <section
       aria-label={ui("Auto-edit activity")}
       className="reel-activity space-y-3 py-3"
@@ -2023,13 +2115,21 @@ export function AutonomousEditor({
                         aria-label={ui("Autonomous editing style")}
                         rows={3}
                         value={style}
-                        onChange={e => setStyle(e.target.value)}
+                        onChange={e => {
+                          setStyle(e.target.value);
+                          if (mute !== undefined || timedMuteIntent(e.target.value, savedProject.duration) !== undefined) {
+                            setFailure("");
+                            setStatus("");
+                            setFinished(false);
+                          }
+                        }}
                         placeholder={ui(
                           "Premium skincare demo. Clean editorial captions, a fast before/after opening, subtle fades, warm colour, and a quiet product close-up at the end."
                         )}
                         className="mt-2 w-full rounded-lg border border-border bg-background p-2.5 text-xs leading-relaxed"
                       />
                     </label>
+                    {mute === undefined && <>
                     <div className="mt-2 flex gap-2">
                       {(["presets", "options"] as const).map(panel => (
                         <button
@@ -2217,10 +2317,28 @@ export function AutonomousEditor({
                         </label>
                       </div>
                     )}
+                    </>}
                   </div>
                 </div>
               </div>
               <div className="space-y-2">
+                {mute === null ? (
+                  <p role="alert" className="text-sm text-destructive">
+                    {requiresSelection
+                      ? ui("{{name}} editing chat", { name: EDITOR_ASSISTANT_NAME }) + " · " + ui(missingClipSelection)
+                      : ui(MUTE_RANGE_ERROR)}
+                  </p>
+                ) : mute ? (
+                  <button type="button" disabled={busy || matching || referenceBusy || Boolean(writing)}
+                    onClick={() => void runLocalMute()}
+                    className="ai-magic flex w-full items-center justify-center gap-2 rounded-lg px-3 py-2.5 text-sm font-medium disabled:opacity-40">
+                    {busy && <Loader2 className="h-4 w-4 animate-spin" />}
+                    {mute === "selection" ? <>
+                      <span className="min-w-0 truncate" title={muteTitle}>{ui("Mute audio")} · {muteTitle}</span>
+                      <span className="shrink-0">0 {ui("credits")}</span>
+                    </> : ui(MUTE_PREVIEW, mute)}
+                  </button>
+                ) : <>
                 {missingDialogue && (
                   <div className="flex flex-wrap items-center gap-2 text-sm" role="status">
                     <span>{ui("This edit used a dialogue file.")}</span>
@@ -2319,6 +2437,7 @@ export function AutonomousEditor({
                     {ui("Stop remaining steps")}
                   </button>
                 )}
+                </>}
               </div>
             </div>
             {failure && (

@@ -1,5 +1,7 @@
 import { twoViewUi } from "./locales/ui-two-view";
 import { numberHoldUi } from "./locales/ui-number-hold";
+import { styleCaptionUi } from "./locales/ui-style-captions";
+import { timedMuteUi } from "./locales/ui-timed-mute";
 import { brandSettingsUi } from "./locales/ui-brand-settings";
 import { serviceSettingsUi } from "./locales/ui-service-settings";
 import { nativeRevealUi } from "./locales/ui-native-reveal";
@@ -169,6 +171,8 @@ export function loadUiLocale(
       ...clippingUi[code],
       ...twoViewUi[code],
       ...numberHoldUi[code],
+      ...styleCaptionUi[code],
+      ...timedMuteUi[code],
       ...referenceAspectUi[code],
       ...sharedCatalogUi[code],
       ...editorRedesignUi[code],

@@ -24,7 +24,8 @@ function ease(p: string, easing: VisualEasing) {
 /** Fixed-size inverse affine sampling avoids dynamic scale/rotate frame clipping. */
 export function visualRenderFilter(
   clip: TimelineClip,
-  canvas?: { width: number; height: number }
+  canvas?: { width: number; height: number },
+  sampling?: { frameRate: number; firstSample: number }
 ): string {
   if (!clip.visual) return "";
   const v = normalizeVisual(clip.visual),
@@ -48,7 +49,17 @@ export function visualRenderFilter(
         a[key] === b[key]
           ? n(a[key])
           : `(${n(a[key])}+${n(b[key] - a[key])}*${p})`;
-      expr = `if(lt(${progress},${n(b.at)}),${value},${expr})`;
+      if (a.easing === "hold" && sampling) {
+        // A rounded fraction can shift a hard change by a whole frame.
+        // Match the source sampler's first frame on or after the boundary.
+        // T retains the original phase through trims and native batches.
+        const { frameRate, firstSample } = sampling;
+        const seconds = (clock.start - firstSample + b.at * clock.duration) / speed;
+        const frame = Math.ceil(seconds * frameRate - 1e-7);
+        expr = `if(lt(round(T*${frameRate}),${frame}),${n(a[key])},${expr})`;
+      } else {
+        expr = `if(lt(${progress},${n(b.at)}),${value},${expr})`;
+      }
     }
     return expr;
   }

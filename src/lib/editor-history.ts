@@ -38,8 +38,8 @@ export function restoreEditorRevision(
   const revision = project.revisions[index];
   if (!revision) return project;
   const duration = revision.duration ?? contentDuration(revision.clips);
-  // Only crossing a recorded Auto-edit toggles its decisions. Manual steps,
-  // older snapshots and separate chat approvals carry no such marker.
+  // Auto-edit and chat revisions toggle only their own recorded decisions.
+  // Manual steps, older snapshots and unrelated approvals carry no marker.
   const from = currentRevisionIndex(project);
   const hidden = new Set(Array.isArray(project.undoneAutoEditKeys) ? project.undoneAutoEditKeys : []);
   for (let i = Math.min(from, index) + 1; i <= Math.max(from, index); i++) {

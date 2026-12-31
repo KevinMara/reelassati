@@ -157,7 +157,13 @@ export default function CoachingPage() {
               )}
             </p>
           </div>
-          <div className="divide-y divide-border">
+          <div className="px-4 pb-4">
+            <PostComparison
+              coach
+              key={JSON.stringify([workspace.profile.email, selectedBrand(workspace.profile.email)])}
+            />
+          </div>
+          <div className="divide-y divide-border border-t border-border">
             {report.actions.map((action, index) => (
               <article key={action.key} className="flex gap-4 px-5 py-5">
                 <span
@@ -181,12 +187,6 @@ export default function CoachingPage() {
                 </div>
               </article>
             ))}
-          </div>
-          <div className="px-4 pb-4">
-            <PostComparison
-              coach
-              key={JSON.stringify([workspace.profile.email, selectedBrand(workspace.profile.email)])}
-            />
           </div>
         </section>
         <aside className="rounded-xl border border-border bg-surface p-5">

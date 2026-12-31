@@ -1,4 +1,5 @@
 import { shortCanvasColor } from "./short-canvas";
+import { measuredAacFile } from "./render-aac";
 import { normalizeVisual } from "@contracts/clip-visual";
 import { colorGradeFilter, matrixColorLookup } from "./color-grade";
 import { visualLayerSourceFilter } from "./visual-layer-rendering";
@@ -17,6 +18,7 @@ import type { Asset, EditProject, TimelineClip } from "@contracts/workspace";
 import { normalizeGraphic } from "@contracts/motion-graphics";
 import { graphicAssEvents } from "./graphic-ass";
 import { audioMixFilter } from "@contracts/audio-mix";
+import { gradeAudioSpans } from "./render-grade-audio";
 import { timelineTrackGain } from "@contracts/timeline-mixer";
 import {
   exportDimensions,
@@ -26,6 +28,7 @@ import {
   type ExportSettings,
 } from "@contracts/export-settings";
 import { effectiveTimelineClips } from "@contracts/timeline-mixer";
+import { replacementExportClips } from "@contracts/replacement-cues";
 import { sourceClockArguments, type RenderSourceMetadata } from "./render-source-probe";
 
 const number = (n: number) => Number(n.toFixed(4));
@@ -110,7 +113,7 @@ export function buildRenderPlan(
     project.frameRate
   );
   const fileType = exportFileType(format);
-  const effectiveClips = effectiveTimelineClips(project);
+  const effectiveClips = replacementExportClips(project, effectiveTimelineClips(project), assets, frameRate);
   const mediaClips = effectiveClips
     .filter(c => c.track !== "captions" && !c.graphic)
     .sort(compareTimelineLayers);
@@ -160,7 +163,9 @@ export function buildRenderPlan(
     format === "mp4" &&
     includeAudio &&
     !swatch &&
-    !effectiveClips.some(c => c.graphic) &&
+    // Ordinary graphics share the subtitles pass. A short title must not
+    // change the color conversion of the footage before or after it.
+    !effectiveClips.some(c => c.graphic?.native) &&
     pictures.length > 0 &&
     pictures.every(c => {
       const asset = sources.get(c.assetId!)!;
@@ -176,8 +181,13 @@ export function buildRenderPlan(
   const filters = [
     `color=c=${baseColor}:s=${width}x${height}:r=${frameRate}:d=${number(duration)}[base]`,
   ];
+  const audioFilters = new Set<string>();
+  const addAudioFilter = (filter: string) => {
+    filters.push(filter);
+    audioFilters.add(filter);
+  };
   if (includeAudio)
-    filters.push(
+    addAudioFilter(
       `anullsrc=r=48000:cl=stereo,atrim=end_sample=${Math.round(duration * 48000)}[silence]`
     );
   // The preparation pass can request two bounded seeks. Authorization
@@ -208,6 +218,7 @@ export function buildRenderPlan(
       mediaClips[i].inPoint + mediaClips[i].duration < proof.end);
   let visual = "base";
   const audio = ["silence"];
+  const sound = gradeAudioSpans(project, mediaClips);
   mediaClips.forEach((clip, index) => {
     const asset = sources.get(clip.assetId!)!;
     const speed = clip.speed ?? 1;
@@ -258,27 +269,33 @@ export function buildRenderPlan(
       );
       visual = `layer${index}`;
     }
-    if (includeAudio && audioIds.has(asset.id) && !clip.muted && volume > 0) {
-      const start = audioTime(clip.inPoint);
-      const end = audioTime(clip.inPoint + clip.duration * speed);
+    const span = sound[index];
+    if (span && includeAudio && audioIds.has(asset.id) && !span.muted && volume > 0) {
+      const start = audioTime(span.inPoint);
+      const end = audioTime(span.inPoint + span.duration * speed);
       const trim = `start=${start}:end=${end}`;
       const resample = "aresample=48000:async=1:first_pts=0";
       // Place each clip once on the output sample clock. An integer
       // millisecond delay shifts the two fractional 30 fps phases by 16 samples.
-      const delay = Math.round(clip.start * 48000);
+      const delay = Math.round(span.start * 48000);
       // A 44.1 kHz source can produce one extra sample after conversion.
       // Bound the unity-speed span using the same clock as its successor.
       const limit = speed === 1
-        ? `atrim=end_sample=${Math.round((clip.start + clip.duration) * 48000) - delay},`
+        ? `atrim=end_sample=${Math.round((span.start + span.duration) * 48000) - delay},`
         : "";
       // The 312-sample Opus pre-skip puts packet starts on half milliseconds.
       // Restore that sample phase (648 samples at 13.5 ms, reported at 14 ms)
       // before enforcing real gaps. Both thresholds must be below one tick
       // (1 ms), or a lost gap can pull excluded speech into a partial clip.
-      const beforeTrim =
-        metadata?.webmOpusPreroll && clip.inPoint > 0
-          ? `asettb=1/48000,asetpts='PTS-mod(N,48)',${resample}:min_hard_comp=0.0005:min_comp=0.0005,`
-          : "";
+      // For a verified zero start, enforce the source endpoint *before*
+      // resampling. Otherwise a collapsed gap can pull later words into a cut.
+      const fromZero = metadata?.webmOpusPreroll && span.inPoint === 0 && speed === 1 &&
+        (metadata.webmOpusClockThrough ?? 0) >= end;
+      const clock = "asettb=1/48000,asetpts='PTS-mod(N,48)',";
+      const align = `${resample}:min_hard_comp=0.0005:min_comp=0.0005`;
+      const beforeTrim = fromZero ? clock :
+        metadata?.webmOpusPreroll && span.inPoint > 0 ? `${clock}${align},` : "";
+      const afterTrim = fromZero ? align : resample;
       const tempo =
         speed < 0.5
           ? `atempo=0.5,atempo=${speed / 0.5}`
@@ -287,12 +304,15 @@ export function buildRenderPlan(
             : speed === 1
               ? ""
               : `atempo=${speed}`;
-      filters.push(
-        `[${index}:a]${beforeTrim}atrim=${trim},asetpts=PTS-round(${start}/TB),${resample},${limit}${tempo ? `${tempo},` : ""}${audioMixFilter(clip, timelineTrackGain(project, clip))},adelay=${delay}S:all=1[a${index}]`
+      addAudioFilter(
+        `[${index}:a]${beforeTrim}atrim=${trim},asetpts=PTS-round(${start}/TB),${afterTrim},${limit}${tempo ? `${tempo},` : ""}${audioMixFilter(span, timelineTrackGain(project, span))},adelay=${delay}S:all=1[a${index}]`
       );
       audio.push(`a${index}`);
     }
   });
+  // Preserve the original media indexes without adding picture-only seeks
+  // or rendered title inputs to the audio pass.
+  const audioInputs = !prepareOnly && format === "mp4" && audio.length > 1 ? args.slice() : undefined;
   // Leave the original Opus inputs and their sample clocks intact.
   // Seek video alone. Undo FFmpeg's seek rebasing and the verified 7 ms
   // container shift before the existing 12 MHz sampling filter.
@@ -399,22 +419,37 @@ export function buildRenderPlan(
     );
     visual = "encoded";
   }
-  if (includeAudio)
-    filters.push(
-      `${audio.map(a => `[${a}]`).join("")}amix=inputs=${audio.length}:normalize=0:duration=longest,alimiter=limit=0.95:level=0:latency=1,atrim=end_sample=${Math.round(duration * 48000)}[audio]`
-    );
+  const mix = (ceiling: number) =>
+    `${audio.map(a => `[${a}]`).join("")}amix=inputs=${audio.length}:normalize=0:duration=longest,alimiter=limit=${ceiling}:level=0:latency=1,atrim=end_sample=${Math.round(duration * 48000)}[audio]`;
+  // Encode the normal mix separately for measurement. If the check fails
+  // or AAC reconstructs a peak at full scale, leave room for that transient.
+  const normalMix = audioInputs && [...audioFilters, mix(.95)].join(";");
+  if (includeAudio) addAudioFilter(mix(format === "mp4" ? .6 : .95));
   const videoRate =
     resolution === 720
       ? 6_000_000
       : resolution === 1080
         ? 12_000_000
         : 40_000_000;
-  args.push(
+  // The shipped Opus encoder crashes on non-silent stereo; Vorbis fully decodes.
+  const audioCodec = includeAudio
+    ? ["-c:a", format === "mp4" ? "aac" : "libvorbis", "-b:a", "128k"]
+    : [];
+  const timing = [
+    "-t",
+    String(includeAudio ? audioTime(duration) : number(duration)),
+    // The MP4 movie clock otherwise rounds the AAC edit list to milliseconds.
+    ...(format === "mp4" && includeAudio ? ["-movie_timescale", "48000"] : []),
+    ...(format === "mp4" ? ["-movflags", "+faststart"] : ["-f", "webm"]),
+  ];
+  const movie = (reuse: boolean) => [
+    ...args,
+    ...(reuse ? ["-i", measuredAacFile] : []),
     "-filter_complex",
-    filters.join(";"),
+    (reuse ? filters.filter(f => !audioFilters.has(f)) : filters).join(";"),
     "-map",
     `[${visual}]`,
-    ...(includeAudio ? ["-map", "[audio]"] : ["-an"]),
+    ...(includeAudio ? ["-map", reuse ? `${args.filter(a => a === "-i").length}:a:0` : "[audio]"] : ["-an"]),
     "-r",
     String(frameRate),
     ...(format === "mp4"
@@ -451,19 +486,16 @@ export function buildRenderPlan(
           "-color_primaries", "bt709", "-color_trc", "bt709",
         ]
       : []),
-    // The shipped Opus encoder crashes on non-silent stereo; Vorbis fully decodes.
-    ...(includeAudio
-      ? ["-c:a", format === "mp4" ? "aac" : "libvorbis", "-b:a", "128k"]
-      : []),
-    "-t",
-    String(includeAudio ? audioTime(duration) : number(duration)),
-    // The MP4 movie clock otherwise rounds the AAC edit list to milliseconds.
-    ...(format === "mp4" && includeAudio ? ["-movie_timescale", "48000"] : []),
-    ...(format === "mp4" ? ["-movflags", "+faststart"] : ["-f", "webm"]),
-    fileType.filename
-  );
+    ...(reuse ? ["-c:a", "copy"] : audioCodec),
+    ...timing,
+    fileType.filename,
+  ];
   return {
-    args,
+    args: movie(false),
+    aacTrial: audioInputs && normalMix ? {
+      encode: [...audioInputs, "-filter_complex", normalMix, "-map", "[audio]", ...audioCodec, ...timing, measuredAacFile],
+      reuse: movie(true),
+    } : undefined,
     inputs,
     luts,
     gradeLuts,

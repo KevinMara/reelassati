@@ -1,5 +1,5 @@
 import { it, expect } from "vitest";
-import type { EditProject, TimelineClip } from "./workspace";
+import type { Asset, EditProject, TimelineClip } from "./workspace";
 import { creativeDirection } from "./creative-direction";
 import { buildEditorialSpeechEvidence } from "./editorial-evidence";
 import { planningFootage, encodeEditRequest } from "./planning-footage";
@@ -59,13 +59,25 @@ it("carries both timed statements through a rate change, even without displayed 
   const directions = () => creativeDirection(p, undefined, undefined, [], undefined, undefined, true,
     { assets: [], packet: [] });
   const result = directions();
-  expect(result.continuity.statementPairs).toEqual([{ clipId: "take", at: 3.5, pivot: 5.15, until: 7.5 }]);
+  expect(result.continuity.statementPairs).toEqual([{ clipId: "take", at: 3.5, pivot: 5.15, until: 7.5,
+    former: [{ at: 3.5, until: 5 }] }]);
   expect(result.options.some(o => o.cut.includes("statementPairs"))).toBe(true);
   expect(result.options.at(-1)?.form).toBe("preserve");
   expect(JSON.stringify(result)).not.toContain("Use the road");
   expect(creativeDirection(p).continuity.statementPairs).toBeUndefined();
   expect(creativeDirection(p, undefined, undefined, [], undefined, undefined, true,
     { assets: [], packet: [], multilingual: true }).continuity.statementPairs).toBeUndefined();
+  const rows = p.sourceSpeech[0].segments;
+  const reply = { id: "yes", start: 4.2, end: 4.5, text: "Yes.", speaker: "A" };
+  rows.splice(1, 0, reply);
+  expect(directions().continuity.statementPairs).toEqual(result.continuity.statementPairs);
+  for (const change of [{ text: "No." }, { speaker: "Q" }, { end: 5.01 }]) {
+    rows[1] = { ...reply, ...change };
+    expect(directions().continuity.statementPairs).toBeUndefined();
+  }
+  rows.splice(1, 1, reply, { ...reply, id: "also", start: 4.6, end: 4.8 });
+  expect(directions().continuity.statementPairs).toBeUndefined();
+  rows.splice(1, 2);
   const uncertain = buildEditorialSpeechEvidence(p);
   uncertain[2].provisionalWords = [{ wordIndex: 0, reason: "wording" }];
   expect(creativeDirection(p, undefined, uncertain, [], undefined, undefined, true,
@@ -235,6 +247,60 @@ it("protects the timing of an observed reaction without inventing one in a stati
   }
   for (const text of ["A presenter waits in silence.", "The title reads “double take”", "She does not flinch."])
     expect(options(text).map(row => row.form)).not.toContain("reaction");
+});
+it("compares a supplied closing laugh only with an intact original and a complete spoken setup", () => {
+  const p = makeProject("The presenter chuckles.");
+  Object.assign(p.clips[0], {
+    start: 0, inPoint: 0, outPoint: 12, duration: 12, speed: 1, muted: false, volume: 1,
+  });
+  const review = p.sourceReviews![0];
+  review.audio = "present";
+  review.visualProtection = {
+    version: 1, sourceDuration: 12, coverage: "unknown", regions: [], reviewedRanges: [], observedText: [],
+  };
+  const laugh = review.observations![1];
+  review.observations = [laugh];
+  Object.assign(laugh, { start: 10.75, end: 11.9, audioEvidence: "A soft chuckle." });
+  p.sourceSpeech = [{ assetId: "a", segments: [
+    { id: "last", start: 0.3, end: 10.3, text: "We never saw it again." },
+  ] }];
+  const a = { id: "a", kind: "video", status: "ready", duration: 12 } as const;
+  const compare = (project: EditProject, packet: "original" | "stills" = "original") =>
+    creativeDirection(project, undefined, undefined, [], undefined, undefined, true,
+      { assets: [a as Asset], packet: [{ assetId: "a", input: packet }] });
+  const single = compare(p);
+  expect(single.options.map(o => o.form)).toEqual(["explanation", "reaction", "preserve"]);
+  expect(single.options[1].anchors).toEqual([
+    { clipId: "take", at: 10.75, until: 11.9, basis: "picture" },
+  ]);
+  const plain = compare(p, "stills");
+  expect(single.options.filter(o => o.form !== "reaction")).toEqual(plain.options);
+  const none = (v: ReturnType<typeof creativeDirection>) =>
+    expect(v.options.map(o => o.form)).not.toContain("reaction");
+  none(compare(p, "stills"));
+  none(creativeDirection(p));
+  none(compare({ ...p, sourceSpeech: [] }));
+  none(compare({ ...p, referenceStyleBrief: "Direct this as a quiet exchange." }));
+  none(compare({ ...p, editStyleTemplate: {} as never }));
+  none(compare({ ...p, lastCommand: "Use my original cut." }));
+  for (const change of [{ muted: true }, { volume: 0 }, { hidden: true }, { outPoint: 11.7 },
+    { visual: { opacity: 0 } as never }, { fit: "cover" as const }]) {
+    none(compare({ ...p, clips: [{ ...p.clips[0], ...change }] }));
+  }
+  for (const change of [{ audio: "absent" as const }, { audio: "unknown" as const },
+    { visualProtection: undefined }, { visualProtection: { ...review.visualProtection, sourceDuration: 15 } },
+    { observations: [laugh, { ...laugh, start: 11.5 }] }]) {
+    none(compare({ ...p, sourceReviews: [{ ...review, ...change }] }));
+  }
+  for (const change of [
+    { start: 9 }, { visualEvidence: "The speaker smiles." },
+    { visualEvidence: "The title reads “The presenter chuckles.”" },
+    { visualEvidence: "The presenter may laugh." }, { visualEvidence: "A listener laughs." },
+    { audioEvidence: "Room tone." }, { audioEvidence: "A voice over laughter." },
+    { confidence: .5 }, { confidence: null },
+  ]) {
+    none(compare({ ...p, sourceReviews: [{ ...review, observations: [{ ...laugh, ...change }] }] }));
+  }
 });
 it("keeps an audible bilingual exchange without captions and drops silent labels", () => {
   const p = makeProject("Presenter in a quiet room.");

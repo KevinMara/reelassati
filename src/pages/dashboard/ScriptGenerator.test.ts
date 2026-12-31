@@ -1,6 +1,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter } from "react-router-dom";
+import { ComparisonSession, createComparisonSession } from "@/components/analytics/comparison-handoff";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createEmptyWorkspace,
@@ -33,6 +34,8 @@ vi.mock("@/components/studio/ReferenceStylePanel", () => ({
 }));
 
 import ScriptGenerator from "./ScriptGenerator";
+import VideoGenerator from "./VideoGenerator";
+import { updateScriptDraft } from "@/lib/script-visual-plan";
 
 beforeEach(() => {
   vi.stubGlobal("sessionStorage", { getItem: () => null });
@@ -77,6 +80,26 @@ describe("script workspace bootstrap ownership", () => {
       render("/dashboard/script?experiment=unexpectedMeter")
     ).not.toContain("unexpectedMeter");
   });
+  it("shows a matched comparison only on its explicit Script handoff", () => {
+    const session = createComparisonSession();
+    session.send("script-test", "/dashboard/script?experiment=payoff", {
+      platform: "youtube", age: 168, reach: "higher", shares: "lower",
+      earlierWeak: { reach: "lower" },
+    });
+    const display = (ticket: string) => renderToStaticMarkup(createElement(
+      MemoryRouter,
+      { initialEntries: [{ pathname: "/dashboard/script", search: "?experiment=payoff",
+        state: { comparisonTicket: ticket } }] },
+      createElement(ComparisonSession.Provider, { value: session }, createElement(ScriptGenerator))
+    ));
+    const selected = display("script-test");
+    expect(selected).toContain("Earlier result below median");
+    expect(selected).toContain("Organic post · 168 h");
+    expect(selected).toContain('<option value="youtube" selected="">YouTube Shorts</option>');
+    expect(display("stale")).toContain("Hypothesis only");
+    expect(display("stale")).not.toContain("Earlier result below median");
+  });
+
   it("starts a new brief with Instagram and readable tone labels", () => {
     const html = render("/dashboard/script");
     expect(html).toContain(
@@ -134,5 +157,47 @@ describe("script workspace bootstrap ownership", () => {
     expect(html).toContain("Free to use · no AI credits");
     expect(html).not.toContain("No writing plan is stored");
     expect(draft.writingPack).toBeUndefined();
+  });
+});
+
+describe("saved script to video handoff", () => {
+  it("keeps a held selection out of the dialogue fallback and shows the supported replacement from zero", () => {
+    const draft = state.workspace!.scripts[0];
+    const hook = "Who won?", body = "Zoe won gold. Kim won silver.";
+    const bad = "Zoe won silver.", good = "Zoe won gold.";
+    const fullScript = hook + " " + body;
+    Object.assign(draft, { hook, body, cta: "", fullScript });
+    draft.writingPack = {
+      version: 1, clock: "planned", scriptText: fullScript,
+      hooks: Array.from({ length: 10 }, (_, i) => ({
+        rank: i + 1, spoken: [hook, bad, good][i] ?? "Alternative " + i,
+        screenText: "Screen " + i, reason: "Show the results.",
+        visual: "Open on the medal ceremony.", payoffBeat: 2,
+      })),
+      beats: [
+        { start: 0, end: 3, spoken: hook, visual: "An empty track.", screenText: "" },
+        { start: 3, end: 30, spoken: body, visual: "Show the table.", screenText: "" },
+      ],
+      alternateCtas: ["One.", "Two."],
+    };
+    const video = (opening: string) => {
+      state.workspace!.scripts[0] = updateScriptDraft(draft, "hook", opening);
+      return renderToStaticMarkup(
+        createElement(
+          MemoryRouter, { initialEntries: ["/dashboard/video?script=" + draft.id] },
+          createElement(VideoGenerator)
+        )
+      );
+    };
+    const rejected = video(bad);
+    expect(rejected).toContain("Check factual claims");
+    expect(rejected).not.toContain(bad);
+    const accepted = video(good);
+    expect(accepted).toContain("Planned time · 0–3s");
+    expect(accepted).toContain("Spoken · " + good);
+    expect(accepted).toContain("On screen · Screen 2");
+    expect(accepted).toContain("Open on the medal ceremony.");
+    expect(accepted).not.toContain("An empty track.");
+    expect(accepted).not.toContain("revise the beat plan");
   });
 });

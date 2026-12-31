@@ -2,7 +2,8 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createRequire } from "node:module";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import type { Asset, EditProject } from "@contracts/workspace";
+import { applyEditOperation } from "@contracts/edit-timeline";
+import type { Asset, EditOperation, EditProject } from "@contracts/workspace";
 import { buildRenderPlan } from "./render-plan";
 import { exportAudioCheckFilter, exportAudioPeak } from "./export-audio-check";
 
@@ -39,6 +40,34 @@ describe("export audio source-clock continuity in the shipped WASM decoder", () 
     run("-i", "source.m4a", "-af", "atrim=start=0:end=3.2", "-ac", "2", "-f", "f32le", "reference.pcm");
   }, 20000);
   afterAll(() => vi.unstubAllGlobals());
+
+  it.each([0.5, 0.8, 1.125])("keeps every speech sample through a numeric grade at %s×", speed => {
+    const asset = { id: "camera", name: "source", kind: "video", status: "ready" } as Asset;
+    const grade: EditOperation = {
+      id: "grade", type: "style", label: "Local grade", reason: "Lift the correction", status: "proposed",
+      start: 0.731, end: 1.876, parameters: { brightness: 0.06 }, confidence: 1, intensity: "light",
+      targetClipIds: ["picture"],
+    };
+    const project: EditProject = {
+      id: "source-speech", template: "blank", status: "editing", platform: "instagram", frameRate: 30,
+      playhead: 0, createdAt: "2026-11-11T00:00:00Z", updatedAt: "2026-11-11T00:00:00Z",
+      proposedChanges: [grade], qualitySignals: [], revisions: [],
+      title: "Slow motion", aspectRatio: "9:16", duration: 2.5, transcript: [],
+      clips: [{ id: "picture", label: "Camera", start: 0, duration: 2.5, inPoint: 0.053,
+        outPoint: 0.053 + 2.5 * speed, locked: false, color: "blue", assetId: asset.id, track: "video", speed, volume: 0.8 }],
+    };
+    // Supply the same decoded camera audio to each graph without encoding any pictures.
+    const samples = (p: EditProject) => {
+      const { args } = buildRenderPlan(p, [asset], new Set([asset.id]));
+      const i = args.indexOf("-filter_complex");
+      const graph = args[i + 1].split(";").filter(f => /\[(?:silence|a\d+|audio)\]$/.test(f)).join(";");
+      run(...args.slice(0, i), "-filter_complex", graph, "-map", "[audio]", "-ac", "2", "-f", "f32le", "grade.pcm");
+      return Buffer.from(core.FS.readFile("grade.pcm"));
+    };
+    const expected = samples(project);
+    expect(expected.length).toBe(2.5 * 48000 * 2 * 4);
+    expect(samples(applyEditOperation(project, grade)).equals(expected)).toBe(true);
+  });
 
   it("keeps fractional cuts and deliberate gaps sample-aligned without limiter delay", () => {
     const asset = { id: "audio", name: "source", kind: "audio", status: "ready" } as Asset;

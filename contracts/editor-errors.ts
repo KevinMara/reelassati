@@ -1,4 +1,6 @@
 import { v5 as uuidv5 } from "uuid";
+import { MUTE_RANGE_ERROR, MUTE_REOPEN } from "./timed-mute";
+import { missingClipSelection } from "./editor-chat-targets";
 import { editDeliveryIssue } from "./analyzer-transport";
 import type { EditorChatRequest } from "./editor-chat";
 import {
@@ -56,6 +58,8 @@ export function manualEditorRetryRequest(
   };
 }
 
+export const EDITOR_CHAT_SAVE_LIMIT =
+  "You reached the saved chat limit. Shorten your text or references, or finish pending edits.";
 export const VISUAL_PAUSE_HELD =
   "Kept the shot to preserve on-screen text or a demonstration.";
 export const PAUSE_HELD =
@@ -87,6 +91,7 @@ export function editorFailureMessage(error: unknown): string {
   // Messages are sanitized when saved and again when old chat history renders.
   // Keep that projection idempotent; an edit failure is not a service outage.
   const publicMessages = [
+    MUTE_RANGE_ERROR, MUTE_REOPEN, missingClipSelection, EDITOR_CHAT_SAVE_LIMIT,
     EDIT_PLAN_CUT_SHORT,
     "This change needs an explicit timeline decision.",
     "The sampled frames did not cover this timeline. Retry with full video.",

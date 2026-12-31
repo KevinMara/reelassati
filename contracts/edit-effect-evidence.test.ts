@@ -588,3 +588,199 @@ describe("saved-style effect evidence", () => {
     expect(preflight(project, [cues[0], sameBeat]).changes).toEqual([sameBeat]);
   });
 });
+
+describe("automatic marker sounds follow the visible event", () => {
+  const cue = (n: number, at: number, reason: string): EditOperation => ({
+    ...cues[0],
+    id: "tick-" + n,
+    label: "Beat " + n,
+    reason,
+    targetClipIds: ["picture"],
+    start: at,
+    end: at + 0.27,
+  });
+  const sequence = [
+    cue(1, 2, "The saved design marks the rail's appearance."),
+    cue(2, 7, "Soft cue as the dot advances."),
+    cue(3, 9.5, "Quiet check as the dot reaches its final stop."),
+  ];
+  const dot: EditOperation = {
+    ...car,
+    type: "graphic",
+    id: "dot",
+    label: "Moving dot",
+    start: 2,
+    end: 13.32,
+    parameters: {
+      graphicMode: "create",
+      graphic: normalizeGraphic({
+        kind: "ellipse",
+        text: "",
+        x: 25,
+        y: 19,
+        animation: "none",
+        motion: [
+          [0, 25, 0],
+          [0.03, 25, 1],
+          [0.3028, 25, 1],
+          [0.36, 50, 1],
+          [0.6422, 50, 1],
+          [0.7, 75, 1],
+          [0.95, 75, 1],
+          [1, 75, 0],
+        ].map(([at, x, opacity]) => ({
+          at,
+          x,
+          y: 19,
+          opacity,
+          scale: 1,
+          rotation: 0,
+        })),
+      }),
+    },
+  };
+  const reviewed: EditProject = {
+    ...project,
+    sourceReviews: [
+      {
+        assetId: "source",
+        reviewedAt: "",
+        summary: "",
+        captions: "absent",
+        captionNote: "",
+        audio: "absent",
+        audioNote: "",
+        moments: [],
+        visualProtection: {
+          version: 1,
+          sourceDuration: project.duration,
+          coverage: "complete",
+          reviewedRanges: [{ start: 0, end: project.duration }],
+          regions: [],
+          observedText: [],
+        },
+      },
+    ],
+  };
+  const run = (ops: EditOperation[], request = "", p = reviewed) =>
+    preflightAutonomousPlan(p, ops, assets, undefined, { request });
+  it("does not mistake an unrelated visible dot or an early approach for the requested event", () => {
+    const independent = cue(4, 11, "The speaker answers a question.");
+    const applied = run([dot, ...sequence, independent, cues[3]]);
+    expect(applied.changes.map(c => c.id)).toEqual([
+      dot.id,
+      independent.id,
+      cues[3].id,
+    ]);
+    expect(applied.omittedSounds?.map(c => c.operationId)).toEqual(
+      sequence.map(c => c.id)
+    );
+    expect(applied.omittedSounds?.every(c => c.missingGraphic)).toBe(true);
+    expect(run(sequence, "Fai tu").changes).toEqual([]);
+    expect(run([dot, ...sequence], "", project).changes).toEqual([]);
+  });
+  it("keeps a visible entrance, travel and landing at several frame rates", () => {
+    const timed = [
+      cue(1, 2, "A check on the dot's appearance in the saved design."),
+      cue(2, 5.75, sequence[1].reason),
+      cue(3, 9.85, sequence[2].reason),
+    ];
+    for (const frameRate of [24, 25, 30, 60] as const) {
+      const kept = run([dot, ...timed], "automatic", {
+        ...reviewed,
+        frameRate,
+      });
+      expect(kept.omittedSounds).toBeUndefined();
+      expect(kept.changes).toEqual([dot, ...timed]);
+    }
+    const partial = run([dot, ...timed.slice(0, 2), sequence[2]]);
+    expect(partial.omittedSounds?.map(c => c.operationId)).toEqual([
+      sequence[2].id,
+    ]);
+  });
+  it("keeps the indicator entrance when its companion rail was withdrawn", () => {
+    const savedDot = { ...dot, reason: "The moving dot adapts the saved design." };
+    const accepted = run([savedDot, ...sequence]);
+    expect(accepted.changes).toEqual([savedDot, sequence[0]]);
+    expect(accepted.omittedSounds?.map(c => [c.operationId, c.missingGraphicAction]))
+      .toEqual([[sequence[1].id, true], [sequence[2].id, true]]);
+    for (const other of [
+      dot, // a different design
+      { ...savedDot, start: 2.4 },
+      { ...savedDot, parameters: { ...dot.parameters, graphic: normalizeGraphic({
+        ...dot.parameters!.graphic, motion: [],
+      }) } },
+    ]) expect(run([other, ...sequence]).omittedSounds).toHaveLength(3);
+    const explicit = sequence.map(c => ({ ...c, parameters: {
+      ...c.parameters, syncGraphicLabel: "Specific rail",
+    } }));
+    expect(run([savedDot, ...explicit]).omittedSounds).toHaveLength(3);
+  });
+  it("retains a corroborated, visible recorded marker on the correct source clock", () => {
+    const sourceAt = (visualEvidence: string, start = 10.74, confidence = 0.9) => ({
+      ...reviewed,
+      clips: [{ ...reviewed.clips[0], inPoint: 2, outPoint: 15.75, duration: 11, speed: 1.25 }],
+      sourceReviews: [{ ...reviewed.sourceReviews![0], observations: [{
+        start, end: start + 0.2, visualEvidence, confidence, audioEvidence: "",
+      }] }],
+    });
+    const text = "The marker moves across the screen.";
+    const observed = sourceAt(text);
+    expect(run(sequence, "", observed).changes).toEqual([sequence[1]]);
+    for (const miss of [
+      sourceAt(text, 7), sourceAt(text, 10.74, 0.1), sourceAt("No marker moves."),
+      sourceAt("The dot appears, then remains still."),
+      { ...observed, clips: observed.clips.map(c => ({ ...c,
+        visual: normalizeVisual({ crop: { right: 40 } }),
+      })) },
+    ]) expect(run(sequence, "", miss).changes).toEqual([]);
+  });
+  it("follows a shorter indicator on a different clock with Italian descriptions", () => {
+    const short = { ...dot, start: 0.9, end: 7.2 };
+    const timed = [
+      cue(1, 0.9, "Il pallino compare nello stile salvato."),
+      cue(2, 2.9, "Il pallino si sposta verso il centro."),
+      cue(3, 5.23, "Il pallino raggiunge la fine."),
+    ];
+    expect(run([short, ...timed], "Fai tu").changes).toEqual([short, ...timed]);
+    expect(run(timed, "Fai tu").changes).toEqual([]);
+    const late = timed.map(c => ({ ...c, start: c.start + 0.6, end: c.end + 0.6 }));
+    expect(run([short, ...late]).changes).toEqual([short]);
+  });
+  it("leaves requested timing, source actions, one-off, named, partial, unrelated and authored sounds alone", () => {
+    expect(
+      run(sequence, "Use these exact sounds at 2, 7 and 9.5 seconds.").changes
+    ).toEqual(sequence);
+    expect(preflightAutonomousPlan(project, sequence, assets).changes).toEqual(
+      sequence
+    );
+    const alone = [sequence[0]];
+    const named = sequence.map(c => ({
+      ...c,
+      parameters: { ...c.parameters, syncGraphicLabel: dot.label },
+    }));
+    expect(run([dot, ...named]).omittedSounds).toBeUndefined();
+    for (const free of [
+      alone,
+      sequence.map(c => ({
+        ...c,
+        reason: "The marker moves on the original screen.",
+      })),
+      sequence.map(c => ({ ...c, status: "accepted" as const })),
+      sequence.map(c => ({ ...c, end: c.start + 0.12 })),
+      sequence.map(c => ({
+        ...c,
+        parameters: { ...c.parameters, sourceIn: 0.02 },
+      })),
+      sequence.map(c => ({
+        ...c,
+        reason: "The saved design avoids this beat. No dot advances.",
+      })),
+      sequence.map(c => ({
+        ...c,
+        reason: "The dot advances in the recording.",
+      })),
+    ])
+      expect(run(free).omittedSounds).toBeUndefined();
+  });
+});

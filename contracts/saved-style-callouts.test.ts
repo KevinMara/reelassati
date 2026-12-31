@@ -1,3 +1,4 @@
+import { rippleRemove } from "./edit-timeline";
 import { numberHoldSuggestion, projectDisplayCaptions } from "./speech-cut-boundaries";
 import { captionRuns } from "./caption-runs";
 import { captionMotionFrame } from "./caption-motion";
@@ -416,5 +417,31 @@ it("leaves a short corrected answer alone if reading time could change another b
     const last = draft.transcript.at(-1)!;
     const forged = { ...last, numberReveal: { ...last.numberReveal, confirmationAt } };
     expect(withNumberReveals(p.transcript, [forged]).at(-1)!.numberReveal?.confirmationAt).toBeUndefined();
+  }
+});
+
+it.each(exportFrameRates)("keeps the answer attached across a fractional ripple and a second drag at %i fps", rate => {
+  const { p, run, assets } = fixture();
+  p.frameRate = rate;
+  const ops = run()!;
+  const draft = executeAutonomousPlan({ ...p, proposedChanges: structuredClone(ops) }, ops, assets);
+  const answer = (q: EditProject) => q.clips.find(c => c.id === ops[1].id)!;
+  const card = answer(draft);
+  expect(card.answerPictureId).toBe("take");
+  const cut = rippleRemove(draft, 2.01, 2.16);
+  const ownerId = answer(cut).answerPictureId;
+  expect(ownerId).toBeTruthy();
+  const picture = cut.clips.find(c => c.id === ownerId)!;
+  expect(picture.track).toBe("video");
+  const reopened: EditProject = JSON.parse(JSON.stringify(cut));
+  for (const delta of [.01, -.01, .4, .037]) {
+    const next = moveClipGroup(reopened, [picture.id], picture.id, picture.start + delta, 1);
+    const c = answer(next);
+    const owner = next.clips.find(t => t.id === c.answerPictureId)!;
+    const event = owner.start + 7.2 - owner.inPoint;
+    const previous = (Math.ceil(event * rate - 1e-8) - 1) / rate;
+    expect(graphicFrame(c.graphic!, previous - c.start + 1e-12, c.duration).opacity).toBe(0);
+    expect(c.start).toBeCloseTo(card.start - .15 + delta, 6);
+    expect(c.start + c.duration).toBeCloseTo(owner.start + owner.duration, 6);
   }
 });

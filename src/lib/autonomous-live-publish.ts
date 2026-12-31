@@ -27,7 +27,7 @@ export const timelineFingerprint = (project: EditProject) =>
       provenance: undefined,
     })),
   ]);
-const historyFingerprint = (
+export const historyFingerprint = (
   project: Pick<EditProject, "revisions" | "revisionIndex">
 ) =>
   JSON.stringify([

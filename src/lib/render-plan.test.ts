@@ -87,11 +87,11 @@ describe("timeline rendering", () => {
     expect(captionTypeface([...mixed.transcript, { id: "ja", start: 3, end: 4, text: "私" }])).toBeUndefined();
   });
   it("uses the sample clock before trimming only a verified primed WebM", () => {
-    function planFor(inPoint: number, confirmed: boolean) {
-      const clip = { ...project.clips[0], inPoint, muted: false };
+    function planFor(inPoint: number, confirmed: boolean, through?: number, speed = 1) {
+      const clip = { ...project.clips[0], inPoint, muted: false, speed };
       const plan = buildRenderPlan(
         { ...project, duration: 2, clips: [clip] }, assets, new Set(["video"]), 720,
-        new Map([["video", { hasAudio: true, webmOpusPreroll: confirmed ? true : undefined }]])
+        new Map([["video", { hasAudio: true, webmOpusPreroll: confirmed ? true : undefined, webmOpusClockThrough: through }]])
       );
       return plan.args[plan.args.indexOf("-filter_complex") + 1];
     }
@@ -99,12 +99,23 @@ describe("timeline rendering", () => {
     const cut = planFor(6.68, true);
     // At 48 kHz, the first 648 Opus samples end at 13.5 ms. The next
     // packet starts at 14 ms, or 94 ms across an intentional 80 ms gap.
-    // Keep that gap before selecting a range. Leave zero-start trims alone.
+    // Keep that gap before selecting a range with a positive in-point.
     expect(cut).toContain(
       `[0:a]asettb=1/48000,asetpts='PTS-mod(N,48)',${align}:min_hard_comp=0.0005:min_comp=0.0005,atrim=`
     );
     expect(cut.split(align)).toHaveLength(3);
-    for (const other of [planFor(0, true), planFor(6.68, false)]) {
+    expect(planFor(6.68, true, 9)).toBe(cut);
+    // At source zero, enforce the source endpoint before the resampler
+    // fills timestamp gaps. Keep the final 48 kHz span limit as well.
+    const fromZero = planFor(0, true, 2);
+    expect(fromZero).toContain(
+      "[0:a]asettb=1/48000,asetpts='PTS-mod(N,48)',atrim=start=0:end=2,asetpts=PTS-round(0/TB)," +
+      align + ":min_hard_comp=0.0005:min_comp=0.0005,atrim=end_sample=96000,"
+    );
+    for (const other of [
+      planFor(0, true), planFor(0, true, 1.999), planFor(0, false, 2),
+      planFor(0, true, 4, 0.75), planFor(0, true, 4, 1.5), planFor(6.68, false),
+    ]) {
       expect(other).toContain("[0:a]atrim=");
       expect(other.split(align)).toHaveLength(2);
     }

@@ -10,6 +10,8 @@ export interface RenderSourceMetadata {
   hasAudio: boolean;
   /** 312 samples of confirmed Opus preroll on a millisecond WebM clock. */
   webmOpusPreroll?: true;
+  /** Latest checked packet end in source seconds, for cuts starting at zero. */
+  webmOpusClockThrough?: number;
   /** Only the two input seeks confirmed on the current mounted source. */
   webmVideoSeeks?: { times: readonly number[]; end: number };
   opaquePicture?: { width: number; height: number };
@@ -71,6 +73,134 @@ export function sourceClockArguments(metadata?: RenderSourceMetadata): string[] 
   return metadata?.webmOpusPreroll ? ["-itsoffset", "-0.007"] : [];
 }
 
+// A 312-sample pre-skip leaves a half-millisecond phase. Do not extrapolate
+// the second packet's rounding convention through a changing recording. A
+// one-tick step could equally be rounding or an intentional gap/overlap.
+const OPUS_PACKET_LIMIT = 16_384;
+function verifiedOpusClock(packets: unknown, duration: number) {
+  if (!Array.isArray(packets) || packets.length < 3 || packets.length >= OPUS_PACKET_LIMIT) return;
+  const first = object(packets[0]);
+  const step = numeric(first.duration);
+  if (first.pts !== -7 || first.side_data_list || ![10, 20, 40, 60].includes(step)) return;
+  let previous = -7;
+  for (let i = 1; i < packets.length; i++) {
+    const row = object(packets[i]);
+    const pts = numeric(row.pts);
+    const jump = Math.abs(pts - previous - step);
+    if (!Number.isSafeInteger(pts) || pts <= previous || pts > duration * 1000 ||
+        row.duration !== step || (i === 1 ? pts !== step - 6 : jump === 1 || jump > 1000))
+      return;
+    if (row.side_data_list) {
+      // Only terminal Opus padding is expected. It can leave the video a
+      // fraction of one packet longer, including on an uncut source.
+      if (i !== packets.length - 1 || !Array.isArray(row.side_data_list) ||
+          row.side_data_list.length !== 1) return;
+      const side = object(row.side_data_list[0]);
+      const padding = numeric(side.discard_padding);
+      if (side.skip_samples !== 0 || !Number.isInteger(padding) || padding <= 0 ||
+          padding >= step * 48) return;
+      if (duration * 1000 <= pts + 2 * step - 0.5) return duration;
+    }
+    previous = pts;
+  }
+  return (previous + step - 0.5) / 1000;
+}
+
+async function confirmedOpusHead(engine: ProbeEngine, filename: string) {
+  const headers = await report(engine, filename, [
+    "-show_entries", "stream=codec_name,extradata", "-show_data",
+  ]);
+  const opus = Array.isArray(headers.streams)
+    ? headers.streams.map(object).find(s => s.codec_name === "opus")
+    : undefined;
+  return typeof opus?.extradata === "string" &&
+    /^\s*00000000:\s+4f70 7573 4865 6164 010[12] 3801\s/i.test(opus.extradata);
+}
+
+type TailRequest = {
+  clips: readonly Pick<TimelineClip, "inPoint" | "duration" | "start" | "speed">[];
+  frameRate: number;
+};
+
+// Matroska DURATION is an absolute end, including any initial picture offset.
+// Only accept millisecond clocks and never substitute a tag for a stream duration.
+function taggedEnd(stream: Record<string, unknown>) {
+  const tag = object(stream.tags).DURATION;
+  const time = typeof tag === "string" && /^(\d\d):([0-5]\d):([0-5]\d)\.(\d{3})000000$/.exec(tag);
+  return time ? (+time[1] * 3600 + +time[2] * 60 + +time[3]) * 1000 + +time[4] : NaN;
+}
+
+async function verifiedWebmTail(
+  engine: ProbeEngine, filename: string, metadata: RenderSourceMetadata,
+  video: Record<string, unknown>, audio: Record<string, unknown>,
+  format: Record<string, unknown>, request: TailRequest
+): Promise<RenderSourceMetadata["terminalVideo"]> {
+  const picture = metadata.opaquePicture;
+  const videoMs = taggedEnd(video), sourceMs = taggedEnd(audio);
+  const videoEnd = videoMs / 1000, sourceEnd = sourceMs / 1000;
+  // Recent native FFprobe exposes the same Opus stream at zero. The shipped
+  // demuxer reports -7 ms. Only the latter needs sourceClockArguments.
+  const origin = metadata.webmOpusPreroll ? -7 : 0;
+  if (!picture || Number(object(video.disposition).attached_pic) || format.format_name !== "matroska,webm" ||
+      !(numeric(format.size) > 0 && numeric(format.size) <= 64 * 1024 * 1024) ||
+      video.codec_name !== "vp9" || audio.codec_name !== "opus" ||
+      numeric(audio.sample_rate) !== 48000 || numeric(audio.extradata_size) !== 19 || video.extradata_size ||
+      video.time_base !== "1/1000" || audio.time_base !== "1/1000" ||
+      ![0, 7].includes(numeric(video.start_pts)) || numeric(video.start_time) !== numeric(video.start_pts) / 1000 ||
+      numeric(format.start_time) !== origin / 1000 || numeric(audio.start_time) !== origin / 1000 ||
+      audio.start_pts !== origin || numeric(format.duration) !== sourceEnd ||
+      !(videoMs > 0 && videoMs < sourceMs && sourceMs - videoMs <= MAX_TERMINAL_MISMATCH * 1000)) return;
+
+  // Mirror the half-open canvas clock. An interior cut, or a gap that falls
+  // entirely between sampled frames, needs no packet scan or decode.
+  const { frameRate, clips } = request;
+  if (!(frameRate > 0) || !clips.some(c => {
+    const speed = c.speed ?? 1, end = c.inPoint + c.duration * speed;
+    const frame = Math.ceil((c.start + c.duration) * frameRate - 1e-7) - 1;
+    return speed > 0 && c.inPoint < videoEnd && end <= sourceEnd + TIME_TOLERANCE &&
+      frame / frameRate >= c.start && c.inPoint + (frame / frameRate - c.start) * speed >= videoEnd;
+  })) return;
+  if (!metadata.webmOpusPreroll && !await confirmedOpusHead(engine, filename)) return;
+
+  // A seek can land on a distant keyframe. Bound the packet report first,
+  // then decline long or high-resolution groups before decoding any frames.
+  const limit = 1024;
+  const interval = ["-read_intervals", Math.max(0, videoEnd - .25).toFixed(6) + "%+#" + limit];
+  const { packets } = await report(engine, filename, [
+    ...interval, "-show_entries", "packet=codec_type,pts,duration,flags:packet_side_data=discard_padding,skip_samples",
+  ]);
+  if (!Array.isArray(packets) || packets.length >= limit) return;
+  const rows = packets.map(object);
+  const v = rows.filter(p => p.codec_type === "video"), a = rows.filter(p => p.codec_type === "audio");
+  if (!v.length || a.length < 2 || !/^K_{1,2}$/.test(String(v[0].flags)) ||
+      v.length * picture.width * picture.height > 64 * 1024 * 1024) return;
+  const final = v[v.length - 1], last = a[a.length - 1], prior = a[a.length - 2];
+  const step = numeric(prior.duration), start = numeric(last.pts);
+  const padding = Array.isArray(last.side_data_list) && last.side_data_list.length === 1
+    ? object(last.side_data_list[0]) : {};
+  const samples = step * 48 - numeric(padding.discard_padding);
+  // Check discard padding against the preceding packet and decoded samples.
+  // Some demuxers shorten the final packet duration, others leave it intact.
+  if (numeric(final.pts) + numeric(final.duration) !== videoMs ||
+      ![10, 20, 40, 60].includes(step) || start - numeric(prior.pts) !== step ||
+      padding.skip_samples !== 0 || !Number.isInteger(samples) || samples < 1 || samples >= step * 48 ||
+      start + Math.round(samples / 48) + 7 !== sourceMs) return;
+
+  const { frames } = await report(engine, filename, [
+    ...interval, "-show_entries", "frame=media_type,best_effort_timestamp_time,pkt_duration_time,duration_time,nb_samples",
+  ]);
+  if (!Array.isArray(frames)) return;
+  const decoded = frames.map(object);
+  const image = decoded.filter(f => f.media_type === "video").at(-1);
+  const sound = decoded.filter(f => f.media_type === "audio").at(-1);
+  const lastFrameStart = numeric(image?.best_effort_timestamp_time);
+  if (!image || !sound || !(lastFrameStart >= 0 && lastFrameStart < videoEnd) ||
+      lastFrameStart !== numeric(final.pts) / 1000 || videoEnd - lastFrameStart > MAX_TERMINAL_MISMATCH ||
+      numeric(image.duration_time ?? image.pkt_duration_time) !== numeric(final.duration) / 1000 ||
+      numeric(sound.best_effort_timestamp_time) !== start / 1000 || sound.nb_samples !== samples) return;
+  return { lastFrameStart, videoEnd, sourceEnd };
+}
+
 /** Header metadata never authorizes a hold by itself. Seek near the final second
  * for a small audio/video mismatch (decoding may start at an earlier keyframe),
  * then require the last frame to reach the declared video end. Unknown timing
@@ -78,7 +208,9 @@ export function sourceClockArguments(metadata?: RenderSourceMetadata): string[] 
 export async function probeRenderSource(
   engine: ProbeEngine,
   filename: string,
-  seekRequest?: readonly number[]
+  seekRequest?: readonly number[],
+  checkAudioFromZero = false,
+  request?: TailRequest
 ): Promise<RenderSourceMetadata> {
   const metadata = await report(engine, filename, [
     "-show_streams",
@@ -144,15 +276,23 @@ export async function probeRenderSource(
     // A negative timestamp alone may be an intentional offset. Confirm
     // OpusHead, version 1, mono/stereo and little-endian pre-skip 0x0138.
     // Ask only for these small codec headers. No extra frame decode.
-    const headers = await report(engine, filename, [
-      "-show_entries", "stream=codec_name,extradata", "-show_data",
-    ]);
-    const opus = Array.isArray(headers.streams)
-      ? headers.streams.map(object).find(s => s.codec_name === "opus")
-      : undefined;
-    if (typeof opus?.extradata === "string" &&
-        /^\s*00000000:\s+4f70 7573 4865 6164 010[12] 3801\s/i.test(opus.extradata))
+    if (await confirmedOpusHead(engine, filename))
       result.webmOpusPreroll = true;
+  }
+  const duration = numeric(format.duration);
+  if (checkAudioFromZero && result.webmOpusPreroll && Number.isFinite(duration) && duration > 0 &&
+      numeric(format.size) > 0 && numeric(format.size) <= 64 * 1024 * 1024) {
+    try {
+      const timing = await report(engine, filename, [
+        "-select_streams", "a:0", "-show_entries",
+        "packet=pts,duration:packet_side_data=discard_padding,skip_samples",
+        "-read_intervals", `%+#${OPUS_PACKET_LIMIT}`,
+      ]);
+      const through = verifiedOpusClock(timing.packets, duration);
+      if (through !== undefined) result.webmOpusClockThrough = through;
+    } catch {
+      // An unavailable or incomplete packet report keeps the original trim.
+    }
   }
   if (
     result.webmOpusPreroll && result.opaquePicture && seekRequest?.length === 2 &&
@@ -193,6 +333,15 @@ export async function probeRenderSource(
       // Optional probe. Keep the unseeked path on any incomplete report.
     }
   }
+  if (request && streams.length === 2 && video.duration === undefined && audio.duration === undefined) {
+    try {
+      const terminalVideo = await verifiedWebmTail(engine, filename, result, video, audio, format, request);
+      if (terminalVideo) return { ...result, terminalVideo };
+    } catch {
+      // Optional WebM evidence. A failed tail seek never authorizes a hold.
+    }
+    return result;
+  }
   const videoEnd = numeric(video.duration);
   const audioEnd = numeric(audio.duration);
   const containerEnd = numeric(object(metadata.format).duration);
@@ -217,7 +366,8 @@ export async function probeRenderSource(
     "v:0",
     "-read_intervals",
     `${Math.max(0, videoEnd - 1).toFixed(6)}%`,
-    "-show_frames",
+    // Asking for frame fields is sufficient. The extra -show_frames flag
+    // stays enabled for later header-only probes in the shipped WASM core.
     "-show_entries",
     "frame=best_effort_timestamp_time,pkt_duration_time,duration_time",
   ]);

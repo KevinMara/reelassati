@@ -109,6 +109,8 @@ export async function catalogVisualEvidence(
   type Verified = NonNullable<Awaited<ReturnType<typeof inspect>>>;
   const verified: Verified[] = [];
   const missing = new Map<string, string[]>();
+  const family = (item: SharedMediaCatalogItem) =>
+    pool?.replacementFamilies?.get(item.id) ?? item.kind;
   async function check(items: SharedMediaCatalogItem[], refill: boolean) {
     for (let offset = 0; offset < items.length; offset += 4) {
       signal.throwIfAborted();
@@ -118,13 +120,13 @@ export async function catalogVisualEvidence(
       for (const [index, item] of chunk.entries()) {
         considered.push(item.id);
         const evidence = results[index];
-        const ids = missing.get(item.kind) ?? [];
+        const ids = missing.get(family(item)) ?? [];
         if (!evidence) {
           unavailable.push(item.id);
           // Never substitute a different preset for a pinned, specific ID.
           if (!refill && !pool?.pinned.has(item.id)) {
             ids.push(item.id);
-            missing.set(item.kind, ids);
+            missing.set(family(item), ids);
           }
           continue;
         }
@@ -146,14 +148,14 @@ export async function catalogVisualEvidence(
       const next: SharedMediaCatalogItem[] = [];
       for (let i = 0; i < queue.length;) {
         const item = queue[i];
-        const n = need.get(item.kind) ?? 0;
+        const n = need.get(family(item)) ?? 0;
         if (!n) {
           i++;
           continue;
         }
         next.push(item);
         queue.splice(i, 1);
-        need.set(item.kind, n - 1);
+        need.set(family(item), n - 1);
       }
       if (!next.length) break;
       await check(next, true);

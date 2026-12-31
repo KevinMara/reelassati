@@ -43,6 +43,12 @@ export function timelineTrackGain(project: MixerInput, clip: TimelineClip) {
 
 /** Solo is evaluated at playback/export time; it never overwrites clip flags. */
 export function effectiveTimelineClips(project: MixerInput): TimelineClip[] {
+  // Explicitly hiding a graphic silences only the cues bound to that
+  // occurrence. Picture solo is independent of audio solo. Reading the
+  // authored flags here also preserves a cue's own mute on restore.
+  const silentGraphics = new Set(
+    project.clips.filter(c => c.graphic && (c.hidden || c.muted)).map(c => c.id)
+  );
   const occupied = (project.trackSettings ?? []).filter(row =>
     project.clips.some(clip => sameLane(clip, row))
   );
@@ -58,6 +64,7 @@ export function effectiveTimelineClips(project: MixerInput): TimelineClip[] {
     const lane = { kind, number };
     const muted =
       clip.muted ||
+      (clip.track === "audio" && clip.graphicCue && silentGraphics.has(clip.graphicCue.graphicClipId)) ||
       (soundSolo.length > 0 && !soundSolo.some(row => sameSettings(row, lane)));
     const hidden =
       clip.hidden ||

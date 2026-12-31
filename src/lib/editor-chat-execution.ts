@@ -15,7 +15,9 @@ import { mapTranscriptTime } from "@contracts/transcript-timing";
 import { waveformAlignedSpeechCaptions } from "@contracts/speech-cut-boundaries";
 import { projectSplitCaptions } from "./editor-manual";
 import { projectChatRippleEdit } from "./editor-chat-ripple";
+import { assertChatTarget, savedChatTarget } from "@contracts/editor-chat-targets";
 import { assertNoShotTransition } from "@contracts/adjacent-transition";
+import { editApprovalKey } from "@contracts/workspace";
 import type {
   Asset,
   EditProject,
@@ -86,12 +88,21 @@ export function recordChatEdit(
       p.storyBeats,
     ]);
   if (projection(before) === projection(after)) return after;
+  const snapshot = chatSnapshot(after, `chat-revision-${id}`, label);
+  if (before.proposedChanges !== after.proposedChanges) {
+    // Hide only the decision added by this revision when undoing the edit.
+    // The full approval log and any earlier approvals remain in the project.
+    const previous = new Set(before.proposedChanges.filter(c => c.status === "accepted").map(editApprovalKey));
+    const added = after.proposedChanges.filter(c => c.status === "accepted")
+      .map(editApprovalKey).filter(key => !previous.has(key));
+    if (added.length) snapshot.autoEditKeys = added;
+  }
   return {
     ...after,
     updatedAt: new Date().toISOString(),
     ...appendEditorRevisions(
       before,
-      [chatSnapshot(after, `chat-revision-${id}`, label)],
+      [snapshot],
       chatSnapshot(before, `chat-before-${id}`, "Before Reel edit")
     ),
   };
@@ -217,6 +228,11 @@ export function applyChatAction(
       )
     )
       return project;
+    // Validate original targets before projecting accepted splits from this plan.
+    const owner = project.editorChat?.messages.find(m =>
+      m.plan?.actions.some(step => step.id === action.id)
+    );
+    if (owner) assertChatTarget(project, action, savedChatTarget(owner));
     const operation = projectChatRippleEdit(project, action);
     if (operation.type === "broll")
       assertSupportingMedia(

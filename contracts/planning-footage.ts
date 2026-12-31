@@ -1,5 +1,6 @@
 import type { EditProject, TimelineClip } from "./workspace";
 import { effectiveTimelineClips } from "./timeline-mixer";
+import { delegatesEditChoices } from "./automatic-direction";
 import { isPrimaryFootage } from "./timeline-layers";
 import { edgeWindow, type ForegroundBox } from "./edge-passage";
 
@@ -7,6 +8,23 @@ export type FootageSelection = Pick<
   EditProject,
   "clips" | "trackSettings" | "sourceReviews"
 >;
+type Picture = { sourceTime: number; url: string };
+type CardSequence = [card: number, setup: number, intermediate: number, changed: number, held: number, tail: number];
+export type ReplaySamples = {
+  earlier: [card: number, setup: number, changed: number, held: number];
+  later: CardSequence;
+} | {
+  // A middle passage may lack a sampled lead-in. Its two changed views
+  // are separate from the preceding pair, on opposite sides of a card.
+  earlier: [firstCard: number, opening: number, end: number, secondCard: number, changed: number, held: number];
+  later: CardSequence;
+} | {
+  // A marking changes over the picture. The brief shift in the earlier
+  // passage can have an ambiguous match. Direction is unobserved.
+  earlier: [setup: number, brief: number];
+  resembles: number | null;
+  later: [setup: number, intermediate: number, changed: number, held: number, returning: number, tail: number];
+};
 export interface PlannerStill {
   clipId: string;
   sourceTime: number;
@@ -14,6 +32,12 @@ export interface PlannerStill {
   /** Local only. Encoded separately after all actual pictures fit. */
   plate?: { before: number; held: number; tokenHash: string };
   box?: ForegroundBox;
+  /** Optional closing pictures, admitted together after the ordinary packet. */
+  neighbors?: [Picture, Picture];
+  /** Opening and closing pairs from a verified local analysis copy. */
+  boundaryFrames?: Picture[];
+  /** Client comparison only. Send its clocks after every supporting JPEG fits. */
+  replay?: ReplaySamples;
 }
 export const STILL_COUNT = 18;
 export const STILL_MAX = 160000;
@@ -24,6 +48,8 @@ export const STILL_PACKET = 900000;
 export function encodeEditRequest<T extends {
   project?: Partial<EditProject>;
   sourceStills?: PlannerStill[];
+  sourceMode?: string;
+  graphicRequest?: string;
   contactPeaks?: readonly unknown[];
   recordedRhythm?: import("./source-rhythm").RecordedRhythm;
   recordedDetails?: import("./source-rhythm").RecordedDetails;
@@ -69,6 +95,9 @@ export function encodeEditRequest<T extends {
     // Keep all individual color measurements local. Only one corroborated
     // passage can be appended, after the complete packet has priority.
     delete f.box;
+    delete f.neighbors;
+    delete f.boundaryFrames;
+    delete f.replay;
     if (plate) plates.push({
       clipId: f.clipId, sourceTime: f.sourceTime,
       before: plate.before, held: plate.held, tokenHash: plate.tokenHash,
@@ -121,7 +150,52 @@ export function encodeEditRequest<T extends {
       if (encoder.encode(extra).length <= 2_000_000) return withRecording(extra);
     }
   }
-  return withRecording(encoded);
+  const complete = withRecording(encoded);
+  const comparison = sourceStills.at(-1);
+  const ends = comparison?.boundaryFrames;
+  if (comparison && ends?.length === 4 && sourceStills.length === 3 && kept.length === 3 &&
+      !input.sourceMode && delegatesEditChoices(input.graphicRequest) &&
+      kept.every(f => f.clipId === comparison.clipId)) {
+    // Both comparisons are optional. Admitting them must not compact the
+    // history, replace any original sample or displace audio evidence.
+    const pictures = [ends[0], ends[1], ...kept, ends[2], ends[3]];
+    if (pictures.every((p, i) => Number.isFinite(p.sourceTime) && p.sourceTime >= 0 &&
+      (!i || pictures[i - 1].sourceTime < p.sourceTime) && p.url.length > 0 && p.url.length <= STILL_MAX) &&
+      pictures.reduce((total, p) => total + p.url.length, 0) <= STILL_PACKET) {
+      const request = JSON.parse(complete);
+      request.sourceStills = pictures.map(({ sourceTime, url }) => ({ clipId: comparison.clipId, sourceTime, url }));
+      const extra = JSON.stringify(request);
+      if (encoder.encode(extra).length <= 2_000_000) return extra;
+    }
+  }
+  if (comparison?.replay && input.sourceMode === "timed-frames" && delegatesEditChoices(input.graphicRequest) &&
+      !plates.length && sourceStills.length === STILL_COUNT &&
+      kept.length === sourceStills.length && kept.every(f => f.clipId === comparison.clipId)) {
+    const { earlier, later } = comparison.replay;
+    const resembles = "resembles" in comparison.replay ? comparison.replay.resembles : undefined;
+    const clocks = JSON.stringify({ clipId: comparison.clipId, earlier, later, resembles });
+    const extra = complete.slice(0, -1) + ',"sampledReplay":' + clocks + '}';
+    if (encoder.encode(extra).length <= 2_000_000) return extra;
+  }
+  const last = sourceStills.find(f => f.neighbors);
+  if (last?.neighbors?.length !== 2 || kept.length !== sourceStills.length ||
+      kept.length + 2 > STILL_COUNT) return complete;
+  // A pair is useful only together. Never sacrifice an earlier picture,
+  // observation, audio measurement or undo detail to admit either one.
+  const [before, after] = last.neighbors;
+  if (!(before.sourceTime < after.sourceTime && after.sourceTime < last.sourceTime) ||
+      after.sourceTime - before.sourceTime > 0.05 ||
+      !kept.some(f => f.clipId === last.clipId && f.sourceTime < before.sourceTime) ||
+      kept.some(f => f.clipId === last.clipId &&
+        (f.sourceTime === before.sourceTime || f.sourceTime === after.sourceTime)) ||
+      before.url.length > STILL_MAX || after.url.length > STILL_MAX ||
+      kept.reduce((n, f) => n + f.url.length, before.url.length + after.url.length) > STILL_PACKET)
+    return complete;
+  const packet = JSON.parse(complete) as { sourceStills: PlannerStill[] };
+  for (const { sourceTime, url } of last.neighbors)
+    packet.sourceStills.push({ clipId: last.clipId, sourceTime, url });
+  const enriched = JSON.stringify(packet);
+  return encoder.encode(enriched).length <= 2_000_000 ? enriched : complete;
 }
 
 export function planningFootage(

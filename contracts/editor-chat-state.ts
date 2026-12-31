@@ -1,3 +1,4 @@
+import { readSelectionRanges } from "./editor-selection-ranges";
 import { normalizeStyleExampleUse } from "./edit-style-template";
 import { readDecisionEvidence } from "./edit-decision-evidence";
 import { readGraphicSoundCue } from "./graphic-sound-cues";
@@ -28,7 +29,7 @@ import type {
 } from "./editor-chat";
 import type { EditOperation } from "./workspace";
 import { normalizeEditorialNotes } from "./editorial-notes";
-import { AUTO_EDIT_DETAIL_LIMIT, EDITOR_CHAT_PROMPT_LIMIT } from "./editor-chat";
+import { AUTO_EDIT_DETAIL_LIMIT, EDITOR_CHAT_CLIP_LIMIT, EDITOR_CHAT_PROMPT_LIMIT } from "./editor-chat";
 import { normalizeEditorialCoverage } from "./editorial-coverage";
 import {
   findCatalogEffect,
@@ -70,6 +71,22 @@ const range = (value: unknown) => {
     ? { start: row.start, end: row.end }
     : undefined;
 };
+/** A local editor message can carry the selection without a planner request.
+ * Never display the outer envelope as a continuous edit across a gap. */
+export function editorMessageSelection(source: { range?: unknown; ranges?: unknown }) {
+  const outer = range(source.range);
+  if (source.ranges === undefined) return outer ? { range: outer } : {};
+  try {
+    const ranges = readSelectionRanges(source.ranges);
+    if (!ranges?.length) return {};
+    const start = ranges[0].start, end = ranges[ranges.length - 1].end;
+    if (source.range !== undefined && (!outer || start < outer.start || end > outer.end)) return {};
+    return { range: { start, end }, ranges };
+  } catch {
+    return {};
+  }
+}
+
 const ids = (value: unknown) =>
   Array.isArray(value)
     ? value
@@ -645,9 +662,9 @@ export function normalizeEditorChatState(
             ),
           }
         : {}),
-      ...(range(row.range) ? { range: range(row.range) } : {}),
+      ...editorMessageSelection(row),
       ...(Array.isArray(row.selectedClipIds)
-        ? { selectedClipIds: ids(row.selectedClipIds).slice(0, 20) }
+        ? { selectedClipIds: ids(row.selectedClipIds).slice(0, EDITOR_CHAT_CLIP_LIMIT) }
         : {}),
     };
     if (

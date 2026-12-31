@@ -283,12 +283,15 @@ export function applyEditOperation(
     throw new Error(
       "Choose an unlocked target clip before applying this change."
     );
+  const numericGrade = op.type === "style" && isNumericGrade(p);
   let next = {
     ...project,
-    // A new sound lives on its own lane. It must not normalize or change
-    // unrelated visual metadata, especially on locked footage/graphics.
+    // Preserve clocks before splitting a picture. A local grade or new sound
+    // must not initialize clocks on unrelated layers, including locked ones.
     clips: project.clips.map(c => ({
-      ...(op.type === "sound" ? c : preserveGraphicDuration(c)),
+      ...(op.type === "sound" || (numericGrade && !targeted(c))
+        ? c
+        : preserveGraphicDuration(c)),
     })),
     transcript: project.transcript.map(s => ({ ...s })),
   };
@@ -530,7 +533,7 @@ export function applyEditOperation(
         // Linked audio may need matching interval splits, but its sound and
         // saved visual state do not change when a picture look is applied.
         if (changesLook && clipLaneKind(c) !== "video") return c;
-        if (c.track === "audio" && c.linkId && isNumericGrade(p) &&
+        if (c.track === "audio" && c.linkId && numericGrade &&
             project.clips.some(peer => peer.linkId === c.linkId &&
               clipLaneKind(peer) === "video" && targeted(peer))) return c;
         // One authored entrance/exit spans the complete operation even when a

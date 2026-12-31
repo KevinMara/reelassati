@@ -1,5 +1,6 @@
 import { mapTranscriptTime } from "@contracts/transcript-timing";
 import type { EditProject } from "@contracts/workspace";
+import { assertChatTarget, chatTargetIntervals, savedChatTarget } from "@contracts/editor-chat-targets";
 import type {
   EditorChatAction,
   EditorChatMessage,
@@ -41,6 +42,7 @@ export function applyChatCompletion(
       },
     });
   }
+  if (options.timelineMutation) assertChatTarget(current, action, savedChatTarget(message));
   const next = options.transform ? options.transform(current) : current;
   return {
     ...next,
@@ -147,6 +149,30 @@ export function chooseChatActions(
       ? changeChatScopeDecision(action, decisions[action.id])
       : action
   );
+}
+
+/** Recovery and live transcription must apply the same disjoint sections. */
+export function mergeChatTargetTranscript(
+  project: EditProject,
+  messageId: string,
+  incoming: EditProject["transcript"],
+  replace: boolean
+) {
+  const owner = project.editorChat?.messages.find(m => m.id === messageId);
+  if (!owner) throw new Error("The saved chat action no longer exists.");
+  const areas = chatTargetIntervals(savedChatTarget(owner));
+  if (!areas) return mergeChatTranscript(project, incoming, replace);
+  return areas.reduce((transcript, range, index) => {
+    const previousEnd = areas[index - 1]?.end ?? 0;
+    // One source caption can intersect two disjoint sections. Give each
+    // later piece a stable ID so editing the first cannot change both.
+    const cues = incoming
+      .filter(cue => cue.end > range.start && cue.start < range.end)
+      .map(cue => cue.start < previousEnd
+        ? { ...cue, id: `${cue.id}-section-${range.start}` }
+        : cue);
+    return mergeChatTranscript({ ...project, transcript }, cues, replace, range);
+  }, project.transcript);
 }
 
 /** Clamp a mapped source transcript without replacing captions outside the requested range. */

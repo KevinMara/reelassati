@@ -36,7 +36,7 @@ const chrome = [
 // Exercise the actual editor, retry restoration, deadlines, cache and still
 // sampler offline. Replace the decoder, provider and persistent workspace.
 const runEditor =
-  (testCase: "retry" | "protected-picture") =>
+  (testCase: "retry" | "protected-picture" | "mute") =>
   async () => {
     const built = await build({
       stdin: {
@@ -248,6 +248,34 @@ const runEditor =
       await page.waitForFunction("Boolean(window.choice())", {
         timeout: 10000,
       });
+      if (testCase === "mute") {
+        await render("window.configure('new');window.caps.ai=false;window.reopen()");
+        await page.type("textarea", "Mute only the selected sound.");
+        expect(await page.evaluate("document.body.innerText")).toContain("Select a clip on the timeline");
+        expect(await page.evaluate("document.body.innerText")).not.toContain("Build my edit");
+        await page.$eval("textarea", node => node.select());
+        await page.keyboard.press("Backspace");
+        await page.type("textarea", "Silenzia solo da 3 a 2 secondi.");
+        expect(await page.evaluate("document.body.innerText")).toContain("one valid sound interval");
+        expect(await page.evaluate("document.body.innerText")).not.toContain("Build my edit");
+        await page.$eval("textarea", node => node.select());
+        await page.keyboard.press("Backspace");
+        await page.type("textarea", "Mute only from 2 to 3 seconds.");
+        expect(await page.evaluate("document.body.innerText")).toContain("0 credits");
+        expect(await page.evaluate("document.body.innerText")).not.toContain("Estimate credits");
+        await page.evaluate("window.clickAction('Mute ')");
+        await waitDone(1);
+        const saved = await page.evaluate("window.ws.projects[0]") as import("@contracts/workspace").EditProject;
+        expect(saved.clips).toHaveLength(1);
+        expect(saved.clips[0].audioMix?.gainKeys.map(k => k.gain)).toEqual([1,0,0,1]);
+        expect(saved.revisions).toHaveLength(2);
+        expect(saved.editorChat?.messages.at(-1)).toMatchObject({
+          status: "completed", usedCredits: 0, activity: { appliedTypes: ["audio"] },
+        });
+        expect(await page.evaluate("[window.sent.length,window.reviewCalls]")).toEqual([0,0]);
+        expect(pageErrors).toEqual([]);
+        return;
+      }
       if (testCase === "protected-picture") {
         await render("window.configure('protected-picture')");
         await page.evaluate("window.clickAction('Build my edit')");
@@ -538,5 +566,11 @@ it.skipIf(!chrome)(
 it.skipIf(!chrome)(
   "saves a style edit without leaving a protected picture cut pending",
   runEditor("protected-picture"),
+  90000
+);
+
+it.skipIf(!chrome)(
+  "offers a timed mute with no AI service, review or planner charge",
+  runEditor("mute"),
   90000
 );

@@ -2,9 +2,9 @@
 // sent as evidence except actual JPEGs with their decoded presentation times.
 const side = 48;
 const area = side * side;
-export function statePixels(ctx: CanvasRenderingContext2D) {
+export function statePixels(ctx: CanvasRenderingContext2D, image?: ImageData) {
   const { width, height } = ctx.canvas;
-  const { data } = ctx.getImageData(0, 0, width, height);
+  const { data } = image ?? ctx.getImageData(0, 0, width, height);
   const samples = new Uint8Array(area * 3);
   for (let i = 0; i < area; i++) {
     const x = Math.floor((((i % side) + 0.5) * width) / side);
@@ -110,4 +110,57 @@ export async function refineStateChange(
     } else return; // Fade, occlusion or a third state.
   }
   if (earlier && hi - lo <= 0.1) return { index, frame: earlier };
+}
+
+// An omitted closing shot normally has only three pictures. Look inside the
+// last gap for a stable, localized step. Keep the originals and return both
+// real sides of the step, with no inference about its meaning or sound.
+export async function closingStatePair(
+  frames: Frame[],
+  pixels: Uint8Array[],
+  probe: (t: number) => Promise<{
+    sourceTime: number;
+    pixels: Uint8Array;
+    encode: () => string;
+  }>
+): Promise<[Frame, Frame] | undefined> {
+  if (
+    frames.length !== 3 ||
+    pixels.length !== 3 ||
+    pixels.some(p => p.length !== area * 3) ||
+    !frames.every((f, i) => Number.isFinite(f.sourceTime) &&
+      (!i || f.sourceTime > frames[i - 1].sourceTime))
+  ) return;
+  const start = frames[1].sourceTime, end = frames[2].sourceTime;
+  const gap = end - start;
+  if (gap < 0.8 || gap > 3) return;
+  let movement = 0;
+  for (let i = 0; i < area; i++)
+    if (delta(pixels[1], pixels[2], i) > 32) movement++;
+  if (movement < area * 0.008 || movement > area * 0.12) return;
+
+  // The canvas is shared. Encode each accepted picture before the next seek.
+  const read = async (target: number, lo: number, hi: number) => {
+    const p = await probe(target);
+    if (p.pixels.length !== area * 3 || Math.abs(target - p.sourceTime) > 0.5 ||
+        !(lo < p.sourceTime && p.sourceTime < hi)) return;
+    return { pixels: p.pixels, frame: { sourceTime: p.sourceTime, url: p.encode() } };
+  };
+  const a = await read(start + gap / 4, start + 0.1, end);
+  if (!a) return;
+  const b = await read(end - gap / 4, a.frame.sourceTime, end - 0.1);
+  if (!b) return;
+  const patch = stablePatch([pixels[1], a.pixels, b.pixels, pixels[2]], 2);
+  if (!patch) return;
+  let lo = a.frame, hi = b.frame;
+  for (let n = 0; n < 6 && hi.sourceTime - lo.sourceTime > 0.05; n++) {
+    const test = await read((lo.sourceTime + hi.sourceTime) / 2, lo.sourceTime, hi.sourceTime);
+    if (!test) return;
+    const agrees = (p: Uint8Array) =>
+      patch.filter(i => delta(p, test.pixels, i) <= 28).length >= 0.9 * patch.length;
+    if (agrees(a.pixels)) lo = test.frame;
+    else if (agrees(b.pixels)) hi = test.frame;
+    else return;
+  }
+  if (hi.sourceTime - lo.sourceTime <= 0.05) return [lo, hi];
 }

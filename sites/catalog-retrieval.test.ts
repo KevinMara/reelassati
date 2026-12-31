@@ -85,6 +85,135 @@ describe("creative intent", () => {
       catalogIntent("", context("Film gate on a sign")).hints.video.has("gate")
     ).toBe(false);
   });
+  it("uses a directly requested street sound ahead of generic traffic, without pinning a recording", () => {
+    const score = (request: string, index: string) =>
+      candidateScore(
+        catalogIntent(request, context("Traffic on a city street")),
+        "audio",
+        "Clip",
+        "Sounds",
+        index
+      );
+    const pass = "urban street ambience with a car passing and distant traffic";
+    const general = "urban car traffic street engine tire noise on a city road";
+    const skid =
+      "street car engine city traffic tire screech strong acceleration";
+    const horn = "city street car horn traffic warning";
+    for (const prompt of [
+      "A car passing by on a city street",
+      "Passing cars",
+      "Car pass-by",
+      "Un’auto di passaggio su una strada di città",
+      "Automobili che passano",
+      "Add the sound of cars passing",
+      "Aggiungi il suono delle auto che passano",
+      "Usa il suono del passaggio delle auto",
+      "Please add a passing car sound",
+      "Passaggio di un'auto",
+      "Macchine di passaggio",
+      "Il suono delle auto che passano",
+    ]) {
+      const match = score(prompt, pass);
+      expect(match.priority).toBe(1);
+      expect(match.score, prompt).toBeGreaterThan(score(prompt, general).score);
+      expect(match.score, prompt).toBeGreaterThan(score(prompt, skid).score);
+      expect(match.score, prompt).toBeGreaterThan(score(prompt, horn).score);
+      expect(score(prompt, [pass, pass, pass, pass].join(" ")).score).toBe(
+        match.score
+      );
+    }
+    const race =
+      "race car passing traffic city street engine noise effect strong";
+    const ordinary =
+      "car passing traffic city street engine noise ambience moderate";
+    expect(score("cars passing by", ordinary).score).toBeGreaterThan(
+      score("cars passing by", race).score
+    );
+    expect(score("clacson", horn + " effect moderate").score).toBeGreaterThan(
+      score("clacson", horn + " ambience moderate").score
+    );
+    for (const prompt of [
+      "tire screech",
+      "tires screeching",
+      "sgommata",
+      "stridio delle gomme",
+      "Add the sound of tyres screeching",
+      "Aggiungi una sgommata",
+    ])
+      expect(score(prompt, skid).score, prompt).toBeGreaterThan(
+        score(prompt, pass).score
+      );
+    for (const prompt of [
+      "car horn",
+      "clacson",
+      "Clacson al passaggio di un'auto",
+      "Add a car horn",
+      "Aggiungi il clacson di una macchina",
+    ])
+      expect(score(prompt, horn).score, prompt).toBeGreaterThan(
+        score(prompt, pass).score
+      );
+  });
+  it("leaves ambiguous sound requests, names and the other media families alone", () => {
+    const ordinary = "car passing city street noise";
+    const loose = "noise city passing street car";
+    for (const prompt of [
+      "",
+      "car",
+      "Auto-edit",
+      "Traffic",
+      "car passing a test",
+      "Passaggio a livello",
+      "No cars passing",
+      "Auto di passaggio senza suoni",
+      "Tieni solo il suono originale",
+      "Cars passing, no effects",
+      "racing car passing by",
+      "car passing with siren",
+      "Add a passing car",
+      "Aggiungi una macchina di passaggio",
+      "Add a passing car sound, keep it restrained",
+      "Aggiungi il suono di una macchina XY che passa",
+      "Do not add a car horn",
+      "Non usare il suono delle auto che passano",
+      "car passing 029",
+      "Il passaggio di un'auto XY",
+      "Cars and a passing train",
+    ]) {
+      const input = catalogIntent(
+        prompt,
+        context("Passing cars", "Cars passing")
+      );
+      expect(input.roadSound, prompt).toBeUndefined();
+      const assess = (index: string) =>
+        candidateScore(input, "audio", "Sample 001", "Sounds", index);
+      expect(assess(ordinary), prompt).toEqual(assess(loose));
+    }
+    const input = catalogIntent("Cars passing");
+    for (const kind of ["image", "video", "lut"] as const) {
+      const score = (index: string) =>
+        candidateScore(input, kind, "Scene", "Scenes", index);
+      expect(score(ordinary)).toEqual(score(loose));
+    }
+    expect(
+      candidateScore(
+        catalogIntent("Use Sample 019 for passing cars"),
+        "audio",
+        "Sample 019",
+        "Sounds",
+        ""
+      ).priority
+    ).toBe(3);
+    expect(
+      candidateScore(
+        catalogIntent("Avoid Sample 019"),
+        "audio",
+        "Sample 019",
+        "Sounds",
+        ordinary
+      ).priority
+    ).toBe(-1);
+  });
   it("finds scene-specific treatments despite language, without inferring denied objects", () => {
     for (const text of [
       "montagne in mezzo alle nuvole; nessun testo, volto o dimostrazione.",

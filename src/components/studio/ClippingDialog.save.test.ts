@@ -10,6 +10,7 @@ import * as shortCanvas from "@/lib/short-canvas";
 import * as canvasSampling from "@/lib/short-canvas-sampling";
 import * as subtitles from "@/lib/subtitle-files";
 import * as shortRelease from "@/lib/short-speech-release";
+import * as shortOpening from "@/lib/short-speech-opening";
 import { shortSpeechWarning } from "@/lib/speech-cut-safety";
 import { buildRenderPlan } from "@/lib/render-plan";
 
@@ -46,7 +47,9 @@ const initial = () => ({
   projects: [], assets: [asset], profile: { email },
 } as unknown as WorkspaceDocument);
 
-function dialog(start = initial()) {
+function dialog(start = initial(), preview?: {
+  player: EventTarget; read: typeof shortOpening.readShortOpening;
+}) {
   const state = {
     local: start, remote: structuredClone(start), beforeWrite: () => {}, beforeRead: () => {},
     fail: false,
@@ -72,7 +75,10 @@ function dialog(start = initial()) {
       slots[index] = typeof next === "function" ? next(slots[index]) : next;
     }];
   };
-  const jsx = (type: string, props: Node["props"]) => ({type, props});
+  const jsx = (type: string, props: Node["props"] & { ref?: { current: unknown } }) => {
+    if (type === "video" && preview && props.ref) props.ref.current = preview.player;
+    return { type, props };
+  };
   const modules: Record<string, unknown> = {
     react: {
       useState: slot, useRef: (current: unknown) => slot({ current })[0],
@@ -85,6 +91,8 @@ function dialog(start = initial()) {
     "@/lib/short-canvas": shortCanvas, "@/lib/short-canvas-sampling": canvasSampling,
     "@/lib/subtitle-files": subtitles, "@/lib/speech-cut-safety": { shortSpeechWarning },
     "@/lib/short-speech-release": shortRelease,
+    "@/lib/short-speech-opening": preview
+      ? { ...shortOpening, readShortOpening: preview.read } : shortOpening,
     "@/providers/workspace": { useWorkspace: () => ({
       workspace: state.local, capabilities: {}, updateWorkspace: writes,
       getWorkspaceSnapshot: () => state.local,
@@ -101,7 +109,9 @@ function dialog(start = initial()) {
   init(module, (name: string) => modules[name] ?? {});
   function render() {
     i = 0;
-    return elements(module.exports.ClipReview({ asset, preset: "interview", onOpenShort: opened }));
+    return elements(module.exports.ClipReview({
+      asset: preview ? start.assets[0] : asset, preset: "interview", onOpenShort: opened,
+    }));
   }
   const buttons = (title: string) => render().filter(n => n.type === "button" && text(n).startsWith(title));
   const rows = () => render().filter(n => n.type === "fieldset");
@@ -170,6 +180,119 @@ it("offers an observed reply without timed words for explicit selection and keep
   workspace.projects = [];
   workspace.analyzerReports = [{ assetId: asset.id, result: { insights: observations } }] as never;
   expect(dialog(workspace).choices()).toEqual([false]);
+});
+
+it("extends only a verified recording's final response and saves the chosen clock without stretching speech", async () => {
+  const spoken = "1\n00:31:40,000 --> 00:31:58,500\nThat was the last time we met.";
+  const observation = {
+    start: 1918.9, end: 1919.95, visualEvidence: "The speaker laughs.",
+    audioEvidence: "Brief laughter.", confidence: .93,
+  };
+  const reviewed = (sourceDuration: number | null, confidence = .93, report = false) => {
+    const workspace = initial();
+    const observations = [{ ...observation, confidence }];
+    const review = { assetId: asset.id, reviewedAt: "2026-01-01", audio: "present", observations,
+      visualProtection: { sourceDuration } };
+    if (report) workspace.analyzerReports = [{ assetId: asset.id, duration: sourceDuration,
+      result: { insights: observations } }] as never;
+    else workspace.projects = [{ id: "original-project", sourceReviews: [review] }] as never;
+    return dialog(workspace);
+  };
+  for (const ui of [reviewed(1920), reviewed(1920, .93, true)]) {
+    await ui.load(spoken);
+    expect(ui.ranges()).toEqual([[1900, 1919.95]]);
+    expect(ui.choices()).toEqual([true]);
+  }
+  for (const ui of [reviewed(null), reviewed(1919), reviewed(1920, .5), reviewed(1919, .93, true)]) {
+    await ui.load(spoken);
+    expect(ui.ranges()).toEqual([[1900, 1918.5], [1918.9, 1919.95]]);
+    expect(ui.choices()).toEqual([true, false]);
+    expect(ui.notes()).toContain("Preview this passage to check that it makes sense on its own.");
+    await ui.save(1918.9);
+    expect(ui.errors()).toEqual([]);
+    expect(ui.state.remote.projects[0].clips[0]).toMatchObject({ inPoint: 1918.9, outPoint: 1919.95 });
+  }
+  const ui = reviewed(1920);
+  await ui.load(spoken);
+  const end = elements(ui.rows()[0]).filter(n => n.props.type === "number")[1];
+  end.props.onChange!({ target: { value: "1919.6" } });
+  await ui.save(1900);
+  expect(ui.errors()).toEqual([]);
+  expect(ui.state.remote.projects[0].clips[0]).toMatchObject({ inPoint: 1900, outPoint: 1919.6 });
+  expect(ui.state.remote.projects[0].transcript.at(-1)?.end).toBe(18.5);
+});
+
+describe("previewing the source before the first subtitle", () => {
+  const opening = "1\n00:00:00,550 --> 00:00:03,000\nMy sister was there.";
+  const setup = async (read: typeof shortOpening.readShortOpening) => {
+    vi.stubGlobal("window", globalThis);
+    vi.stubGlobal("VideoFrame", class {});
+    vi.stubGlobal("OfflineAudioContext", class {});
+    const workspace = initial();
+    workspace.assets = [{ ...asset, duration: 10, size: 12000, url: "blob:local", createdAt: "first" }];
+    const panel = {
+      clientHeight: 670, clientTop: 1, scrollTop: 123, getBoundingClientRect: () => ({ top: 24 }),
+    };
+    const player = Object.assign(new EventTarget(), {
+      currentTime: 9, paused: true, pause: vi.fn(), play: vi.fn(async () => {}), focus: vi.fn(),
+      closest: () => panel, getAttribute: () => null,
+      getBoundingClientRect: () => ({ top: 80 - panel.scrollTop, bottom: 256 - panel.scrollTop, height: 176 }),
+    });
+    const ui = dialog(workspace, { player, read });
+    await ui.load(opening);
+    const option = () => elements(ui.rows()[0]).filter(n => n.props.type === "checkbox")[1];
+    return { ui, option, panel, player };
+  };
+  it("uses the requested opening only after playing the source and explicit choice", async () => {
+    try {
+      const read = vi.fn(async () => true);
+      const { ui, player, panel, option } = await setup(read);
+      expect(read).not.toHaveBeenCalled();
+      expect(option()).toBeUndefined();
+      ui.buttons("Preview from the start")[0].props.onClick!();
+      await vi.waitFor(() => expect(option()?.props.checked).toBe(false), { interval: 5 });
+      expect(player.currentTime).toBe(0);
+      expect(player.getBoundingClientRect().top).toBe(33);
+      expect(player.focus).not.toHaveBeenCalled();
+      expect(ui.ranges()).toEqual([[.55, 3]]);
+      panel.scrollTop = 90;
+      player.dispatchEvent(new Event("timeupdate"));
+      expect(panel.scrollTop).toBe(90);
+      option().props.onChange!({ target: { checked: true } });
+      expect(ui.ranges()).toEqual([[0, 3]]);
+      option().props.onChange!({ target: { checked: false } });
+      expect(ui.ranges()).toEqual([[.55, 3]]);
+      ui.buttons("Preview from the start")[0].props.onClick!();
+      expect(read).toHaveBeenCalledTimes(1);
+      option().props.onChange!({ target: { checked: true } });
+      await ui.save(0);
+      expect(ui.errors()).toEqual([]);
+      expect(ui.state.remote.projects[0].clips[0]).toMatchObject({ inPoint: 0, outPoint: 3 });
+      expect(ui.state.remote.projects[0].transcript[0]).toMatchObject({ start: .55, end: 3 });
+    } finally { vi.unstubAllGlobals(); }
+  });
+  it("keeps a visible player still and ignores a late result after manual editing", async () => {
+    try {
+      let finish!: (value: boolean) => void;
+      const read = vi.fn(() => new Promise<boolean>(resolve => { finish = resolve; }));
+      const { ui, option, panel, player } = await setup(read);
+      panel.scrollTop = 0;
+      ui.buttons("Preview from the start")[0].props.onClick!();
+      await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(1), { interval: 5 });
+      expect(panel.scrollTop).toBe(0);
+      elements(ui.rows()[0]).find(n => n.props.type === "number")!.props.onChange!({ target: { value: "0.33" } });
+      finish(true);
+      await Promise.resolve();
+      expect(option()).toBeUndefined();
+      expect(ui.buttons("Preview from the start")).toHaveLength(0);
+      expect(ui.ranges()).toEqual([[.33, 3]]);
+      panel.scrollTop = 123;
+      ui.buttons("Preview")[0].props.onClick!();
+      expect(player.getBoundingClientRect().top).toBe(33);
+      expect(player.currentTime).toBe(.33);
+      expect(player.focus).not.toHaveBeenCalled();
+    } finally { vi.unstubAllGlobals(); }
+  });
 });
 
 it("keeps context-dependent passages available for explicit selection", async () => {

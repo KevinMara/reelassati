@@ -127,7 +127,7 @@ export default function ContentLibrary() {
   const ui = useUiText();
   const { i18n } = useTranslation();
   const interfaceLocale = i18n.resolvedLanguage || i18n.language || "en";
-  const { workspace, capabilities, updateWorkspace, loading, saving } =
+  const { workspace, capabilities, updateWorkspace, watchProjectList, loading, saving } =
     useWorkspace();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -153,6 +153,11 @@ export default function ContentLibrary() {
     message: string;
     values?: Record<string, string>;
   } | null>(null);
+
+  useEffect(() => {
+    if (loading || saving || uploading || deletingId || renamingId) return;
+    return watchProjectList("library-view");
+  }, [watchProjectList, loading, saving, uploading, deletingId, renamingId]);
 
   useEffect(() => {
     if (!focusSearch) return;

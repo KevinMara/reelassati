@@ -25,7 +25,7 @@ import { loadInitialWorkspace } from "@/lib/workspace-load";
 import { WorkspaceSaveLifecycle } from "@/lib/workspace-save-lifecycle";
 import { nextMediaLinkRefresh, renewDueWorkspaceMediaLinks } from "@/lib/workspace-media-links";
 import { reconcileAcknowledgedWorkspace, samePendingSnapshot } from "@/lib/workspace-save-reconcile";
-import { workspaceSaveError } from "@/lib/workspace-save-error";
+import { LibraryExportConflict, workspaceSaveError } from "@/lib/workspace-save-error";
 import { translateUi, useUiText } from "@/lib/i18n/ui";
 import {
   workspaceLoadIssue,
@@ -51,6 +51,8 @@ const EMPTY_CAPABILITIES: CapabilityState = {
 
 export const WORKSPACE_SAVES_CHANNEL = "reelassati-workspace-saves";
 
+type WorkspaceReadPurpose = "library-import" | "analyzer-project" | "library-view" | "library-export";
+
 interface WorkspaceContextValue {
   workspace: WorkspaceDocument;
   /** Read synchronously inside async tasks; rendered state may be one update behind. */
@@ -63,13 +65,14 @@ interface WorkspaceContextValue {
   updateWorkspace: (
     updater:
       WorkspaceDocument | ((current: WorkspaceDocument) => WorkspaceDocument),
-    undoRejected?: (current: WorkspaceDocument, cause?: unknown) => WorkspaceDocument
+    undoRejected?: (current: WorkspaceDocument, cause?: unknown) => WorkspaceDocument,
+    isolatedWrite?: "library-export"
   ) => Promise<WorkspaceDocument>;
   adoptWorkspace: (workspace: WorkspaceDocument) => void;
   refresh: () => Promise<boolean>;
   renewMediaLinks: () => Promise<void>;
-  refreshProjectList: (signal: AbortSignal, purpose?: "library-import") => Promise<WorkspaceDocument | undefined>;
-  watchProjectList: () => () => void;
+  refreshProjectList: (signal: AbortSignal, purpose?: WorkspaceReadPurpose) => Promise<WorkspaceDocument | undefined>;
+  watchProjectList: (purpose?: "library-view") => () => void;
   retrySave: () => Promise<void>;
   canRetrySave: boolean;
 }
@@ -164,7 +167,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
-  const refreshProjectList = useCallback(async (signal: AbortSignal, purpose?: "library-import") => {
+  const refreshProjectList = useCallback(async (signal: AbortSignal, purpose?: WorkspaceReadPurpose) => {
     const pending = projectList.current.pending;
     const mutation = mutationRef.current;
     const context = mediaRefreshContext.current;
@@ -208,27 +211,37 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     }
   }, [acceptMediaLinks]);
 
-  const watchProjectList = useCallback(() => {
+  const watchProjectList = useCallback((purpose?: "library-view") => {
     const list = projectList.current;
     const lifetime = new AbortController();
     const { signal } = lifetime;
     let reading = false;
+    let revisit = false;
+    // A detached Style render inserts its Library asset without changing the
+    // workspace revision or broadcasting from the initiating tab.
+    const library = purpose === "library-view";
     const read = async (visible = false) => {
-      if (signal.aborted || reading || (!visible && !list.pending)) return;
+      if (signal.aborted || (!visible && !list.pending)) return;
+      if (reading) {
+        if (library && visible) revisit = true;
+        return;
+      }
       const pending = list.pending;
       reading = true;
-      await refreshProjectList(signal);
+      await refreshProjectList(signal, purpose);
       reading = false;
       // Coalesce signals during a read. A failed read alone must not loop.
-      if (list.pending && list.pending !== pending) void read();
+      const returned = revisit;
+      revisit = false;
+      if (returned || (list.pending && list.pending !== pending)) void read(returned);
     };
     const check = () => void read();
     list.check = check;
-    window.addEventListener("online", check, { signal });
+    window.addEventListener("online", () => void read(library), { signal });
     document.addEventListener("visibilitychange", () => {
       if (document.visibilityState === "visible") void read(true);
     }, { signal });
-    check();
+    void read(library);
     return () => {
       lifetime.abort();
       if (list.check === check) list.check = undefined;
@@ -333,7 +346,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     async (
       updater:
         WorkspaceDocument | ((current: WorkspaceDocument) => WorkspaceDocument),
-      undoRejected?: (current: WorkspaceDocument, cause?: unknown) => WorkspaceDocument
+      undoRejected?: (current: WorkspaceDocument, cause?: unknown) => WorkspaceDocument,
+      isolatedWrite?: "library-export"
     ) => {
       if (!readyRef.current) {
         throw new Error(
@@ -355,6 +369,12 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         scope => ({ scope, error: null }),
         error => ({ scope: null, error })
       );
+      // Only a confirmed rejection of an isolated export registration can
+      // be discarded and retried. Never rebase user edits or a prior save
+      // whose acknowledgement could have been lost.
+      const beforeExport = isolatedWrite === "library-export" && !undoRejected &&
+        typeof updater === "function" && saveLifecycle.current.isIdle() &&
+        !uncertainSave.current && !unsavedRef.current ? currentRef.current : undefined;
       const next =
         typeof updater === "function" ? updater(currentRef.current) : updater;
       const stamped = {
@@ -439,6 +459,13 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
           return result.workspace;
         } catch (cause) {
           if (!ownsContext()) throw cause;
+          if (beforeExport && pending && cause instanceof PlatformApiError &&
+              cause.status === 409 && !cause.workspaceAcknowledgementPending &&
+              mutationRef.current === mutation && currentRef.current === stamped) {
+            currentRef.current = beforeExport;
+            setWorkspace(beforeExport);
+            throw new LibraryExportConflict();
+          }
           if (undoRejected) {
             // Later optimistic saves can already include the rejected request.
             // Remove only its change from both the visible and queued documents.

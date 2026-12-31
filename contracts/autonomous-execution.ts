@@ -9,9 +9,9 @@ import { attachAnswerCard, attachReplacement } from "./replacement-cues";
 import { assertSupportingMedia } from "./supporting-media";
 import { auditAutomatedEdit } from "./automated-edit-audit";
 import type { PreservedSourceScene } from "./editorial-coverage";
-import { audioBaseVolume } from "./audio-mix";
+import { audioBaseVolume, audioEnvelopeAt, normalizeAudioMix } from "./audio-mix";
 import { normalizeTranscriptWords } from "./transcript-timing";
-import { effectiveTimelineClips } from "./timeline-mixer";
+import { effectiveTimelineClips, timelineTrackGain } from "./timeline-mixer";
 import {
   nativeBadgeColorDirection,
   nativeRoleBadgeContrast,
@@ -19,8 +19,9 @@ import {
   roleBadgeContrastWarning,
 } from "./graphic-readability";
 import { assertAutonomousTrimSemantics } from "./edit-cut-semantics";
+import { delegatesEditChoices } from "./automatic-direction";
 import { generatedSplitParents } from "./timeline-edit-helpers";
-import { assertDeclaredScaleMotion, ungroundedGraphicSounds } from "./edit-effect-evidence";
+import { assertDeclaredScaleMotion, ungroundedGraphicSounds, type AutonomousSoundOmission } from "./edit-effect-evidence";
 import { orderAutonomousOperations } from "./autonomous-operation-order";
 import { applyAutonomousTransition } from "./autonomous-transition";
 import {
@@ -166,17 +167,11 @@ export interface AutonomousGraphicReview {
   omittedPauses?: string[];
   omittedPictureCuts?: string[];
   omittedSpeechTrims?: string[];
+  omittedRecordingChanges?: string[];
   omitted: AutonomousGraphicDecision[];
   warnings: AutonomousGraphicDecision[];
   preservedRoleBadges?: string[];
-  omittedSounds?: Array<{
-    operationId: string;
-    label: string;
-    reason: string;
-    duplicate?: true;
-    missingGraphic?: true;
-    graphicDependency?: { label: string; at: number; alignment: "start" | "peak" };
-  }>;
+  omittedSounds?: AutonomousSoundOmission[];
 }
 
 function soundExecution(
@@ -379,7 +374,10 @@ export function autonomousGraphicReceipt(review: AutonomousGraphicReview) {
     review.omittedSounds?.filter(sound => sound.duplicate).length ?? 0;
   const unavailableSounds =
     review.omittedSounds?.filter(sound => !sound.duplicate && !sound.missingGraphic).length ?? 0;
-  const missingGraphics = review.omittedSounds?.filter(sound => sound.missingGraphic).length ?? 0;
+  const missingActions = review.omittedSounds?.filter(sound => sound.missingGraphicAction).length ?? 0;
+  if (missingActions)
+    parts.push(`Skipped ${missingActions} sound cue${missingActions === 1 ? "" : "s"} without a matching graphic action.`);
+  const missingGraphics = review.omittedSounds?.filter(sound => sound.missingGraphic && !sound.missingGraphicAction).length ?? 0;
   if (missingGraphics)
     parts.push("Skipped sound cues whose graphic is missing at the cue time: " + missingGraphics + ".");
   if (unavailableSounds)
@@ -467,10 +465,48 @@ function preservedSceneLoss(
   }
 }
 
+type SourceSpan = Pick<TimelineClip, "inPoint" | "outPoint">;
+
+// Volume operations leave the lane and source-clock envelope in place.
+// An ordinary quarter-level duck can start on an already quiet recording.
+// For deeper reductions count only the portions still at the inspector's
+// first positive step after mixing. An authored silent span stays silent.
+function retainedSpeechRanges(draft: EditProject, piece: TimelineClip, original: number): SourceSpan[] {
+  const volume = audioBaseVolume(piece);
+  const step = .01;
+  if (volume < Math.min(step, original)) return [];
+  if (volume >= .25 * Math.min(1, original)) return [piece];
+  const gain = volume * timelineTrackGain(draft, piece);
+  const mix = normalizeAudioMix(piece.audioMix);
+  const times = [
+    piece.inPoint,
+    ...mix.gainKeys.map(k => k.at).filter(t => t > piece.inPoint && t < piece.outPoint),
+    piece.outPoint,
+  ];
+  const spans: SourceSpan[] = [];
+  let left = gain * audioEnvelopeAt(mix, times[0]);
+  for (let i = 1; i < times.length; i++) {
+    const inPoint = times[i - 1], outPoint = times[i];
+    const right = gain * audioEnvelopeAt(mix, outPoint);
+    if ((left >= step && right >= step) || (left === 0 && right === 0)) {
+      spans.push({ inPoint, outPoint });
+    } else if ((left >= step) !== (right >= step)) {
+      // Split a linear ramp exactly where it crosses the gain threshold.
+      const at = inPoint + (outPoint - inPoint) * (step - left) / (right - left);
+      spans.push(left >= step ? { inPoint, outPoint: at } : { inPoint: at, outPoint });
+    }
+    left = right;
+  }
+  return spans;
+}
+
 // Both preflights derive the pairs from a delegated single-recording edit.
 // A clip may have been split into many pieces by the time the draft plays.
 // Compare the audible source ranges, never the post-ripple time of a piece.
-type StatementCheck = { clipId: string; at: number; pivot: number; until: number };
+type StatementCheck = {
+  clipId: string; at: number; pivot: number; until: number;
+  former?: readonly { at: number; until: number }[];
+};
 function checkSpokenContext(project: EditProject, draft: EditProject, pairs: readonly StatementCheck[]) {
   const clip = project.clips[0];
   if (project.clips.length !== 1 || !clip.assetId) return;
@@ -478,51 +514,75 @@ function checkSpokenContext(project: EditProject, draft: EditProject, pairs: rea
     piece.assetId === clip.assetId && !piece.muted && (piece.volume ?? 1) > 0 &&
     !piece.graphic && !piece.transitionHandle
   );
-  // A local audio adjustment can mute one word without changing either
-  // edge or the picture. Keep the inspector's first positive gain step,
-  // or the original level if already lower. Do not count duplicate takes twice.
-  const floor = Math.min(.01, audioBaseVolume(clip));
-  const retained = audio.filter(piece => audioBaseVolume(piece) >= floor)
+  // A local adjustment can suppress one word while preserving both edges.
+  // Count overlapping retained source ranges just once.
+  const original = audioBaseVolume(clip);
+  const retained = audio.flatMap(piece => retainedSpeechRanges(draft, piece, original))
     .sort((a, b) => a.inPoint - b.inPoint);
   const speech = project.sourceSpeech?.find(s =>
     s.assetId === clip.assetId && s.provenance?.humanReview?.status !== "rejected"
   )?.segments;
-  const lost = (start: number, end: number) => {
+  const missingTime = (start: number, end: number) => {
     let through = start, missing = 0;
     for (const piece of retained) {
       if (piece.inPoint >= end || through >= end) break;
       missing += Math.max(0, piece.inPoint - through);
       through = Math.max(through, piece.outPoint);
     }
-    return missing + Math.max(0, end - through) > Math.min(.035, (end - start) / 4) + 1e-6;
+    return missing + Math.max(0, end - through);
+  };
+  // Use measured words when available. With a cue clock alone protect the
+  // cue without guessing where a qualification or a negation falls in it.
+  const evidence = speech?.flatMap(cue => {
+    if (!cue.text.trim()) return [];
+    const words = normalizeTranscriptWords(cue.text, cue.words);
+    return words?.every(w => w.start >= cue.start && w.end <= cue.end) ? words : [cue];
+  });
+  const coverage = (from: number, to: number) => {
+    let heard = false, missing = false;
+    for (const span of evidence ?? []) {
+      const start = Math.max(from, span.start), end = Math.min(to, span.end);
+      if (end <= start) continue;
+      const length = end - start, tolerance = Math.min(.035, length / 4) + 1e-6;
+      const lost = missingTime(start, end);
+      heard ||= length - lost > tolerance;
+      missing ||= lost > tolerance;
+      if (heard && missing) break;
+    }
+    return { heard, missing };
   };
   const speed = clip.speed ?? 1;
   const source = (time: number) => clip.inPoint + (time - clip.start) * speed;
   for (const pair of pairs) {
     if (pair.clipId !== clip.id) continue;
     const at = source(pair.at), pivot = source(pair.pivot), until = source(pair.until);
-    if (!audio.some(piece => Math.min(piece.outPoint, pivot) - Math.max(piece.inPoint, at) > .001 * speed))
-      continue;
+    let keepsPrior = false;
+    for (const passage of pair.former ?? []) {
+      const { heard, missing } = coverage(source(passage.at), source(passage.until));
+      keepsPrior ||= heard;
+      if (heard && missing)
+        throw new EditPlanValidationError(
+          "audit_spoken_context_lost",
+          "The edit retains only part of the speaker's earlier statement."
+        );
+    }
+    if (!pair.former?.length || !evidence?.length)
+      keepsPrior = audio.some(piece => Math.min(piece.outPoint, pivot) - Math.max(piece.inPoint, at) > .001 * speed);
+    if (!keepsPrior) {
+      // Starting with "but now I say" still promises the answer. Starting
+      // on a later, self-contained cue need not restore the setup.
+      const first = speech?.find(s => s.start <= pivot + .001 * speed && s.end > pivot + .001 * speed);
+      if (!first || !coverage(pivot, Math.min(first.end, until)).heard) continue;
+    }
     // Keep both speech edges. Hearing just "But now I would say..." is not
     // the answer. Preserve split pieces and allow the same small boundary
     // tolerance as the spoken-word audit. Interior pauses can still be cut.
     const pad = Math.min(.035, (until - pivot) / 4);
     const covers = (t: number) => retained.some(piece => piece.inPoint <= t && piece.outPoint >= t);
-    // Spare measured pauses. With a cue clock alone, protect the cue
-    // without guessing which part contains the qualification or negation.
-    const missingSpeech = speech?.some(cue => {
-      if (cue.end <= pivot || cue.start >= until || !cue.text.trim()) return false;
-      const words = normalizeTranscriptWords(cue.text, cue.words);
-      const spans = words?.every(w => w.start >= cue.start && w.end <= cue.end) ? words : [cue];
-      return spans.some(span => {
-        const start = Math.max(pivot, span.start), end = Math.min(until, span.end);
-        return start < end && lost(start, end);
-      });
-    });
-    if (!covers(pivot + pad) || !covers(until - pad) || missingSpeech)
+    if (!covers(pivot + pad) || !covers(until - pad) || coverage(pivot, until).missing)
       throw new EditPlanValidationError(
         "audit_spoken_context_lost",
-        "The edit retains the earlier statement and loses part of the current answer."
+        "The edit loses part of the current answer."
       );
   }
 }
@@ -587,7 +647,9 @@ export function preflightAutonomousPlan(
     checkpoint
   );
   if (graphicIntent !== undefined) {
-    const missing = ungroundedGraphicSounds(draft, review.changes, assets);
+    const delegated = !project.analyzerOptimization && (graphicIntent === "automatic" ||
+      (typeof graphicIntent === "object" && delegatesEditChoices(graphicIntent.request)));
+    const missing = ungroundedGraphicSounds(draft, review.changes, assets, delegated);
     omittedSounds.push(...missing);
     const ids = new Set(missing.map(item => item.operationId));
     const retained = new Set<string>();
@@ -638,6 +700,14 @@ export function preflightAutonomousPlan(
           const later = cuts.filter(cut => cut.start >= pair.pivot && cut.start < pair.until);
           const checkRestoration = (remaining: EditOperation[]) =>
             checkSpokenContext(project, executeAutonomousPlan(project, [...fixed, ...remaining], assets, checkpoint), [pair]);
+          // Two independently held ripples can jointly remove a complete
+          // quotation while either one alone leaves a changed statement.
+          const isolated = new Set<EditOperation>();
+          for (const passage of pair.former ?? []) {
+            const inside = cuts.filter(cut => cut.start < passage.until && cut.end > passage.at);
+            if (inside.length > 1) inside.forEach(cut => isolated.add(cut));
+          }
+          for (const cut of isolated) checkRestoration([cut]);
           if (later.length) checkRestoration(later);
           // A cut may start in the old quote and cross into the new one.
           // A separate cut can give the preceding words back independently.

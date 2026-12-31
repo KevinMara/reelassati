@@ -102,6 +102,8 @@ export interface Asset {
   projectId?: string;
   /** Library display metadata only. The video remains usable as source footage. */
   timelineExport?: true;
+  /** Frozen mapping to explicit Optimize suggestions. Display only. */
+  analyzerReturn?: import("./analyzer-return").AnalyzerReturn;
   provenance?: ContentProvenance;
 }
 
@@ -294,7 +296,7 @@ export interface QualitySignal {
 }
 
 export interface EditRevision {
-  /** Newly accepted decisions in this Auto-edit only. Never copy a signed record into history. */
+  /** New Auto-edit or chat approvals for this revision only. Never copy a signed record into history. */
   autoEditKeys?: string[];
   frameRate?: import("./export-settings").ExportFrameRate;
   trackSettings?: import("./timeline-mixer").TimelineTrackSettings[];
@@ -337,6 +339,8 @@ export interface EditProject {
   revisionIndex?: number;
   /** Undone decisions stay in the approval log, even after a new branch drops Redo. */
   undoneAutoEditKeys?: string[];
+  /** Visual subdivisions of a saved Style, independent of the approval log. */
+  gradeAudioSplits?: Pick<EditOperation, "id" | "targetClipIds" | "start" | "end">[];
   /** Caption preset shared by the scrubbed preview and exported subtitles. */
   captionStyle?: string;
   captionAppearance?: import("./editor-presets").CaptionAppearance;

@@ -29,6 +29,8 @@ import { exportRecoveryUi } from "./ui-export-recovery";
 import { clippingUi } from "./ui-clipping";
 import { twoViewUi } from "./ui-two-view";
 import { numberHoldUi } from "./ui-number-hold";
+import { styleCaptionUi } from "./ui-style-captions";
+import { timedMuteUi } from "./ui-timed-mute";
 import { referenceAspectUi } from "./ui-reference-aspects";
 import { editingTemplateUi } from "./ui-edit-templates";
 import { editingTraitUi } from "./ui-edit-template-traits";
@@ -124,7 +126,7 @@ for (const [language, translation] of Object.entries(exportRecoveryUi)) {
   if (language !== "en") Object.assign(uiLocales[language], translation);
 }
 for (const [language, translation] of Object.entries(clippingUi)) {
-  Object.assign(uiLocales[language], translation, twoViewUi[language], numberHoldUi[language]);
+  Object.assign(uiLocales[language], translation, twoViewUi[language], numberHoldUi[language], styleCaptionUi[language], timedMuteUi[language]);
 }
 for (const [language, translation] of Object.entries(referenceAspectUi)) {
   Object.assign(uiLocales[language], translation);

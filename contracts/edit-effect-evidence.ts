@@ -4,6 +4,12 @@ import type {
   EditProject,
   TimelineClip,
 } from "./workspace";
+import {
+  editorAudioCatalog,
+  catalogSoundPeakSeconds,
+  hasMeasuredSoundPeak,
+} from "./editor-audio-catalog";
+import { fullSoundSpan } from "./picture-beats";
 import { normalizeVisual, visualFrame } from "./clip-visual";
 import { graphicFrameBoundary } from "./motion-graphics";
 import {
@@ -235,10 +241,10 @@ function visibleStationArrival(
   });
 }
 
-function recordedStationArrival(
+function recordedGraphicEvent(
   clip: TimelineClip,
   at: number,
-  station: RegExp,
+  event: RegExp | MarkerBeat,
   draft: EditProject,
   assets: Asset[],
   canvas: { width: number; height: number }
@@ -255,17 +261,16 @@ function recordedStationArrival(
   const active = (r: { start: number; end: number }) =>
     r.start <= clock && clock < r.end;
   const observed = (text: string) =>
-    text
-      .split(/[.;!?]/u)
-      .some(
-        sentence =>
-          station.test(sentence) &&
-          /\b(?:marker|rail|ellipse)\b/i.test(sentence) &&
-          /\b(?:reach(?:es|ed)?|arriv(?:es?|ed|al)|settle[sd]?|enter(?:s|ed)?|align(?:s|ed)?)\b/i.test(
-            sentence
-          ) &&
-          !/\b(?:no|not|never|without|unseen|absent)\b/i.test(sentence)
-      );
+    text.split(/[.;!?]/u).some(sentence => {
+      if (!(event instanceof RegExp)) {
+        const marker = markerDescription(sentence);
+        return marker?.kind === event.kind && marker.action === event.action;
+      }
+      return event.test(sentence) &&
+        /\b(?:marker|rail|ellipse)\b/i.test(sentence) &&
+        /\b(?:reach(?:es|ed)?|arriv(?:es?|ed|al)|settle[sd]?|enter(?:s|ed)?|align(?:s|ed)?)\b/i.test(sentence) &&
+        !/\b(?:no|not|never|without|unseen|absent)\b/i.test(sentence);
+    });
   // Untagged source observations can locate an event only when its whole
   // frame survives the edit. Tagged observations can use their retained region.
   const ratio = (clip.fit === "cover" ? Math.max : Math.min)(
@@ -296,11 +301,13 @@ function recordedStationArrival(
   };
   if (
     info.observations?.some(
-      row => active(row) && observed(row.visualEvidence)
+      row => active(row) && (event instanceof RegExp || (row.confidence ?? 0) >= 0.7) && observed(row.visualEvidence)
     ) &&
     fullyShown(whole)
   )
     return true;
+  // Screen text can name a station. It cannot establish movement by itself.
+  if (!(event instanceof RegExp)) return false;
   return (
     info.visualProtection?.observedText.some(row => {
       if (!active(row) || !observed(row.text)) return false;
@@ -349,12 +356,197 @@ function visibleNamedEntrance(
   return painted(tick) && painted(frame);
 }
 
+export interface AutonomousSoundOmission {
+  operationId: string;
+  label: string;
+  reason: string;
+  duplicate?: true;
+  missingGraphic?: true;
+  missingGraphicAction?: true;
+  graphicDependency?: { label: string; at: number; alignment: "start" | "peak" };
+}
+
+type MarkerAction = "entrance" | "travel" | "arrival";
+type MarkerBeat = {
+  kind: "line" | "ellipse";
+  action: MarkerAction;
+  peak: number;
+  companion?: string;
+};
+
+const designMarker =
+  /\b(?:saved (?:design|style)|motion graphic|graphic overlay|stile salvato|grafica animata)\b/iu;
+
+function markerDescription(reason: string): Pick<MarkerBeat, "kind" | "action"> | undefined {
+  const text = reason.normalize("NFKC").toLowerCase();
+  if (
+    /\b(?:no|not|never|avoid|without|original|source|recorded|recording|footage|independent|missing|absent|unseen|unrelated|[a-z]+n['’]t|non|senza|originale|ripresa|registrazione)\b/u.test(
+      text
+    )
+  )
+    return;
+  const match =
+    /\b(rail|progress bar|dot|marker|indicator|ellipse|barra|pallino|indicatore)(?:['’]s| si)? (appearance|appears|enters|compare|entra|moves|advances|travels|avanza|sposta|arrives|settles|reaches (?:its |the )?(?:final )?(?:stop|station|end)|arriva|raggiunge (?:la |il )?(?:fine|traguardo|tappa))\b/u.exec(
+      text
+    );
+  if (!match) return;
+  return {
+    kind: /^(?:rail|progress bar|barra)$/u.test(match[1])
+      ? "line"
+      : "ellipse",
+    action: /^(?:appearance|appears|enters|compare|entra)$/u.test(match[2])
+      ? "entrance"
+      : /^(?:moves|advances|travels|avanza|sposta)$/u.test(match[2])
+        ? "travel"
+        : "arrival",
+  };
+}
+
+// Older Style proposals can describe a sequence of sounds attached to an
+// indicator without providing syncGraphicLabel. A single word like "marker"
+// can also be part of the filmed subject. Require a repeated short effect,
+// positive action claims and an explicit connection to the graphic design.
+function markerBeats(operations: EditOperation[]) {
+  const groups = new Map<string, { op: EditOperation; beat: MarkerBeat }[]>();
+  for (const op of operations) {
+    const p = op.parameters;
+    if (
+      op.type !== "sound" ||
+      op.status !== "proposed" ||
+      op.targetClipIds.length !== 1 ||
+      !p?.assetId?.startsWith("catalog:") ||
+      p.styleSource ||
+      p.sourceIn ||
+      p.speed ||
+      p.syncGraphicSourceTime != null ||
+      p.answerCue ||
+      p.replacementCue ||
+      isGraphicLinkedSound(op)
+    )
+      continue;
+    const action = markerDescription(op.reason);
+    if (!action) continue;
+    const sound = editorAudioCatalog.find(s => "catalog:" + s.id === p.assetId);
+    if (
+      !sound ||
+      sound.type !== "sfx" ||
+      !hasMeasuredSoundPeak(sound) ||
+      sound.duration > 0.35 ||
+      !fullSoundSpan(op.end - op.start, sound.duration)
+    )
+      continue;
+    const beat: MarkerBeat = {
+      ...action,
+      peak: catalogSoundPeakSeconds(sound),
+    };
+    const key = JSON.stringify([op.targetClipIds[0], p.assetId]);
+    const group = groups.get(key) ?? [];
+    group.push({ op, beat });
+    groups.set(key, group);
+  }
+  const beats = new Map<string, MarkerBeat>();
+  for (const group of groups.values()) {
+    if (!group.some(({ op }) => designMarker.test(op.reason))) continue;
+    // Duplicate operations at the same instant are not a sequence.
+    if (
+      !group.some(
+        ({ op }) => op.end <= group[0].op.start || op.start >= group[0].op.end
+      )
+    )
+      continue;
+    // A withdrawn rail need not silence the whole entrance. A unique
+    // animated indicator from that same design may enter on its own.
+    const moving = operations.filter(op =>
+      op.type === "graphic" && op.status === "proposed" &&
+      op.targetClipIds.length === 1 && op.targetClipIds[0] === group[0].op.targetClipIds[0] &&
+      op.parameters?.graphicMode !== "update" && op.parameters?.graphic?.motion?.length &&
+      (op.parameters.styleSource || designMarker.test(op.reason)) &&
+      group.some(({ beat }) => beat.action !== "entrance" && beat.kind === op.parameters?.graphic?.kind)
+    );
+    for (const { op, beat } of group) {
+      if (beat.action === "entrance" && moving.length === 1) beat.companion = moving[0].id;
+      beats.set(op.id, beat);
+    }
+  }
+  return beats;
+}
+
+function visibleMarkerAction(
+  clip: TimelineClip,
+  cue: TimelineClip,
+  beat: MarkerBeat,
+  fps: number,
+  canvas: { width: number; height: number }
+) {
+  const g = clip.graphic;
+  if (!g || g.native || (g.kind !== beat.kind && clip.id !== beat.companion)) return false;
+  const at = cue.start + beat.peak;
+  // Match the existing station tolerance, bounded by the actual sound.
+  const from = Math.max(cue.start, at - 0.1);
+  const until = Math.min(cue.start + cue.duration, at + 0.1);
+  const first = graphicFrameBoundary(from, fps);
+  const end = graphicFrameBoundary(until, fps);
+  const visible = (frame: number) =>
+    visibleGraphicAt(clip, frame / fps + 1e-7, canvas);
+  if (beat.action === "entrance") {
+    if (
+      clip.start < from - 1 / fps ||
+      clip.start >= until ||
+      clip.inPoint !== 0
+    )
+      return false;
+    for (let frame = first; frame < end; frame++)
+      if (visible(frame)) return true;
+    return false;
+  }
+  if (!g.motion?.length) return false;
+  if (beat.action === "travel") {
+    let previous: ReturnType<typeof visibleGraphicAt>;
+    for (let frame = first; frame < end; frame++) {
+      const pose = visible(frame);
+      if (
+        previous &&
+        pose &&
+        Math.hypot(
+          (pose.x - previous.x) * canvas.width,
+          (pose.y - previous.y) * canvas.height
+        ) >= 100
+      )
+        return true;
+      if (!previous || !pose) previous = pose;
+    }
+    return false;
+  }
+  const span = Math.max(
+    1 / 30,
+    (clip.graphicDuration ?? clip.outPoint) - 1 / 30
+  );
+  return g.motion.some((key, i, points) => {
+    const prior = points[i - 1],
+      next = points[i + 1];
+    if (
+      !prior ||
+      (prior.x === key.x && prior.y === key.y) ||
+      (next && (next.x !== key.x || next.y !== key.y))
+    )
+      return false;
+    const landing =
+      clip.start + (key.at * span - clip.inPoint) / (clip.speed ?? 1);
+    const frame = graphicFrameBoundary(landing, fps);
+    if (frame < first || frame >= end) return false;
+    const pose = visible(frame);
+    return pose && Math.hypot(pose.x - key.x, pose.y - key.y) <= 2;
+  });
+}
+
 export function ungroundedGraphicSounds(
   draft: EditProject,
   operations: EditOperation[],
-  assets: Asset[]
+  assets: Asset[],
+  checkMarkerBeats = false
 ) {
-  const cues = operations.filter(isGraphicLinkedSound);
+  const markers = checkMarkerBeats ? markerBeats(operations) : undefined;
+  const cues = operations.filter(op => isGraphicLinkedSound(op) || markers?.has(op.id));
   if (!cues.length) return [];
   const visible = effectiveTimelineClips(draft).filter(c => !c.hidden);
   const key = (s: string) => s.trim().normalize("NFKC").toLowerCase();
@@ -367,9 +559,29 @@ export function ungroundedGraphicSounds(
           ? 1000
           : 16000 / 9,
   };
-  return cues.flatMap(op => {
+  return cues.flatMap<AutonomousSoundOmission>(op => {
     const cue = draft.clips.find(c => c.id === op.id && c.track === "audio");
     if (!cue) return [];
+    const beat = markers?.get(op.id);
+    if (beat) {
+      if (visible.some(c => visibleMarkerAction(c, cue, beat, draft.frameRate ?? 30, canvas)))
+        return [];
+      const at = cue.start + beat.peak;
+      const pictures = visible.filter(c =>
+        c.assetId && c.track !== "audio" && !c.graphic && c.track !== "captions" &&
+        c.start <= at && c.start + c.duration > at
+      );
+      if (pictures.length === 1 && op.targetClipIds.includes(pictures[0].id) &&
+          isPrimaryFootage(pictures[0]) &&
+          recordedGraphicEvent(pictures[0], at, beat, draft, assets, canvas)) return [];
+      return [{
+        operationId: op.id,
+        label: op.label,
+        reason: "The planned graphic action is missing at this sound cue.",
+        missingGraphic: true as const,
+        missingGraphicAction: true as const,
+      }];
+    }
     const named = op.parameters?.syncGraphicLabel;
     const sourceTime = named ? op.parameters?.syncGraphicSourceTime : undefined;
     const at = sourceTime === undefined ? cue.start :
@@ -394,7 +606,7 @@ export function ungroundedGraphicSounds(
       : visibleStationArrival(graphics, at, station, canvas) ||
         (pictures.length === 1 &&
           isPrimaryFootage(pictures[0]) &&
-          recordedStationArrival(
+          recordedGraphicEvent(
             pictures[0],
             at,
             station,

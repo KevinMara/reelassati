@@ -284,6 +284,69 @@ const translations = new Map<string, string>([
   ["leggero", "subtle"],
 ]);
 
+// Read only complete sound requests. A scene description, brand, qualifier
+// or exclusion must not become an instruction to add a traffic effect.
+const roadWords = new Map<string, string>();
+for (const [canonical, words] of Object.entries({
+  car: "car cars auto automobile automobili macchina macchine vettura vetture",
+  passing: "passing passes passaggio passaggi passa passano",
+  street: "street streets strada strade",
+  city: "city citta",
+  tire: "tire tires tyre tyres gomma gomme pneumatico pneumatici",
+  screech: "screech screeching sgommata sgommate stridio",
+  horn: "horn horns clacson",
+  "": "a an the by on of as in sound sounds audio sfx il lo le un una di del della dell delle degli al su sulla che suono suoni",
+}))
+  for (const word of words.split(" ")) roadWords.set(word, canonical);
+
+export function roadSoundTerms(request: string) {
+  const phrase = tokens(request)
+    .join(" ")
+    .replace(/\bpass by\b/g, "passing");
+  const command = /^(?:please )?(?:add|use|aggiungi|usa) /;
+  const words = phrase.replace(command, "").split(" ");
+  if (words.length > 16 || words.some(word => !roadWords.has(word))) return;
+  const terms = new Set(words.map(word => roadWords.get(word)!));
+  const places = ["city", "street"].filter(word => terms.has(word));
+  if (terms.has("screech") && terms.has("horn")) return;
+  if (
+    terms.has("screech") &&
+    (terms.has("tire") || words.some(w => /^sgommat[ae]$/.test(w)))
+  )
+    return ["tire", "screech", ...places];
+  if (terms.has("tire") || terms.has("screech")) return;
+  if (terms.has("horn") && (terms.has("car") || words.includes("clacson")))
+    return ["car", "horn", ...places];
+  // “Add a passing car” could request footage. An imperative needs an
+  // explicit sound cue before we favor an ordinary drive-by.
+  if (
+    command.test(phrase) &&
+    !/\b(?:sounds?|suon[oi]|audio|sfx)\b/u.test(phrase)
+  )
+    return;
+  if (terms.has("car") && terms.has("passing"))
+    return ["car", "passing", ...places];
+}
+
+// Token votes saturate on generic city descriptions. Favor evidence that
+// the requested object actually performs the action, once per candidate.
+function roadSoundScore(terms: string[], text: string) {
+  const match =
+    terms[1] === "horn"
+      ? /\bcars? horns?\b/u
+      : terms[1] === "screech"
+        ? /\bt[iy]res? screech(?:ing)?\b/u
+        : /\b(?:cars? passing|passing cars?|cars? pass[ -]bys?)\b/u;
+  if (!match.test(text)) return 0;
+  // A horn in general traffic is weaker evidence for a distinct honk.
+  // Conversely, an ordinary pass does not imply a racing sound effect.
+  const role =
+    terms[1] === "passing"
+      ? /\bambience (?:subtle|moderate)\b/u
+      : /\beffect (?:subtle|moderate|strong)\b/u;
+  return role.test(text) ? 8 : 5;
+}
+
 // Aperture and side words also describe ordinary shots. Only interpret them as
 // gate geometry when the request actually identifies a frame of film.
 const gateTerms = new Map([
@@ -335,6 +398,31 @@ export function filmGateTerms(words: string[]) {
   )
     return;
   return mapped;
+}
+
+// A different frame may replace a missing preview. A wipe cannot. If the
+// request specifies geometry, keep distinct declared shapes separate too.
+// These labels only narrow reserve eligibility. Preview checks still apply.
+export function filmGateRefills(
+  intent: CatalogIntent,
+  items: SharedMediaCatalogItem[]
+) {
+  const request = intent.explicit.flatMap(
+    phrase => filmGateTerms(tokens(phrase)) ?? []
+  );
+  if (!request.length) return;
+  const specific = request.some(term => gateFeatures.has(term));
+  const groups = new Map<string, string>();
+  for (const item of items) {
+    if (item.kind !== "video") continue;
+    const terms = filmGateTerms(tokens([item.name, ...item.tags].join(" ")));
+    if (!terms) continue;
+    const shape = specific
+      ? [...gateFeatures].filter(feature => terms.includes(feature))
+      : [];
+    groups.set(item.id, ["video", "film", "gate", ...shape].join(" "));
+  }
+  return groups;
 }
 
 type WeightMap = Map<string, number>;
@@ -505,6 +593,8 @@ export function catalogIntent(
   // Explicit requests beat selected style, then observations and finally
   // dialogue. Quoted UI labels and ASR words alone never pin a catalogue ID.
   add(prompt, 10, true);
+  const roadSound = roadSoundTerms(prompt);
+  for (const word of roadSound ?? []) boost(hints.audio, word, 10);
   // An observed look may inform ranking. Only the current request can
   // pin a catalog title or forbid a family.
   for (const s of context?.styleText ?? []) add(s, 8);
@@ -540,7 +630,7 @@ export function catalogIntent(
     ),
     temperature: Math.sign(warm - cool),
   };
-  return { lexical, hints, explicit, omitted, color };
+  return { lexical, hints, explicit, omitted, color, roadSound };
 }
 export type CatalogIntent = ReturnType<typeof catalogIntent>;
 
@@ -577,6 +667,10 @@ export function candidateScore(
     maximum = Math.max(maximum, score);
     sum += score;
   }
+  const action =
+    kind === "audio" && intent.roadSound
+      ? roadSoundScore(intent.roadSound, fold(index))
+      : 0;
   // Favor the strongest match. Bound the contribution of supporting terms
   // so a long generic description can't outvote a requested treatment.
   return {
@@ -591,6 +685,7 @@ export function candidateScore(
             : 0,
     score:
       (match.grouped ? 14 : 0) +
+      action +
       maximum +
       Math.min(maximum, (sum - maximum) * 0.35),
   };

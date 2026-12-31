@@ -6,6 +6,7 @@ import { editorFontMetrics, missingEditorFontCharacters } from "@contracts/edito
 import { shortSource } from "./short-canvas";
 import { audioEnvelopeAt, normalizeAudioMix } from "@contracts/audio-mix";
 import { twoViewMask } from "./two-view-panel";
+import { captionReplySlots } from "@contracts/caption-replies";
 
 export type UpperSide = "left" | "right";
 export type TwoViewRequest = { side: UpperSide; expected: string; label: string };
@@ -85,11 +86,12 @@ export function twoViewSource(p: EditProject, assets: Asset[], reviews?: ReviewI
   if (!metrics || p.captionStyle !== "classic" || preset.animation !== "none" ||
     preset.background || preset.wrap !== "phrase-v1" || preset.uppercase ||
     preset.motion || preset.position !== "top") return;
+  const replies = captionReplySlots(p.transcript, preset);
   if (p.transcript.some((cue, i) => {
     if (cue.sourceClipId !== v.id || cue.words || cue.emphasis || cue.captionSide ||
       cue.numberReveal || !cue.text.trim() || cue.text.length > 120 ||
       !(cue.start >= 0 && cue.end > cue.start && cue.end <= p.duration) ||
-      (i > 0 && p.transcript[i - 1].end > cue.start) ||
+      (i > 0 && p.transcript[i - 1].end > cue.start && !replies.get(cue.id)?.offset) ||
       missingEditorFontCharacters(preset.fontId, cue.text).length) return true;
     const lines = captionLines(cue.text, preset).split("\n");
     // Reserve room on every edge of the center band at all output sizes.

@@ -1,4 +1,6 @@
 import { useUiText } from "@/lib/i18n/ui";
+import { reviewScriptHooks } from "@/lib/script-hook-review";
+import { scriptBeatPlan } from "@/lib/script-visual-plan";
 import type { ScriptWritingPack as WritingPack } from "@contracts/script-writing-pack";
 import { withoutTextProvenanceMarker } from "@contracts/compliance";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -6,6 +8,8 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 const seconds = (value: number) => Number(value.toFixed(1)).toString();
 const spokenText = (value: string) =>
   withoutTextProvenanceMarker(value).replace(/\s+/g, " ").trim();
+const writingTab =
+  "h-auto min-h-11 min-w-0 self-stretch whitespace-normal px-1 py-2 text-center text-xs leading-snug [overflow-wrap:anywhere]";
 
 export function ScriptBeatTable({ beats }: { beats: WritingPack["beats"] }) {
   const ui = useUiText();
@@ -116,6 +120,7 @@ export function ScriptWritingPack({
   pack,
   fullScript,
   currentHook,
+  currentBody,
   currentCta,
   onUseHook,
   onUseCta,
@@ -124,6 +129,7 @@ export function ScriptWritingPack({
   pack?: WritingPack;
   fullScript: string;
   currentHook: string;
+  currentBody?: string;
   currentCta: string;
   onUseHook(hook: string): void;
   onUseCta(cta: string): void;
@@ -139,6 +145,12 @@ export function ScriptWritingPack({
       </p>
     );
   const edited = spokenText(pack.scriptText) !== spokenText(fullScript);
+  const review = reviewScriptHooks(pack, currentHook, fullScript);
+  const plan = currentBody === undefined ? undefined : scriptBeatPlan(
+    pack, { hook: currentHook, body: currentBody, cta: currentCta, fullScript }, review
+  );
+  const revised = plan?.edited && plan.shots[0]?.start === 0;
+  const beats = revised ? plan.shots : pack.beats;
   return (
     <section aria-label={ui("Generated writing plan")} className="min-w-0">
       <h2 className="text-sm font-medium">{ui("Writing options")}</h2>
@@ -147,7 +159,7 @@ export function ScriptWritingPack({
           "Hooks are ranked for fit with this brief. Beat timing is a plan; recorded speech may differ."
         )}
       </p>
-      {edited ? (
+      {edited && !revised ? (
         <p
           role="status"
           className="mt-2 rounded-lg border border-amber-500/25 bg-amber-500/5 p-3 text-xs leading-relaxed text-foreground/75"
@@ -162,13 +174,13 @@ export function ScriptWritingPack({
           aria-label={ui("Writing options")}
           className="grid h-auto w-full grid-cols-3 bg-background p-1"
         >
-          <TabsTrigger value="hooks" className="py-2 text-xs">
-            {ui("10 hooks")}
+          <TabsTrigger value="hooks" className={writingTab}>
+            {review.held.length ? <>{ui("Hook")} · {review.ranked.length}</> : ui("10 hooks")}
           </TabsTrigger>
-          <TabsTrigger value="beats" className="py-2 text-xs">
+          <TabsTrigger value="beats" className={writingTab}>
             {ui("Beat plan")}
           </TabsTrigger>
-          <TabsTrigger value="ctas" className="py-2 text-xs">
+          <TabsTrigger value="ctas" className={writingTab}>
             {ui("Other CTAs")}
           </TabsTrigger>
         </TabsList>
@@ -177,8 +189,11 @@ export function ScriptWritingPack({
             className="max-h-[20rem] space-y-2 overflow-y-auto pr-1"
             aria-label={ui("Ranked hook alternatives")}
           >
-            {pack.hooks.map(hook => {
+            {review.ranked.map((hook, index) => {
               const selected = currentHook === hook.spoken;
+              const rank = index + 1;
+              const payoff = hook.payoffBeat && (!edited || revised)
+                ? beats[hook.payoffBeat - 1] : undefined;
               return (
                 <li
                   key={hook.rank}
@@ -187,9 +202,9 @@ export function ScriptWritingPack({
                   <div className="flex items-start gap-3">
                     <span
                       className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-primary/10 text-xs font-medium text-primary"
-                      aria-label={ui("Rank {{number}}", { number: hook.rank })}
+                      aria-label={ui("Rank {{number}}", { number: rank })}
                     >
-                      {hook.rank}
+                      {rank}
                     </span>
                     <p className="min-w-0 whitespace-pre-wrap break-words text-sm leading-relaxed">
                       {hook.spoken}
@@ -210,12 +225,26 @@ export function ScriptWritingPack({
                         </dt>
                         <dd className="mt-0.5">{hook.reason}</dd>
                       </div>
+                      {hook.visual && (
+                        <div>
+                          <dt className="font-medium">{ui("Visual")}</dt>
+                          <dd className="mt-0.5">{hook.visual}</dd>
+                        </div>
+                      )}
+                      {payoff && (
+                        <div>
+                          <dt className="font-medium">{ui("Hook and proof")}</dt>
+                          <dd className="mt-0.5">
+                            {seconds(payoff.start)}–{seconds(payoff.end)}s · {payoff.spoken}
+                          </dd>
+                        </div>
+                      )}
                     </dl>
                   </details>
                   <button
                     type="button"
                     aria-label={ui("Use hook {{number}}", {
-                      number: hook.rank,
+                      number: rank,
                     })}
                     aria-pressed={selected}
                     disabled={disabled || selected}
@@ -228,6 +257,22 @@ export function ScriptWritingPack({
               );
             })}
           </ol>
+          {review.held.length > 0 && (
+            <details open={review.selectedHeld} className="mt-3 rounded-lg border border-amber-500/30 p-3 text-xs">
+              <summary className="cursor-pointer font-medium">
+                {ui("Review")} · {ui("Hook and proof")} ({review.held.length})
+              </summary>
+              {review.held.map(({ hook }) => (
+                <div key={hook.rank} className="mt-2 break-words leading-relaxed">
+                  <p>{ui("Spoken")} · {hook.spoken}</p>
+                  <p>{ui("On screen")} · {hook.screenText}</p>
+                </div>
+              ))}
+              {currentBody && (
+                <p className="mt-3 break-words leading-relaxed">{ui("Body")} · {currentBody}</p>
+              )}
+            </details>
+          )}
         </TabsContent>
         <TabsContent value="beats" className="min-w-0 pt-2">
           <p className="mb-3 text-xs leading-relaxed text-foreground/65">
@@ -235,7 +280,7 @@ export function ScriptWritingPack({
               "Planned seconds, spoken lines and production direction. Review the timings after recording."
             )}
           </p>
-          <ScriptBeatTable beats={pack.beats} />
+          <ScriptBeatTable beats={beats} />
         </TabsContent>
         <TabsContent value="ctas" className="min-w-0 pt-2">
           <ScriptCtaOptions

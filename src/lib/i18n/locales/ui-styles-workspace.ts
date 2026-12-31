@@ -35,6 +35,36 @@ const rows: Record<string, string> = {
   he: "צבע המילה הפעילה|הוספת צבע|מודגש|תווים בשורה|בחירת פרויקט|בחרו פרויקט שישתמש בשפה הזו בעריכה הבאה.|צבע / מראה|תצוגה מקדימה של צבע|התאמה למסגרת|מילוי המסגרת|צרו שפת עריכה, סגנון כתוביות, גרפיקה או מראה צבעוני.|צרו שפה חזותית משלכם. השתמשו בה בכל עריכה.|הגדירו את הקצב והשפה החזותית לעריכות הבאות.|מחיקת סגנון|למחוק את הסגנון השמור הזה?|עומק|לבטל שינויים שלא נשמרו?|עריכת סגנון|שפת עריכה|תצוגה מקדימה של גרפיקה|פריטים גרפיים בדקה|כלילת סגנון כתוביות|כלילת עיבוד צבע|כלילת סגנון גרפי|פריסה|שוט ארוך|צרו את הסגנון שלכם|סגנון חדש|אין סגנונות תואמים|מספרים|פתחו פרויקט והחילו סגנון זה מתוך סגנונות שמורים.|קו מתאר / ריווח פנימי של תווית|צבע קו מתאר|פרספקטיבה|הטיה אנכית|השמירה אינה זמינה בסביבת העבודה הזו.|חיפוש סגנונות|הגדרת תדירות גרפיקה|הגדרת משך מומלץ לשוטים|שוט קצר|הסגנון נמחק|עורך סגנונות|הסגנון נשמר|סוג סגנון|צבע טקסט|הסגנון השמור השתנה. פתחו אותו שוב לפני השמירה.|הסגנון או הפרויקט השתנו. בחרו בהם שוב.|מזהה הסגנון השמור הזה כבר קיים.|סגנון זה הוסר. צרו סגנון חדש כדי לשמור את השינויים.|סיבובים|שוט טיפוסי|שינויים שלא נשמרו|אותיות גדולות|השתמשו בשם סגנון באורך 1 עד 60 תווים.|שימוש בעורך|סיבוב אופקי|הסגנונות השמורים שלכם יופיעו כאן.",
 };
 
+const recovery: Record<string, [string, string, string]> = {
+  it: ["Salva come nuovo stile", "Lo stile originale è stato modificato o eliminato.", "Un file sorgente non è disponibile."],
+  es: ["Guardar como un estilo nuevo", "El estilo original se modificó o se eliminó.", "Un archivo de origen no está disponible."],
+  fr: ["Enregistrer comme nouveau style", "Le style d’origine a été modifié ou supprimé.", "Un fichier source est indisponible."],
+  de: ["Als neuen Stil speichern", "Der ursprüngliche Stil wurde geändert oder gelöscht.", "Eine Quelldatei ist nicht verfügbar."],
+  pt: ["Salvar como novo estilo", "O estilo original foi alterado ou removido.", "Um arquivo de origem está indisponível."],
+  nl: ["Opslaan als nieuwe stijl", "De oorspronkelijke stijl is gewijzigd of verwijderd.", "Een bronbestand is niet beschikbaar."],
+  pl: ["Zapisz jako nowy styl", "Oryginalny styl został zmieniony lub usunięty.", "Jeden z plików źródłowych jest niedostępny."],
+  tr: ["Yeni stil olarak kaydet", "Orijinal stil değiştirildi veya kaldırıldı.", "Bir kaynak dosyaya erişilemiyor."],
+  ro: ["Salvează ca stil nou", "Stilul original a fost modificat sau eliminat.", "Un fișier sursă nu este disponibil."],
+  da: ["Gem som ny stil", "Den oprindelige stil er ændret eller fjernet.", "En kildefil er ikke tilgængelig."],
+  cs: ["Uložit jako nový styl", "Původní styl byl změněn nebo odebrán.", "Zdrojový soubor není dostupný."],
+  id: ["Simpan sebagai gaya baru", "Gaya asli telah diubah atau dihapus.", "Salah satu file sumber tidak tersedia."],
+  sv: ["Spara som ny stil", "Den ursprungliga stilen har ändrats eller tagits bort.", "En källfil är inte tillgänglig."],
+  hu: ["Mentés új stílusként", "Az eredeti stílust módosították vagy eltávolították.", "Egy forrásfájl nem érhető el."],
+  no: ["Lagre som ny stil", "Den opprinnelige stilen er endret eller fjernet.", "En kildefil er utilgjengelig."],
+  vi: ["Lưu thành kiểu mới", "Kiểu ban đầu đã bị thay đổi hoặc xóa.", "Một tệp nguồn không khả dụng."],
+  el: ["Αποθήκευση ως νέο στυλ", "Το αρχικό στυλ άλλαξε ή αφαιρέθηκε.", "Ένα αρχείο προέλευσης δεν είναι διαθέσιμο."],
+  ja: ["新しいスタイルとして保存", "元のスタイルは変更または削除されました。", "利用できないソースファイルがあります。"],
+  fi: ["Tallenna uutena tyylinä", "Alkuperäistä tyyliä on muutettu tai se on poistettu.", "Lähdetiedosto ei ole käytettävissä."],
+  zh: ["另存为新样式", "原样式已更改或移除。", "有一个源文件不可用。"],
+  uk: ["Зберегти як новий стиль", "Початковий стиль змінено або видалено.", "Один із вихідних файлів недоступний."],
+  ko: ["새 스타일로 저장", "원래 스타일이 변경되었거나 삭제되었습니다.", "사용할 수 없는 원본 파일이 있습니다."],
+  th: ["บันทึกเป็นสไตล์ใหม่", "สไตล์เดิมถูกเปลี่ยนหรือลบออกแล้ว", "ใช้ไฟล์ต้นฉบับบางไฟล์ไม่ได้"],
+  ru: ["Сохранить как новый стиль", "Исходный стиль изменён или удалён.", "Один из исходных файлов недоступен."],
+  ar: ["حفظ كنمط جديد", "تم تغيير النمط الأصلي أو حذفه.", "أحد الملفات المصدر غير متاح."],
+  hi: ["नई शैली के रूप में सेव करें", "मूल शैली बदल दी गई या हटा दी गई है।", "एक सोर्स फ़ाइल उपलब्ध नहीं है।"],
+  he: ["שמירה כסגנון חדש", "הסגנון המקורי השתנה או הוסר.", "אחד מקובצי המקור אינו זמין."],
+};
+
 export const stylesWorkspaceUi: Record<
   string,
   Record<string, string>
@@ -52,6 +82,9 @@ export const stylesWorkspaceUi: Record<
           english.map((key, index) => [key, translations[index]])
         ),
         ...styleExamplesUi[language],
+        "Save as a new style": recovery[language][0],
+        "The original style changed or was removed.": recovery[language][1],
+        "A source file is unavailable.": recovery[language][2],
       },
     ];
   })

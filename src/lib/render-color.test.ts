@@ -3,6 +3,8 @@ import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import type { Asset, EditProject } from "@contracts/workspace";
+import { normalizeGraphic } from "@contracts/motion-graphics";
+import { NATIVE_GRAPHIC_TEMPLATES } from "@contracts/native-graphics";
 import { buildRenderPlan } from "./render-plan";
 import { probeRenderSource } from "./render-source-probe";
 
@@ -70,6 +72,19 @@ describe("verified limited-range BT.709 export", () => {
     expect(graph).toMatch(/subtitles=captions\.ass.*out_color_matrix=bt709/);
     expect(graph).toContain("setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709");
     expect(plan.ass).toBe(buildRenderPlan(captioned, assets, new Set()).ass);
+  });
+
+  it("keeps native overlay inputs on their independent compositing path", () => {
+    const graphic = normalizeGraphic({
+      kind: "text", text: "Hello", native: { id: NATIVE_GRAPHIC_TEMPLATES[0].id },
+    });
+    expect(graphic?.native).toBeTruthy();
+    const clip = { id: "n", track: "overlay", start: 0, duration: 0.1, graphic } as EditProject["clips"][number];
+    const plan = buildRenderPlan(
+      { ...project, clips: [...project.clips, clip] }, assets, new Set(), 720,
+      new Map([["a", { hasAudio: false, bt709Sdr: true }]]), new Map(), new Map(), true
+    );
+    expect(plan.args).not.toContain("-colorspace");
   });
 
   it("unpacks each verified source before fitting, and opts out for a mixed plan", () => {
@@ -163,6 +178,30 @@ describe("verified limited-range BT.709 export", () => {
         frames[last + pixels + chroma],
         frames[last + pixels * 1.25 + chroma],
       ]).toEqual([121, 154, 109]);
+
+      // A late editable plate cannot change the earlier source or the
+      // uncovered pixels. Exercise the real libass composition and encoder.
+      const plate = {
+        id: "late", track: "overlay", start: 2 / 30, duration: 1 / 30,
+        graphic: normalizeGraphic({
+          kind: "rectangle", color: "#FFFFFF", x: 50, y: 50,
+          width: 30, height: 30, animation: "none",
+        }),
+      } as EditProject["clips"][number];
+      const marked = buildRenderPlan(
+        { ...project, clips: [...project.clips, plate] }, assets, new Set(),
+        720, new Map([["a", metadata]])
+      );
+      core.FS.writeFile("DejaVuSans.ttf", readFileSync(join(process.cwd(), "public/fonts/DejaVuSans.ttf")));
+      core.FS.writeFile("captions.ass", new TextEncoder().encode(marked.ass));
+      run(...marked.args);
+      expect((await probeRenderSource(engine, marked.filename)).bt709Sdr).toBe(true);
+      run("-i", marked.filename, "-an", "-f", "rawvideo", "late.yuv");
+      const markedFrames = core.FS.readFile("late.yuv") as Uint8Array;
+      expect(markedFrames.slice(0, last).every((v, i) => frames[i] === v)).toBe(true);
+      expect(markedFrames[last]).toBe(frames[last]);
+      expect(markedFrames[last + blue]).toBe(frames[last + blue]);
+      expect(markedFrames[last + pixels / 2 + plan.width / 2]).toBeGreaterThan(225);
     } finally {
       vi.unstubAllGlobals();
     }

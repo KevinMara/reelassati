@@ -46,7 +46,16 @@ export function AiProvenanceBadge({
   const { i18n } = useTranslation("ui");
   const locale = i18n.resolvedLanguage || i18n.language || "en";
   if (!provenance) return null;
-  const label = ui(ORIGIN_LABELS[provenance.origin]);
+  const label = ui(Object.prototype.hasOwnProperty.call(ORIGIN_LABELS, provenance.origin)
+    ? ORIGIN_LABELS[provenance.origin] : "Unavailable");
+  const operation = Object.prototype.hasOwnProperty.call(OPERATION_LABELS, provenance.operation)
+    ? OPERATION_LABELS[provenance.operation] : "Unavailable";
+  const created = new Date(provenance.generatedAt);
+  // An incomplete historical report must remain readable. An absent mark
+  // is neither a verified record nor evidence that a mark was unnecessary.
+  const mark = provenance.marking;
+  const markLabel = mark && Object.prototype.hasOwnProperty.call(MARK_LABELS, mark.status)
+    ? MARK_LABELS[mark.status] : "Unavailable";
   return (
     <details className="group relative inline-block">
       <summary
@@ -55,7 +64,7 @@ export function AiProvenanceBadge({
       >
         <Bot className="h-3 w-3" aria-hidden />
         {label}
-        {!compact && provenance.marking.status === "verified" ? (
+        {!compact && mark?.status === "verified" ? (
           <CheckCircle2
             className="h-3 w-3 text-emerald-500"
             aria-label={ui("Provenance record sealed")}
@@ -66,17 +75,18 @@ export function AiProvenanceBadge({
         <p className="text-xs font-semibold">{ui("Origin details")}</p>
         <dl className="mt-3 grid grid-cols-[78px_1fr] gap-x-3 gap-y-2 text-[11px]">
           <dt className="text-foreground/40">{ui("Workflow")}</dt>
-          <dd>{ui(OPERATION_LABELS[provenance.operation])}</dd>
+          <dd>{ui(operation)}</dd>
           <dt className="text-foreground/40">{ui("System")}</dt>
           <dd>REELassati AI</dd>
           <dt className="text-foreground/40">{ui("Created")}</dt>
-          <dd>{new Date(provenance.generatedAt).toLocaleString(locale)}</dd>
+          <dd>{provenance.generatedAt && Number.isFinite(created.getTime())
+            ? created.toLocaleString(locale) : ui("Unavailable")}</dd>
           <dt className="text-foreground/40">{ui("Mark")}</dt>
-          <dd>{ui(MARK_LABELS[provenance.marking.status])}</dd>
+          <dd>{ui(markLabel)}</dd>
         </dl>
-        {provenance.marking.publicToken ? (
+        {mark?.publicToken && markLabel !== "Unavailable" ? (
           <a
-            href={`/#/provenance?token=${encodeURIComponent(provenance.marking.publicToken)}`}
+            href={`/#/provenance?token=${encodeURIComponent(mark.publicToken)}`}
             target="_blank"
             rel="noreferrer"
             className="mt-3 inline-flex text-xs font-medium text-primary hover:underline"

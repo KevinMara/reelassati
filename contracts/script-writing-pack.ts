@@ -9,6 +9,10 @@ export interface ScriptWritingPack {
     spoken: string;
     screenText: string;
     reason: string;
+    /** Proposed shot, never an assertion that the clip already exists. */
+    visual?: string;
+    /** One-based planned beat containing the payoff, not media evidence. */
+    payoffBeat?: number;
   }>;
   beats: Array<{
     start: number;
@@ -26,6 +30,7 @@ export const SCRIPT_WRITING_PACK_LIMITS = {
   hookSpoken: 160,
   hookScreenText: 80,
   hookReason: 280,
+  hookVisual: 320,
   beatSpoken: 1200,
   beatScreenText: 240,
   beatVisual: 600,
@@ -107,6 +112,17 @@ export function normalizeScriptWritingPack(
     const spoken = boundedText(hook.spoken, limits.hookSpoken);
     const screenText = boundedText(hook.screenText, limits.hookScreenText);
     const reason = boundedText(hook.reason, limits.hookReason);
+    const visual = boundedText(hook.visual, limits.hookVisual);
+    const payoffBeat = hook.payoffBeat;
+    if (hook.visual !== undefined && !visual) return undefined;
+    if (
+      payoffBeat !== undefined &&
+      (typeof payoffBeat !== "number" ||
+        !Number.isInteger(payoffBeat) ||
+        payoffBeat < 2 ||
+        payoffBeat > pack.beats.length)
+    )
+      return undefined;
     const opening = spoken ? normalizedWords(spoken).toLowerCase() : undefined;
     const screenOpening = screenText
       ? normalizedWords(screenText).toLowerCase()
@@ -129,7 +145,14 @@ export function normalizeScriptWritingPack(
     ranks.add(hook.rank);
     openings.add(opening);
     screenOpenings.add(screenOpening);
-    hooks.push({ rank: hook.rank, spoken, screenText, reason });
+    hooks.push({
+      rank: hook.rank,
+      spoken,
+      screenText,
+      reason,
+      ...(visual ? { visual } : {}),
+      ...(payoffBeat !== undefined ? { payoffBeat } : {}),
+    });
   }
   hooks.sort((left, right) => left.rank - right.rank);
 
@@ -192,13 +215,20 @@ export function normalizeScriptWritingPack(
 /** Adapted editorial workflow: Ootto, MIT; see docs/licenses/ootto-content-skills.md. */
 export const SCRIPT_WRITING_PACK_GUIDANCE = `
 Return the legacy title, hook, body, cta and fullScript fields, plus writingPack:
-{version:1,clock:"planned",hooks:[{rank,spoken,screenText,reason}],
+{version:1,clock:"planned",hooks:[{rank,spoken,screenText,reason,visual,payoffBeat}],
 beats:[{start,end,spoken,screenText,visual}],alternateCtas:[string,string]}.
 Provide exactly ten distinct opening options ranked 1 through 10 by editorial
 fit to this brief. Supply a short complete title. For each hook, rank is an
 integer, spoken is a unique line up to 160 characters, screenText is a unique
-nonempty line up to 80 and reason is a nonempty line up to 280. Use numeric
-start and end in seconds and all five fields on each beat. Keep spoken under
+nonempty line up to 80 and reason is a nonempty line up to 280.
+Include the chosen hook verbatim among these options. Put just its spoken
+line in beat 1. Give each alternative a shootable visual up to 320 characters
+for that same opening window and a one-based payoffBeat from 2 through the
+last beat. Point to the later beat that actually answers the opening. Use
+the same setup for a continuous take. Specify any new shot needed and never
+present a proposed shot as existing footage. Keep the remaining script fixed.
+Use numeric start and end in seconds and all five fields on each beat.
+Keep spoken under
 1200, screenText under 240 and visual under 600 characters per beat. Include
 two unique alternateCtas up to 320 characters each. Check the plan against
 the chosen narration before returning it. For a continuous take use a single
@@ -210,7 +240,13 @@ demonstration. Aim for at most twelve spoken words and concise on-screen text
 per hook; adapt naturally to the requested language. Explain each selection
 with a short creative reason. Ranking is a creative choice, never a measured
 viral score, reach prediction or performance guarantee.
-Rank the hooks against the actual audience and what the creator can show.
+Rank by specificity, fit to the actual audience and what the creator can show.
+Keep each fact with its original subject, quantity and qualification, both
+spoken and on screen. Check the opening against the later narration. A mix
+of individually accurate words can still change who did what.
+For selected reference structure, story beats or sentence pacing, adapt
+the observed order and relative timing to this narration. Never use a
+reference as evidence for a claim.
 Connect each reason to a specific proof, useful turn or visual payoff in this
 brief. Drop openings that would require unavailable footage or unsupported claims.
 When an opening or payoff test is requested, vary only that element and keep
@@ -229,7 +265,7 @@ answer needs, and distinguish a planned question from a recorded quote.
 When the brief supplies an audience objection or supporting evidence, use it
 where it helps the audience understand the promise and the next step.
 Its beat table separates spoken narration, on-screen emphasis and a shootable
-visual for every beat. Use one to twenty-four contiguous planned beat intervals
+visual for every beat. Use two to twenty-four contiguous planned beat intervals
 starting at 0 and ending exactly at the requested duration; end must exceed
 start. Use empty screenText when an additional text overlay would not help a beat.
 These are estimates for proposed narration, not observed transcript or

@@ -10,6 +10,7 @@ import { sampleShortCanvas } from "./short-canvas-sampling";
 import { isEditableShort, prepareShortAutoEdit } from "./clipping-auto-edit";
 import { platformApi, verifyUploadRequestScope } from "./platform-api";
 import { encodeShortMedia } from "./clipping-media";
+import { resolveVideoMetadata } from "./media-metadata";
 import { planningCues } from "@contracts/planning-speech";
 import { buildEditorialSpeechEvidence } from "@contracts/editorial-evidence";
 
@@ -28,6 +29,7 @@ vi.mock("./platform-api", () => ({
   },
 }));
 vi.mock("./clipping-media", () => ({ encodeShortMedia: vi.fn() }));
+vi.mock("./media-metadata", () => ({ resolveVideoMetadata: vi.fn() }));
 
 const source: Asset = {
   id: "original",
@@ -79,6 +81,7 @@ const uploaded = {
 
 function harness(initial = make()) {
   let local = {
+    revision: 1,
     profile: { email: "owner@test.invalid" },
     projects: [initial],
     assets: [source],
@@ -391,6 +394,153 @@ describe("optional bounded Auto-edit", () => {
     expect(platformApi.uploadAsset).not.toHaveBeenCalled();
     expect(app.updateWorkspace).not.toHaveBeenCalled();
   });
+});
+
+describe("a short edited in another tab", () => {
+  it.each(["words", "range", "removed", "unrelated"])(
+    "stops before encoding a workspace already behind a %s change",
+    async change => {
+      const app = harness();
+      const saved = app.server();
+      saved.revision++;
+      if (change === "words") saved.projects[0].transcript[0].text = "Correction";
+      if (change === "range") saved.projects[0].clips[0].inPoint++;
+      if (change === "removed") saved.projects = [];
+      const message = change === "unrelated" ? "newer workspace" :
+        change === "removed" ? "no longer available" : "short changed";
+      await expect(app.run()).rejects.toThrow(message);
+      expect(encodeShortMedia).not.toHaveBeenCalled();
+      expect(platformApi.uploadAsset).not.toHaveBeenCalled();
+      expect(app.updateWorkspace).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each(["transcript", "source words", "rejection", "remote asset", "local asset", "profile"])(
+    "catches a %s change while encoding, before sending any bytes",
+    async change => {
+      const app = harness();
+      vi.mocked(encodeShortMedia).mockImplementationOnce(async () => {
+        const saved = app.server();
+        const current = saved.projects[0];
+        if (change === "transcript") current.transcript[0].text = "Correction";
+        if (change === "source words")
+          current.sourceSpeech![0].segments[1].words![0].text = "Different";
+        if (change === "rejection")
+          current.sourceSpeech![0].provenance!.humanReview = { status: "rejected" } as never;
+        if (change === "remote asset") saved.assets[0].createdAt = "replacement";
+        if (change === "local asset") app.local().assets = [{ ...source, size: 77 }];
+        if (change === "profile") saved.revision++;
+        return { blob: file, width: 1920, height: 1080, duration: 10 };
+      });
+      await expect(app.run()).rejects.toThrow(
+        change === "profile" ? "newer workspace" : "short changed"
+      );
+      expect(platformApi.uploadAsset).not.toHaveBeenCalled();
+      expect(app.updateWorkspace).not.toHaveBeenCalled();
+    }
+  );
+
+  it("allows local edits acknowledged during encoding and fresh signed links", async () => {
+    const app = harness();
+    app.local().projects[0].clips[0].volume = 0.62;
+    vi.mocked(encodeShortMedia).mockImplementationOnce(async () => {
+      app.server().assets[0].url = "/renewed";
+      app.server().projects = structuredClone(app.local().projects);
+      app.server().revision = app.local().revision = 2;
+      return { blob: file, width: 1920, height: 1080, duration: 10 };
+    });
+    const version = await app.run();
+    expect(version.clips[0].volume).toBe(0.62);
+    expect(platformApi.workspace).toHaveBeenCalledTimes(2);
+    const [first, second] = vi.mocked(platformApi.workspace).mock.invocationCallOrder;
+    const encode = vi.mocked(encodeShortMedia).mock.invocationCallOrder[0];
+    const upload = vi.mocked(platformApi.uploadAsset).mock.invocationCallOrder[0];
+    expect(first).toBeLessThan(encode);
+    expect(encode).toBeLessThan(second);
+    expect(second).toBeLessThan(upload);
+    expect(upload).toBeLessThan(app.updateWorkspace.mock.invocationCallOrder[0]);
+  });
+
+  it("keeps an export-kind source usable after measuring missing metadata", async () => {
+    const app = harness();
+    const item = { ...source, kind: "export" as const, duration: undefined };
+    app.local().assets = [item];
+    app.server().assets = [{ ...item }];
+    vi.mocked(resolveVideoMetadata).mockResolvedValueOnce(source);
+    expect((await app.run()).clips[0].assetId).toBe(uploaded.id);
+    expect(platformApi.uploadAsset).toHaveBeenCalledOnce();
+  });
+
+  it("recovers a failed optimistic save against its original uploaded file", async () => {
+    const app = harness();
+    app.updateWorkspace.mockImplementationOnce(async apply => {
+      Object.assign(app.local(), apply(app.local()));
+      throw new Error("offline");
+    });
+    await expect(app.run()).rejects.toThrow("offline");
+    const prepared = await app.run();
+    expect(prepared.clips[0].assetId).toBe(uploaded.id);
+    expect(encodeShortMedia).toHaveBeenCalledOnce();
+    expect(platformApi.uploadAsset).toHaveBeenCalledOnce();
+    expect(app.server().projects).toHaveLength(2);
+  });
+
+  it("reopens a confirmed identical version after a lost response without writing again", async () => {
+    const app = harness();
+    const prepared = await app.run();
+    app.server().revision++;
+    app.server().assets.forEach(a => { a.url += "?renewed"; });
+    expect(await app.run()).toEqual(prepared);
+    expect(app.updateWorkspace).toHaveBeenCalledOnce();
+    expect(encodeShortMedia).toHaveBeenCalledOnce();
+    expect(platformApi.uploadAsset).toHaveBeenCalledOnce();
+  });
+
+  it("keeps a legacy prepared edit without Library associations by its original clip", async () => {
+    const app = harness();
+    const prepared = await app.run();
+    for (const workspace of [app.local(), app.server()]) {
+      const file = workspace.assets.find(a => a.id === uploaded.id)!;
+      delete file.projectId;
+      delete file.parentAssetId;
+    }
+    expect(await app.run()).toEqual(prepared);
+    expect(encodeShortMedia).toHaveBeenCalledOnce();
+  });
+
+  it("stops a second tab which prepared the same copy while the first was encoding", async () => {
+    const app = harness();
+    const initial = structuredClone(app.local());
+    await app.run();
+    const prepared = structuredClone(app.server());
+    Object.assign(app.local(), initial);
+    Object.assign(app.server(), structuredClone(initial));
+    vi.mocked(encodeShortMedia).mockImplementationOnce(async () => {
+      Object.assign(app.server(), prepared);
+      app.server().revision++;
+      return { blob: file, width: 1920, height: 1080, duration: 10 };
+    });
+    await expect(app.run()).rejects.toThrow("prepared in another tab");
+    expect(platformApi.uploadAsset).toHaveBeenCalledOnce();
+    expect(app.updateWorkspace).toHaveBeenCalledOnce();
+  });
+
+  it.each(["file", "version"])(
+    "does not open a stale prepared %s or overwrite the new copy",
+    async changed => {
+      const app = harness();
+      const prior = await app.run();
+      if (changed === "file")
+        app.server().assets.find(a => a.id === uploaded.id)!.size++;
+      else app.server().projects.find(p => p.id === prior.id)!.title = "Renamed";
+      await expect(app.run()).rejects.toThrow(
+        changed === "file" ? "short changed" : "another tab"
+      );
+      expect(platformApi.uploadAsset).toHaveBeenCalledOnce();
+      expect(encodeShortMedia).toHaveBeenCalledOnce();
+      expect(app.updateWorkspace).toHaveBeenCalledOnce();
+    }
+  );
 });
 
 describe("local canvas evidence without a second transfer", () => {

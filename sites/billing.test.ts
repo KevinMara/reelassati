@@ -283,7 +283,10 @@ it("restores duplicate excess spanning both original buckets without refunding v
   ).toMatchObject({ amount: 10, included_amount: 5, topup_amount: 5 });
 });
 
-it("preserves a negative bucket when migrating legacy spend rather than reallocating its debt", async () => {
+it.each([
+  [-10, 20, 0, -5],
+  [20, -10, -5, 0],
+])("preserves a negative bucket when migrating legacy spend from %i included and %i topup", async (included, topup, includedDebit, topupDebit) => {
   sqlite
     .prepare(
       "INSERT INTO trend_research_runs VALUES ('legacy',?,5,'2020-01-01T00:00:00.000Z')"
@@ -291,21 +294,24 @@ it("preserves a negative bucket when migrating legacy spend rather than realloca
     .run(owner);
   sqlite
     .prepare(
-      "UPDATE credit_accounts SET included_balance=-10,topup_balance=20 WHERE owner_email=?"
+      "UPDATE credit_accounts SET included_balance=?,topup_balance=? WHERE owner_email=?"
     )
-    .run(owner);
+    .run(included, topup, owner);
   expect(
     (await billingSummary(env, { email: owner, name: "Owner" }))
       .availableCredits
   ).toBe(5);
-  expect(credits()).toMatchObject({ included_balance: -10, topup_balance: 15 });
+  expect(credits()).toMatchObject({
+    included_balance: included + includedDebit,
+    topup_balance: topup + topupDebit,
+  });
   expect(
     sqlite
       .prepare(
         "SELECT amount,included_amount,topup_amount FROM credit_ledger WHERE operation_key=?"
       )
       .get(`legacy-trend-spend:${owner}`)
-  ).toMatchObject({ amount: -5, included_amount: 0, topup_amount: -5 });
+  ).toMatchObject({ amount: -5, included_amount: includedDebit, topup_amount: topupDebit });
 });
 
 it("enables only the approved account without inventing a subscription or free credits", async () => {

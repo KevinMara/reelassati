@@ -1,4 +1,5 @@
 import { needsMultilingualReview } from "./analyzer-speech";
+import { shortReplyInside } from "./short-reply";
 import { parseLocalTranscriptSegments } from "./local-transcript";
 import type { Asset, EditProject, WorkspaceDocument } from "./workspace";
 
@@ -90,15 +91,25 @@ export function sourceSpeechEligibility(
   ).concat(additional.filter(r => r.assetId === assetId)));
 }
 
-function validSegments(row: SourceSpeech) {
+function validSegments(row: SourceSpeech, imported = false) {
   const ids = new Set<string>();
   return row.segments.length > 0 && row.segments.every((s, i, rows) => {
     if (!s.id?.trim() || ids.has(s.id)) return false;
     ids.add(s.id);
-    return s.text.trim() && Number.isFinite(s.start) && s.start >= 0 &&
-      Number.isFinite(s.end) && s.end > s.start &&
-      (!i || s.start >= rows[i - 1].end);
+    if (!s.text.trim() || !Number.isFinite(s.start) || s.start < 0 ||
+        !Number.isFinite(s.end) || s.end <= s.start) return false;
+    const previous = rows[i - 1];
+    if (!previous || s.start >= previous.end) return true;
+    return imported && !s.words && !previous.words &&
+      !(rows[i + 1]?.start < previous.end) && shortReplyInside(previous, s);
   });
+}
+
+// Only a file selected for this clipping session can use the two-row
+// exception. Donor selection and speech review keep their stricter clock.
+export function usableSubtitleImport(row: SourceSpeech) {
+  return !row.range && !row.provenance && !row.parentSpeechRecordId &&
+    !row.localRecognition && !row.multilingualReview && validSegments(row, true);
 }
 
 /** Prefer one human-approved, server-marked full take over an unreviewed

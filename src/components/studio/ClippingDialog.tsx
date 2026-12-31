@@ -16,6 +16,7 @@ import { useWorkspace } from "@/providers/workspace";
 import { useUiText } from "@/lib/i18n/ui";
 import { checkShortEnds, isClippingVideo, readShortEnds, shortReleaseTargets } from "@/lib/short-speech-release";
 import { shortSpeechWarning } from "@/lib/speech-cut-safety";
+import { readShortOpening, shortOpening } from "@/lib/short-speech-opening";
 import {
   clippingCaptionReview, clippingSpeech, createClippingProject, needsMultilingualReview, protectedShortReview, shortCaptions,
 } from "@/lib/clipping-project";
@@ -53,6 +54,7 @@ type ClipDraft = {
   end: string;
   selected: boolean;
   includeCard?: boolean;
+  includeOpening?: boolean;
 };
 type OpenShort = (project: EditProject, autoEdit: boolean) => void;
 
@@ -368,6 +370,20 @@ function SourcePicker({ onOpenShort }: { onOpenShort: OpenShort }) {
 
 // Native timeupdate can arrive a quarter-second after the cut. Schedule from
 // the media clock, then recheck it after buffering, pauses and rate changes.
+// A later range or transcript cue can be below the player. Reveal only
+// the clipped part on an explicit play, without focusing the player or
+// following playback as the user scrolls.
+function revealPreview(video: HTMLVideoElement) {
+  const panel = video.closest<HTMLElement>('[role="dialog"]');
+  if (!panel) return;
+  const top = panel.getBoundingClientRect().top + panel.clientTop;
+  const bottom = top + panel.clientHeight;
+  const rect = video.getBoundingClientRect();
+  const gap = panel.clientHeight >= rect.height + 16 ? 8 : 0;
+  if (rect.top < top) panel.scrollTop += rect.top - top - gap;
+  else if (rect.bottom > bottom) panel.scrollTop += rect.bottom - bottom + gap;
+}
+
 function previewGuard(video: HTMLVideoElement, start: number, end: number) {
   const controller = new AbortController();
   const { signal } = controller;
@@ -478,6 +494,7 @@ function ClipReview({
   const { workspace, updateWorkspace, capabilities, getWorkspaceSnapshot } = useWorkspace();
   const duration = asset.duration!;
   const [customSpeech, setCustomSpeech] = useState<SourceSpeech>();
+  const [importError, setImportError] = useState("");
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const [progress, setProgress] = useState("");
@@ -507,7 +524,9 @@ function ClipReview({
   const subtitleInput = useRef<HTMLInputElement>(null);
   const player = useRef<HTMLVideoElement>(null);
   const samples = useRef<CanvasSample[]>([]);
-  useEffect(() => { samples.current = []; }, [asset.id, asset.url]);
+  useEffect(() => {
+    samples.current = [];
+  }, [asset.id, asset.url]);
   const activePreview = useRef<{ id: string; cancel: () => void } | null>(null);
   useEffect(
     () => () => activePreview.current?.cancel(),
@@ -529,6 +548,13 @@ function ClipReview({
     .flatMap(p => p.sourceReviews ?? [])
     .filter(r => r.assetId === asset.id)
     .sort((a,b)=>b.reviewedAt.localeCompare(a.reviewedAt))[0];
+  const sameDuration = (n: number) => Math.abs(n - duration) <= .001;
+  const currentPicture = review?.observations?.length
+    ? sameDuration(review.visualProtection?.sourceDuration ?? duration)
+    : report && sameDuration(report.duration) &&
+      sameDuration(report.result.review?.visualProtection?.sourceDuration ?? duration);
+  const timedPicture = currentPicture && (!review?.observations?.length ||
+    typeof review.visualProtection?.sourceDuration === "number");
   const { suggestions, statements, observations } = useMemo(() => {
     const observations = review?.observations?.length
       ? review.observations
@@ -545,6 +571,7 @@ function ClipReview({
             end: o.end,
             text: o.visualEvidence || o.audioEvidence,
             audioEvidence: o.audioEvidence,
+            confidence: timedPicture ? o.confidence : null,
           }))
         : review?.moments.map(m => ({
             start: m.start,
@@ -553,7 +580,7 @@ function ClipReview({
           })),
     });
     return { suggestions, statements, observations };
-  }, [duration, preset, speech?.segments, review, report]);
+  }, [duration, preset, speech?.segments, review, report, timedPicture]);
   // Keep the original suggestion key. A late measurement can only supply
   // an untouched default, never replace either edge of a manual range.
   const targets = useMemo(() => shortReleaseTargets(asset, speech, suggestions, preset),
@@ -572,11 +599,6 @@ function ClipReview({
   }, [releaseKey, measuredEnd?.key, asset.kind, asset.contentType, asset.size]);
   const release = measuredEnd?.key === releaseKey ? measuredEnd : undefined;
   const last = suggestions.at(-1);
-  const sameDuration = (n: number) => Math.abs(n - duration) <= .001;
-  const currentPicture = review?.observations?.length
-    ? sameDuration(review.visualProtection?.sourceDuration ?? duration)
-    : report && sameDuration(report.duration) &&
-      sameDuration(report.result.review?.visualProtection?.sourceDuration ?? duration);
   const closingEnd = last && targets.some(t => t.id === last.id && t.terminal)
     ? release?.ends?.get(last.id) : undefined;
   const card = last && closingEnd !== undefined && observations && currentPicture
@@ -585,6 +607,17 @@ function ClipReview({
   const [changes, setChanges] = useState<Record<string, Partial<ClipDraft>>>(
     {}
   );
+  const opening = useMemo(() =>
+    typeof VideoFrame === "function" && typeof OfflineAudioContext === "function"
+      ? shortOpening(asset, speech, suggestions[0], preset, workspace) : undefined,
+    [asset, speech, suggestions, preset, workspace]);
+  const openingKey = opening && JSON.stringify([
+    asset.id, asset.createdAt, asset.url, asset.size, duration, preset, suggestions[0].id, speech?.segments[0],
+  ]);
+  const openingJob = useRef<AbortController | null>(null);
+  const [checked, setChecked] = useState<{ key: string; signal: AbortSignal; offer?: boolean }>();
+  useEffect(() => () => openingJob.current?.abort(), [openingKey]);
+  const openingCheck = checked && !checked.signal.aborted && checked.key === openingKey ? checked : undefined;
   const drafts = suggestions.map((c, i) => {
     const key = [preset, c.id, c.start, c.end].join(":");
     const edit = changes[key];
@@ -616,6 +649,8 @@ function ClipReview({
       start, end, playable, pairs,
       measuring: !release && edit?.end === undefined && targets.some(t => t.id === c.id),
       card: c === last && untouched ? card : undefined,
+      opening: i === 0 && ((edit?.start === undefined && edit?.end === undefined) ||
+        edit?.includeOpening !== undefined) ? opening : undefined,
       title: edit?.title ?? shortTitle(
         excerpt || asset.name.replace(/\.[^.]+$/, "") + " · " + (i + 1)
       ),
@@ -646,7 +681,7 @@ function ClipReview({
       activePreview.current.cancel();
     const draft = drafts.find(d => d.id === id);
     const edges = draft && ("start" in value || "end" in value)
-      ? { start: draft.start, end: draft.end, includeCard: undefined }
+      ? { start: draft.start, end: draft.end, includeCard: undefined, includeOpening: undefined }
       : {};
     setChanges(s => ({ ...s, [id]: { ...s[id], ...edges, ...value } }));
   };
@@ -658,6 +693,7 @@ function ClipReview({
     const job = new AbortController();
     jobRef.current = job;
     setBusy("speech");
+    setImportError("");
     setError("");
     setProgress("");
     try {
@@ -669,6 +705,8 @@ function ClipReview({
           assetId: asset.id,
           segments: parseSubtitleFile(await file.text(), duration).segments,
         };
+        if (!clippingSpeech(workspace, asset.id, next))
+          throw new Error("Some subtitle lines overlap. Check their timing and import the file again.");
       } else if (provider) {
         const { transcribeMedia } = await import("@/lib/transcribe-media");
         setProgress(ui("Transcribing"));
@@ -712,9 +750,9 @@ function ClipReview({
       }
     } catch (e) {
       if (!job.signal.aborted) {
-        setError(
-          e instanceof Error ? e.message : "Local transcription failed."
-        );
+        const message = e instanceof Error ? e.message : "Local transcription failed.";
+        if (file) setImportError(message);
+        else setError(message);
         setProgress("");
       }
     } finally {
@@ -845,6 +883,9 @@ function ClipReview({
             })
           );
           const added = additions.at(-1)!;
+          if (customSpeech && !customSpeech.provenance && !added.captionAppearance &&
+            added.transcript.some((cue, i, rows) => i > 0 && cue.start < rows[i - 1].end))
+            throw new Error("Some subtitle lines overlap. Check their timing and import the file again.");
           if (match && added.transcript.length && match.projectId === added.id &&
               match.source === shortSource(measuredSource) &&
               (!original.duration || original.duration === measuredSource.duration) &&
@@ -888,15 +929,36 @@ function ClipReview({
     await playSource(d, start, end);
   }
 
+  async function previewOpening(d: ClipDraft) {
+    if (!opening || !openingKey) return;
+    if (openingCheck) return playSource(d, 0, opening.previewEnd);
+    openingJob.current?.abort();
+    const job = new AbortController();
+    openingJob.current = job;
+    setChecked({ key: openingKey, signal: job.signal });
+    // The preview and manual fields work even if a decoder is unavailable.
+    let offer = false;
+    try {
+      if (await playSource(d, 0, opening.previewEnd))
+        offer = await readShortOpening(asset, opening.start, localUpload, job.signal);
+    } catch {
+      // A failure cannot authorize or move a boundary.
+    } finally {
+      if (!job.signal.aborted) setChecked({ key: openingKey, signal: job.signal, offer });
+    }
+  }
+
   async function playSource(d: ClipDraft, start: number, end: number) {
     const video = player.current;
     if (!video || !validShortClipRange(start, end, duration)) return;
     activePreview.current?.cancel();
+    revealPreview(video);
     const guard = previewGuard(video, start, end);
     activePreview.current = { id: d.id, cancel: guard.cancel };
     try {
       video.currentTime = start;
       await video.play();
+      return true;
     } catch (e) {
       if (
         guard.signal.aborted ||
@@ -978,6 +1040,7 @@ function ClipReview({
         )}
         {progress && <span role="status">{progress}</span>}
       </div>
+      {importError && <p role="alert" className="text-sm text-destructive">{ui(importError)}</p>}
       {checkLanguages && (
         <p role="note" className="text-xs text-foreground/80">
           {ui("Check names and language changes against the recording, then select the cuts to save.")}
@@ -1117,6 +1180,28 @@ function ClipReview({
                   : <Play aria-hidden size={14} />}
                 {ui("Preview")}
               </button>
+              {d.selected && d.opening && (
+                <div className="flex w-full flex-wrap items-center gap-2 text-sm">
+                  <button type="button" className={button}
+                    aria-busy={!!openingCheck && openingCheck.offer === undefined}
+                    onClick={() => void previewOpening(d)}>
+                    {openingCheck && openingCheck.offer === undefined
+                      ? <LoaderCircle aria-hidden size={14} className="motion-safe:animate-spin" />
+                      : <Play aria-hidden size={14} />}
+                    {ui("Preview from the start")}
+                  </button>
+                  {openingCheck?.offer && (
+                    <label className="flex min-h-11 cursor-pointer items-center gap-2">
+                      <input type="checkbox" className="size-4 shrink-0" checked={!!d.includeOpening}
+                        onChange={e => change(d.id, {
+                          includeOpening: e.target.checked,
+                          start: String(e.target.checked ? 0 : d.opening!.start),
+                        })} />
+                      {ui("Include the original opening")} · <span dir="ltr">+{clock(d.opening.start)}</span>
+                    </label>
+                  )}
+                </div>
+              )}
               {d.selected && d.card && (
                 <label className="flex min-h-11 w-full cursor-pointer items-center gap-2 text-sm">
                   <input

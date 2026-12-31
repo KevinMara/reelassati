@@ -1,4 +1,6 @@
 import { normalizeTranscriptWords, spokenText } from "./transcript-timing";
+import { shortReplyInside } from "./short-reply";
+import { closingSpeakerAction, reviewedResponse } from "./source-response";
 import type { TranscriptSegment } from "./workspace";
 
 export type ShortClipPreset = "interview" | "general";
@@ -8,6 +10,8 @@ export interface ShortClipObservation {
   text: string;
   /** Optional corroboration for a review hint. Never a quote or a clock. */
   audioEvidence?: string;
+  /** Present only when the observation is tied to this recording's clock. */
+  confidence?: number | null;
 }
 export interface ShortClipCandidate {
   id: string;
@@ -44,7 +48,11 @@ export function validShortClipRange(
   );
 }
 
-type Utterance = ShortClipObservation & { speaker?: string; uncertainSpeaker?: boolean };
+type Utterance = ShortClipObservation & {
+  speaker?: string;
+  uncertainSpeaker?: boolean;
+  enclosingQuestion?: { text: string; respondent?: string };
+};
 type Scored = ShortClipCandidate & { score: number; conversation?: "voice" | "reaction" };
 const sentenceBreak = new Intl.Segmenter(undefined, {
   granularity: "sentence",
@@ -73,6 +81,7 @@ const thanksOnly = /^(?:(?:and|y|et|e|και)\s+)?(thank(?: you(?: very much)?|s
 // A host's final wish can refer back to the guest. Keep it editable when
 // it reprises the preceding topic and only a farewell exchange follows.
 const guestWish = /^(?:(?:चलिए[,\s]+)?(?:आशा|उम्मीद) है .*(?:आपके जैसे|आपकी तरह)|(?:(?:well|so)[,\s]+)?(?:i hope|we hope|hopefully)\b.*\blike you\b|(?:spero|speriamo)\b.*\bcome (?:te|lei)\b)/iu;
+const farewellSeconds = 6;
 function farewell(text: string) {
   const phrase = text.trim().replace(/[.!?…。！？؟।]+$/u, "").trim();
   if (/^(?:बहुत ){0,2}धन्यवाद(?: (?:मैम|सर))?$/u.test(phrase)) return "धन्यवाद";
@@ -89,7 +98,15 @@ function contextNeeded(units: Utterance[], start: number, end: number, gap: numb
   const j = units.findIndex(u => u.end === end);
   if (j >= i && interrupted(units[j], units[j + 1], gap)) return true;
   const first = units[i], prior = units[i - 1];
-  if (prior && j === units.length - 1 && j >= i + 2 && start - prior.end <= gap &&
+  // A subtitle gap can separate the end of an addressed recap from
+  // the exchange of thanks. Keep a possible missing clause reviewable,
+  // without guessing an end time or joining a distant scene.
+  const next = units[i + 1];
+  const detached = j === i && next && !terminal.test(first.text) &&
+    next.start - end > gap && next.start - end <= farewellSeconds &&
+    units[units.length - 1].end - next.start <= farewellSeconds &&
+    !first.uncertainSpeaker && !next.uncertainSpeaker && first.speaker === next.speaker;
+  if (prior && (j === units.length - 1 || detached) && i + 2 < units.length && start - prior.end <= gap &&
       !question.test(prior.text) && guestWish.test(first.text) && sharedTopic(first.text, prior.text) &&
       units.slice(i + 1).every(u => farewell(u.text))) return true;
   if (j === i + 1 && question.test(first.text) && dependentWhy.test(first.text) &&
@@ -97,7 +114,7 @@ function contextNeeded(units: Utterance[], start: number, end: number, gap: numb
   if (!prior || question.test(first.text)) return false;
   // A bilingual sign-off is still a sign-off across host and guest turns.
   // Keep a direct reply to a question available without this warning.
-  if (end === units.at(-1)?.end && end - start <= 6 && !question.test(prior.text)) {
+  if (end === units.at(-1)?.end && end - start <= farewellSeconds && !question.test(prior.text)) {
     const parts = units.slice(i).flatMap(u => u.text.normalize("NFC")
       .split(/[,.!?…;。！？।\n]+/u).map(s => s.trim()).filter(Boolean));
     const phrases = parts.map(farewell);
@@ -186,6 +203,10 @@ function speechUnits(
           span.start - last.end < 0.9 &&
           (!last.speaker || !span.speaker || last.speaker === span.speaker)))
     ) {
+      // The excerpt keeps both cues. Keep a separate pointer to the one
+      // question an affirmation interrupted, only for matching an echo.
+      last.enclosingQuestion = !last.uncertainSpeaker && !last.enclosingQuestion &&
+        shortReplyInside(last, span) ? { text: last.text, respondent: span.speaker } : undefined;
       if (last.speaker !== span.speaker) last.uncertainSpeaker = true;
       last.text += " " + span.text;
       last.end = Math.max(last.end, span.end);
@@ -363,6 +384,7 @@ function sharedTopic(a: string, b: string) {
 // A speaker can revise a quotation that spans multiple sentences.
 function revisedStatements(units: Utterance[], gap: number, reviewEdges?: Set<number>) {
   const spans: (Utterance & { statementStart: number; pivot: number; contextStart?: number;
+    former: { at: number; until: number }[];
     answerEnd?: number; beforeGap?: { start: number; end: number; qualifier: Utterance };
     incomplete: boolean; firstIndex: number; lastIndex: number })[] = [];
   const adjacent = (i: number, maxGap = gap) => i < units.length &&
@@ -384,7 +406,8 @@ function revisedStatements(units: Utterance[], gap: number, reviewEdges?: Set<nu
     if (question.test(first.text)) continue;
     const revisedBy = priorStatement(first.text.normalize("NFC"));
     if (!revisedBy) continue;
-    let pivot = throughQuote(i) + 1;
+    const formerEnd = throughQuote(i);
+    let pivot = formerEnd + 1;
     if (!pivot || !adjacent(pivot)) continue;
     let pivotText = units[pivot].text.normalize("NFC");
     if (learnedFrom.test(pivotText)) {
@@ -441,7 +464,11 @@ function revisedStatements(units: Utterance[], gap: number, reviewEdges?: Set<nu
     }
     // Include the same nearby question that discovery pairs with the answer.
     // A word decoder may leave an apparent gap inside that question.
-    const prior = units[i - 1];
+    const previous = units[i - 1];
+    const outer = previous?.enclosingQuestion;
+    const prior = outer && echo.test(outer.text) &&
+      (!outer.respondent || outer.respondent === first.speaker)
+      ? { ...previous, text: outer.text, uncertainSpeaker: false } : previous;
     let start = prior && question.test(prior.text) && first.start - prior.end <= gap
       ? prior.start : first.start;
     let statementStart = first.start;
@@ -475,7 +502,12 @@ function revisedStatements(units: Utterance[], gap: number, reviewEdges?: Set<nu
       contextStart !== undefined && qualifierIndex !== undefined
       ? { start: admission, end: units[qualifierIndex - 1].end, qualifier: units[qualifierIndex] }
       : undefined;
-    spans.push({ start, statementStart, pivot: units[pivot].start, end: units[last].end, beforeGap,
+    // Keep an admission, its echo and the repeated view independently removable.
+    // A multi-sentence quote and the words introducing it are a single claim.
+    const former = [{ at: first.start, until: units[formerEnd].end }];
+    if (statementStart < first.start)
+      former.unshift({ at: earlier.start, until: earlier.end }, { at: prior.start, until: prior.end });
+    spans.push({ start, statementStart, pivot: units[pivot].start, end: units[last].end, beforeGap, former,
       contextStart, answerEnd, incomplete, firstIndex: Math.max(0, i - 5),
       lastIndex: beforeGap && qualifierIndex !== undefined ? qualifierIndex - 1 : last, text: "" });
     i = last;
@@ -486,9 +518,14 @@ function revisedStatements(units: Utterance[], gap: number, reviewEdges?: Set<nu
 /** Reuse the pairs recognized during clipping without suggesting a trim.
  * The pivot names a timed utterance to check, never a verified word boundary. */
 export function statementIntervals(segments: TranscriptSegment[], duration: number) {
+  return statementComparisons(segments, duration).map(({ at, pivot, until }) => ({ at, pivot, until }));
+}
+
+export function statementComparisons(segments: TranscriptSegment[], duration: number) {
   return revisedStatements(speechUnits(segments, duration), settings.general.gap)
     .filter(span => !span.incomplete)
-    .map(({ statementStart, pivot, answerEnd, end }) => ({ at: statementStart, pivot, until: answerEnd ?? end }));
+    .map(({ statementStart, pivot, answerEnd, end, former }) =>
+      ({ at: statementStart, pivot, until: answerEnd ?? end, former }));
 }
 
 /** An observation of a reaction, answer, or setup can be very short.
@@ -566,6 +603,20 @@ function connectedPassages(units: Utterance[], speech: Scored[]) {
     from = i + 1;
   }
   return passages;
+}
+
+// A short final response by the speaker can belong to the preceding words.
+// Require both picture and nonverbal sound evidence. A listener, another
+// speaking turn or an isolated face is not enough to extend a speech clock.
+function closingResponse(input: ShortClipDiscoveryInput, last?: Utterance) {
+  if (!last || last.uncertainSpeaker || last.enclosingQuestion || input.audioAbsent ||
+      question.test(last.text) || farewell(last.text) ||
+      input.segments?.some(s => s.end > last.end || (s.speaker && s.speaker !== last.speaker) ||
+        s.words?.some(w => w.end > last.end))) return;
+  const tail = input.observations?.filter(o => o.end > last.end);
+  if (tail?.length !== 1) return;
+  const beat = tail[0];
+  if (reviewedResponse(beat, beat.text, last.end, input.duration)) return beat;
 }
 
 // A brief closing graphic after the last spoken word is poor standalone
@@ -651,6 +702,7 @@ export function reviewShortClips(input: ShortClipDiscoveryInput): {
   }
   const passages = connectedPassages(units, scored);
   const last = units.at(-1);
+  const response = closingResponse(input, last);
   const hasSpeech = scored.length > 0;
   for (const scene of input.observations ?? []) {
     const text = scene.text?.trim();
@@ -675,6 +727,10 @@ export function reviewShortClips(input: ShortClipDiscoveryInput): {
         (preset === "general" ? 4 : 0.5) -
           Math.abs(end - start - target) / target
       );
+      // A low-confidence observation or mismatched review clock cannot
+      // extend the sentence or justify a detached response on its own.
+      if (last && !input.audioAbsent && closingSpeakerAction(scene, text, last.end, duration))
+        clip.needsContext = true;
       if (!units.length && !input.audioAbsent && (start > 0 || end < duration))
         clip.conversation = conversationBeat(text, scene.audioEvidence);
       scored.push(clip);
@@ -752,11 +808,17 @@ export function reviewShortClips(input: ShortClipDiscoveryInput): {
       )
         continue;
       const { id, start, end, evidence, excerpt } = item;
-      chosen.push({ id, start, end, evidence, excerpt,
-        ...(item.needsContext || (evidence === "speech" && (reviewEdges.has(start) || reviewEdges.has(end) ||
-          contextNeeded(units, start, end, settings[preset].gap)))
-          ? { needsContext: true as const } : {}),
-      });
+      const needsContext = item.needsContext || (evidence === "speech" &&
+        (reviewEdges.has(start) || reviewEdges.has(end) ||
+          contextNeeded(units, start, end, settings[preset].gap)));
+      // Rank and check the original word clocks first. The response has
+      // no words of its own and must never displace a selected passage.
+      if (response && evidence === "speech" && !needsContext && end === last?.end &&
+          response.end - start <= maximum && !chosen.some(c => c.start >= end && c.start < response.end)) {
+        chosen.push({ id: `speech-${start}-${response.end}`, start, end: response.end, evidence, excerpt });
+      } else {
+        chosen.push({ id, start, end, evidence, excerpt, ...(needsContext ? { needsContext: true as const } : {}) });
+      }
       regions.add(region);
       if (chosen.length === limit) break;
     }

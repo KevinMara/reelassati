@@ -6,6 +6,7 @@ import type { EditOperation, EditProject } from "@contracts/workspace";
 import type { EditorChatMessage } from "@contracts/editor-chat";
 import type { EditorialCoverageReview } from "@contracts/editorial-coverage";
 import type { EditorialStockReview } from "@contracts/editorial-stock";
+import type { StyleCaptionAdjustment } from "./style-caption-transfer";
 
 /** The server may withdraw a graphic before the client preflight sees it. Its
  * omission still belongs to the saved result, even when every remaining step
@@ -145,7 +146,8 @@ export function autonomousResultReceipt(
   review: AutonomousGraphicReview,
   ui: (text: string) => string,
   coverage?: EditorialCoverageReview,
-  stockReview?: EditorialStockReview
+  stockReview?: EditorialStockReview,
+  styleCaptions?: StyleCaptionAdjustment
 ) {
   const reasonText = (reason: keyof typeof graphicReasonKeys) =>
     ui(graphicReasonKeys[reason]);
@@ -159,7 +161,14 @@ export function autonomousResultReceipt(
     String(review.omitted.length)
   );
   const details: string[] = [];
-  const keptSpeech = Boolean(review.omittedPauses?.length || review.omittedSpeechTrims?.length || review.omittedPictureCuts?.length);
+  if (styleCaptions === "adapted")
+    details.push(ui("The saved font lacks some characters. The captions use a compatible font."));
+  if (styleCaptions === "held")
+    details.push(ui("The saved font lacks some characters. Check the caption layout before export."));
+  const keptSource = Boolean(review.omittedPauses?.length || review.omittedSpeechTrims?.length ||
+    review.omittedPictureCuts?.length || review.omittedRecordingChanges?.length);
+  if (review.omittedRecordingChanges?.length)
+    details.push(ui("Kept the original sound to avoid cutting it off or masking it."));
   if (review.omittedPictureCuts?.length) details.push(ui(VISUAL_PAUSE_HELD));
   if (review.omittedPauses?.length) details.push(ui(PAUSE_HELD));
   if (review.omittedSpeechTrims?.length) details.push(ui(SPEECH_TRIM_HELD));
@@ -188,13 +197,19 @@ export function autonomousResultReceipt(
         String(review.omittedSounds.length)
       )
     );
-  const missingGraphicSounds = review.omittedSounds?.filter(item => item.missingGraphic && !item.graphicDependency) ?? [];
+  const missingActions = review.omittedSounds?.filter(item => item.missingGraphicAction) ?? [];
+  if (missingActions.length)
+    details.push(ui("Skipped {labels} because the expected graphic action was missing at that time.")
+      .replace("{labels}", missingActions.map(item => item.label).join(", ")));
+  const missingGraphicSounds = review.omittedSounds?.filter(
+    item => item.missingGraphic && !item.graphicDependency && !item.missingGraphicAction
+  ) ?? [];
   if (missingGraphicSounds.length)
     details.push(ui("Sound cues left out because their graphic is missing: {labels}.")
       .replace("{labels}", missingGraphicSounds.map(item => item.label).join(", ")));
   const namedSounds = (review.omittedSounds ?? []).flatMap(item => item.missingGraphic && item.graphicDependency
     ? [`${item.label} → ${item.graphicDependency.label} (${item.graphicDependency.at.toFixed(2)} s)`] : []);
-  const missingGraphicCue = Boolean(missingGraphicSounds.length || namedSounds.length);
+  const missingGraphicCue = Boolean(missingActions.length || missingGraphicSounds.length || namedSounds.length);
   if (namedSounds.length)
     details.push(ui("No visible graphic at the sound cue: {labels}.").replace("{labels}", namedSounds.join(", ")));
   if (review.omitted.length)
@@ -228,7 +243,9 @@ export function autonomousResultReceipt(
     ...new Set(applied.map(operation => categories[operation.type])),
   ].slice(0, 2);
   const partial =
-    keptSpeech ||
+    styleCaptions === "held" ||
+    (styleCaptions === "adapted" && !appliedCategories.length) ||
+    keptSource ||
     review.omitted.length > 0 ||
     Boolean(review.omittedSounds?.length) ||
     coverage?.status === "partial" ||
@@ -240,7 +257,7 @@ export function autonomousResultReceipt(
     : ui(preservedAll ? "No changes made" : "Edit saved.");
   const summary =
     !appliedCategories.length &&
-    (missingGraphicCue || review.omitted.length || keptSpeech)
+    (missingGraphicCue || review.omitted.length || keptSource || styleCaptions)
       ? ui("No changes made")
       : partial
         ? [ui("Partial edit saved."), ...appliedCategories].join(" ")
@@ -259,7 +276,7 @@ export function autonomousResultReceipt(
       ui
     ),
     details,
-    planSummary: missingGraphicCue || keptSpeech ? "" : proposedSummary.trim(),
+    planSummary: missingGraphicCue || keptSource || styleCaptions ? "" : proposedSummary.trim(),
   };
 }
 
@@ -312,7 +329,7 @@ export function savedAutoEditPlan(
   const text = activity.planSummary || (activity.appliedTypes === undefined ? message.text : undefined);
   if (
     message.status === "partial" && activity.notices?.length && text &&
-    /^Prepared \d+ changes\. Sound cues without their planned graphics were left out\.$/.test(text.trim())
+    /^Prepared \d+ changes?\. Sound cues without their planned (?:graphics|visual event) were left out\.$/.test(text.trim())
   ) return;
   if (!text) return;
   // Only the fixed server suffix is interface copy. Leave the model's

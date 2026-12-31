@@ -6,8 +6,9 @@ import type {
   EditorChatResponse,
 } from "../../contracts/editor-chat";
 import type { EditProject } from "../../contracts/workspace";
+import { assertChatReplanTarget, savedChatTarget } from "@contracts/editor-chat-targets";
 import { mapChatTranscript, recordChatEdit } from "@/lib/editor-chat-execution";
-import { mergeChatTranscript } from "@/lib/editor-chat-safety";
+import { mergeChatTargetTranscript } from "@/lib/editor-chat-safety";
 
 export function prepareChatReplanRequest(
   parent: EditorChatMessage,
@@ -17,7 +18,10 @@ export function prepareChatReplanRequest(
 ): EditorChatRequest {
   if (action.kind !== "replan")
     throw new Error("This step is not follow-up planning.");
-  if (action.runtime?.request) return action.runtime.request;
+  if (action.runtime?.request) {
+    assertChatReplanTarget(parent, action.runtime.request);
+    return action.runtime.request;
+  }
   if (!parent.request?.prompt)
     throw new Error(
       "The original instruction is unavailable. Send a fresh instruction before planning more edits."
@@ -61,7 +65,7 @@ export function prepareChatReplanRequest(
     requestId,
     projectId,
     // An AI-generated continuation is not a new user instruction or permission for extras.
-    prompt: parent.request.prompt,
+    ...savedChatTarget(parent),
     mode: parent.mode || parent.request.mode,
     taskPreset: parent.request.taskPreset,
     ...(parent.request.speechCutBoundaries?.length
@@ -72,8 +76,6 @@ export function prepareChatReplanRequest(
       5,
       (parent.maxCredits ?? 200) - (parent.usedCredits ?? 0) + action.credits
     ),
-    range: parent.range,
-    selectedClipIds: parent.selectedClipIds,
     references,
     history,
   };
@@ -94,6 +96,7 @@ export function mergeChatReplan(
   )
     throw new Error("The saved plan belongs to another request or project.");
   if (action.status === "completed") return parent;
+  assertChatReplanTarget(parent, action.runtime.request);
   const existing = new Set(parent.plan.actions.map(step => step.id));
   const newActions = response.actions.filter(
     step => step.kind !== "replan" && !existing.has(step.id)
@@ -237,12 +240,7 @@ export function recoverChatTranscripts(
     mapChatTranscript(project, result.assetId, result.segments)
   );
   // An incomplete result must never clear captions for the sources that failed to return.
-  const transcript = mergeChatTranscript(
-    project,
-    mapped,
-    complete && action.replace,
-    message.range
-  );
+  const transcript = mergeChatTargetTranscript(project, messageId, mapped, complete && action.replace);
   const edited = recordChatEdit(
     project,
     {

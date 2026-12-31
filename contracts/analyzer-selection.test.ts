@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { analyzerActionLines } from "./analyzer-report";
 import {
-  analyzerSelection, assertAnalyzerOperations, assertAnalyzerPreparation, assertAnalyzerResult,
+  analyzerSelection, assertAnalyzerOperations, assertAnalyzerPreparation, assertAnalyzerResult, selectedAnalyzerDirection,
 } from "./analyzer-selection";
 import { executeAutonomousPlan } from "./autonomous-execution";
 import type { EditOperation, EditProject, WorkspaceDocument } from "./workspace";
@@ -20,9 +20,10 @@ const workspace = {
     provenance: { recordId: "record", operation: "video-analysis" }, recommendations,
   } }],
 } as unknown as WorkspaceDocument;
-function project(ids = ["end"], compact = false) {
+const origin = { assetId: "film", duration: 20, platform: "tiktok", reportRecordId: "record" };
+function project(ids = ["end"], compact = false, bound = false) {
   const actions = recommendations.filter(r => ids.includes(r.id));
-  const brief = ["ANALYZER OPTIMIZATION BRIEF", ...analyzerActionLines(actions, true, compact), "Context"].join("\n\n");
+  const brief = ["ANALYZER OPTIMIZATION BRIEF", ...analyzerActionLines(actions, true, compact, bound ? origin : undefined), "Context"].join("\n\n");
   return {
     id: "edit", platform: "tiktok", duration: 20, proposedChanges: [], transcript: [],
     clips: [
@@ -84,6 +85,66 @@ describe("Analyzer selected actions", () => {
     for (const fields of [{ locked: true }, { hidden: true }, { outPoint: 19, duration: 4.5 }, { speed: 0 }])
       reject(() => current({ ...p, clips: [{ ...p.clips[0], ...fields }] }));
     reject(() => current({ ...p, clips: [...p.clips, { ...p.clips[0], id: "copy", start: 12 }] }));
+  });
+  it.each([
+    { compact: true, bound: true }, { compact: false, bound: true },
+    { compact: true, bound: false }, { compact: false, bound: false },
+  ])("holds to the complete action list after heading edits (compact $compact, bound $bound)", ({ compact, bound }) => {
+    const p = JSON.parse(JSON.stringify(project(["end"], compact, bound))) as EditProject;
+    const brief = p.analyzerOptimization!.brief;
+    const [, , row] = brief.split("\n\n");
+    const extra = analyzerActionLines([recommendations[0]], true, compact)[1];
+    for (const direction of [
+      brief.replace("ANALYZER OPTIMIZATION BRIEF", "Correzioni selezionate"),
+      brief.replace("ANALYZER OPTIMIZATION", "ANALYZER  OPTIMIZATION"),
+      brief.replace("ANALYZER OPTIMIZATION BRIEF", "").replace("SELECTED EDITORIAL ACTIONS:", "Modifiche scelte"),
+      "操作\r\n\r\n  " + row + "\r\n\r\nKeep all sound", row,
+    ]) {
+      expect(selectedAnalyzerDirection(p, direction)).toBe(true);
+      const scope = analyzerSelection(p, direction, workspace)!;
+      expect(scope.windows).toEqual([{ actionId: "end", clipId: "picture", start: 17, end: 20 }]);
+      assertAnalyzerOperations(scope, [end]);
+      reject(() => assertAnalyzerOperations(scope, [open]));
+      reject(() => analyzerSelection({ ...p, analyzerOptimization: undefined }, direction, workspace));
+      reject(() => analyzerSelection(p, direction.replace("Adjust the lettering", "Change it"), workspace));
+      reject(() => analyzerSelection(p, direction.replace("17.00", "16.99"), workspace));
+      reject(() => analyzerSelection(p, direction + "\n\nMore notes\n\n" + row, workspace));
+      reject(() => analyzerSelection(p, extra + "\n\n" + direction, workspace));
+    }
+    const two = project(["opening", "end"], compact, bound);
+    const [, , first, second] = two.analyzerOptimization!.brief.split("\n\n");
+    for (const retry of [first, second, first.slice(0, -4), second + "\n" + first, first + "\n" + second + "\n" + extra])
+      reject(() => analyzerSelection(two, retry, workspace));
+    for (const retry of ["SELECTED  EDITORIAL ACTIONS :", "ANALYZER OPTIMIZATION BRIEF", "Exact source ID: film.", "HIGH 17"])
+      reject(() => analyzerSelection(p, retry, workspace));
+  });
+  it("rejects a stale report or different action ID even with identical text and timing", () => {
+    const p = project(["end"], true, true);
+    const row = recommendations[2];
+    const request = (change: Partial<typeof origin>, id = row.id) =>
+      analyzerActionLines([{ ...row, id }], true, true, { ...origin, ...change })[1];
+    const original = request({});
+    expect(original).toContain('"analyzerSelection":');
+    for (const stale of [
+      request({ reportRecordId: "new" }), request({ assetId: "other" }), request({ platform: "youtube" }),
+      request({ duration: 25 }), request({}, "duplicate"), analyzerActionLines([row], true, true)[1],
+    ]) reject(() => analyzerSelection(p, stale, workspace));
+    const replaced = structuredClone(p);
+    replaced.analyzerOptimization!.brief = request({ reportRecordId: "new" });
+    reject(() => current(replaced));
+    reject(() => analyzerSelection(p, original, { ...workspace, analyzerReports: [] }));
+  });
+  it("keeps broad Optimize and unstructured replacement directions independent of a selection", () => {
+    const selected = project();
+    for (const text of ["", "  ", "Fai tu", "Use a neutral look", 'Display "HIGH 5"', '{"action":"use warmer light"}'])
+      expect(analyzerSelection(selected, text, workspace)).toBeUndefined();
+    const broad = project();
+    const brief = analyzerActionLines(recommendations, false, false).join("\n\n");
+    broad.analyzerOptimization = { ...broad.analyzerOptimization!, selection: undefined, brief };
+    expect(analyzerSelection(broad, brief, workspace)).toBeUndefined();
+    expect(analyzerSelection(broad, brief.replace("PRIORITIZED EDITORIAL ACTIONS:", "Priorità"), workspace)).toBeUndefined();
+    const experiment = "Goal: apply ONLY the specified editorial test or selected actions.\n\nEDITORIAL TEST at 0.00–4.00s";
+    expect(analyzerSelection(broad, experiment, workspace)).toBeUndefined();
   });
   it("preserves ordinary Build and detects missing or stale requests on Retry", () => {
     const p = project(), brief = p.analyzerOptimization!.brief;

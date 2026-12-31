@@ -6,6 +6,7 @@ import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { editorialExperiment } from "@contracts/editorial-experiments";
 import { AUTO_EDIT_DETAIL_LIMIT } from "@contracts/editor-chat";
 import { ExperimentNote } from "@/components/analytics/ExperimentNote";
+import { useComparisonResult } from "@/components/analytics/comparison-handoff";
 import {
   buildAnalyzerOptimization,
   measureAnalyzerSourceAudio,
@@ -59,6 +60,8 @@ export function AnalyzerWorkspace({
   const navigate = useNavigate();
   const [params] = useSearchParams();
   const experiment = editorialExperiment(params.get("experiment"));
+  const comparison = useComparisonResult(experiment, platform,
+    JSON.stringify([asset.id, platform, result.provenance.recordId]));
   const [selectedIds, setSelectedIds] = useState<string[] | undefined>();
   const candidates = result.recommendations ?? [];
   const noSelection = !experiment && selectedIds?.length === 0;
@@ -139,6 +142,7 @@ export function AnalyzerWorkspace({
     () =>
       buildAnalyzerOptimization({
         experiment,
+        comparison,
         selectedRecommendationIds: selectedIds,
         reportRecordId: result.provenance.recordId,
         assetId: asset.id,
@@ -152,7 +156,7 @@ export function AnalyzerWorkspace({
         sourceAudio,
         sourceSpeech,
       }),
-    [asset, result, platform, audience, sourceAudio, sourceSpeech, experiment, selectedIds]
+    [asset, result, platform, audience, sourceAudio, sourceSpeech, experiment, comparison, selectedIds]
   );
   const tooManyActions = optimization.brief.length > AUTO_EDIT_DETAIL_LIMIT;
   const projectScope = JSON.stringify([asset.id, platform, sourceSpeech?.provenance?.recordId,
@@ -395,7 +399,7 @@ export function AnalyzerWorkspace({
             <p className="mt-2 max-w-2xl text-sm text-foreground/65">
               {ui("Open a separate edit with these recommendations.")}
             </p>
-            {experiment && <ExperimentNote experiment={experiment} disabled={busy} optimizationOnly />}
+            {experiment && <ExperimentNote experiment={experiment} disabled={busy} optimizationOnly outcome={comparison} />}
           </div>
           <button
             type="button"

@@ -1,6 +1,7 @@
 import { captionLines, getCaptionPreset } from "@contracts/editor-presets";
 import { editorFontMetrics, missingEditorFontCharacters } from "@contracts/editor-fonts";
 import type { Asset, EditProject } from "@contracts/workspace";
+import { captionReplySlots } from "@contracts/caption-replies";
 
 /**
  * Only at short creation. Use the clear upper band of a contained landscape
@@ -24,7 +25,7 @@ export function freshShortCaptionLayout(project: EditProject, asset: Asset, impo
     transcript.some((cue, i) =>
       cue.sourceClipId !== clip.id ||
       !(cue.start >= 0 && cue.end > cue.start && cue.end <= project.duration) ||
-      (i > 0 && cue.start < transcript[i - 1].end) ||
+      (!importedSubtitles && i > 0 && cue.start < transcript[i - 1].end) ||
       !cue.text.trim() || cue.text.length > 120 ||
       (multiline && (cue.words || cue.emphasis || cue.captionSide || cue.numberReveal)) ||
       missingEditorFontCharacters(fontId, cue.text).length > 0
@@ -46,14 +47,18 @@ export function freshShortCaptionLayout(project: EditProject, asset: Asset, impo
       position: "top" as const, outline: 0.14,
     };
     const preset = getCaptionPreset("classic", appearance);
-    if (transcript.every(cue => {
+    const replies = captionReplySlots(transcript, preset);
+    if (transcript.every((cue, i) => {
+      const reply = replies.get(cue.id);
+      if (i && cue.start < transcript[i - 1].end && !reply?.offset) return false;
+      if (reply && reply.lines > (multiline ? 2 : maxLines)) return false;
       const wrapped = captionLines(cue.text, preset);
       // Preserve every authored line. Do not trade a larger face for an extra row.
       if (multiline && /[\r\n]/.test(cue.text) && wrapped !== cue.text) return false;
       return wrapped.split("\n").length <= (multiline ? 2 : maxLines) &&
         wrapped.replace(/\s+/gu, " ") === cue.text.trim().replace(/\s+/gu, " ");
     })) {
-      if (multiline || devanagari) {
+      if (multiline || devanagari || replies.size) {
         // Both preview and ASS use the bundled face's measured line height.
         // Leave at least 2.5% of the portrait height above the picture.
         const band = 50 * (1 - (9 / 16) * (height / width));

@@ -59,6 +59,19 @@ function timeIn(clip: TimelineClip, cue: ReplacementCue) {
   return clip.start + (cue.sourceTime - clip.inPoint) / speed + cue.delay;
 }
 
+// The signed delay selects a frame on the initial, already cut clock.
+// A later drag, ripple or export rate changes the phase of that clock.
+function confirmationStart(time: number, cue: ReplacementCue, fps: number) {
+  return graphicFrameBoundary(time - cue.delay, fps) / fps;
+}
+
+function rippleShift(
+  original: TimelineClip, current: TimelineClip, delta: number, pieces?: readonly TimelineClip[]
+) {
+  return pieces?.length === 1 && pieces[0].id === original.id && current.id === original.id &&
+    close(pieces[0].start, current.start) && close(current.start - original.start, delta);
+}
+
 function validAudio(clip: TimelineClip, link: ReplacementLink, duration: number) {
   return clip.track === "audio" && !clip.graphic && !clip.graphicCue && !clip.linkId &&
     !clip.groupId && !clip.transitionHandle && clip.assetId === link.audioAssetId &&
@@ -94,12 +107,15 @@ function binding(project: EditProject, sound: TimelineClip, assets?: Asset[]) {
         Math.abs(t.start - cue.sourceTime) <= .5)) return;
   const picture = unique(project.clips, c => c.id === link.pictureId);
   if (!picture) return;
-  const at = timeIn(picture, cue);
-  if (at == null || !close(sound.start, at) || project.clips.some(c => {
-    if (c === picture || c.assetId !== cue.sourceAssetId) return false;
-    const other = timeIn(c, cue);
-    return other != null && close(other, at);
-  })) return;
+  const at = timeIn(picture, cue), fps = project.frameRate ?? 30;
+  // Before the plan's cuts are applied, and in earlier saved projects,
+  // the clip still carries the signed source delay.
+  if (at == null || !(close(sound.start, at) || close(sound.start, confirmationStart(at, cue, fps))) ||
+      project.clips.some(c => {
+        if (c === picture || c.assetId !== cue.sourceAssetId) return false;
+        const other = timeIn(c, cue);
+        return other != null && close(confirmationStart(other, cue, fps), confirmationStart(at, cue, fps));
+      })) return;
   if (assets) {
     const source = unique(assets, a => a.id === cue.sourceAssetId);
     const audio = assets.filter(a => a.id === sound.assetId);
@@ -107,7 +123,28 @@ function binding(project: EditProject, sound: TimelineClip, assets?: Asset[]) {
         !audio.length || audio.some(a => a.kind !== "audio" || a.status !== "ready" ||
           (a.id !== p.assetId && a.variantGroupId !== "builtin-audio:" + entry.id))) return;
   }
-  return { op, picture, cue, entry, link };
+  return { op, picture, cue, entry, link, at };
+}
+
+/** A frame-rate override belongs only to the export. No new links,
+ * changes to independent cue placements or writes to the saved timeline. */
+export function replacementExportClips(
+  project: EditProject, clips: TimelineClip[], assets: Asset[], frameRate: number
+) {
+  if ((project.frameRate ?? 30) === frameRate || !clips.some(c => c.replacementLink)) return clips;
+  return clips.map(sound => {
+    if (!sound.replacementLink || sound.locked || sound.muted) return sound;
+    const b = binding(project, sound, assets);
+    const picture = b && clips.find(c => c.id === b.picture.id);
+    if (!b || !picture || picture.hidden || picture.locked) return sound;
+    const start = confirmationStart(b.at, b.cue, frameRate);
+    if (close(start, sound.start) || start >= picture.start + picture.duration ||
+        start + sound.duration > project.duration + 1e-6) return sound;
+    // Do not turn a clean audio join into an overlap or change its mix lane.
+    const lane = sound.lane ?? 1;
+    if (allocateTimelineLane(clips, "audio", start, sound.duration, lane, sound.id) !== lane) return sound;
+    return { ...sound, start };
+  });
 }
 
 /** Bind once when the measured operation inserts its own sound, before
@@ -136,14 +173,24 @@ function intactCard(card: TimelineClip, op: EditOperation) {
     JSON.stringify(card.graphic) === JSON.stringify(op.parameters?.graphic);
 }
 
-// The motion keeps its own transparent lead. Move its clock only by whole
-// delivery frames, so a fractional drag can never paint the previous frame.
-function cardStart(picture: TimelineClip, cue: ReplacementCue, op: EditOperation, fps: number) {
-  const t = timeIn(picture, cue);
-  if (t == null || !(fps >= 20 && fps <= 60) ||
-      !close(graphicFrameBoundary(cue.sourceTime,fps)/fps,cue.sourceTime+cue.delay)) return;
-  return op.start + (graphicFrameBoundary(t-cue.delay,fps) -
-    graphicFrameBoundary(cue.sourceTime,fps))/fps;
+// The saved motion already holds every pre-event pose transparent.
+// Move that authored clock by the exact source displacement. Rounding
+// again can detach a rippled card or extend it beyond the picture.
+function cardStart(picture: TimelineClip, cue: ReplacementCue, op: EditOperation) {
+  const at = timeIn(picture, cue);
+  if (at != null) return op.start + (at - cue.delay - cue.sourceTime);
+}
+
+function matchesCard(
+  picture: TimelineClip, cue: ReplacementCue, op: EditOperation, start: number, fps: number
+) {
+  const at = timeIn(picture, cue);
+  if (at == null) return false;
+  if (close(start, cardStart(picture, cue, op) ?? NaN)) return true;
+  // An untouched older card may carry the previous frame-rounded shift.
+  const source = graphicFrameBoundary(cue.sourceTime, fps) / fps;
+  return close(source, cue.sourceTime + cue.delay) &&
+    close(start, op.start + confirmationStart(at, cue, fps) - source);
 }
 
 function cardBinding(p: EditProject, card: TimelineClip, assets?: Asset[]) {
@@ -162,8 +209,8 @@ function cardBinding(p: EditProject, card: TimelineClip, assets?: Asset[]) {
       !unique(rows,r => r.id === cue.textId && Math.abs(r.start-cue.sourceTime) <= .5)) return;
   const picture = unique(p.clips,c => c.id === card.answerPictureId);
   const fps = p.frameRate ?? 30;
-  if (!picture || !close(card.start,cardStart(picture,cue,op,fps) ?? NaN) ||
-      p.clips.some(c => c !== picture && close(card.start,cardStart(c,cue,op,fps) ?? NaN))) return;
+  if (!picture || !matchesCard(picture, cue, op, card.start, fps) ||
+      p.clips.some(c => c !== picture && matchesCard(c, cue, op, card.start, fps))) return;
   if (assets && !unique(assets,a => a.id === cue.sourceAssetId && a.kind === "video" && a.status === "ready")) return;
   return { op, cue, picture };
 }
@@ -210,9 +257,12 @@ function followCards(before: EditProject, after: EditProject, splits: readonly C
       return [];
     }
     const picture = kept[0];
-    const start = cardStart(picture,b.cue,b.op,after.frameRate ?? 30);
+    const delta = timeIn(picture, b.cue)! - timeIn(b.picture, b.cue)!;
+    const start = close(delta, 0) ? original.start : cardStart(picture, b.cue, b.op);
     if (start == null || start < 0 ||
-        (!close(card.start,start) && !close(card.start,original.start))) return [freeCard(card)];
+        (!close(card.start,start) && !close(card.start,original.start) &&
+          !rippleShift(original, card, delta, splits.find(s => s.original.id === original.id)?.pieces)))
+      return [freeCard(card)];
     if (close(card.start,start) && picture.id === b.picture.id) return [card];
     if (card.locked) throw new Error("Unlock the selected clips before moving them together.");
     return [{ ...card, start, answerPictureId:picture.id,
@@ -289,8 +339,8 @@ export function followReplacementCues(
     const kept = children.filter(c => timeIn(c, b.cue) != null);
     if (kept.length > 1) return release();
     const picture = kept[0];
-    const start = picture && timeIn(picture, b.cue);
-    if (start == null) {
+    const at = picture && timeIn(picture, b.cue);
+    if (at == null) {
       // Only a definite removal of the event can remove its linked sound.
       if (children.some(c => !(b.cue.sourceTime < c.inPoint || b.cue.sourceTime >= c.outPoint)))
         return release();
@@ -301,8 +351,10 @@ export function followReplacementCues(
       return [];
     }
     if (sound.id !== original.id || !validAudio(sound, b.link, b.entry.duration)) return release();
+    const start = close(at, b.at) ? original.start : confirmationStart(at, b.cue, after.frameRate ?? 30);
     const moved = !close(sound.start, start);
-    if (moved && !close(original.start, sound.start)) return release();
+    if (moved && !close(original.start, sound.start) &&
+        !rippleShift(original, sound, at - b.at, edits.get(original.id))) return release();
     if (!moved && picture.id === b.picture.id) return [sound];
     if (sound.locked) throw new Error("Unlock the selected clips before moving them together.");
     changed = true;

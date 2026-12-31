@@ -5,7 +5,8 @@ import {
   STILL_PACKET,
 } from "@contracts/planning-footage";
 import { readDecodedFrame } from "./region-tracking";
-import { refineStateChange, statePixels } from "./planning-state-change";
+import { closingStatePair, refineStateChange, statePixels } from "./planning-state-change";
+import { replayMargins, replaySamples, type ReplayMargins } from "./planning-replay";
 import { foregroundBox } from "./foreground-box";
 import { captionPeriodicity } from "./caption-pulse";
 import { capturePlate, observedPlate, type PlateFrame } from "./planning-plate";
@@ -35,6 +36,9 @@ export interface TimelineThumbnail {
   url: string;
   box?: import("@contracts/edge-passage").ForegroundBox;
   plate?: import("@contracts/planning-footage").PlannerStill["plate"];
+  neighbors?: import("@contracts/planning-footage").PlannerStill["neighbors"];
+  boundaryFrames?: import("@contracts/planning-footage").PlannerStill["boundaryFrames"];
+  replay?: import("@contracts/planning-footage").ReplaySamples;
   /** Decoder presentation time, rather than the requested seek time. */
   sourceTime: number;
 }
@@ -317,7 +321,9 @@ const waveformCache = new TimelineMediaCache<TimelineWaveform>(
   2 * 1024 * 1024
 );
 const thumbnailCache = new TimelineMediaCache<TimelineThumbnail[]>(frames =>
-  frames.reduce((n, frame) => n + frame.url.length * 2, 0)
+  frames.reduce((n, frame) =>
+    n + frame.url.length * 2 + (frame.neighbors?.reduce((m, f) => m + f.url.length * 2, 0) ?? 0),
+    0)
 );
 let running = 0;
 const waiting: Array<() => void> = [];
@@ -588,7 +594,7 @@ export function timelineThumbnails(
   sourceTimes: readonly number[],
   signal: AbortSignal,
   mode?: "timed-frames" | "confirm-label",
-  refine?: "state-change",
+  refine?: "state-change" | { closingBefore: number } | { boundaryBefore: number },
   localCopyOnly = false
 ) {
   const planning = mode === "timed-frames";
@@ -774,40 +780,86 @@ export function timelineThumbnails(
                 throw new Error("The picture preview exceeds its cache limit.");
               return url;
             };
-            // Only reuse an already local, small paused video. Optional
-            // probes cannot trigger a remote range request or another load.
-            let pixels: Uint8Array[] | undefined =
-              planning &&
-              refine &&
-              video &&
-              typeof VideoFrame === "function" &&
-              times.length >= 4 &&
-              times.length <= 18 &&
-              width * height <= 1280 * 720 &&
-              video.duration <= 12 &&
-              (objectUrl || /^(?:blob|data):/.test(asset.url))
-                ? []
-                : undefined;
+            // Inspect the last gap only on a small, paused video. Check
+            // buffering and remaining time after the ordinary seeks finish.
+            const closing = !mode && typeof refine === "object" && "closingBefore" in refine && video &&
+              typeof VideoFrame === "function" && times.length === 3 &&
+              width * height <= 1280 * 720 ? refine : undefined;
+            const local = objectUrl || /^(?:blob|data):/.test(asset.url);
+            const timed = planning && refine === "state-change" && video &&
+              typeof VideoFrame === "function" && width * height <= 1280 * 720 && local;
+            const timedChange = timed && times.length >= 4 && times.length <= 18 && video.duration <= 12;
+            // Only reuse the existing retry pictures. Longer sources never
+            // enter the short-clip refinement or cause additional seeks.
+            const comparePasses = timed && times.length === STILL_COUNT &&
+              video.duration <= 26 && times[0] <= 0.1 && video.duration - times.at(-1)! <= 0.2;
+            let pixels: Uint8Array[] | undefined = closing || timedChange || comparePasses ? [] : undefined;
+            let margins: ReplayMargins[] | undefined = comparePasses ? [] : undefined;
             for (const time of image ? [0] : times) {
               const sourceTime = await readPicture(time, shared);
               frames.push({ url: encode(), sourceTime });
+              // Reuse a single readback for the existing measurements. A
+              // failed read or optional comparison must never lose a JPEG.
+              let picture: ImageData | undefined;
+              if (pixels) {
+                try {
+                  picture = context.getImageData(0, 0, canvas.width, canvas.height);
+                  pixels.push(statePixels(context, picture));
+                } catch {
+                  pixels = undefined;
+                }
+              }
               if (planning && refine && video && typeof VideoFrame === "function" && times.length >= 8) {
                 try {
-                  const box = foregroundBox(context);
+                  const box = foregroundBox(context, picture);
                   if (box) frames[frames.length - 1].box = box;
                 } catch {
                   // A failed optional pixel read cannot displace a required still.
                 }
               }
-              if (pixels) {
-                try {
-                  pixels.push(statePixels(context));
-                } catch {
-                  pixels = undefined;
-                }
+              if (margins && pixels && picture) {
+                const sample = replayMargins(canvas.width, canvas.height, picture.data);
+                if (sample) margins.push(sample);
+                else margins = undefined;
               }
             }
-            if (pixels) {
+            if (!mode && video && localCopyOnly && typeof VideoFrame === "function" &&
+                typeof refine === "object" && "boundaryBefore" in refine &&
+                frames.length === 3 && video.duration >= 20 && performance.now() + 1400 < refine.boundaryBefore) {
+              // Read the original three samples first. Reuse this same
+              // local decoder so a slow seek never costs the strip.
+              const budget = AbortSignal.any([shared, AbortSignal.timeout(1200)]);
+              const ends = [];
+              try {
+                for (const time of [.18, 2, video.duration - 2, video.duration - .18]) {
+                  budget.throwIfAborted();
+                  const sourceTime = await readPicture(time, budget);
+                  ends.push({ sourceTime, url: encode() });
+                }
+                if (!budget.aborted) frames[2].boundaryFrames = ends;
+              } catch {
+                shared.throwIfAborted();
+              }
+            }
+            if (closing && pixels && video) {
+              try {
+                const buffered = () => video.buffered.length === 1 &&
+                  video.buffered.start(0) === 0 && video.buffered.end(0) >= frames[2].sourceTime;
+                if (performance.now() + 800 < closing.closingBefore && (local || buffered())) {
+                  const budget = AbortSignal.any([shared, AbortSignal.timeout(600)]);
+                  const pair = await closingStatePair(frames, pixels, async time => {
+                    budget.throwIfAborted();
+                    if (!local && !buffered()) throw new Error("Unbuffered picture.");
+                    const sourceTime = await readPicture(time, budget);
+                    return { sourceTime, pixels: statePixels(context), encode: () => encode() };
+                  });
+                  if (pair && !budget.aborted) frames[2].neighbors = pair;
+                }
+              } catch {
+                // Optional seek or pixel failures leave the original strip intact.
+                shared.throwIfAborted();
+              }
+            } else if (pixels && timedChange) {
               try {
                 const budget = AbortSignal.any([
                   shared,
@@ -838,6 +890,7 @@ export function timelineThumbnails(
                   better.frame.url.length <= frames[better.index].url.length
                 ) {
                   frames[better.index] = better.frame;
+                  pixels = undefined; // A changed PTS invalidates the comparison.
                   const plate = await observedPlate(probes, better.frame.sourceTime);
                   if (plate && !budget.aborted) frames[better.index].plate = plate;
                 }
@@ -845,6 +898,10 @@ export function timelineThumbnails(
                 // Preserve all original samples if optional refinement fails.
                 shared.throwIfAborted();
               }
+            }
+            if (comparePasses && pixels) {
+              const replay = replaySamples(frames, pixels, margins);
+              if (replay) frames[frames.length - 1].replay = replay;
             }
             return image ? times.map(() => frames[0]) : frames;
           } finally {
@@ -861,7 +918,7 @@ export function timelineThumbnails(
   // Cache policy is separate from permission to fetch the bounded original.
   if (localCopyOnly || mode === "confirm-label") return produce(signal);
   return thumbnailCache.get(
-    `${planning ? "timed-frames:" : ""}${refine ? "state:" : ""}${stripKey(asset, times)}`,
+    `${planning ? "timed-frames:" : ""}${refine === "state-change" ? "state:" : ""}${stripKey(asset, times)}`,
     produce,
     signal,
     // Share successes and in-flight work. Explicit retries must not replay

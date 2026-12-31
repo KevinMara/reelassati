@@ -6,6 +6,7 @@ import type { TranscriptSegment } from "@contracts/workspace";
 import { captionFrameTime, captionOnFrameGrid, captionTextCss } from "@/lib/caption-rendering";
 import { useEffect, useMemo, useState } from "react";
 import { captionTypeface } from "@/lib/caption-font";
+import { captionReplySlots } from "@contracts/caption-replies";
 import { loadEditorFont } from "@/lib/editor-fonts";
 import { useUiText } from "@/lib/i18n/ui";
 import { missingEditorFontCharacters } from "@contracts/editor-fonts";
@@ -28,7 +29,8 @@ export function CaptionLayer({
 }) {
   const resolved = useMemo(() => captionTypeface(segments, presetId, appearance),
     [segments, presetId, appearance]);
-  const p = getCaptionPreset(presetId, resolved);
+  const p = useMemo(() => getCaptionPreset(presetId, resolved), [presetId, resolved]);
+  const replies = useMemo(() => captionReplySlots(segments, p), [segments, p]);
   const ui = useUiText();
   const fontId = p.fontId ?? "";
   const [loaded, setLoaded] = useState("");
@@ -63,6 +65,7 @@ export function CaptionLayer({
       captionFrameTime(s.end, frameRate) > time && s.text.trim()
   ).map(s => captionOnFrameGrid(s, frameRate));
   if (!active.length) return null;
+  const reserved = !sample && replies.get(active[0].id);
   if (
     active.some(
       s =>
@@ -126,6 +129,7 @@ export function CaptionLayer({
         ...(verticalAnchor === "center"
           ? { top: "50%", transform: "translateY(-50%)" }
           : { [verticalAnchor]: `${p.margin}%` }),
+        ...(reserved && { minHeight: `${reserved.height}cqw` }),
         ...(p.animation === "motion"
           ? {
               alignItems:

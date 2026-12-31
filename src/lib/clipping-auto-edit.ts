@@ -30,8 +30,8 @@ type Options = {
 export const isEditableShort = (project: Pick<EditProject, "id">) =>
   /^project-short-[0-9a-f]{32}$/.test(project.id);
 
-function originalAssetId(short: EditProject) {
-  const clipId = `clip-${short.id}`;
+function originalAssetId(short: EditProject, originalId = short.id) {
+  const clipId = `clip-${originalId}`;
   const original =
     short.clips.find(clip => clip.id === clipId) ??
     short.revisions
@@ -48,6 +48,7 @@ async function sourceRange(
   const found = assets.find(item => item.id === originalAssetId(short));
   if (!found || found.status !== "ready")
     throw new Error("The original short source is no longer available.");
+  const originalFile = { ...found };
   const asset = found.duration
     ? found
     : await resolveVideoMetadata({ ...found, kind: "video" }, signal);
@@ -68,7 +69,7 @@ async function sourceRange(
   }
   if (end - start > 30 * 60)
     throw new Error("Choose a short of 30 minutes or less for Auto-edit.");
-  return { asset, start, end };
+  return { asset, originalFile, start, end };
 }
 
 // Project metadata, navigation, billing receipts and server-rehydrated evidence
@@ -258,6 +259,24 @@ function currentShort(
     : withoutPartial;
 }
 
+const shortChanged = () => new Error(
+  "The short changed during preparation. Open its latest version and try again."
+);
+
+// Library display fields and signed media URLs can change without replacing
+// the source. Never bind a prepared range to another file under the same ID.
+function sameFile(assets: Asset[], expected: Asset) {
+  const matches = assets.filter(item => item.id === expected.id);
+  const actual = matches[0];
+  return matches.length === 1 && actual.status === "ready" &&
+    actual.kind === expected.kind && actual.size === expected.size &&
+    actual.contentType === expected.contentType && actual.createdAt === expected.createdAt &&
+    (!actual.width || !expected.width || actual.width === expected.width) &&
+    (!actual.height || !expected.height || actual.height === expected.height) &&
+    (!actual.duration || !expected.duration ||
+      Math.abs(actual.duration - expected.duration) <= 0.002);
+}
+
 const preparing = new Map<string, Promise<EditProject>>();
 
 export async function prepareShortAutoEdit({
@@ -273,58 +292,93 @@ export async function prepareShortAutoEdit({
   const signature = editSignature(original);
   const key = await digest(new TextEncoder().encode(signature).buffer);
   const versionId = `project-auto-short-${key.slice(0, 40)}`;
-  const { asset, start, end } = await sourceRange(
+  const { asset, originalFile, start, end } = await sourceRange(
     original,
     snapshot.assets,
     signal
   );
-  const prepare = async () => {
+  function checkLocal(local: WorkspaceDocument) {
+    signal.throwIfAborted();
+    if (
+      editSignature(currentShort(local, short.id, scope)) !== signature ||
+      !sameFile(local.assets, originalFile)
+    ) throw shortChanged();
+  }
+
+  let firstSavedEdit: string | undefined;
+  async function checkWorkspace() {
     signal.throwIfAborted();
     await verifyUploadRequestScope(scope);
     const server = (await platformApi.workspace(scope)).workspace;
-    checkSpeech(original, asset.id, server);
     const local = getWorkspaceSnapshot();
-    if (editSignature(currentShort(local, short.id, scope)) !== signature) {
-      throw new Error(
-        "The short changed during preparation. Open its latest version and try again."
-      );
-    }
+    checkLocal(local);
+    const remote = currentShort(server, short.id, scope);
+    checkSpeech(original, asset.id, server);
+    if (!sameFile(server.assets, originalFile)) throw shortChanged();
+
+    // The user can intentionally prepare a local edit not yet acknowledged
+    // on this revision. A different edit arriving while encoding is unsafe.
+    const remoteEdit = editSignature(remote);
+    if (
+      remoteEdit !== signature &&
+      (server.revision > local.revision ||
+        (firstSavedEdit !== undefined && firstSavedEdit !== remoteEdit))
+    ) throw shortChanged();
+    firstSavedEdit = remoteEdit;
     const localVersion = local.projects.find(item => item.id === versionId);
     const saved = server.projects.find(item => item.id === versionId);
-    if (saved) {
-      if (!localVersion) {
-        throw new Error(
-          "This short was prepared in another tab. Reload the workspace to open it."
-        );
-      }
-      return localVersion;
+    if (saved && (!localVersion || editSignature(saved) !== editSignature(localVersion)))
+      throw new Error(
+        "This short was prepared in another tab. Reload the workspace to open it."
+      );
+    // An upload is independent of the optimistic project save. Don't leave
+    // an extra Library file when the workspace write would already conflict.
+    // When just the acknowledgement was lost, opening the matching version
+    // and its verified file is read-only and needs no retry of the upload.
+    if (!saved && server.revision > local.revision)
+      throw new Error("A newer workspace copy exists.");
+    if (localVersion) {
+      const preparedId = originalAssetId(localVersion, short.id);
+      const file = local.assets.find(item =>
+        preparedId ? item.id === preparedId :
+          item.projectId === versionId && item.parentAssetId === asset.id
+      );
+      // Don't open a broken copy or overwrite a prepared edit whose file
+      // disappeared. A failed optimistic save is recoverable only on the
+      // same already uploaded recording.
+      if (!file || !sameFile(server.assets, file)) throw shortChanged();
     }
+    return { server, localVersion, saved };
+  }
+
+  const prepare = async () => {
+    const { localVersion, saved } = await checkWorkspace();
+    if (saved && localVersion) return localVersion;
     // The workspace provider applies changes optimistically. If its remote save
     // failed, retry the same uploaded file and current version before encoding.
-    if (
-      localVersion &&
-      local.assets.some(
-        item =>
-          item.projectId === versionId &&
-          server.assets.some(a => a.id === item.id)
-      )
-    ) {
+    if (localVersion) {
       const restored = await updateWorkspace(current => {
-        signal.throwIfAborted();
-        currentShort(current, short.id, scope);
+        checkLocal(current);
         return current;
       });
       const version = restored.projects.find(item => item.id === versionId);
-      if (version) return version;
+      if (!version) throw shortChanged();
+      return version;
     }
+    checkLocal(getWorkspaceSnapshot());
     const media = await encodeShortMedia(asset, start, end, signal, scope);
-    signal.throwIfAborted();
-    await verifyUploadRequestScope(scope);
+    checkLocal(getWorkspaceSnapshot());
     const hash = await digest(await media.blob.arrayBuffer());
     const name = `Auto-edit · ${key.slice(0, 16)}-${hash}.mp4`;
+    // Encoding can outlast an edit or deletion in a different tab.
+    const latest = await checkWorkspace();
+    if (latest.localVersion) {
+      if (!latest.saved) throw shortChanged();
+      return latest.localVersion;
+    }
     // A previous upload can survive an interrupted save. Only reuse the owned
     // file after checking its actual content against the newly encoded source.
-    const prior = server.assets.find(
+    const prior = latest.server.assets.find(
       item =>
         item.name === name &&
         item.status === "ready" &&
@@ -338,14 +392,7 @@ export async function prepareShortAutoEdit({
       if ((await digest(await candidate.arrayBuffer())) === hash)
         uploaded = prior;
     }
-    if (
-      editSignature(currentShort(getWorkspaceSnapshot(), short.id, scope)) !==
-      signature
-    ) {
-      throw new Error(
-        "The short changed during preparation. Open its latest version and try again."
-      );
-    }
+    checkLocal(getWorkspaceSnapshot());
     const file = new File([media.blob], name, { type: "video/mp4" });
     uploaded ??= await platformApi.uploadAsset(
       file,
@@ -389,12 +436,7 @@ export async function prepareShortAutoEdit({
     }
     await verifyUploadRequestScope(scope);
     const reconciled = await updateWorkspace(current => {
-      signal.throwIfAborted();
-      if (editSignature(currentShort(current, short.id, scope)) !== signature) {
-        throw new Error(
-          "The short changed during preparation. Open its latest version and try again."
-        );
-      }
+      checkLocal(current);
       return {
         ...current,
         assets: [
@@ -420,6 +462,7 @@ export async function prepareShortAutoEdit({
     const prepared = await pending;
     signal.throwIfAborted();
     await verifyUploadRequestScope(scope);
+    checkLocal(getWorkspaceSnapshot());
     return prepared;
   }
   const task = prepare().finally(() => preparing.delete(lock));

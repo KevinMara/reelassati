@@ -75,6 +75,31 @@ describe("saved Library movie recovery", () => {
       ["/api/assets/saved", "bytes=0-11"], ["/api/assets/saved", "bytes=5-11"],
     ]);
   });
+  it("keeps preparation progress on the full movie clock across the suffix retry", async () => {
+    const progress: number[] = [];
+    fetchMock.mockResolvedValueOnce(response(0, { interrupt: drop }))
+      .mockResolvedValueOnce(response(5));
+    const blob = await downloadLibraryVideo(asset, controller.signal, scope, () => current, value => progress.push(value));
+    expect(progress).toEqual([41, 99]);
+    expect(new Uint8Array(await blob.arrayBuffer())).toEqual(source);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(["cancel", "stale", "changed movie"] as const)(
+    "reports no progress beyond the verified prefix after %s", async reason => {
+      const progress: number[] = [];
+      fetchMock.mockResolvedValueOnce(response(0, { interrupt: drop }))
+        .mockResolvedValueOnce(response(5, { headers: { ETag: '"other"' } }));
+      await expect(downloadLibraryVideo(asset, controller.signal, scope, () => current, value => {
+        progress.push(value);
+        if (reason === "cancel") controller.abort();
+        if (reason === "stale") current = false;
+      })).rejects.toThrow();
+      expect(progress).toEqual([41]);
+      expect(fetchMock).toHaveBeenCalledTimes(reason === "changed movie" ? 2 : 1);
+    }
+  );
+
   it("accepts a complete 200 response when a server ignores Range", async () => {
     fetchMock.mockResolvedValueOnce(response(0, { status: 200 }));
     expect((await read()).size).toBe(12);

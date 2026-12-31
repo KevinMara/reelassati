@@ -1,6 +1,6 @@
 import { setShortCanvas, shortCanvas } from "@/lib/short-canvas";
 import { transformPreviewClip } from "@/lib/preview-transform";
-import { styleSaveKey, useStyleSaveProgress } from "@/lib/style-save-progress";
+import { styleSaveKey, styleSaveLabel, useStyleSaveProgress } from "@/lib/style-save-progress";
 import { PageGuideButton } from "@/components/help/PageGuide";
 import { CreditBalanceChip } from "@/components/studio/CreditBalanceChip";
 import { normalizeVisual, patchVisual } from "@contracts/clip-visual";
@@ -430,7 +430,7 @@ export default function EditorPage() {
   const [autoEditOpen, setAutoEditOpen] = useState(false);
   const [autoEditRetryActivity, setAutoEditRetryActivity] = useState<string>();
   const [autoEditSummary, setAutoEditSummary] = useState("");
-  const [saveTemplateOpen, setSaveTemplateOpen] = useState(false);
+  const [styleDialog, setStyleDialog] = useState<{ scope: string }>();
   const [autoEditing, setAutoEditing] = useState(false);
   const [autoEditActivityHost, setAutoEditActivityHost] =
     useState<HTMLDivElement | null>(null);
@@ -495,6 +495,11 @@ export default function EditorPage() {
   const sectionsRunKey = project
     ? editorRunKey(sectionsOwner, sectionsBrand, project.id)
     : "";
+  const saveTemplateOpen = styleDialog?.scope === sectionsRunKey;
+  function closeStyleDialog() {
+    // A slow archive save must never dismiss a newly opened form.
+    setStyleDialog(current => current === styleDialog ? undefined : current);
+  }
   const selectedClip = useMemo(
     () => project?.clips.find(clip => clip.id === selectedClipId),
     [project?.clips, selectedClipId]
@@ -561,6 +566,7 @@ export default function EditorPage() {
   );
   const styleSaveBusy =
     styleSave?.phase === "saving" || styleSave?.phase === "preview";
+  const styleLabel = styleSaveLabel(styleSave, ui);
   const [editorStateScope, setEditorStateScope] = useState(sectionsRunKey);
   useEffect(
     () => () => {
@@ -571,6 +577,10 @@ export default function EditorPage() {
   );
   if (editorStateScope !== sectionsRunKey) {
     setEditorStateScope(sectionsRunKey);
+    setStyleDialog(undefined);
+    setSelectedClipId(null);
+    setExtraSelection([]);
+    setChatSeed(undefined);
     setSpeechDraft(undefined);
     setFindingSections(false);
     setReelBusy(false);
@@ -644,6 +654,13 @@ export default function EditorPage() {
     playbackClock.seek(item.playhead);
     stopLocalSpeech();
     selectProject(item);
+  };
+
+  // Returning from the progress strip must reopen this same project after
+  // a refresh. Don't carry an earlier project's panel or action parameters.
+  const openSavedProject = (item: EditProject) => {
+    openProject(item);
+    setSearchParams({ project: item.id }, { replace: true });
   };
 
   // Resolve a link when its project arrives. A workspace save or a different
@@ -1930,6 +1947,11 @@ export default function EditorPage() {
         )
       )
         return;
+      // Composer actions have their own keyboard focus. A target removal
+      // must not start playback or delete the selected timeline clips.
+      if (target?.closest("[data-chat-composer] button[type='button']") &&
+        (event.code === "Space" || event.key === " " || event.key === "Enter" ||
+          event.key === "Backspace" || event.key === "Delete")) return;
       // Space here belongs to the held picture button, not the global player.
       if (
         target?.closest("[data-shot-peek]") &&
@@ -2276,6 +2298,7 @@ export default function EditorPage() {
         <AutonomousEditor
           key={runningProject.id}
           project={runningProject}
+          selectedClipIds={runningProject.id === project?.id ? selectedIds : []}
           saveCorrection={runningProject.id === project?.id ? commitProject : undefined}
           activityHost={autoEditActivityHost}
           retryActivityId={autoEditRetryActivity}
@@ -2300,7 +2323,7 @@ export default function EditorPage() {
             <button
               type="button"
               className="text-xs font-medium text-primary"
-              onClick={() => openProject(runningProject)}
+              onClick={() => openSavedProject(runningProject)}
             >
               {runningProject.title}
             </button>
@@ -2457,7 +2480,7 @@ export default function EditorPage() {
           onOpen={item =>
             void (pendingAsset
               ? addPendingAssetToProject(item)
-              : openProject(item))
+              : openSavedProject(item))
           }
         />
       </div>
@@ -3366,34 +3389,20 @@ export default function EditorPage() {
               styleSaveBusy ||
               Boolean(busyAction)
             }
-            onClick={hasAdjustments ? reviewDrafts : () => setSaveTemplateOpen(true)}
-            title={
-              styleSave?.error ||
-              ui(styleSave?.phase === "preview" ? "Style saved" : "Save style")
-            }
-            aria-label={
-              styleSave?.phase === "failed"
-                ? `${ui("Save failed")}: ${styleSave.error}`
-                : ui("Save style")
-            }
-            className={`flex items-center gap-1.5 rounded-lg border ${styleSave?.phase === "failed" ? "border-destructive/50 text-destructive" : "border-border text-muted-foreground hover:text-foreground"}`}
+            onClick={hasAdjustments ? reviewDrafts : () => setStyleDialog({ scope: sectionsRunKey })}
+            title={styleLabel.title}
+            aria-label={styleLabel.title}
+            aria-live="polite"
+            className={`flex items-center gap-1.5 rounded-lg border ${styleLabel.failed ? "border-destructive/50 text-destructive" : "border-border text-muted-foreground hover:text-foreground"}`}
           >
             {styleSaveBusy ? (
               <Loader2 size={14} className="animate-spin" />
-            ) : styleSave?.phase === "failed" ? (
+            ) : styleLabel.failed ? (
               <AlertCircle size={14} />
             ) : (
               <BookmarkPlus size={14} />
             )}
-            {styleSaveBusy && (
-              <span>
-                {styleSave?.phase === "preview"
-                  ? `${Math.round(styleSave.percent)}%`
-                  : ui("Saving…")}
-              </span>
-            )}
-            {styleSave?.phase === "failed" && <span>{ui("Save failed")}</span>}
-            <span>{ui("Save style")}</span>
+            <span>{styleLabel.text}</span>
           </button>
           <button
             type="button"
@@ -4330,10 +4339,11 @@ export default function EditorPage() {
                   ? setAutoEditActivityHost
                   : undefined
               }
-              key={project.id}
+              key={sectionsRunKey}
               project={project}
               playhead={playhead}
               selectedClipId={selectedClipId}
+              selectedClipIds={selectedIds}
               seed={chatSeed}
               onSeek={seekTimeline}
               onFindSections={() => void findStorySections()}
@@ -4351,7 +4361,8 @@ export default function EditorPage() {
               }}
               onBusyChange={setReelBusy}
               externalBusy={autoEditing || findingSections}
-              hasAutoActivity={autoEditing || Boolean(autoEditSummary)}
+              busyElsewhere={autoEditing && project.id !== autoEditProjectId}
+              hasAutoActivity={project.id === autoEditProjectId && (autoEditing || Boolean(autoEditSummary))}
             />
           </div>
         </aside>
@@ -4379,7 +4390,7 @@ export default function EditorPage() {
           }}
         />
       )}
-      <Dialog open={saveTemplateOpen} onOpenChange={setSaveTemplateOpen}>
+      <Dialog open={saveTemplateOpen} onOpenChange={open => { if (!open) closeStyleDialog(); }}>
         <DialogContent className="sm:max-w-md">
           <DialogTitle>{ui("Save style")}</DialogTitle>
           <DialogDescription>
@@ -4390,7 +4401,7 @@ export default function EditorPage() {
               project={project}
               profile={captureEditStyle(project)}
               source="edit"
-              onSaved={() => setSaveTemplateOpen(false)}
+              onSaved={closeStyleDialog}
               showDescription={false}
             />
           )}

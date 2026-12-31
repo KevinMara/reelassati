@@ -64,8 +64,15 @@ export function SavedStyleMp4({ id, asset }: { id: string; asset?: Asset }) {
     );
   }
   if (!preview) return null;
-  if (starting || pending(preview.status))
-    return <p role="status" className="text-xs text-muted-foreground">{ui("Exporting…")} {format}</p>;
+  if (starting || pending(preview.status)) {
+    const stage = starting || preview.status === "queued" ? ui("Queued")
+      : preview.status === "saving" ? ui("Saving…") : ui("Exporting…");
+    return (
+      <p role="status" className="text-xs text-muted-foreground">
+        {stage} {format}{!starting && preview.percent ? ` · ${preview.percent}%` : ""}
+      </p>
+    );
+  }
   return (
     <button type="button" className="text-xs underline" onClick={() => void render()}>
       {ui("Export video")} · {format}

@@ -11,6 +11,7 @@ import {
   type EditorSavedStyle,
 } from "./editor-style-library";
 import type { EditProject } from "./workspace";
+import { projectWithActiveStyle } from "./edit-style-scope";
 import {
   editorFontDirection,
   missingEditorFontCharacters,
@@ -80,14 +81,20 @@ export function canStyleAutonomousCaptions(
   const additions = Array.isArray(addedWords)
     ? addedWords.some(cue => !protection.overlaps(cue))
     : addedWords && !protection.active;
+  const style = projectWithActiveStyle(project).editStyleTemplate;
+  // A native profile owns the decision to transfer captions or leave them
+  // alone. Do not let a second model choice undo either decision. A general
+  // reference observation can still guide a new design.
+  const preserve = style && (style.source === "edit" || style.blueprint || style.profile?.captionTreatment ||
+    style.profile?.disabledTreatments?.includes("captions") ||
+    style.profile?.traits?.captions === "unknown" || style.profile?.traits?.captions === "none");
   // One preset affects every existing cue. Never restyle an overlapping
   // manual layer just because a different sentence can be styled safely.
   return (
     enabled &&
     (project.transcript.length > 0 || additions) &&
     !project.transcript.some(protection.overlaps) &&
-    !project.editStyleTemplate?.blueprint?.captionStyle &&
-    !project.editStyleTemplate?.profile.captionTreatment
+    !preserve
   );
 }
 

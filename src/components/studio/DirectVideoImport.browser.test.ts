@@ -387,7 +387,12 @@ describe.skipIf(!chrome)("Library and Analyzer video links", () => {
       if (choice === "original") {
         const [picker] = await Promise.all([
           mobile.waitForFileChooser({ timeout: 5000 }),
-          mobile.keyboard.press("Enter"),
+          // Chrome can dispatch Enter before picker interception is enabled.
+          // Read focus in the renderer after registering the listener.
+          focused().then(label => {
+            expect(label).toBe("Carica il video originale");
+            return mobile.keyboard.press("Enter");
+          }),
         ]);
         await picker.cancel();
         expect(await state()).toEqual(pending);

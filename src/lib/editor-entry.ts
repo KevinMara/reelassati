@@ -1,4 +1,4 @@
-import { editorSignInNext, resolveSavedProject } from "./auth-next";
+import { editorSignInNext, isSavedProjectId, resolveSavedProject } from "./auth-next";
 import { selectedBrand } from "./workspace-scope";
 
 type Snapshot = { profile: { email: string }; projects: readonly { id: string }[] };
@@ -66,8 +66,8 @@ export function savedEditorTab(route: string, owner: string, workspace?: Snapsho
  * history traversal, auth callback, import or an in-app navigation. */
 export function watchSavedEditorEntry() {
   const { location, performance } = window;
-  const match = /^#\/dashboard\/edit\?project=(project-[\w-]{1,120}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/.exec(location.hash);
-  if (!match || location.pathname !== "/" || location.search) return;
+  const match = /^#\/dashboard\/edit\?project=([\w-]+)$/.exec(location.hash);
+  if (!match || !isSavedProjectId(match[1]) || location.pathname !== "/" || location.search) return;
   const navigation = performance.getEntriesByType?.("navigation")[0] as
     PerformanceNavigationTiming | undefined;
   const route = location.hash.slice(1);

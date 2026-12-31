@@ -1,4 +1,6 @@
 import { submitGradeCorrection } from "@/lib/grade-correction";
+import { MUTE_SAVED, parseTimedMute } from "@contracts/timed-mute";
+import { localMuteEdit } from "@/lib/local-mute-edit";
 import {
   resolveSharedCatalogAsset,
   applySharedCatalogAction,
@@ -6,13 +8,14 @@ import {
 import { preflightEditColorLuts } from "@/lib/catalog-color-lut-preflight";
 import { checkChatPause } from "@/lib/editor-pause-cuts";
 import { mergeCreditReceipt } from "@contracts/credit-receipt";
-import { editorChatRetryAt, manualEditorRetryRequest } from "@contracts/editor-errors";
-import { nextReelAddition, type ReelAddition } from "@/lib/reel-additions";
+import { EDITOR_CHAT_SAVE_LIMIT, editorChatRetryAt, manualEditorRetryRequest } from "@contracts/editor-errors";
+import { nextReelAddition, reelAdditionKey, unstartedReelAddition, type ReelAddition } from "@/lib/reel-additions";
 import { timelineFingerprint } from "@/lib/autonomous-live-publish";
 import { translateUi } from "@/lib/i18n/ui";
 import {
   activeEditorProjects as activeProjects,
   editorRunKey,
+  whenEditorIdle,
 } from "@/lib/editor-run-lock";
 import {
   applyChatCatalogAudio,
@@ -24,6 +27,9 @@ import {
 } from "@/lib/editor-chat-catalog-effect";
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { chooseChatActions } from "@/lib/editor-chat-safety";
+import {
+  assertChatReplanTarget, assertChatTarget, savedChatTarget, missingClipSelection, muteSelectionOnly, needsClipSelection,
+} from "@contracts/editor-chat-targets";
 import { v4 as uuid } from "uuid";
 import type {
   Asset,
@@ -50,6 +56,8 @@ import {
   retainEditorChatMessages,
 } from "@contracts/editor-chat-state";
 import { editorialConversationText } from "@contracts/editorial-notes";
+import { changedTimeline, editorReferenceLabel, editorReferenceProblem, textLimit } from "@/lib/editor-chat-draft";
+import { editorChatClipDetails } from "@/lib/editor-chat-target";
 import {
   normalizeReview,
   normalizeSourceObservations,
@@ -83,7 +91,7 @@ import { projectWithSavedSourceSpeech } from "@contracts/source-speech";
 import { validateFileSelection } from "@/lib/file-validation";
 import {
   applyChatCompletion,
-  mergeChatTranscript,
+  mergeChatTargetTranscript,
 } from "@/lib/editor-chat-safety";
 
 import {
@@ -91,6 +99,21 @@ import {
   mergeChatReplan,
   recoverChatTranscripts,
 } from "@/lib/editor-chat-recovery";
+
+// Only unstarted additions can adopt tighter preferences. Attempted or
+// legacy retries must retain their exact saved request and identity.
+function additionLimits(request: EditorChatRequest, settings: EditorChatState) {
+  return {
+    mode: request.mode === "ask" ? request.mode : settings.mode,
+    maxCredits: Math.min(request.maxCredits, settings.maxCredits),
+  };
+}
+
+const continueAddition = "Your addition is saved. Resume it when you're ready.";
+const unfinishedOnEntry = (m: EditorChatMessage) =>
+  m.status === "planning" || m.status === "running" ||
+  (m.pendingAddition && m.text !== continueAddition) ||
+  m.plan?.actions.some(a => a.status === "running");
 
 const DEFAULT_CHAT: EditorChatState = {
   mode: "ask",
@@ -104,7 +127,8 @@ export function useEditorChat(
   {
     onSeek,
     externalBusy = false,
-  }: { onSeek: (time: number) => void; externalBusy?: boolean }
+    busyElsewhere = false,
+  }: { onSeek: (time: number) => void; externalBusy?: boolean; busyElsewhere?: boolean }
 ) {
   const { workspace, updateWorkspace, getWorkspaceSnapshot } = useWorkspace();
   const owner = workspace.profile.email.toLowerCase();
@@ -172,7 +196,10 @@ export function useEditorChat(
         projects: w.projects.map(p => {
           if (p.id !== project.id) return p;
           const before = normalizeEditorChatState(p.editorChat) ?? DEFAULT_CHAT;
-          const after = transform(before);
+          const next = transform(before);
+          const after = initialMessageIds
+            ? { ...next, messages: retainInitialMessages(next.messages, initialMessageIds) }
+            : next;
           previous = p.editorChat;
           applied = after;
           return { ...p, editorChat: after };
@@ -224,16 +251,40 @@ export function useEditorChat(
       }),
     }), initialMessageIds);
   }
-  function appendRequestMessages(
-    current: EditorChatMessage[],
-    incoming: EditorChatMessage[]
-  ) {
-    const messages = retainEditorChatMessages([...current, ...incoming]);
-    if (new TextEncoder().encode(JSON.stringify(messages)).byteLength > 400000)
-      throw new Error(
-        "These instructions exceed the saved chat limit. Keep this draft until the current additions finish, or shorten its references."
-      );
+  function retainInitialMessages(rows: EditorChatMessage[], ids: string[]) {
+    const bytes = (items: EditorChatMessage[]) => new TextEncoder().encode(JSON.stringify(items)).byteLength;
+    // A planning reply mirrors the same references already on its request.
+    // Avoid a fourth copy when multibyte text alone would exceed storage.
+    // Leave the user row, original request and every older receipt intact.
+    const compact = bytes(rows) > 400000
+      ? rows.map(row => row.role === "assistant" && ids.includes(row.id) &&
+          row.references?.length && row.references === row.request?.references
+          ? { ...row, references: undefined }
+          : row)
+      : rows;
+    const messages = retainEditorChatMessages(compact);
+    if (!ids.every(id => messages.some(row => row.id === id)) || bytes(messages) > 400000)
+      throw new Error(EDITOR_CHAT_SAVE_LIMIT);
     return messages;
+  }
+  function planningReply(
+    item: EditorChatMessage,
+    request: EditorChatRequest,
+    initial: boolean | undefined
+  ): EditorChatMessage {
+    return {
+      ...item, request,
+      ...(initial ? { mode: request.mode, maxCredits: request.maxCredits } : {}),
+      text: EDITOR_PLANNING_PLACEHOLDER,
+      status: "planning",
+      pendingAddition: undefined,
+      rateLimitRetryAt: undefined,
+      planningAttempted: true,
+      range: request.range,
+      selectedClipIds: request.selectedClipIds,
+      references: request.references,
+      usedCredits: Math.max(AI_CREDIT_COSTS.editPlan, item.usedCredits ?? AI_CREDIT_COSTS.editPlan),
+    };
   }
   function requestHistory(
     messages: EditorChatMessage[],
@@ -314,23 +365,28 @@ export function useEditorChat(
     )
       return;
     const pending = additions.current[0];
+    if (!pending) return;
+    const request = unstartedReelAddition(
+      state.messages, pending.id, project.id, pending.original
+    );
     const parent = state.messages.find(
-      message => message.id === pending?.parentId
+      message => message.id === pending.parentId
     );
     if (
-      pending?.parentId &&
-      (!parent || ["failed", "stopped", "partial"].includes(parent.status ?? ""))
+      !request || (pending.parentId &&
+        (!parent || ["failed", "stopped", "partial"].includes(parent.status ?? "")))
     ) {
       const ids = new Set(
         additions.current.splice(0).map(addition => `${addition.id}-reel`)
       );
+      if (!state.messages.some(m => m.pendingAddition && ids.has(m.id) && m.text !== continueAddition)) return;
       void saveAddition(s => ({
         ...s,
         messages: s.messages.map(message =>
-          ids.has(message.id)
+          message.pendingAddition && ids.has(message.id)
             ? {
                 ...message,
-                text: "Your addition is saved. Resume it when you're ready.",
+                text: continueAddition,
               }
             : message
         ),
@@ -339,82 +395,71 @@ export function useEditorChat(
     }
     const next = nextReelAddition(additions.current, state.messages);
     if (!next) return;
-    const request = state.messages.find(
-      message => message.id === `${next.id}-reel`
-    )?.request;
-    if (!request) return;
     // Later additions depend on this one, too. A failed addition must not launch
     // the rest using assumptions that were never applied.
     for (const addition of additions.current)
       addition.parentId = `${next.id}-reel`;
     void sendAddition(
-      request.prompt,
-      request.references,
-      request.range,
-      request.selectedClipIds,
-      request,
-      next.id
+      request.prompt, request.references, request.range, request.selectedClipIds, request
     )
       .then(accepted => {
         if (!accepted && !stopRequested.current)
           additions.current.unshift(next);
       })
-      .catch(cause => setError(String(cause)));
-  }, [externalBusy, busy, runKey, state.messages, additionRevision]);
+      .catch(cause => setError(cause instanceof Error ? cause.message : String(cause)));
+  }, [externalBusy, busy, runKey, project.id, state.messages, additionRevision]);
 
   // A re-opened tab reads saved results; it never silently repeats a paid request.
   useEffect(() => {
-    if (activeProjects.has(runKey)) return;
-    const interrupted = state.messages.some(
-      m =>
-        m.status === "planning" ||
-        m.status === "running" ||
-        m.pendingAddition ||
-        m.plan?.actions.some(a => a.status === "running")
-    );
-    if (!interrupted) return;
-    void changeChat(s => ({
-      ...s,
-      messages: s.messages.map(m => ({
-        ...m,
-        creditReceiptsComplete:
-          ["planning", "running"].includes(m.status ?? "") ||
-          m.plan?.actions.some(action => action.status === "running")
-            ? false
-            : m.creditReceiptsComplete,
-        status: ["planning", "running"].includes(m.status ?? "")
-          ? "stopped"
-          : m.status,
-        text: m.pendingAddition
-          ? "Your addition is saved. Resume it when you're ready."
-          : m.activity && m.status === "running"
-            ? translateUi("Edit paused")
-            : m.status === "planning"
-              ? "Planning was interrupted. Resume to check the same saved request; it will not start a second paid plan."
-              : m.text,
-        plan: m.plan
-          ? {
-              ...m.plan,
-              actions: m.plan.actions.map(a =>
-                a.status === "running"
-                  ? {
-                      ...a,
-                      status: "interrupted",
-                      runtime: {
-                        ...a.runtime,
-                        detail:
-                          "Connection interrupted. Check saved results before continuing.",
-                      },
-                    }
-                  : a
-              ),
-            }
-          : undefined,
-      })),
-    })).catch(cause => setError(String(cause)));
-    // Run once for this mounted project. Changes while this hook owns a run are intentional.
+    const interrupted = new Set(state.messages.filter(unfinishedOnEntry).map(m => m.id));
+    if (!interrupted.size) return;
+    return whenEditorIdle(runKey, () => {
+      const current = getWorkspaceSnapshot();
+      const stale = (m: EditorChatMessage) => interrupted.has(m.id) && unfinishedOnEntry(m);
+      if (!ownsProject(current) || !getProject().editorChat?.messages.some(stale)) return;
+      void changeChat(s => ({
+        ...s,
+        messages: s.messages.map(m => !stale(m) ? m : ({
+          ...m,
+          creditReceiptsComplete:
+            ["planning", "running"].includes(m.status ?? "") ||
+            m.plan?.actions.some(action => action.status === "running")
+              ? false
+              : m.creditReceiptsComplete,
+          status: ["planning", "running"].includes(m.status ?? "")
+            ? "stopped"
+            : m.status,
+          text: m.pendingAddition
+            ? continueAddition
+            : m.activity && m.status === "running"
+              ? translateUi("Edit paused")
+              : m.status === "planning"
+                ? "Planning was interrupted. Resume to check the same saved request; it will not start a second paid plan."
+                : m.text,
+          plan: m.plan
+            ? {
+                ...m.plan,
+                actions: m.plan.actions.map(a =>
+                  a.status === "running"
+                    ? {
+                        ...a,
+                        status: "interrupted",
+                        runtime: {
+                          ...a.runtime,
+                          detail:
+                            "Connection interrupted. Check saved results before continuing.",
+                        },
+                      }
+                    : a
+                ),
+              }
+            : undefined,
+        })),
+      })).catch(cause => setError(String(cause)));
+    });
+    // Inspect only the rows present on entry. New turns belong to this mount.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [project.id]);
+  }, [runKey]);
 
   async function finishAction(
     messageId: string,
@@ -741,9 +786,6 @@ export function useEditorChat(
         ...a,
         runtime: { ...a.runtime, result: JSON.stringify(results) },
       }));
-      const message = getMessage(messageId);
-      const ranges =
-        message.request?.ranges ?? (message.range ? [message.range] : []);
       await finishAction(
         messageId,
         action,
@@ -753,18 +795,7 @@ export function useEditorChat(
           );
           const next = {
             ...p,
-            transcript: ranges.length
-              ? ranges.reduce(
-                  (current, range) =>
-                    mergeChatTranscript(
-                      { ...p, transcript: current },
-                      mapped,
-                      action.replace,
-                      range
-                    ),
-                  p.transcript
-                )
-              : mergeChatTranscript(p, mapped, action.replace),
+            transcript: mergeChatTargetTranscript(p, messageId, mapped, action.replace),
             transcriptProvenance:
               results.length === 1 ? results[0].provenance : undefined,
           };
@@ -1188,6 +1219,19 @@ export function useEditorChat(
           }));
           continue;
         }
+        // Old proposals and resumed plans must obey the same scope before
+        // reserving any action credits or starting asynchronous work.
+        try {
+          assertChatTarget(getProject(), action, savedChatTarget(m));
+          if (action.kind === "replan" && action.runtime?.request)
+            assertChatReplanTarget(m, action.runtime.request);
+        } catch (cause) {
+          await changeAction(messageId, action.id, a => ({
+            ...a, status: "blocked",
+            error: cause instanceof Error ? cause.message : "Your edit changed. Please try again with the current timeline.",
+          }));
+          continue;
+        }
         let claimed = false;
         await changeMessage(messageId, item => {
           const currentActions = item.plan?.actions ?? [];
@@ -1350,9 +1394,11 @@ export function useEditorChat(
     options: Pick<
       EditorChatRequest,
       "executionMode" | "taskPreset" | "effort" | "ranges"
-    > = {},
-    existingId?: string
+    > | EditorChatRequest = {}
   ) {
+    const queued = "requestId" in options ? options : undefined;
+    const original = queued && reelAdditionKey(queued);
+    const existingId = queued?.requestId;
     if (!prompt.trim()) return false;
     if (prompt.trim().length > EDITOR_CHAT_PROMPT_LIMIT) {
       setError(
@@ -1363,12 +1409,28 @@ export function useEditorChat(
       );
       return false;
     }
+    const problem = editorReferenceProblem(references);
+    if (problem) {
+      setError(translateUi(problem));
+      return false;
+    }
+    if (!existingId) references = references.map(editorReferenceLabel);
+    // Validate before queueing too. A malformed interval must not become
+    // an open-ended planner request when the current build finishes.
+    if (needsClipSelection({ prompt, selectedClipIds, range, ranges: options.ranges })) {
+      setError(translateUi(missingClipSelection));
+      return false;
+    }
+    const mute = options.executionMode !== "plan" && !options.taskPreset
+      ? !range && !options.ranges?.length && selectedClipIds.length && muteSelectionOnly(prompt)
+        ? "selection" : parseTimedMute(prompt)
+      : undefined;
     if (!existingId) {
       const correction = submitGradeCorrection(runKey, getProject(), prompt.trim(),
         !references.length && !range && !options.ranges?.length && !options.taskPreset &&
           options.executionMode !== "plan", selectedClipIds, async row => {
           await changeChat(s => ({
-            ...s, messages: appendRequestMessages(s.messages, [row]),
+            ...s, messages: [...s.messages, row],
           }), [row.id]);
         });
       if (correction) {
@@ -1377,6 +1439,11 @@ export function useEditorChat(
         return accepted;
       }
     }
+    // Resolve the labels once, before source measurements or a queued edit
+    // can rename, split or remove the selected clips.
+    const inputDetails = existingId
+      ? getProject().editorChat?.messages.find(m => m.id === existingId)?.inputDetails
+      : editorChatClipDetails(project.clips, selectedClipIds, translateUi);
     if (activeProjects.has(runKey) || externalBusy) {
       if (existingId) return false;
       const id = uuid();
@@ -1404,9 +1471,10 @@ export function useEditorChat(
       // Save first: a failed save leaves the user's composer intact. The inbox is
       // scoped to this mounted editor and is consumed only after the active run.
       const scopeVersion = mountedScope.current;
-      await changeChat(s => ({
-        ...s,
-        messages: appendRequestMessages(s.messages, [
+      const original = reelAdditionKey(request);
+      const replyId = `${id}-reel`;
+      await changeChat(s => {
+        const waiting: EditorChatMessage[] = [
           {
             id,
             requestId: id,
@@ -1415,12 +1483,13 @@ export function useEditorChat(
             createdAt: new Date().toISOString(),
             references,
             request,
+            ...(inputDetails ? { inputDetails } : {}),
           },
           {
-            id: `${id}-reel`,
+            id: replyId,
             requestId: id,
             role: "assistant",
-            text: "Added to this edit. I'll include it after the current step.",
+            text: busyElsewhere ? continueAddition : "Added to this edit. I'll include it after the current step.",
             createdAt: new Date().toISOString(),
             status: "stopped",
             pendingAddition: true,
@@ -1432,10 +1501,21 @@ export function useEditorChat(
             creditReceiptsComplete: true,
             request,
           },
-        ]),
-      }), [id, `${id}-reel`]);
-      if (mountedScope.current === scopeVersion && !stopRequested.current) {
-        additions.current.push({ id, parentId });
+        ];
+        // A stopped addition can fit while its first plan, with conversation
+        // history, cannot. Reject that draft while it is still editable.
+        // Recheck at dispatch since both history and the timeline may change.
+        if (!mute) {
+          const reply = planningReply(waiting[1], {
+            ...request, history: requestHistory(s.messages, id, replyId),
+          }, true);
+          retainInitialMessages([...s.messages, waiting[0], reply], [id, replyId]);
+        }
+        return { ...s, messages: [...s.messages, ...waiting] };
+      }, [id, replyId]);
+      // Finishing A must never dispatch a message written in B.
+      if (!busyElsewhere && mountedScope.current === scopeVersion && !stopRequested.current) {
+        additions.current.push({ id, parentId, original });
         setAdditionRevision(value => value + 1);
       }
       return true;
@@ -1454,9 +1534,24 @@ export function useEditorChat(
     try {
       const settings =
         normalizeEditorChatState(getProject().editorChat) ?? DEFAULT_CHAT;
+      const limits = queued ? additionLimits(queued, settings) : settings;
       const history = requestHistory(settings.messages, id, assistantId);
       const signal = mediaController.current.signal;
       const currentWorkspace = getWorkspaceSnapshot();
+      if (mute) {
+        const edit = localMuteEdit({
+          original: existingId ? getProject() : project, id, prompt, interval: mute,
+          summary: mute === "selection" ? translateUi("Mute audio") : translateUi(MUTE_SAVED, mute),
+          chat: { range, ranges: options.ranges, selectedClipIds, inputDetails, references, priorKey: original },
+        });
+        await save(current => {
+          signal.throwIfAborted();
+          if (mountedScope.current !== scopeVersion || stopRequested.current)
+            throw new DOMException("Stopped", "AbortError");
+          return edit.update(current);
+        }, edit.undoRejected);
+        return true;
+      }
       const speechCutBoundaries = await editorSpeechCutBoundaries(
         projectWithSavedSourceSpeech(
           getProject(), currentWorkspace.projects, currentWorkspace.assets, currentWorkspace.analyzerReports
@@ -1473,8 +1568,8 @@ export function useEditorChat(
         requestId: id,
         projectId: project.id,
         prompt: prompt.trim(),
-        mode: settings.mode,
-        maxCredits: settings.maxCredits,
+        mode: limits.mode,
+        maxCredits: limits.maxCredits,
         references,
         history,
         ...(speechCutBoundaries.length ? { speechCutBoundaries } : {}),
@@ -1482,6 +1577,10 @@ export function useEditorChat(
         selectedClipIds,
       };
       await changeChat(s => {
+        // Source measurements above can outlast a workspace refresh.
+        if (existingId && !unstartedReelAddition(s.messages, existingId, project.id, original))
+          throw new Error(translateUi("Your edit changed. Please try again with the current timeline."));
+        if (queued) Object.assign(request, additionLimits(request, s));
         const started: EditorChatMessage[] = [
           {
             id,
@@ -1491,6 +1590,7 @@ export function useEditorChat(
             createdAt: new Date().toISOString(),
             references,
             request,
+            ...(inputDetails ? { inputDetails } : {}),
           },
           {
             id: assistantId,
@@ -1500,8 +1600,8 @@ export function useEditorChat(
             createdAt: new Date().toISOString(),
             status: "planning",
             planningAttempted: true,
-            mode: settings.mode,
-            maxCredits: settings.maxCredits,
+            mode: request.mode,
+            maxCredits: request.maxCredits,
             usedCredits: AI_CREDIT_COSTS.editPlan,
             creditReceipts: [],
             creditReceiptsComplete: true,
@@ -1513,18 +1613,13 @@ export function useEditorChat(
         ];
         return {
           ...s,
+          // Keep the submitted request as written. Only the planning reply
+          // needs the freshly collected history, measurements and tighter cap.
           messages: existingId
-            ? s.messages.map(message =>
-                started.find(replacement => replacement.id === message.id)
-                  ? {
-                      ...started.find(
-                        replacement => replacement.id === message.id
-                      )!,
-                      createdAt: message.createdAt,
-                    }
-                  : message
-              )
-            : appendRequestMessages(s.messages, started),
+            ? s.messages.map(message => message.id === assistantId
+                ? { ...started[1], createdAt: message.createdAt }
+                : message)
+            : [...s.messages, ...started],
         };
       }, [id, assistantId]);
       if (!stillPlanning(assistantId, id))
@@ -1640,6 +1735,7 @@ export function useEditorChat(
           throw new Error(
             "The follow-up request was not saved. Send a new instruction; no paid plan was repeated."
           );
+        assertChatReplanTarget(getMessage(messageId), action.runtime.request);
         const response = await platformApi.editorChat(
           action.runtime.request,
           receiptOptions(messageId)
@@ -1748,7 +1844,14 @@ export function useEditorChat(
   }
 
   async function resume(messageId: string, newCap?: number, applyPlan = false) {
-    if (busy || activeProjects.has(runKey)) return;
+    if (busy || busyElsewhere || activeProjects.has(runKey)) return;
+    const saved = getMessage(messageId);
+    if (!ownsProject(getWorkspaceSnapshot()) ||
+        (saved.request && saved.request.projectId !== project.id) ||
+        (saved.plan && saved.plan.projectId !== project.id)) {
+      setError("The chat workspace changed. Reopen the intended project before continuing.");
+      return;
+    }
     const scopeVersion = mountedScope.current;
     stopRequested.current = false;
     if (newCap !== undefined)
@@ -1771,6 +1874,27 @@ export function useEditorChat(
         );
         return;
       }
+      // A paused, never-started local edit still belongs to the local path.
+      // Reuse send's queue identity, scope, cancellation and rollback checks.
+      // Attempted and legacy retries retain the original planner request.
+      const initial = m.pendingAddition && m.planningAttempted === false;
+      const queued = m.request;
+      if (initial && !queued.task && !queued.taskPreset && queued.executionMode !== "plan") {
+        try {
+          if (parseTimedMute(queued.prompt) || (!queued.range && !queued.ranges?.length &&
+              queued.selectedClipIds?.length && muteSelectionOnly(queued.prompt))) {
+            if (messageId !== queued.requestId + "-reel" || queued.projectId !== project.id ||
+                !saved.request || reelAdditionKey(saved.request) !== reelAdditionKey(queued))
+              throw new Error(changedTimeline);
+            await send(queued.prompt, queued.references, queued.range, queued.selectedClipIds, queued);
+            return;
+          }
+        } catch (cause) {
+          if (mountedScope.current === scopeVersion && !stopRequested.current)
+            setError(cause instanceof Error ? cause.message : changedTimeline);
+          return;
+        }
+      }
       activeProjects.add(runKey);
       mediaController.current = new AbortController();
       setBusy(true);
@@ -1778,12 +1902,10 @@ export function useEditorChat(
       let requestSaved = false;
       let planningAttempted = false;
       try {
-        // Only an explicit false marker proves this ID has never reached the
-        // provider. Legacy or attempted requests must keep their exact body.
-        const request =
-          m.pendingAddition && m.planningAttempted === false
+        const request = initial
             ? {
                 ...m.request,
+                ...additionLimits(m.request, normalizeEditorChatState(getProject().editorChat) ?? DEFAULT_CHAT),
                 history: requestHistory(
                   getProject().editorChat?.messages ?? [],
                   m.request.requestId,
@@ -1794,21 +1916,7 @@ export function useEditorChat(
         // An addition can be resumed after Stop or a reload before it has ever
         // planned. Rehydrate the same scope as send(), and count that first plan
         // against its cap without changing the idempotent saved request body.
-        await changeMessage(messageId, item => ({
-          ...item,
-          request,
-          text: EDITOR_PLANNING_PLACEHOLDER,
-          status: "planning",
-          rateLimitRetryAt: undefined,
-          planningAttempted: true,
-          range: request.range,
-          selectedClipIds: request.selectedClipIds,
-          references: request.references,
-          usedCredits: Math.max(
-            AI_CREDIT_COSTS.editPlan,
-            item.usedCredits ?? AI_CREDIT_COSTS.editPlan
-          ),
-        }), [messageId]);
+        await changeMessage(messageId, item => planningReply(item, request, initial), [messageId]);
         if (!stillPlanning(messageId, request.requestId))
           throw new Error("The chat workspace changed. Reopen the intended project before continuing.");
         requestSaved = true;
@@ -1959,13 +2067,9 @@ export function useEditorChat(
         continue;
       }
       if (/\.(txt|md|csv|json|srt|vtt)$/i.test(file.name)) {
-        if (file.size > 200000)
-          throw new Error(`${file.name}: keep text references under 200 KB.`);
+        if (file.size > 200000) throw new Error(textLimit);
         const text = await file.text();
-        if (text.length > 16000)
-          throw new Error(
-            `${file.name}: use a text reference under 16,000 characters.`
-          );
+        if (text.length > 16000) throw new Error(textLimit);
         references.push({ name: file.name, text });
         continue;
       }
@@ -2032,10 +2136,10 @@ export function useEditorChat(
         void changeChat(s => ({
           ...s,
           messages: s.messages.map(message =>
-            pending.has(message.id)
+            message.pendingAddition && pending.has(message.id)
               ? {
                   ...message,
-                  text: "Your addition is saved. Resume it when you're ready.",
+                  text: continueAddition,
                 }
               : message
           ),

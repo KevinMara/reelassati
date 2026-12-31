@@ -1,6 +1,7 @@
 import { assertNoShotTransition } from "./adjacent-transition";
 import { assertLinkedEditTargets, normalizeClipGroups } from "./clip-groups";
 import { effectiveTimelineClips } from "./timeline-mixer";
+import { exactTimelineInterval, isolateDirection } from "./exact-timeline-interval";
 import type { EditOperation, EditProject, TimelineClip } from "./workspace";
 
 export type GradeOnlyRange = { start: number; end: number };
@@ -12,20 +13,7 @@ const reject = (): never => {
 
 // Match a standalone request, never a keyword somewhere in a longer brief.
 const only = /^(?:only|just|solo|soltanto|esclusivamente|unicamente)\s+/;
-const preserve = /(?:change nothing else|(?:keep|leave) (?:(?:everything|all) else|the rest) (?:as is|unchanged|the same|alone|untouched|intact)|preserve (?:(?:everything|all) else|the rest)|(?:don't|do not) (?:change|touch) anything else|no other (?:changes|edits)|nothing else|(?:lascia|mantieni) (?:invariato |intatto )?(?:tutto )?il resto(?: invariato| intatto| com'è)?|non (?:toccare|cambiare|modificare) (?:altro|nient'altro|null'altro|il resto)|nient'altro|senza (?:altre modifiche|cambiare altro|modificare altro))/;
 const grade = /^(?:(?:apply |do |fai |applica |adjust )?(?:(?:the|la|il|una) )?(?:(?:colou?r[ -])?(?:grade|grading)|colou?r[ -]correct(?:ion)?|correzione (?:del )?colore|colore)|correggi (?:il colore|i colori))\b[\s:]+/;
-const units = /(?:seconds?|secs?|second[oi]|s)/;
-const clock = /(?:\d{1,2}:)?\d{1,5}(?:[.,]\d{1,6})?/;
-const point = new RegExp("(?:" + units.source + " )?(" + clock.source + ") *(?:" + units.source + ")?");
-const interval = new RegExp("^(?:(?:from|between|da|dal|dai|tra|fra) )?" + point.source +
-  " *(?:[-–—]|\\b(?:to|through|until|and|a|al|ai|fino a|fino al|e)\\b) *" + point.source + "$");
-
-function seconds(value: string) {
-  const values = value.replace(",", ".").split(":").map(Number);
-  if (values.length === 1) return values[0];
-  if (values[1] >= 60) reject();
-  return values[0] * 60 + values[1];
-}
 
 /** No match for mixed, denied or open briefs. A clearly restrictive but
  * unusable time range is an error, never permission for a complete edit. */
@@ -34,24 +22,14 @@ export function parseGradeOnlyRequest(request: unknown): GradeOnlyRange | undefi
   const normalized = request.toLowerCase().replace(/’/g, "'").trim().replace(/\s+/g, " ")
     .replace(gradeCorrectionPrefix, "")
     .replace(/^(?:please|per favore)[, ]+/, "").replace(/[.! ]+$/, "");
-  const core = normalized
-    .replace(new RegExp("^" + preserve.source + "[,.;: ]+(?:(?:and|e) )?"), "")
-    .replace(new RegExp("[,.;: ]+(?:(?:and|e) )?" + preserve.source + "$"), "");
+  const core = isolateDirection(normalized);
   const text = core.replace(only, "").replace(/^(correggi|fai|applica) (?:solo|soltanto) /, "$1 ");
   if (!grade.test(text)) return;
   const rest = text.replace(grade, "").replace(/^(?:the )?(?:video|footage|clip) /, "");
   const times = rest.replace(only, "").replace(/ (?:only|solo|soltanto)$/, "")
     .replace(/^(seconds?|secondi) (?:only|solo) /, "$1 ");
   if (text === core && core === normalized && times === rest) return;
-  const match = interval.exec(times);
-  if (/\b(?:and|e)\b/.test(times) && match && !/^(?:between|tra|fra) /.test(times)) reject();
-  if (!match) {
-    if (!times || /^[\d:.,;\s–—-]+$/.test(times.replace(/\b(?:s|secs?|seconds?|second[oi]|from|to|through|between|and|da|a|dal|al|tra|e|or|o)\b/g, ""))) reject();
-    return;
-  }
-  const start = seconds(match[1]), end = seconds(match[2]);
-  if (!(start >= 0 && start < end && end <= 86400)) reject();
-  return { start, end };
+  return exactTimelineInterval(times, reject);
 }
 
 const limits = {
@@ -88,16 +66,24 @@ function safeSplit(clip: TimelineClip, { start, end }: GradeOnlyRange) {
 
 /** Require a continuous unambiguous picture. A local split of a linked
  * recording must include every AV peer, solely to preserve the link. */
-export function gradeOnlyTargets(project: EditProject, range: GradeOnlyRange): string[] {
+export function gradeOnlyTargets(
+  project: EditProject, range: GradeOnlyRange, selectedClipIds?: readonly string[]
+): string[] {
   const { start, end } = range;
   if (![start, end, project.duration].every(Number.isFinite) || start < 0 ||
       start >= end || end > project.duration || normalizeClipGroups(project) !== project) reject();
   const ids = new Set(project.clips.map(c => c.id));
   if (ids.size !== project.clips.length || [...ids].some(id => !id?.trim())) reject();
+  const selection = selectedClipIds?.length ? new Set(selectedClipIds) : undefined;
+  if (selection && [...selection].some(id => !ids.has(id))) reject();
   const clips = effectiveTimelineClips(project);
-  const pictures = clips.filter(c => picture(c) && c.start < end && c.start + c.duration > start)
+  const pictures = clips.filter(c => picture(c) && (!selection || selection.has(c.id)) &&
+      c.start < end && c.start + c.duration > start)
     .sort((a, b) => a.start - b.start);
   const targets = new Set<string>();
+  // Same exclusive end and near-integer tolerance as visualLayerSourceFilter.
+  // A positive time interval can still contain no displayed picture.
+  const frameAt = (time: number) => Math.ceil(time * (project.frameRate ?? 30) - 1e-7);
   let cursor = start;
   for (const c of pictures) {
     const finish = c.start + c.duration;
@@ -106,6 +92,7 @@ export function gradeOnlyTargets(project: EditProject, range: GradeOnlyRange): s
         !(c.inPoint >= 0 && c.outPoint > c.inPoint && (c.speed ?? 1) >= 0.25 && (c.speed ?? 1) <= 4) ||
         Math.abs((c.outPoint - c.inPoint) / (c.speed ?? 1) - c.duration) > 0.001 ||
         Math.abs(Math.max(start, c.start) - cursor) > 1e-8) reject();
+    if (frameAt(Math.max(start, c.start)) >= frameAt(Math.min(end, finish))) reject();
     targets.add(c.id);
     cursor = Math.min(end, finish);
     safeSplit(c, range);
@@ -132,9 +119,10 @@ export function assertGradeOnlyProject(project: EditProject, range: GradeOnlyRan
 /** Require the complete interval once, across one or more original shots.
  * Never clip a broad proposal or silently discard part of a mixed one. */
 export function assertGradeOnlyPlan(
-  project: EditProject, range: GradeOnlyRange, operations: readonly EditOperation[]
+  project: EditProject, range: GradeOnlyRange, operations: readonly EditOperation[],
+  selectedClipIds?: readonly string[]
 ): void {
-  const missing = new Set(gradeOnlyTargets(project, range));
+  const missing = new Set(gradeOnlyTargets(project, range, selectedClipIds));
   const ids = new Set([...project.clips, ...(project.proposedChanges ?? [])].map(c => c.id));
   for (const op of operations) {
     if (!op || !Number.isFinite(op.start) || !Number.isFinite(op.end) || op.type !== "style" || op.status !== "proposed" ||

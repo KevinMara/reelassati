@@ -328,6 +328,31 @@ describe("auto-edit execution receipt", () => {
       "Skipped overlays: 1. Overlay adds unsupported text. Overlay would cover source content.",
     ]);
   });
+  it("explains a missed action separately from a missing overlay in every language", () => {
+    const key = "Skipped {labels} because the expected graphic action was missing at that time.";
+    const generic = "Prepared 1 change. Sound cues without their planned visual event were left out.";
+    const review = autonomousReceiptReview({ changes: [], omitted: [], warnings: [] }, [], [
+      { operationId: "tick", label: "Arrival", reason: "Missing movement", missingGraphic: true, missingGraphicAction: true },
+      { operationId: "tick-2", label: "Launch", reason: "Missing entrance", missingGraphic: true, missingGraphicAction: true },
+    ]);
+    for (const language of INTERFACE_LANGUAGE_CODES) {
+      const copy: Record<string, string> = editorReceiptUi[language];
+      const ui = (text: string) => copy[text] ?? text;
+      expect(copy[key], language).toContain("{labels}");
+      if (language !== "en") expect(copy[key], language).not.toBe(key);
+      const receipt = autonomousResultReceipt(generic, [{ type: "graphic" }], review, ui);
+      expect(receipt.planSummary, language).toBe("");
+      expect(receipt.details, language).toEqual([
+        ui("Skipped sound cues: {count}.").replace("{count}", "2"),
+        ui(key).replace("{labels}", "Arrival, Launch"),
+      ]);
+      const saved = {
+        role: "assistant", status: "partial",
+        activity: { kind: "auto-edit", notices: receipt.details, planSummary: generic },
+      } as EditorChatMessage;
+      expect(savedAutoEditPlan(saved, ui), language).toBeUndefined();
+    }
+  });
   it("reports unavailable sound omissions without claiming they were applied", () => {
     const generic = "Prepared 4 changes. Sound cues without their planned graphics were left out.";
     const named = autonomousResultReceipt(generic, [], { changes: [], omitted: [], warnings: [], omittedSounds: [{

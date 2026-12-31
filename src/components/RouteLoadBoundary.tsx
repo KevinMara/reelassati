@@ -1,5 +1,6 @@
 import { Component, type MouseEvent, type ReactNode } from "react";
 import { failedEditorRoute } from "@/lib/editor-entry";
+import { releaseEntryScreen } from "./entry/entry-screen";
 import { useUiText } from "@/lib/i18n/ui";
 import { isExportModuleUnavailable as isModuleUnavailable } from "@/lib/export-recovery";
 
@@ -70,6 +71,7 @@ export class RouteLoadBoundary extends Component<Props> {
   }
 
   componentDidCatch(error: unknown) {
+    releaseEntryScreen();
     if (isModuleUnavailable(error)) this.props.onModuleError?.(error);
   }
 

@@ -1,6 +1,7 @@
 import { requestedEditorialCueLabels } from "./editorial-cue-labels";
 import type { AutonomousGraphicDecision } from "./autonomous-execution";
 import type { EditStyleTemplate } from "./edit-style-template";
+import { editStyleScope } from "./edit-style-scope";
 import { savedDesignLayers } from "./edit-template-blueprint";
 import { normalizeGraphic, type MotionGraphic } from "./motion-graphics";
 import { nativeGraphicTemplate } from "./native-graphics";
@@ -61,9 +62,10 @@ function paintedPalette(graphic: MotionGraphic): string[] {
 }
 
 export function savedGraphicSources(
-  template?: EditStyleTemplate
+  template?: EditStyleTemplate,
+  userDirection = ""
 ): SavedGraphicSource[] {
-  if (!template) return [];
+  if (!template?.profile || !editStyleScope(template, userDirection).graphics) return [];
   const examples = template.examples?.length
     ? template.examples.filter(example => example.feedback !== "exclude")
     : [template];

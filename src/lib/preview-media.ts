@@ -120,7 +120,10 @@ export function createPreviewMediaTransport(media: PreviewMedia) {
     // it to UI ticks (including a frozen tick) can replay the same frames or
     // restart a short sound. New runs, user moves and timeline jumps still cue.
     if (media.readyState >= 1 && (!cued || explicitSeek || cue || !playing)) {
-      const tolerance = explicitSeek || !playing || media.paused ? 0.015 : 0.25;
+      // The same instant can straddle two source frames even when the
+      // decoders differ by only a few milliseconds. Honor paused positions
+      // and explicit seeks exactly. Keep the running decoder's drift budget.
+      const tolerance = explicitSeek || !playing ? EPSILON : media.paused ? 0.015 : 0.25;
       if (
         (!media.seeking || !playing || explicitSeek) &&
         Math.abs(drift) > tolerance

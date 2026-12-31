@@ -1,5 +1,12 @@
 import type { SocialPostMetrics } from "./social-analytics";
-import type { EditorialExperiment } from "./editorial-experiments";
+import {
+  isComparisonPlatform,
+  nextExperiment,
+  type ComparisonOutcome,
+  type EditorialExperiment,
+  type PostSignals,
+  type ResultDirection,
+} from "./editorial-experiments";
 
 // Local, owner-confirmed observations. The social API reports totals but cannot
 // certify that a post was organic, comparable, or cleared for this analysis.
@@ -107,13 +114,12 @@ type Observation = {
   shares: number | null;
   perThousand: number | null;
 };
-type Direction = "higher" | "lower" | "similar";
 export type CohortMetric = {
   measured: number;
   median: number;
   peers: number;
   mad: number;
-  direction: Direction;
+  direction: ResultDirection;
 };
 export type CohortComparison = {
   post: string;
@@ -127,7 +133,22 @@ export type CohortComparison = {
   rawShares: number | null;
   sharesPerThousand?: CohortMetric;
   experiment: EditorialExperiment;
+  earlierWeak?: PostSignals;
 };
+
+function signals(row: CohortComparison): PostSignals {
+  return {
+    reach: row.reach.direction,
+    nonFollowers: row.nonFollowers?.direction,
+    shares: row.sharesPerThousand?.direction,
+  };
+}
+
+export function comparisonOutcome(row: CohortComparison): ComparisonOutcome | undefined {
+  const { platform, age, earlierWeak } = row;
+  if (!isComparisonPlatform(platform)) return;
+  return { platform, age, ...signals(row), earlierWeak };
+}
 export interface CohortReport {
   rows: number;
   invalid: number;
@@ -270,14 +291,11 @@ function comparison(
   );
   // When the content spreads but recipients rarely forward it, test a
   // more useful ending. Otherwise hold the payoff fixed and test the entry.
-  const exposure = (nonFollowers ?? reach).direction;
-  const experiment =
-    sharesPerThousand &&
-    exposure !== "lower" &&
-    (sharesPerThousand.direction === "lower" ||
-      (exposure === "higher" && sharesPerThousand.direction !== "higher"))
-      ? "payoff"
-      : "opening";
+  const experiment = nextExperiment({
+    reach: reach.direction,
+    nonFollowers: nonFollowers?.direction,
+    shares: sharesPerThousand?.direction,
+  });
   return {
     post: target.post,
     platform: target.platform,
@@ -379,6 +397,7 @@ export function comparePostOutcomes(
     snapshots.set(key, row);
   }
   const groups = new Map<string, Observation[]>();
+  const weak = new Map<Observation, PostSignals>();
   const seen = new Set<string>();
   const sorted = [...snapshots.values()].sort(
     (a, b) =>
@@ -408,8 +427,20 @@ export function comparePostOutcomes(
           0.8 * Math.max(peer.seconds, row.seconds)
     );
     const result = comparison(row, peers);
-    if (result) report.comparisons.push(result);
-    else report.insufficient++;
+    if (result) {
+      // Only a prior eligible peer can supply a counterexample. Never borrow
+      // losses from a different creator, cohort, window or a later reading.
+      for (let i = peers.length - 1; i >= 0; i--) {
+        const previous = weak.get(peers[i]);
+        if (previous) {
+          result.earlierWeak = previous;
+          break;
+        }
+      }
+      const current = signals(result);
+      if (Object.values(current).includes("lower")) weak.set(row, current);
+      report.comparisons.push(result);
+    } else report.insufficient++;
     group.push(row);
     groups.set(row.comparisonGroup, group);
   }

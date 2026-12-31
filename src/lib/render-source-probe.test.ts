@@ -26,7 +26,7 @@ const lastFrame = (start = 29 / 30) => ({
 function fakeEngine(reports: unknown[]) {
   let current: unknown;
   return {
-    ffprobe: vi.fn(async () => {
+    ffprobe: vi.fn<(args: string[]) => Promise<number>>(async () => {
       current = reports.shift();
       return -1;
     }),
@@ -68,6 +68,54 @@ describe("WebM timeline origin", () => {
     expect(metadata.webmOpusPreroll).toBe(true);
     for (const extra of [opusHead("0000"), opusHead("8002"), { streams: [] }]) {
       expect((await probeRenderSource(fakeEngine([shifted, extra]), "source")).webmOpusPreroll).toBeUndefined();
+    }
+  });
+
+  const sized = { ...webm, format: { ...format, duration: "2.008", size: "32000" } };
+  const packets = (step = 20) => Array.from({ length: 10 }, (_, i) =>
+    ({ pts: i === 0 ? -7 : step * i - 6, duration: step }));
+
+  it.each([10, 20, 40, 60])("checks the entire %i ms packet clock for a zero start", async step => {
+    const engine = fakeEngine([sized, opusHead("3801"), { packets: packets(step) }]);
+    const metadata = await probeRenderSource(engine, "source", undefined, true);
+    expect(metadata.webmOpusClockThrough).toBeCloseTo((step * 10 - 6.5) / 1000, 7);
+    expect(engine.ffprobe.mock.calls[2][0]).toEqual(expect.arrayContaining([
+      "-select_streams", "a:0", "packet=pts,duration:packet_side_data=discard_padding,skip_samples",
+      "-read_intervals", "%+#16384",
+    ]));
+    expect(engine.ffprobe.mock.calls[2][0]).not.toContain("-show_data");
+    expect(engine.deleteFile).toHaveBeenCalledTimes(3);
+  });
+
+  it("allows measured gaps and overlaps but never guesses rounding from an initial quartet", async () => {
+    const check = (rows: unknown[]) => probeRenderSource(
+      fakeEngine([sized, opusHead("3801"), { packets: rows }]), "source", undefined, true
+    );
+    const shift = (at: number, by: number) =>
+      packets().map((p, i) => ({ ...p, pts: p.pts + (i >= at ? by : 0) }));
+    expect((await check(shift(5, 80))).webmOpusClockThrough).toBe(0.2735);
+    expect((await check(shift(7, -11))).webmOpusClockThrough).toBe(0.1825);
+    for (const rows of [
+      [], packets().slice(0, 2), shift(1, -1), shift(5, -1), shift(9, 1),
+      shift(6, -20), shift(7, 1200), shift(8, 0.5), shift(4, NaN),
+      [...packets(), { pts: 194, duration: 10 }],
+      [...packets(), { pts: 194, duration: 20, side_data_list: [{ skip_samples: 312 }] }],
+      Array(16384).fill({ pts: 0, duration: 20 }),
+    ]) expect((await check(rows)).webmOpusClockThrough).toBeUndefined();
+  });
+
+  it("only requests an extra packet report on bounded, verified, zero-start media", async () => {
+    for (const [source, skip, requested, calls] of [
+      [sized, "3801", false, 2], [sized, "0000", true, 2], [webm, "3801", true, 2],
+      [{ ...sized, format: { ...sized.format, size: "67108865" } }, "3801", true, 2],
+      [sized, "3801", true, 3],
+    ] as const) {
+      const engine = fakeEngine([source, opusHead(skip), { error: { code: -1 } }]);
+      const metadata = await probeRenderSource(engine, "source", undefined, requested);
+      expect(metadata.webmOpusClockThrough).toBeUndefined();
+      expect(metadata.webmOpusPreroll).toBe(skip === "3801" ? true : undefined);
+      expect(engine.ffprobe).toHaveBeenCalledTimes(calls);
+      expect(engine.deleteFile).toHaveBeenCalledTimes(calls);
     }
   });
 
@@ -233,11 +281,104 @@ describe("verified short source-video tails", () => {
   });
 });
 
+describe("short WebM picture deficit on the export clock", () => {
+  const format = { format_name: "matroska,webm", duration: "1.128", start_time: "-0.007", size: "32000" };
+  const video = {
+    codec_type: "video", codec_name: "vp9", time_base: "1/1000", start_time: "0", start_pts: 0,
+    width: 320, height: 180, pix_fmt: "yuv420p", tags: { DURATION: "00:00:01.000000000" },
+  };
+  const sound = {
+    codec_type: "audio", codec_name: "opus", time_base: "1/1000", start_time: "-0.007", start_pts: -7,
+    sample_rate: "48000", extradata_size: 19, tags: { DURATION: "00:00:01.128000000" },
+  };
+  const head = { streams: [{ codec_name: "opus", extradata: "00000000: 4f70 7573 4865 6164 0102 3801 80bb" }] };
+  const finalPicture = { codec_type: "video", pts: 960, duration: 40, flags: "K_" };
+  const prior = { codec_type: "audio", pts: 1094, duration: 20, flags: "K_" };
+  const finalSound = { ...prior, pts: 1114, side_data_list: [{ skip_samples: 0, discard_padding: 648 }] };
+  const packets = { packets: [finalPicture, prior, finalSound] };
+  const image = { media_type: "video", best_effort_timestamp_time: "0.960", pkt_duration_time: "0.040" };
+  const audio = { media_type: "audio", best_effort_timestamp_time: "1.114", pkt_duration_time: "0.007", nb_samples: 312 };
+  const decoded = { frames: [image, audio] };
+  const clip = { inPoint: 0.4, duration: 0.728, start: 0, speed: 1 };
+  const inspect = (v = {}, a = {}, f = {}, p: unknown = packets, d: unknown = decoded, c = clip) => {
+    const engine = fakeEngine([{ streams: [{ ...video, ...v }, { ...sound, ...a }], format: { ...format, ...f } }, head, p, d]);
+    const result = probeRenderSource(engine, "source", undefined, false, { clips: [c], frameRate: 30 });
+    return { engine, result };
+  };
+
+  it("uses the last decoded picture only after the video and Opus clocks agree", async () => {
+    const { engine, result } = inspect();
+    const meta = await result;
+    expect(meta.webmOpusPreroll).toBe(true);
+    expect(meta.terminalVideo).toEqual({ lastFrameStart: .96, videoEnd: 1, sourceEnd: 1.128 });
+    expect(terminalVideoPadding(clip, meta, 30)).toContain("stop_mode=clone");
+    expect(terminalVideoPadding({ ...clip, duration: .7282 }, meta, 30)).toBe("");
+    expect(terminalVideoPadding({ ...clip, duration: .6 }, meta, 30)).toBe("");
+    expect(engine.ffprobe).toHaveBeenCalledTimes(4);
+    expect(engine.deleteFile).toHaveBeenCalledTimes(4);
+    expect(engine.ffprobe.mock.calls[3][0]).not.toContain("-show_frames");
+    for (const frameRate of [24, 25, 30, 50, 60]) {
+      const confirmed = await probeRenderSource(
+        fakeEngine([{ streams: [video, sound], format }, head, packets, decoded]),
+        "source", undefined, false, { clips: [clip], frameRate }
+      );
+      expect(confirmed.terminalVideo).toEqual(meta.terminalVideo);
+    }
+    const zeroBased = await inspect({ start_time: ".007", start_pts: 7 },
+      { start_time: "0", start_pts: 0 }, { start_time: "0" }).result;
+    expect(zeroBased.webmOpusPreroll).toBeUndefined();
+    expect(zeroBased.terminalVideo).toEqual(meta.terminalVideo);
+  });
+
+  it("avoids tail seeks for interior cuts, shifted ticks, missing tags and incompatible clocks", async () => {
+    for (const proof of [
+      inspect({}, {}, {}, packets, decoded, { ...clip, duration: .6 }),
+      inspect({}, {}, {}, packets, decoded, { ...clip, duration: .615, start: .008 }),
+      inspect({}, {}, {}, packets, decoded, { ...clip, duration: .729 }),
+      inspect({ start_time: ".035", start_pts: 35 }), inspect({ tags: {} }),
+      inspect({ tags: { DURATION: "00:00:00.800000000" } }),
+      inspect({ tags: { DURATION: "00:00:01.000000000 extra" } }),
+      inspect({ tags: { ...video.tags, alpha_mode: "1" } }), inspect({ duration: "0.5" }),
+      inspect({}, { start_pts: -6 }), inspect({}, {}, { size: "999999999" }),
+      inspect({}, {}, { duration: "1.13" }), inspect({}, { tags: { DURATION: "00:00:01.125000000" } }),
+    ]) {
+      expect((await proof.result).terminalVideo).toBeUndefined();
+      expect(proof.engine.ffprobe.mock.calls.some(([args]) => args.includes("-read_intervals"))).toBe(false);
+    }
+  });
+
+  it("rejects incomplete or oversized packet evidence before decoding", async () => {
+    for (const p of [
+      [], [finalPicture, prior], [{ ...finalPicture, pts: 945 }, prior, finalSound],
+      [finalPicture, prior, { ...finalSound, side_data_list: [] }],
+      [finalPicture, prior, { ...finalSound, pts: 1104 }],
+      [finalPicture, prior, { ...finalSound, side_data_list: [{ skip_samples: 0, discard_padding: 90 }] }],
+      [...Array(1022).fill(finalPicture), prior, finalSound],
+    ]) {
+      const { result, engine } = inspect({}, {}, {}, { packets: p });
+      expect((await result).terminalVideo).toBeUndefined();
+      expect(engine.ffprobe).toHaveBeenCalledTimes(3);
+    }
+  });
+
+  it("requires the actual terminal frame and the decoded final sound on both clocks", async () => {
+    for (const frames of [
+      [], [image], [audio], [{ ...image, best_effort_timestamp_time: ".75" }, audio],
+      [{ ...image, pkt_duration_time: ".06" }, audio],
+      [image, { ...audio, nb_samples: 120 }], [image, { ...audio, best_effort_timestamp_time: "1.094" }],
+    ]) expect((await inspect({}, {}, {}, packets, { frames }).result).terminalVideo).toBeUndefined();
+    expect((await inspect({}, {}, {}, packets, { error: "corrupt" }).result).terminalVideo).toBeUndefined();
+  });
+});
+
 let nativeAvailable = false;
+let webmAvailable = false;
 try {
   execFileSync("ffmpeg", ["-version"], { stdio: "ignore" });
   execFileSync("ffprobe", ["-version"], { stdio: "ignore" });
   nativeAvailable = true;
+  const encoders = execFileSync("ffmpeg", ["-hide_banner", "-encoders"], { encoding: "utf8" });
+  webmAvailable = encoders.includes("libvpx-vp9") && encoders.includes("libopus");
 } catch {
   /* optional native integration check */
 }
@@ -418,37 +559,140 @@ describe.skipIf(!nativeAvailable)(
       expect(Number(output.format.duration)).toBeCloseTo(5, 2);
     }, 45000);
 
+    async function wasmSource(filename: string) {
+      const require = createRequire(import.meta.url);
+      const corePath = require.resolve("@ffmpeg/core");
+      const createCore = require(corePath);
+      const core = await createCore({
+        wasmBinary: readFileSync(join(dirname(corePath), "ffmpeg-core.wasm")),
+      });
+      core.setLogger(() => {});
+      core.FS.writeFile("input-0", readFileSync(join(dir, filename)));
+      const engine = {
+        async ffprobe(args: string[]) {
+          core.ffprobe(...args);
+          const code = core.ret;
+          core.reset();
+          return code;
+        },
+        async readFile(path: string) {
+          return core.FS.readFile(path, { encoding: "utf8" });
+        },
+        async deleteFile(path: string) {
+          core.FS.unlink(path);
+          return true;
+        },
+      };
+      return { core, engine };
+    }
+
+    it.skipIf(!webmAvailable).each(["blue", "black"])(
+      "holds the decoded %s terminal picture without affecting the next WASM probe",
+      async color => {
+        const name = "short-picture-" + color + ".webm";
+        execFileSync("ffmpeg", [
+          "-v", "error", "-f", "lavfi", "-i",
+          "color=red:s=64x64:r=25:d=1,drawbox=c=" + color + ":t=fill:enable='gte(t,0.87)'",
+          "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=1.12",
+          "-c:v", "libvpx-vp9", "-threads", "2", "-c:a", "libopus", "-pix_fmt", "yuv420p", name,
+        ], { cwd: dir, timeout: 15000 });
+        const duration = Number(execFileSync("ffprobe", [
+          "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", name,
+        ], { cwd: dir, encoding: "utf8" }));
+        const clip = { inPoint: 0, duration, start: 0 };
+        const request = { clips: [clip], frameRate: 30 };
+        vi.stubGlobal("self", { location: { href: "file:///ffmpeg-core.js" } });
+        try {
+          const { core, engine } = await wasmSource(name);
+          const native = await probeRenderSource(nativeEngine, name, undefined, true, request);
+          const metadata = await probeRenderSource(engine, "input-0", undefined, true, request);
+          expect(metadata.terminalVideo?.sourceEnd).toBe(duration);
+          expect(metadata.terminalVideo).toEqual(native.terminalVideo);
+          expect(metadata.webmOpusPreroll).toBe(true);
+          const pad = terminalVideoPadding(clip, metadata, 30);
+          expect(pad).toContain("stop_mode=clone");
+          core.exec(
+            "-v", "error", "-itsoffset", "-0.007", "-i", "input-0",
+            "-vf", "fps=30:round=up:eof_action=pass," + pad + "format=rgb24",
+            "-an", "-f", "rawvideo", "frames.rgb"
+          );
+          expect(core.ret).toBe(0);
+          core.reset();
+          const bytes = core.FS.readFile("frames.rgb") as Uint8Array;
+          expect(bytes.length).toBe(Math.ceil(duration * 30) * 64 * 64 * 3);
+          expect(bytes.at(-3)).toBeLessThan(30);
+          expect(Number(bytes.at(-1)) > 200).toBe(color === "blue");
+          await engine.ffprobe(["-v", "error", "-show_streams", "-of", "json", "input-0", "-o", "meta.json"]);
+          const next = JSON.parse(await engine.readFile("meta.json"));
+          expect(next.streams).toHaveLength(2);
+          expect(next.frames).toBeUndefined();
+          expect(next.packets).toBeUndefined();
+        } finally {
+          vi.unstubAllGlobals();
+        }
+      }, 20000
+    );
+
+    it.skipIf(!webmAvailable).each([0, 80])(
+      "keeps every sample up to a zero-start cut with a %i ms Opus gap",
+      async gap => {
+        // Encode a chirp locally. Decode both the reference and the production
+        // filter graph with the bundled core, which rounds the second PTS up.
+        execFileSync("ffmpeg", [
+          "-v", "error", "-f", "lavfi", "-i", "color=s=64x64:r=25:d=2.2",
+          "-f", "lavfi", "-i", "aevalsrc=0.2*sin(2*PI*(173*t+83*t*t)):s=48000:d=2.2",
+          "-af", `asetnsamples=n=960,asetpts='PTS+if(gte(N,48000),${gap / 1000}/TB,0)'`,
+          "-ac", "2", "-c:a", "libopus", "-c:v", "libvpx-vp9", "-y", "chirp.webm",
+        ], { cwd: dir, timeout: 10000 });
+        vi.stubGlobal("self", { location: { href: "file:///ffmpeg-core.js" } });
+        try {
+          const { core, engine } = await wasmSource("chirp.webm");
+          const metadata = await probeRenderSource(engine, "input-0", undefined, true);
+          expect(metadata.webmOpusClockThrough).toBeGreaterThan(2.2 + gap / 1000);
+          const asset = { id: "s", kind: "video", status: "ready" } as Asset;
+          const project = {
+            duration: 2, aspectRatio: "9:16", transcript: [],
+            clips: [{ id: "c", assetId: "s", track: "video", start: 0, inPoint: 0, duration: 2 }],
+          } as unknown as EditProject;
+          const plan = buildRenderPlan(project, [asset], new Set(["s"]), 720, new Map([["s", metadata]]));
+          const index = plan.args.indexOf("-filter_complex");
+          const graph = plan.args[index + 1].split(";")
+            .filter(f => /\[(?:silence|a\d+|audio)\]$/.test(f)).join(";");
+          const decode = (file: string, ...args: string[]) => {
+            core.exec("-v", "error", ...args, "-f", "f32le", file);
+            expect(core.ret).toBe(0);
+            core.reset();
+            return Buffer.from(core.FS.readFile(file));
+          };
+          const raw = decode("raw.pcm", "-i", "input-0", "-map", "0:a");
+          const mix = decode("mix.pcm", ...plan.args.slice(0, index), "-filter_complex", graph, "-map", "[audio]");
+          // The 51st full packet ends at 1.0135 s after 312 pre-skip samples.
+          const cut = (51 * 960 - 312) * 8;
+          const expected = Buffer.concat([
+            raw.subarray(0, cut), Buffer.alloc(gap * 48 * 8), raw.subarray(cut),
+          ]).subarray(0, 96000 * 8);
+          expect(mix.equals(expected)).toBe(true);
+        } finally {
+          vi.unstubAllGlobals();
+        }
+      }, 20000
+    );
+
     it("probes and pads with the exact shipped browser WASM core", async () => {
       vi.stubGlobal("self", { location: { href: "file:///ffmpeg-core.js" } });
       try {
-        const require = createRequire(import.meta.url);
-        const corePath = require.resolve("@ffmpeg/core");
-        const createCore = require(corePath);
-        const core = await createCore({
-          wasmBinary: readFileSync(join(dirname(corePath), "ffmpeg-core.wasm")),
-        });
-        core.setLogger(() => {});
-        core.FS.writeFile("input-0", readFileSync(join(dir, "input-0")));
-        const engine = {
-          async ffprobe(args: string[]) {
-            core.ffprobe(...args);
-            const code = core.ret;
-            core.reset();
-            return code;
-          },
-          async readFile(path: string) {
-            return core.FS.readFile(path, { encoding: "utf8" });
-          },
-          async deleteFile(path: string) {
-            core.FS.unlink(path);
-            return true;
-          },
-        };
+        const { core, engine } = await wasmSource("input-0");
         const metadata = await probeRenderSource(engine, "input-0");
         expect(metadata.terminalVideo).toMatchObject({
           videoEnd: 1,
           sourceEnd: 1.12,
         });
+        // A terminal seek must not leave the browser core decoding all
+        // frames when the next source asks only for stream headers.
+        await engine.ffprobe(["-v", "error", "-show_streams", "-of", "json", "input-0", "-o", "header.json"]);
+        const next = JSON.parse(await engine.readFile("header.json"));
+        expect(next.streams).toHaveLength(2);
+        expect(next.frames).toBeUndefined();
         const pad = terminalVideoPadding(
           { inPoint: 0, duration: 1.12 },
           metadata,

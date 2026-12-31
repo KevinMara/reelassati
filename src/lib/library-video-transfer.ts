@@ -20,7 +20,8 @@ export async function downloadLibraryVideo(
   asset: Pick<Asset, "id" | "size" | "contentType">,
   signal: AbortSignal,
   scope: UploadRequestScope,
-  current: () => boolean
+  current: () => boolean,
+  onProgress?: (percent: number) => void
 ): Promise<Blob> {
   const { id, size, contentType } = asset;
   const check = () => {
@@ -30,6 +31,7 @@ export async function downloadLibraryVideo(
   if (!Number.isSafeInteger(size) || size < 1) throw new Error("Unavailable");
   const chunks: Uint8Array<ArrayBuffer>[] = [];
   let received = 0;
+  let reported = 0;
   let version: string | undefined;
   for (let attempt = 0; attempt < 2; attempt++) {
     check();
@@ -82,6 +84,14 @@ export async function downloadLibraryVideo(
         received += part.value.byteLength;
         if (received > size) throw new Error("Unavailable");
         chunks.push(new Uint8Array(part.value));
+        // A resumed request covers only the suffix. Keep one counter across
+        // both responses and leave completion to the verified download link.
+        const percent = Math.min(99, Math.floor(100 * received / size));
+        if (onProgress && percent > reported) {
+          check();
+          reported = percent;
+          onProgress(percent);
+        }
       }
     } finally {
       await reader.cancel().catch(() => undefined);

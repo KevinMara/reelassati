@@ -64,7 +64,14 @@ export function autonomousQuoteKey(planKey: string): string {
  * requests or retries. Clear before media/publishing side effects and on success. */
 export function createAutonomousPlanCache() {
   let entry:
-    | { key: string; working: EditProject; result: AutonomousPlanResult; verifiedRepeat?: boolean | "takes" }
+    | {
+        key: string;
+        working: EditProject;
+        result: AutonomousPlanResult;
+        verifiedRepeat?: boolean | "takes";
+        /** Frozen client decisions. Neither the server nor a later decode can change a quote. */
+        recordingHolds?: string[];
+      }
     | undefined;
   return {
     has(key: string) {
@@ -77,8 +84,12 @@ export function createAutonomousPlanCache() {
       }
       return structuredClone(entry);
     },
-    write(key: string, working: EditProject, result: AutonomousPlanResult, verifiedRepeat: boolean | "takes" = false) {
-      entry = structuredClone({ key, working, result, ...(verifiedRepeat && { verifiedRepeat }) });
+    write(key: string, working: EditProject, result: AutonomousPlanResult,
+      verifiedRepeat: boolean | "takes" = false, recordingHolds: string[] = []) {
+      entry = structuredClone({
+        key, working, result, ...(verifiedRepeat && { verifiedRepeat }),
+        ...(recordingHolds.length ? { recordingHolds } : {}),
+      });
     },
     clear() {
       entry = undefined;

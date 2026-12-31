@@ -43,6 +43,28 @@ describe("source-clock clip candidates", () => {
     expect(discoverShortClips({ ...input, limit: 1 })).toEqual([suggestions.at(-3)]);
     expect(statements).toEqual([{ start: 21.1, end: 32 }]);
     expect(statementIntervals(segments, 70)).toEqual([{ at: 21.1, pivot: 25.2, until: 32 }]);
+    // The guest can acknowledge the echoed question while it is still
+    // being asked. Both the admission and the later qualification matter.
+    const withReplies = (...replies: TranscriptSegment[]) =>
+      [...segments.slice(0, 7), ...replies, ...segments.slice(7)];
+    for (const text of ["Yes.", "हाँ।", "Sì!"]) {
+      const interruption = withReplies(speech(19, 19.5, text, "G"));
+      const snapshot = structuredClone(interruption);
+      const checked = reviewShortClips({ ...input, segments: interruption });
+      expect(checked.suggestions.map(c => [c.start, c.end, !!c.needsContext])).toEqual(
+        suggestions.map(c => [c.start, c.end, !!c.needsContext]));
+      expect(checked.statements).toEqual(statements);
+      expect(interruption).toEqual(snapshot);
+    }
+    for (const other of [
+      withReplies(speech(19, 19.5, "No.", "G")),
+      withReplies(speech(19, 19.5, "Yes.", "H")),
+      withReplies(speech(19, 19.5, "Yes.", "X")),
+      withReplies(speech(19, 19.5, "Yes.", "G"), speech(19.6, 20, "No.", "X")),
+      withReplies(speech(19, 20.5, "Yes.", "G")),
+      withReplies(speech(20.8, 21.01, "Yes.", "G")),
+    ]) expect(discoverShortClips({ ...input, segments: other }).some(c =>
+      c.start === start && c.end === 54 && !c.needsContext)).toBe(false);
     for (const other of [
       segments.map((s, i) => i === 4 ? { ...s, text: "When did it open?" } : s),
       segments.map((s, i) => i === 5 ? { ...s, speaker: "B" } : s),
@@ -65,6 +87,39 @@ describe("source-clock clip candidates", () => {
       expect(last(prior).needsContext).toBeUndefined();
       expect(last(recap, "Spring begins tomorrow.").needsContext).toBeUndefined();
       expect(last(recap, prior, "We start tomorrow.").needsContext).toBeUndefined();
+    }
+  });
+  it.each([
+    ["Try the glacier route.", "I hope more guides like you will use the glacier route", "Thanks."],
+    ["Provate il sentiero.", "Spero che altre guide come te scelgano il sentiero", "Grazie."],
+    ["बच्चों को पढ़ाइए।", "आशा है आपके जैसे और लोग बच्चों को पढ़ाएँगे", "धन्यवाद।"],
+  ])("holds an open addressed recap separated from its farewells after %s", (prior, recap, thanks) => {
+    for (const preset of ["interview", "general"] as const) {
+      const base = [
+        speech(0, 57, prior, "G"), speech(58, 68, recap, "H"),
+        speech(72, 73, thanks, "H"), speech(73.1, 74, "Thank you.", "G"),
+      ];
+      const clip = (segments: TranscriptSegment[]) => discoverShortClips({ duration: 85, preset, segments })
+        .find(c => c.start === 58);
+      for (const segments of [base, base.map(s => ({ ...s, speaker: undefined }))])
+        expect(clip(segments)).toMatchObject({ start: 58, end: 68, excerpt: recap, needsContext: true });
+      for (const segments of [
+        [base[0], speech(58, 68, recap + ".", "H"), ...base.slice(2)],
+        [base[0], speech(58, 68, prior, "H"), ...base.slice(2)],
+        [speech(0, 57, "Spring begins tomorrow.", "G"), ...base.slice(1)],
+        [...base.slice(0, 2), speech(72, 73, thanks, "B"), base[3]],
+        [...base.slice(0, 3), speech(73.1, 74, "We start tomorrow.", "G")],
+        [...base.slice(0, 2), speech(78, 79, thanks, "H"), speech(79.1, 80, "Thank you.", "G")],
+        [...base.slice(0, 2), speech(72, 76, thanks, "H"), speech(76.1, 79, "Thank you.", "G")],
+        base.slice(0, 3),
+      ]) {
+        expect(clip(segments)).toMatchObject({ start: 58, end: 68 });
+        expect(clip(segments)?.needsContext).toBeUndefined();
+      }
+      const answer = discoverShortClips({ duration: 85, preset,
+        segments: [speech(0, 57, prior + "?", "G"), ...base.slice(1)] });
+      expect(answer.find(c => c.end === 68)).toBeDefined();
+      expect(answer.find(c => c.end === 68)?.needsContext).toBeUndefined();
     }
   });
   it.each([

@@ -3,10 +3,10 @@ import type { ForegroundBox } from "@contracts/edge-passage";
 // A compact color population can sometimes be tracked through an approach.
 // Use all six channel contrasts, no specific hue or object class. A wide sky,
 // a nearly solid title card or several scattered patches give no usable box.
-export function foregroundBox(ctx: CanvasRenderingContext2D): ForegroundBox | undefined {
+export function foregroundBox(ctx: CanvasRenderingContext2D, image?: ImageData): ForegroundBox | undefined {
   const { width: w, height: h } = ctx.canvas;
   if (w < 96 || h < 60 || w > 240 || h > 240) return;
-  const rgba = ctx.getImageData(0, 0, w, h).data;
+  const rgba = (image ?? ctx.getImageData(0, 0, w, h)).data;
   const rows = new Uint16Array(h * 6),
     cols = new Uint16Array(w * 6),
     count = new Uint32Array(6);

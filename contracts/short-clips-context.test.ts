@@ -268,3 +268,106 @@ describe("clip discovery with linked speech and a separate closing card", () => 
     expect(discoverShortClips({ ...input, segments, limit: 0 })).toEqual([]);
   });
 });
+
+describe("a brief closing reaction after measured speech", () => {
+  const spoken = line(2, 20, "That was the last time we met.", "speaker");
+  const response = {
+    start: 20.4, end: 21.5, text: "The speaker smiles, then laughs.",
+    audioEvidence: "Brief laughter.", confidence: .96,
+  };
+  it.each(["interview", "general"] as const)(
+    "keeps the final speaker response in the same %s suggestion and preserves the words",
+    preset => {
+      const input = { duration: 21.6, preset, segments: [spoken], observations: [response] };
+      const before = structuredClone(input);
+      const clips = discoverShortClips(input);
+      expect(clips).toEqual([{
+        id: "speech-2-21.5", evidence: "speech", start: 2, end: 21.5, excerpt: spoken.text,
+      }]);
+      expect(discoverShortClips({ ...input, limit: 1 })).toEqual(clips);
+      expect(input).toEqual(before);
+      const other = { ...response, text: "The presenter waves.", audioEvidence: "Room tone." };
+      expect(discoverShortClips({ ...input, observations: [other] })).toEqual(clips);
+    }
+  );
+
+  it.each([["general", 60], ["interview", 75]] as const)(
+    "respects the %s limit and leaves an overlength response editable for review",
+    (preset, maximum) => {
+      const closing = { ...response, start: maximum - 1, end: maximum };
+      const segments = [{ ...spoken, start: 0, end: maximum - 1.2 }];
+      const exact = { preset, duration: maximum, segments, observations: [closing] };
+      expect(discoverShortClips(exact)).toMatchObject([{ start: 0, end: maximum }]);
+      expect(discoverShortClips({
+        ...exact, duration: maximum + 0.1, observations: [{ ...closing, end: maximum + 0.1 }],
+      })).toMatchObject([
+        { start: 0, end: maximum - 1.2 },
+        { start: maximum - 1, end: maximum + 0.1, needsContext: true },
+      ]);
+    }
+  );
+
+  it.each(["interview", "general"] as const)(
+    "offers uncertain %s closing fragments only for explicit review",
+    preset => {
+      const input = { duration: 21.6, preset, segments: [spoken] };
+      for (const change of [
+        { confidence: .7 }, { confidence: undefined }, { confidence: null },
+        { text: "The presenter chuckles.", audioEvidence: "No further audio." },
+        { text: "The speaker nods.", audioEvidence: "" },
+      ]) {
+        const clips = discoverShortClips({ ...input, observations: [{ ...response, ...change }] });
+        expect(clips).toMatchObject([
+          { start: 2, end: 20, evidence: "speech" },
+          { start: 20.4, end: 21.5, evidence: "observation", needsContext: true },
+        ]);
+        expect(clips[0].needsContext).toBeUndefined();
+      }
+      for (const text of ["The presenter opens the menu.", "The screen changes.", "The timer stops."]) {
+        const clips = discoverShortClips({ ...input, observations: [{ ...response, text, confidence: null }] });
+        expect(clips[1].needsContext).toBeUndefined();
+      }
+      expect(discoverShortClips({ ...input, segments: [], observations: [response] })[0].needsContext).toBeUndefined();
+    }
+  );
+
+  it("does not attach a new speaker, an unrelated scene, uncertain audio, a tutorial or a distant reaction", () => {
+    const input = { duration: 21.6, preset: "interview" as const, segments: [spoken] };
+    for (const change of [
+      { text: "The listener smiles." },
+      { text: "A new speaker smiles." },
+      { text: "The speaker smiles, then the host answers." },
+      { text: "The speaker smiles as the cursor clicks Save." },
+      { text: "The speaker smiles before an end card." },
+      { text: "The speaker does not smile." },
+      { text: "The speaker nods.", audioEvidence: "A second voice replies over laughter." },
+      { text: "The speaker smiles while talking." },
+      { text: "The speaker smiles. A guest gestures." },
+      { audioEvidence: "Speech and laughter." },
+      { audioEvidence: "No laughter." },
+      { confidence: .79 }, { confidence: undefined }, { confidence: null },
+      { confidence: NaN }, { confidence: 1.1 },
+      { audioEvidence: "" },
+      { start: 20.91 },
+    ]) {
+      const clips = discoverShortClips({ ...input, observations: [{ ...response, ...change }] });
+      expect(clips.find(c => c.evidence === "speech")?.end).toBe(spoken.end);
+    }
+    const original = { ...input, observations: [response] };
+    const separate = { ...response, start: 21.51, end: 21.59, text: "The counter changes." };
+    for (const modified of [
+      { audioAbsent: true }, { duration: 26 },
+      { observations: [response, separate] },
+      { segments: [spoken, { ...spoken, speaker: "guest" }] },
+      { segments: [line(0, 1, "Over to you.", "guest"), spoken] },
+      { segments: [{ ...spoken, text: "Did we ever meet?" }] },
+      { segments: [{ ...spoken, text: "Gracias." }] },
+      { segments: [{ ...spoken, words: [{ text: "here", start: 19, end: 20.25 }] }] },
+      { segments: [spoken, line(20.3, 21.3, "Actually, no.", "guest")] },
+    ]) {
+      const clips = discoverShortClips({ ...original, ...modified });
+      const without = discoverShortClips({ ...original, ...modified, observations: [] });
+      expect(clips.filter(c => c.evidence === "speech")).toEqual(without.filter(c => c.evidence === "speech"));
+    }
+  });
+});

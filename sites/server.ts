@@ -1,16 +1,20 @@
 import { ModelJsonError, parseModelObject } from "./model-json";
 import { narrowGradePlan, savedGradeCorrection } from "../contracts/grade-correction";
 import { gradeOnlyTargets, type GradeOnlyRange } from "../contracts/grade-only";
+import { MUTE_RANGE_ERROR, MUTE_REOPEN, timedMuteIntent } from "../contracts/timed-mute";
+import { missingClipSelection, needsClipSelection } from "../contracts/editor-chat-targets";
 import { plannerAnswerHold } from "../contracts/answer-hold";
 import { plannerListeningPair } from "../contracts/speech-listening";
 import { plannerStationaryHold } from "../contracts/stationary-hold";
 import { alignPictureBeats, pictureBeats } from "../contracts/picture-beats";
+import { sampledReplay } from "./sampled-replay";
 import { sampledPlate, matchPlateSound, alignPlateSound, PLATE_DIRECTION } from "./sampled-plate";
 import { creativeDirection, delegatedStatements, DIRECTION_GUIDANCE } from "../contracts/creative-direction";
 import { plannerSourceContacts } from "../contracts/source-contact";
 import { cameraCues, CAMERA_COMPARISON, compareAutomaticCamera } from "./automatic-camera";
 import { guardEndingOffer } from "./ending-offer";
 import { reviewedDialogueForPlan, REVIEWED_DIALOGUE_GUIDANCE } from "../contracts/reviewed-dialogue";
+import { analyzerInput, directAnalyzerDigest, savedAnalyzerReturn } from "../contracts/analyzer-return";
 import { analyzerSelection, assertAnalyzerOperations, assertAnalyzerPreparation } from "../contracts/analyzer-selection";
 import { automaticCatalogQuery, canAuthorizeGraphics, delegatesEditChoices, DETECT_ENDING, OPEN_DURATION } from "../contracts/automatic-direction";
 import {
@@ -20,6 +24,9 @@ import { planningEvidence, type SourceEvidence } from "../contracts/edit-decisio
 import { demonstrationInset } from "../contracts/demonstration-inset";
 import { demonstrationFocus, FOCUS_NOTE } from "../contracts/demonstration-focus";
 import { CAMERA_CONTINUITY_NOTE, settleAutomaticPush } from "../contracts/automatic-push";
+import { keepPortraitCaptionBand } from "../contracts/portrait-caption-band";
+import { CAPTION_BAND_NOTE, SCREEN_FIT_NOTE } from "../contracts/editorial-repair-notes";
+import { keepScreenText } from "../contracts/screen-fit";
 import { highlightTravel, preserveHighlightTravel, TRAVEL_DIRECTION, TRAVEL_NOTE } from "../contracts/preserve-highlight-travel";
 import { CLOSING_TEXT_NOTE, holdClosingText } from "../contracts/closing-text-hold";
 import { EDGE_NOTE, edgeRelease, easeEdgePush } from "../contracts/edge-passage";
@@ -204,6 +211,7 @@ import {
 import { serviceDiagnostics } from "./service-diagnostics";
 import { normalizeEditorChatState } from "../contracts/editor-chat-state";
 import {
+  CHAT_GRADE_CONFLICT,
   EDITOR_CHAT_SYSTEM_PROMPT,
   EditorChatInputError,
   editorChatModelContext,
@@ -280,7 +288,8 @@ import {
   normalizeEditStyleTemplates,
   normalizeEditStyleTemplate,
   normalizeReferenceEditStyle,
-  editTemplateDirection,
+  planningStyleContext,
+  projectWithActiveStyle,
   resolveEditStyleOperations,
   resolvedStyleLayerSource,
   type EditStyleTemplate,
@@ -535,6 +544,7 @@ type StylePreviewRender = {
   source_ids: string;
   ticket_hash: string;
   status: "queued" | "rendering" | "saving" | "ready" | "failed";
+  percent: number | null;
   expires_at: number;
   asset_id: string | null;
 };
@@ -1008,6 +1018,7 @@ async function initializeSchema(env: SitesEnvironment, attempt?: ApiAttempt): Pr
           source_ids TEXT NOT NULL,
           ticket_hash TEXT NOT NULL,
           status TEXT NOT NULL,
+          percent INTEGER,
           expires_at INTEGER NOT NULL,
           asset_id TEXT
         )
@@ -1243,6 +1254,7 @@ async function initializeSchema(env: SitesEnvironment, attempt?: ApiAttempt): Pr
 // Only source-controlled table, column and type literals enter migration SQL.
 // Concurrent cold requests can both see a missing column before either ALTER.
 const schemaAdditions = {
+  style_preview_renders: { percent: "INTEGER" },
   assets: { brand_id: "TEXT NOT NULL DEFAULT 'default'" },
   generation_jobs: {
     brand_id: "TEXT NOT NULL DEFAULT 'default'",
@@ -2347,6 +2359,14 @@ async function getWorkspace(
         Math.abs(asset.duration - report.duration) <= 0.25
     )
   );
+  // Check both reports and assets within this workspace. The saved export
+  // is a snapshot, so never recalculate its times from a later project edit.
+  for (const asset of workspace.assets) {
+    const saved = savedAssetMetadata.get(asset.id)?.analyzerReturn;
+    if (saved) asset.analyzerReturn = savedAnalyzerReturn(asset, saved, workspace, {
+      ownerEmail: user.email, brandId: user.brandId || "default",
+    });
+  }
   // Check again against the actual owner/brand assets, including revision links.
   workspace.projects = workspace.projects.map(project => verifiedReplacementLinks({
     ...project,
@@ -2372,20 +2392,12 @@ async function getWorkspace(
       url: await signedMediaUrl(env, asset.id),
     }))
   );
-  if (workspace.editStyleTemplates?.some(style => style.blueprint && !style.referenceAssetId)) {
-    const renders = await env.DB.prepare(`SELECT style_id, asset_id, blueprint_hash
-      FROM style_preview_renders WHERE owner_email = ? AND brand_id = ? AND status = 'ready'`)
-      .bind(user.email, user.brandId || "default")
-      .all<Pick<StylePreviewRender, "style_id" | "asset_id" | "blueprint_hash">>();
+  if (workspace.editStyleTemplates?.some(style => style.blueprint)) {
+    const renders = await readyStylePreviews(env, user);
     for (const style of workspace.editStyleTemplates) {
-      if (!style.blueprint || style.referenceAssetId) continue;
-      const candidates = renders.results.filter(render =>
-        render.style_id === style.id && render.asset_id && availableAssetIds.has(render.asset_id)
-      );
-      if (!candidates.length) continue;
+      if (!style.blueprint || !renders.some(r => r.style_id === style.id)) continue;
       const hash = await sha256Hex(JSON.stringify(style.blueprint));
-      const rendered = candidates.find(render => render.blueprint_hash === hash);
-      if (rendered?.asset_id) style.referenceAssetId = rendered.asset_id;
+      style.referenceAssetId = applicableStylePreview(style, hash, renders);
     }
   }
   return workspace;
@@ -4884,7 +4896,7 @@ function mapEditOperations(
                   .map(clip => clip.id);
       const params = recordValue(typed.parameters) || {};
       const parameters: NonNullable<EditOperation["parameters"]> = {};
-      const styleSource = resolvedStyleLayerSource(typed, styleTemplate);
+      const styleSource = resolvedStyleLayerSource(typed, styleTemplate, userDirection);
       if (styleSource) parameters.styleSource = styleSource;
       if (params.scaleMove !== undefined) {
         const move = recordValue(params.scaleMove);
@@ -6242,7 +6254,7 @@ async function handleAi(
       project => project.id === input.projectId
     );
     if (!savedProject) return errorResponse("Edit project not found", 404);
-    const project = projectWithSavedSourceSpeech(savedProject, workspace.projects, workspace.assets);
+    const project = projectWithActiveStyle(projectWithSavedSourceSpeech(savedProject, workspace.projects, workspace.assets));
     const currentCapabilities = capabilities(env, user);
     if (!currentCapabilities.ai)
       return errorResponse("Reel is temporarily unavailable", 503);
@@ -6290,7 +6302,7 @@ async function handleAi(
           [],
           workspace.editorStyles,
           false,
-          "",
+          input.prompt,
           project.editStyleTemplate
         ),
       quoteAudio: (kind, seconds) =>
@@ -6514,6 +6526,7 @@ async function handleAi(
             let plan = normalizeEditorChatPlan(output, context);
             const malformed = (p: typeof plan) =>
               p.blockedReasons.some(reason =>
+                reason === CHAT_GRADE_CONFLICT ||
                 /invalid edit instruction|without a target clip|missing or locked clip|selected range|valid timeline range|non-empty time range|prerequisite.*out of order|unsupported|cannot execute this action type/i.test(
                   reason
                 )
@@ -7097,6 +7110,7 @@ async function handleAi(
       graphicRequest?: string;
       measuredLabelChanges?: unknown;
       sampledPlate?: unknown;
+      sampledReplay?: unknown;
       edgePassage?: unknown;
       contactPeaks?: unknown;
       recordedRhythm?: unknown;
@@ -7143,7 +7157,17 @@ async function handleAi(
     } catch {
       return errorResponse("Choose a supported editing model.", 422);
     }
-    const project = input.project;
+    const project = projectWithActiveStyle(input.project);
+    // Old clients submit the entire timeline for a single explicit mute.
+    // Refuse to reserve a planner charge or authorize unrelated changes.
+    if (input.contentReview && !input.selectedClipIds?.length) {
+      // The full-project review range does not constitute a selection.
+      if (typeof input.graphicRequest === "string" &&
+          needsClipSelection({ prompt: input.graphicRequest, selectedClipIds: [] }))
+        return errorResponse(missingClipSelection, 422);
+      const mute = timedMuteIntent(input.graphicRequest);
+      if (mute !== undefined) return errorResponse(mute ? MUTE_REOPEN : MUTE_RANGE_ERROR, 422);
+    }
     let grade: ReturnType<typeof gradeOnlyScope>;
     try {
       grade = gradeOnlyScope(project, input);
@@ -7223,7 +7247,7 @@ async function handleAi(
     let selection: ReturnType<typeof analyzerSelection>;
     if (input.contentReview === true) {
       try {
-        selection = analyzerSelection(graphicProject, graphicRequest, presetWorkspace);
+        selection = analyzerSelection(graphicProject, graphicRequest, presetWorkspace, stringValue(input.command));
         if (selection) assertAnalyzerPreparation(graphicProject, savedProject);
       } catch {
         return errorResponse("This change needs an explicit timeline decision.", 422);
@@ -7240,7 +7264,7 @@ async function handleAi(
     // Rank candidates against the creator's direction. The compiled command
     // also contains library filenames and general-purpose editing guidance.
     const catalogDirection = stringValue(input.graphicRequest ?? input.command);
-    const graphicSources = grade ? [] : savedGraphicSources(normalizeEditStyleTemplate(project.editStyleTemplate));
+    const graphicSources = grade ? [] : savedGraphicSources(normalizeEditStyleTemplate(project.editStyleTemplate), catalogDirection);
     if (!grade) await initializeSharedCatalog(env);
     analysisControl.diagnosticStage = "catalog-visuals";
     const catalogEvidence = await catalogVisualEvidence(
@@ -7322,6 +7346,11 @@ async function handleAi(
       ? pictureBeats(project, input.measuredLabelChanges)
       : [];
     const inferDirection = automaticPictureChoices && !stringValue(input.command).includes("ANALYZER OPTIMIZATION BRIEF");
+    const captionStyling =
+      !selection && input.captionStyling === true &&
+      input.localOnly !== true &&
+      !input.selectedClipIds?.length &&
+      (!input.range || (input.range.start <= 0 && input.range.end >= duration));
     const baseProjectContext = grade ? gradeOnlyContext(project, grade, frameRetry) : {
       title: input.project.title,
       ...(measuredReveals.length ? { measuredReveals } : {}),
@@ -7384,18 +7413,9 @@ async function handleAi(
         graphicRequest: quotedGraphicRequest,
         cueDesign: savedCuePlanningContext(graphicRequest, graphicSources),
       } : {}),
-      editingStyle: normalizeEditStyleTemplate(project.editStyleTemplate)
-        ?.profile,
-      styleAdaptation: project.editStyleTemplate
-        ? editTemplateDirection(project.editStyleTemplate, catalogDirection)
-        : undefined,
+      ...planningStyleContext(project.editStyleTemplate, catalogDirection, captionStyling, project),
     };
     analysisControl.diagnosticStage = "credit-reservation";
-    const captionStyling =
-      !selection && input.captionStyling === true &&
-      input.localOnly !== true &&
-      !input.selectedClipIds?.length &&
-      (!input.range || (input.range.start <= 0 && input.range.end >= duration));
     // Scene observations have already been normalized and intersected with
     // visible placements. Library notes and local speech/silence aren't a review.
     const sampledDirection = frameRetry ? [
@@ -7539,6 +7559,10 @@ async function handleAi(
           stringValue(input.command).includes(OPEN_DURATION + " " + DETECT_ENDING)
           ? plannerListeningPair(project, planningContext.speechEvidence, sourceEvidence, input.listeningPair)
           : undefined;
+        const replay = automaticTreatment && frameRetry && !grade && !reviewedDialogue && !caution &&
+            !planningContext.speechEvidence.length && !plate && !stationaryHold
+          ? sampledReplay(graphicProject, presetWorkspace.assets, sourceEvidence, input.sampledReplay)
+          : undefined;
         const measuredMix = scoreComparison?.rhythm ?? scoreComparison?.details;
         const projectContext = {
           ...baseProjectContext,
@@ -7549,6 +7573,7 @@ async function handleAi(
           ...(measuredStrike ? { measuredStrike } : {}),
           ...(answerHold ? { answerHold } : {}),
           ...(stationaryHold ? { stationaryHold } : {}),
+          ...(replay ? { sampledReplay: replay } : {}),
           ...(plate ? { sampledPlate: { clipId: plate.clipId, at: plate.at } } : {}),
           ...(automaticTreatment ? { creativeDirection: automaticTreatment } : {}),
           ...(sourceSilence ? { sourceSilence } : {}),
@@ -7727,7 +7752,7 @@ async function handleAi(
                     `stock:${item.provider}:${item.id}`
               )
             ),
-            ...(!grade && { styleExampleUse: styleExampleUse(project.editStyleTemplate, changes) }),
+            ...(!grade && { styleExampleUse: styleExampleUse(project.editStyleTemplate, changes, catalogDirection) }),
             changes: changes.map(change => ({ ...change, provenance })),
             provenance,
           });
@@ -7897,7 +7922,8 @@ async function handleAi(
           validationStage = "template";
           const styledChanges = resolveEditStyleOperations(
             referencedChanges,
-            project.editStyleTemplate
+            project.editStyleTemplate,
+            catalogDirection
           );
           validationStage = "normalization";
           changes = mapEditOperations(
@@ -8094,7 +8120,8 @@ async function handleAi(
           const compiledDraft = mapEditOperations(
             resolveEditStyleOperations(
               referencedDraft,
-              project.editStyleTemplate
+              project.editStyleTemplate,
+              catalogDirection
             ),
             duration,
             project.clips,
@@ -8611,7 +8638,7 @@ async function handleAi(
               assertPlannedAutonomousComposition(qualityProject, keep);
               review = checkDraft(keep);
               changes = keep;
-              const reason = "The proposed cut lost context from the current answer. Both statements remain in the edit.";
+              const reason = "The proposed cut lost part of the comparison. Both statements remain in the edit.";
               summary = "Prepared " + changes.length + (changes.length === 1 ? " change. " : " changes. ") + reason;
               editorialNotes = [{ kind: "decision", text: reason }];
               if (editorialCoverage) editorialCoverage = reconcileEditorialCoverage({
@@ -8626,7 +8653,10 @@ async function handleAi(
               changes = changes.filter(op => !ids.has(op.id));
               qualityReview = { repairedOperationIds: [], withdrawn: [], ...qualityReview, omittedSounds: missing };
               if (editorialCoverage) editorialCoverage = reconcileEditorialCoverage(editorialCoverage, changes);
-              summary = "Prepared " + changes.length + " changes. Sound cues without their planned graphics were left out.";
+              summary = "Prepared " + changes.length + (changes.length === 1 ? " change. " : " changes. ") +
+                (missing.some(item => item.missingGraphicAction)
+                  ? "Sound cues without their planned visual event were left out."
+                  : "Sound cues without their planned graphics were left out.");
               editorialNotes = [];
             }
           } catch (error) {
@@ -8700,7 +8730,16 @@ async function handleAi(
               !grade && !reviewedDialogue && !activeDirectReference
             ? holdClosingText(qualityProject, changes, input.graphicRequest)
             : undefined;
-          const settled = anchored ?? room ?? protectedTravel ?? heldText ?? settleAutomaticPush(qualityProject, changes, input.graphicRequest, activeDirectReference);
+          const canAdjustFrame = !anchored && !room && !protectedTravel && !heldText &&
+              inferDirection && !grade && !reviewedDialogue && !caution && !activeDirectReference;
+          const screenFit = canAdjustFrame
+            ? keepScreenText(qualityProject, qualityAssets, changes, input.graphicRequest)
+            : undefined;
+          const captionRoom = canAdjustFrame && !screenFit
+            ? keepPortraitCaptionBand(qualityProject, qualityAssets, changes, input.graphicRequest)
+            : undefined;
+          const settled = anchored ?? room ?? protectedTravel ?? heldText ?? screenFit ?? captionRoom ??
+            settleAutomaticPush(qualityProject, changes, input.graphicRequest, activeDirectReference);
           if (settled) {
             try {
               assertExecutableEditPlan(settled);
@@ -8713,9 +8752,11 @@ async function handleAi(
                   !reviewed.omittedSounds?.length && !reviewed.omitted.length) {
                 const repaired = settled.filter((op, i) => op !== changes[i]).map(op => op.id);
                 changes = settled;
-                const note = anchored ? FOCUS_NOTE : room ? EDGE_NOTE : protectedTravel ? TRAVEL_NOTE : heldText ? CLOSING_TEXT_NOTE : CAMERA_CONTINUITY_NOTE;
+                const note = anchored ? FOCUS_NOTE : room ? EDGE_NOTE : protectedTravel ? TRAVEL_NOTE :
+                  heldText ? CLOSING_TEXT_NOTE : screenFit ? SCREEN_FIT_NOTE :
+                  captionRoom ? CAPTION_BAND_NOTE : CAMERA_CONTINUITY_NOTE;
                 if (heldText) summary = `Prepared ${changes.length} changes. ${note}`;
-                else if (anchored || protectedTravel) {
+                else if (anchored || protectedTravel || captionRoom || screenFit) {
                   editorialNotes = [];
                   summary = `Prepared ${changes.length} changes. ${note}`;
                 } else summary += " " + note;
@@ -8939,6 +8980,7 @@ async function handleAi(
     let videoUrl = "";
     let analysisDuration: number | undefined;
     let analysisUsesProxy = false;
+    let directSource: { id: string; size: number; contentType: string; digest: string } | undefined;
     let analysisProxyVerified = false;
     let analysisProxyFramesPerSecond: number | null = 8;
     let preparationSource:
@@ -8990,6 +9032,10 @@ async function handleAi(
       if (!analysisObject || analysisObject.size !== analysisRow.bytes)
         return errorResponse("The video bytes are unavailable.", 404);
       const analysisBytes = await analysisObject.arrayBuffer();
+      if (!analysisUsesProxy && !preparationSource && input.extractStyle !== true) {
+        const digest = directAnalyzerDigest(analysisBytes);
+        if (digest) directSource = { id: row.id, size: row.bytes, contentType: row.content_type, digest };
+      }
       if (analysisUsesProxy) {
         try {
           validateAnalysisProxyDuration(analysisDuration, analysisBytes);
@@ -9471,6 +9517,13 @@ async function handleAi(
           schemaVersion: VIDEO_ANALYSIS_SCHEMA_VERSION,
           scoreScope: "audiovisual-editorial-only",
           language: analysisLanguage,
+          ...(directSource ? {
+            directInput: analyzerInput(
+              { ownerEmail: user.email, brandId: user.brandId || "default" },
+              { ...directSource, duration: analysisDuration }, platformValue(input.platform),
+              provenance.recordId, directSource.digest
+            ),
+          } : {}),
           ...(preparationSource && (!analysisUsesProxy || analysisProxyVerified)
             ? {
                 preparation: {
@@ -15446,18 +15499,76 @@ async function handleTrends(
 }
 
 
-const styleRenderPath = /^\/api\/internal\/style-preview\/([0-9a-f-]{36})\/(claim|failure|result|assets\/([a-z0-9_-]+))$/i;
+const styleRenderPath = /^\/api\/internal\/style-preview\/([0-9a-f-]{36})\/(claim|progress|failure|result|assets\/([a-z0-9_-]+))$/i;
 const stylePreviewMaxBytes = 32 * 1024 * 1024;
 
-async function savedStyleBlueprint(
+type StylePreviewLink = Pick<StylePreviewRender, "style_id" | "asset_id" | "blueprint_hash"> & {
+  available_id: string | null;
+};
+
+async function readyStylePreviews(env: SitesEnvironment, user: AuthenticatedUser, styleId?: string) {
+  const values = [user.email, user.brandId || "default"];
+  if (styleId) values.push(styleId);
+  const links = await env.DB.prepare(
+    `SELECT r.style_id, r.asset_id, r.blueprint_hash, a.id AS available_id
+     FROM style_preview_renders r LEFT JOIN assets a
+       ON a.id = r.asset_id AND a.owner_email = r.owner_email AND a.brand_id = r.brand_id
+     WHERE r.owner_email = ? AND r.brand_id = ? AND r.status = 'ready'
+       ${styleId ? "AND r.style_id = ?" : ""} ORDER BY r.rowid DESC`
+  ).bind(...values).all<StylePreviewLink>();
+  return links.results;
+}
+
+function applicableStylePreview(style: EditStyleTemplate, hash: string, renders: StylePreviewLink[]) {
+  // A workspace save can persist a previously hydrated render ID. Only a
+  // generated link for this Style is versioned. Keep direct references intact.
+  const same = renders.filter(r => r.style_id === style.id);
+  if (style.referenceAssetId && !same.some(r => r.asset_id === style.referenceAssetId))
+    return style.referenceAssetId;
+  return same.find(r => r.blueprint_hash === hash && r.available_id)?.available_id ?? undefined;
+}
+
+async function savedStyleSnapshot(
   env: SitesEnvironment,
   user: AuthenticatedUser,
   styleId: string
 ) {
-  const row = await env.DB.prepare("SELECT document FROM workspace_state WHERE owner_email = ?")
-    .bind(workspaceOwnerKey(user)).first<{ document: string }>();
-  const workspace = row && recordValue(await decodeWorkspaceDocument(row.document));
-  return normalizeEditStyleTemplates(workspace?.editStyleTemplates).find(style => style.id === styleId);
+  const row = await env.DB.prepare("SELECT document, revision FROM workspace_state WHERE owner_email = ?")
+    .bind(workspaceOwnerKey(user)).first<{ document: string; revision: number }>();
+  if (!row) return;
+  const workspace = recordValue(await decodeWorkspaceDocument(row.document));
+  const style = normalizeEditStyleTemplates(workspace?.editStyleTemplates).find(s => s.id === styleId);
+  return style?.blueprint ? { style, revision: row.revision } : undefined;
+}
+
+// Keep the receipt on the authenticated client. The launch worker only needs
+// the single-use dispatch ticket, never the saved draft or source identifiers.
+function styleLaunchReceipt(
+  id: string, ticket: string, style: EditStyleTemplate, sources: (AssetRow | null)[]
+) {
+  return sha256Hex(JSON.stringify([id, ticket, style, sources.map(asset => asset &&
+    [asset.id, asset.r2_key, asset.bytes, asset.created_at, asset.content_type])]));
+}
+
+async function recoverStyleLaunch(
+  env: SitesEnvironment, user: AuthenticatedUser, styleId: string,
+  id: string, ticket: string, receipt: string
+) {
+  const job = await env.DB.prepare(
+    `SELECT * FROM style_preview_renders WHERE id = ? AND owner_email = ? AND brand_id = ? AND style_id = ?
+     AND (status = 'ready' OR (status IN ('rendering','saving') AND expires_at > ?))`
+  ).bind(id, user.email, user.brandId || "default", styleId, Date.now()).first<StylePreviewRender>();
+  if (!job) return;
+  const current = (await savedStyleSnapshot(env, user, styleId))?.style;
+  if (!current?.blueprint || await sha256Hex(JSON.stringify(current.blueprint)) !== job.blueprint_hash) return;
+  const ids: string[] = JSON.parse(job.source_ids);
+  const sources = await Promise.all(ids.map(source => getAssetRow(env, user, source)));
+  if (sources.some(asset => !asset) || await styleLaunchReceipt(id, ticket, current, sources) !== receipt) return;
+  if (job.status !== "ready") return json({ status: job.status, jobId: id });
+  const asset = job.asset_id === id && await getAssetRow(env, user, id);
+  if (asset) return json({
+    status: "ready", jobId: id, asset: { ...rowToAsset(asset), url: await signedMediaUrl(env, id) },
+  });
 }
 
 async function startStylePreview(
@@ -15468,29 +15579,41 @@ async function startStylePreview(
 ) {
   const brand = user.brandId || "default";
   if (request.method === "DELETE") {
-    const body = await parseJsonBody<{ id?: unknown; ticket?: unknown }>(request, 1024);
+    const body = await parseJsonBody<{ id?: unknown; ticket?: unknown; recovery?: unknown }>(request, 1024);
     if (typeof body.id !== "string" || typeof body.ticket !== "string")
       return errorResponse("Invalid launch receipt");
-    await env.DB.prepare(
+    const release = await env.DB.prepare(
       "UPDATE style_preview_renders SET status = 'failed' WHERE id = ? AND owner_email = ? AND brand_id = ? AND style_id = ? AND ticket_hash = ? AND status = 'queued'"
     ).bind(body.id, user.email, brand, styleId, await sha256Hex(body.ticket)).run();
+    // The launcher may have claimed this ticket before its reply was lost.
+    // Reconcile only that job, never a later job for the same Style.
+    if (release.meta?.changes === 0 && typeof body.recovery === "string") {
+      const confirmed = await recoverStyleLaunch(env, user, styleId, body.id, body.ticket, body.recovery);
+      if (confirmed) return confirmed;
+    }
     return json({ status: "released" });
   }
-  const style = await savedStyleBlueprint(env, user, styleId);
+  const style = (await savedStyleSnapshot(env, user, styleId))?.style;
   if (!style?.blueprint) return errorResponse("Saved style not found", 404);
   const hash = await sha256Hex(JSON.stringify(style.blueprint));
-  const ready = style.referenceAssetId || (await env.DB.prepare(
-    "SELECT asset_id FROM style_preview_renders WHERE owner_email = ? AND brand_id = ? AND style_id = ? AND blueprint_hash = ? AND status = 'ready' ORDER BY expires_at DESC LIMIT 1"
-  ).bind(user.email, brand, styleId, hash).first<StylePreviewRender>())?.asset_id;
+  const ready = applicableStylePreview(style, hash, await readyStylePreviews(env, user, styleId));
   const asset = ready ? await getAssetRow(env, user, ready) : null;
   if (asset) return json({ status: "ready", asset: { ...rowToAsset(asset), url: await signedMediaUrl(env, asset.id) } });
 
   if (request.method === "GET") {
     const job = await env.DB.prepare(
-      "SELECT status, expires_at FROM style_preview_renders WHERE owner_email = ? AND brand_id = ? AND style_id = ? AND blueprint_hash = ? ORDER BY expires_at DESC LIMIT 1"
+      "SELECT id, status, percent, expires_at FROM style_preview_renders WHERE owner_email = ? AND brand_id = ? AND style_id = ? AND blueprint_hash = ? ORDER BY rowid DESC LIMIT 1"
     ).bind(user.email, brand, styleId, hash).first<StylePreviewRender>();
     const pending = job?.status === "queued" || job?.status === "rendering" || job?.status === "saving";
-    return json({ status: pending && job.expires_at <= Date.now() ? "failed" : job?.status ?? "missing" });
+    // A once-ready result may have been removed from the Library.
+    if (!job || job.status === "ready") return json({ status: "missing" });
+    const status = pending && job.expires_at <= Date.now() ? "failed" : job.status;
+    return json({
+      status,
+      jobId: job.id,
+      ...((status === "rendering" || status === "saving") && job.percent != null
+        ? { percent: job.percent } : {}),
+    });
   }
   if (request.method !== "POST") return errorResponse("Method not allowed", 405);
 
@@ -15514,12 +15637,13 @@ async function startStylePreview(
     await sha256Hex(ticket), now + 35_000, user.email, now).run();
   if (reserve.meta?.changes !== 1) {
     const existing = await env.DB.prepare(
-      "SELECT id FROM style_preview_renders WHERE owner_email = ? AND brand_id = ? AND style_id = ? AND blueprint_hash = ? AND status IN ('queued','rendering','saving') AND expires_at > ?"
-    ).bind(user.email, brand, styleId, hash, now).first();
-    return existing ? json({ status: "rendering" }, 202) : errorResponse("Another style preview is already rendering.", 409);
+      "SELECT id, status FROM style_preview_renders WHERE owner_email = ? AND brand_id = ? AND style_id = ? AND blueprint_hash = ? AND status IN ('queued','rendering','saving') AND expires_at > ?"
+    ).bind(user.email, brand, styleId, hash, now).first<StylePreviewRender>();
+    return existing ? json({ status: existing.status, jobId: existing.id }, 202) : errorResponse("Another style preview is already rendering.", 409);
   }
 
-  return json({ status: "queued", dispatch: { id, ticket } }, 202);
+  const recovery = await styleLaunchReceipt(id, ticket, style, sources);
+  return json({ status: "queued", dispatch: { id, ticket }, recovery }, 202);
 }
 
 async function stylePreviewWorker(
@@ -15553,7 +15677,7 @@ async function stylePreviewWorker(
     const executionTicket = body.executionTicket;
     if (typeof executionTicket !== "string" || !/^[0-9a-f]{64}$/.test(executionTicket) || executionTicket === token)
       return errorResponse("Invalid render ticket", 400);
-    const style = await savedStyleBlueprint(env, user, job.style_id);
+    const style = (await savedStyleSnapshot(env, user, job.style_id))?.style;
     if (!style?.blueprint || await sha256Hex(JSON.stringify(style.blueprint)) !== job.blueprint_hash)
       return errorResponse("The saved style changed", 409);
     const claimed = await env.DB.prepare(
@@ -15570,6 +15694,20 @@ async function stylePreviewWorker(
       project: projectFromEditBlueprint(style.blueprint, style.id, job.title),
       assets: sources.flatMap(asset => asset ? [{ ...rowToAsset(asset), url: "" }] : []),
     });
+  }
+  if (action === "progress" && request.method === "POST") {
+    if (job.status !== "rendering") return errorResponse("This preview is no longer rendering", 409);
+    const info = await parseJsonBody<{ percent?: unknown } | null>(request, 128);
+    const percent = info?.percent;
+    if (typeof percent !== "number" || !Number.isInteger(percent) || percent < 1 || percent > 98)
+      return errorResponse("Invalid preview progress", 400);
+    // Renderer messages can arrive out of order. Neither progress nor polling
+    // extends the claim or changes the user's editable workspace revision.
+    const updated = await env.DB.prepare(
+      `UPDATE style_preview_renders SET percent = MAX(COALESCE(percent, 0), ?)
+       WHERE id = ? AND ticket_hash = ? AND status = 'rendering' AND expires_at > ?`
+    ).bind(percent, id, job.ticket_hash, Date.now()).run();
+    return new Response(null, { status: updated.meta?.changes === 1 ? 204 : 409 });
   }
   if (action === "failure" && request.method === "POST") {
     await env.DB.prepare(
@@ -15589,36 +15727,58 @@ async function stylePreviewWorker(
   if (finishing.meta?.changes !== 1) return errorResponse("This preview is no longer rendering", 409);
 
   const r2Key = "style-previews/" + id + ".mp4";
-  let stored = false;
+  let uploadStarted = false;
   try {
     const bytes = await request.arrayBuffer();
-    if (bytes.byteLength !== length)
-      throw new Error("Invalid MP4");
+    if (bytes.byteLength !== length) throw new Error("Invalid MP4");
     verifyExportContainer(new Uint8Array(bytes), "mp4");
-    const style = await savedStyleBlueprint(env, user, job.style_id);
-    if (!style?.blueprint || await sha256Hex(JSON.stringify(style.blueprint)) !== job.blueprint_hash)
-      throw new Error("The saved style changed");
+    const currentVersion = async () => {
+      const current = await savedStyleSnapshot(env, user, job.style_id);
+      if (!current || job.expires_at <= Date.now() ||
+        await sha256Hex(JSON.stringify(current.style.blueprint)) !== job.blueprint_hash)
+        throw new Error("The saved style changed");
+      return current;
+    };
+    await currentVersion();
+    uploadStarted = true;
     await env.BUCKET.put(r2Key, bytes, { httpMetadata: { contentType: "video/mp4" } });
-    stored = true;
-    const createdAt = new Date().toISOString();
-    await env.DB.batch([
-      env.DB.prepare(
-        "INSERT INTO assets (id, owner_email, name, kind, content_type, bytes, r2_key, created_at, brand_id) VALUES (?, ?, ?, 'video', 'video/mp4', ?, ?, ?, ?)"
-      ).bind(id, user.email, style.name + ".mp4", length, r2Key, createdAt, user.brandId),
-      env.DB.prepare(
-        "UPDATE style_preview_renders SET status = 'ready', asset_id = ? WHERE id = ? AND status = 'saving'"
-      ).bind(id, id),
-    ]);
-    return new Response(null, { status: 204 });
+
+    // Storage can outlive a workspace edit or the render lease. Publish only
+    // against the revision whose design we checked. An unrelated concurrent
+    // save can be rechecked once without uploading or rendering again.
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const current = await currentVersion();
+      const [finished] = await env.DB.batch([
+        env.DB.prepare(
+          `UPDATE style_preview_renders SET status = 'ready', asset_id = id, title = ?
+           WHERE id = ? AND status = 'saving' AND ticket_hash = ? AND expires_at > ?
+           AND rowid = (SELECT MAX(rowid) FROM style_preview_renders WHERE owner_email = ?)
+           AND EXISTS (SELECT 1 FROM workspace_state WHERE owner_email = ? AND revision = ?)`
+        ).bind(current.style.name, id, job.ticket_hash, Date.now(), user.email, workspaceOwnerKey(user), current.revision),
+        env.DB.prepare(
+          `INSERT INTO assets (id, owner_email, name, kind, content_type, bytes, r2_key, created_at, brand_id)
+           SELECT id, owner_email, title || '.mp4', 'video', 'video/mp4', ?, ?, ?, brand_id
+           FROM style_preview_renders WHERE id = ? AND status = 'ready' AND asset_id = id AND ticket_hash = ?`
+        ).bind(length, r2Key, new Date().toISOString(), id, job.ticket_hash),
+      ]);
+      if (finished.meta?.changes === 1) return new Response(null, { status: 204 });
+    }
+    throw new Error("The preview could not finish on the current revision");
   } catch {
-    // A lost response from D1 can follow a committed batch. Reconcile before cleanup.
-    const committed = await env.DB.prepare("SELECT asset_id FROM style_preview_renders WHERE id = ? AND status = 'ready'")
-      .bind(id).first<StylePreviewRender>().catch(() => undefined);
-    if (committed?.asset_id === id) return new Response(null, { status: 204 });
-    if (committed === undefined) return errorResponse("The saved preview could not be verified", 503);
-    if (stored) await env.BUCKET.delete(r2Key).catch(() => undefined);
-    await env.DB.prepare("UPDATE style_preview_renders SET status = 'failed' WHERE id = ? AND status = 'saving'")
-      .bind(id).run();
+    // A lost batch response can follow a successful commit. Only the exact
+    // failed writer can reclaim its unreferenced object, never a retry's file.
+    const failed = await env.DB.prepare(
+      `UPDATE style_preview_renders SET status = 'failed'
+       WHERE id = ? AND ticket_hash = ? AND status = 'saving'
+       AND NOT EXISTS (SELECT 1 FROM assets WHERE id = ? OR r2_key = ?)`
+    ).bind(id, job.ticket_hash, id, r2Key).run().catch(() => undefined);
+    if (failed?.meta?.changes !== 1) {
+      const committed = await env.DB.prepare("SELECT asset_id FROM style_preview_renders WHERE id = ? AND status = 'ready'")
+        .bind(id).first<StylePreviewRender>().catch(() => undefined);
+      if (committed?.asset_id === id) return new Response(null, { status: 204 });
+      return errorResponse("The saved preview could not be verified", 503);
+    }
+    if (uploadStarted) await env.BUCKET.delete(r2Key).catch(() => undefined);
     return errorResponse("The style preview could not be saved", 422);
   }
 }

@@ -1,3 +1,4 @@
+import { compareAnalyzerMoments, linkAnalyzerExport, selectedAnalyzerMoments } from "../contracts/analyzer-return";
 import { answerWindow } from "../contracts/answer-hold";
 import { editorChatRetryAt, editorRateLimitRetryAt, manualEditorRetryRequest } from "../contracts/editor-errors";
 import { catalogSoundPeakSeconds } from "../contracts/edit-planning-context";
@@ -6,6 +7,7 @@ import * as creative from "../contracts/creative-direction";
 import * as direction from "../contracts/automatic-direction";
 import * as endingOffer from "./ending-offer";
 import { CAMERA_CONTINUITY_NOTE } from "../contracts/automatic-push";
+import { CAPTION_BAND_NOTE, SCREEN_FIT_NOTE } from "../contracts/editorial-repair-notes";
 import { editorAudioCatalog } from "../contracts/editor-audio-catalog";
 import { LOCAL_SILENCE_CHECK } from "../contracts/local-speech-model";
 import { CAPTION_PRESETS } from "../contracts/editor-presets";
@@ -680,6 +682,77 @@ describe("foreground K3 auto-edit planning", () => {
   };
   const stillsAt = (...times: number[]) =>
     times.map(sourceTime => ({ clipId: "clip", sourceTime, url }));
+  it("keeps the selected Analyzer moment tied to the exact rendered Library file on reopening", async () => {
+    const current = async () => (await (await request("/api/workspace")).json()).workspace as WorkspaceDocument;
+    const ownerEmail = "owner@example.com", scope = { ownerEmail, brandId: "default" };
+    const save = async (workspace: WorkspaceDocument) => {
+      expect((await request("/api/workspace", { workspace }, ownerEmail, "PUT")).status).toBe(200);
+    };
+    const initial = await current(), priorOutput = nextOutput, calls = providerCalls.length;
+    const priorBytes = objects.get("proxy")!;
+    const sha = (assetId: string) => createHash("sha256").update(objects.get(assetId)!).digest("hex");
+    const analyze = async (assetId: string) => {
+      nextOutput = videoAnalysisOutput();
+      const response = await request("/api/ai/analyze", { assetId, platform: "instagram", language: "en" });
+      expect(response.status).toBe(200);
+      const result = await response.json() as SavedAnalyzerReport["result"];
+      expect(result.directInput?.sha256).toBe(sha(assetId));
+      expect(JSON.stringify(providerCalls.at(-1))).not.toContain(sha(assetId));
+      return { result, assetId, duration: 30, platform: "instagram", createdAt: new Date().toISOString() };
+    };
+    try {
+      const fixture = structuredClone(initial);
+      const source = await analyze("source");
+      fixture.analyzerReports = checkpointAnalyzerReport(fixture.analyzerReports, source);
+      const project = fixture.projects[0], result = source.result;
+      project.analyzerOptimization = buildAnalyzerOptimization({
+        assetId: "source", sourceName: "Original", platform: "instagram", duration: 30,
+        selectedRecommendationIds: [result.recommendations![0].id],
+        reportRecordId: result.provenance.recordId, summary: result.summary,
+        insights: result.insights, recommendations: result.recommendations!,
+      });
+      const selected = selectedAnalyzerMoments(project, fixture, scope);
+      expect(selected?.moments).toMatchObject([{ start: 2, end: 5 }]);
+      const rendered = mp4(30);
+      rendered[127] = 5;
+      objects.set("proxy", rendered);
+      const library = fixture.assets.find(a => a.id === "proxy")!;
+      const asset = linkAnalyzerExport(
+        { ...library, duration: 30, timelineExport: true, projectId: project.id },
+        selected, sha("source"), { size: rendered.length, type: "video/mp4" }, sha("proxy")
+      );
+      expect(asset.analyzerReturn).toBeDefined();
+      fixture.assets = fixture.assets.map(a => a.id === asset.id ? asset : a);
+      // The project can move after rendering. Its later cut is not the movie.
+      project.clips[0].inPoint = 1;
+      project.clips[0].duration = 29;
+      await save(fixture);
+      const restored = await current();
+      const saved = restored.assets.find(a => a.id === asset.id)!;
+      expect(saved.analyzerReturn).toEqual(asset.analyzerReturn);
+      expect(providerCalls).toHaveLength(calls + 1);
+      const after = await analyze(asset.id);
+      restored.analyzerReports = checkpointAnalyzerReport(restored.analyzerReports, after);
+      await save(restored);
+      const opened = await current();
+      const reviewed = opened.assets.find(a => a.id === asset.id)!;
+      const record = after.result.provenance.recordId;
+      expect(compareAnalyzerMoments(reviewed, "instagram", record, opened, scope))
+        .toMatchObject([{ moment: { start: 2, end: 5 } }]);
+      expect(providerCalls).toHaveLength(calls + 2);
+      expect(compareAnalyzerMoments(reviewed, "instagram", record, opened,
+        { ...scope, brandId: "other" })).toBeUndefined();
+      reviewed.analyzerReturn!.moments[0].start = 2.001;
+      await save(opened);
+      expect((await current()).assets.find(a => a.id === asset.id)?.analyzerReturn).toBeUndefined();
+      expect(providerCalls).toHaveLength(calls + 2);
+    } finally {
+      objects.set("proxy", priorBytes);
+      nextOutput = priorOutput;
+      const restored = await current();
+      await save({ ...restored, projects: initial.projects, assets: initial.assets, analyzerReports: initial.analyzerReports });
+    }
+  });
   it("binds Optimize to saved Analyzer choices and releases a conflicting plan", async () => {
     const previous = nextOutput;
     const current = async () => (await (await request("/api/workspace")).json()).workspace as WorkspaceDocument;
@@ -714,11 +787,28 @@ describe("foreground K3 auto-edit planning", () => {
       expect(body.project.analyzerOptimization).toEqual(handoff);
       const before = balance(), calls = providerCalls.length;
       const path = "/api/ai/edit-plan";
-      const stale = await request(path, { ...body, graphicRequest: handoff.brief.replace("Increase exposure here", "Another edit") });
-      expect(stale.status).toBe(422);
+      const edited = handoff.brief.replace("ANALYZER OPTIMIZATION BRIEF", "Correzioni")
+        .replace("SELECTED EDITORIAL ACTIONS:", "Modifiche scelte:");
+      const row = edited.split("\n").find(line => line.includes('"analyzerSelection"'))!;
+      expect(row).toContain("Increase exposure here");
+      const renamed = {
+        ...body, graphicRequest: edited,
+        command: edited + "\nOnly the selected recommendations authorize edits.\nDo not add captions.",
+      };
+      for (const graphicRequest of [
+        edited.replace("Increase exposure here", "Another edit"),
+        edited.replace(row, ""), edited + "\nMore notes\n" + row,
+        row.slice(0, -3), undefined, "", "Use a neutral look",
+      ]) {
+        const stale = await request(path, { ...renamed, graphicRequest });
+        expect(stale.status).toBe(422);
+      }
+      const changed = await request(path, { ...renamed, command: edited.replace(row, row.slice(0, -3)) });
+      expect(changed.status).toBe(422);
       expect(providerCalls).toHaveLength(calls);
+      expect(balance()).toBe(before);
       nextOutput = { summary:"Lift the midtones", changes:[{ ...grade, start:2, end:5 }] };
-      const unsafe = await request(path, body);
+      const unsafe = await request(path, renamed);
       const rejection = await unsafe.json();
       expect(unsafe.status, JSON.stringify(rejection.validation)).toBe(422);
       expect(rejection).toMatchObject({ creditReceipt:{status:"released",credits:0},
@@ -727,12 +817,24 @@ describe("foreground K3 auto-edit planning", () => {
       expect(balance()).toBe(before);
       expect(JSON.stringify(providerCalls[calls])).toContain("selectedAnalyzerWindows");
       nextOutput = { summary:"Lift the product exposure", changes:[grade] };
-      const accepted = await request(path, body);
-      const ready = await accepted.json();
-      expect(accepted.status, JSON.stringify(ready.validation)).toBe(200);
-      expect(ready.changes).toHaveLength(1);
-      expect(ready.changes[0]).toMatchObject({ ...grade, status:"proposed" });
-      expect(balance()).toBe(before-5);
+      for (const valid of [body, renamed]) {
+        const accepted = await request(path, valid);
+        const ready = await accepted.json();
+        expect(accepted.status, JSON.stringify(ready.validation)).toBe(200);
+        expect(ready.changes).toHaveLength(1);
+        expect(ready.changes[0]).toMatchObject({ ...grade, status:"proposed" });
+      }
+      expect(balance()).toBe(before-10);
+      // A replacement direction on this same project starts an ordinary edit.
+      nextOutput = { summary:"Lift the opening", changes:[{ ...grade, start:2, end:5 }] };
+      for (const graphicRequest of ["", "Use a neutral look"]) {
+        const command = "AUTONOMOUS COMPLETE EDIT. Style: " + (graphicRequest || "Choose the best cut.");
+        const fresh = await request(path, { ...body, command, graphicRequest });
+        const response = await fresh.json();
+        expect(fresh.status, JSON.stringify(response.validation)).toBe(200);
+        expect(response.changes[0]).toMatchObject({ start:2, end:5 });
+        expect(JSON.stringify(providerCalls.at(-1))).not.toContain("selectedAnalyzerWindows");
+      }
     } finally {
       nextOutput = previous;
       await save({ ...original, revision:(await current()).revision });
@@ -1492,6 +1594,49 @@ describe("foreground K3 auto-edit planning", () => {
       expect(empty.changes).toEqual([]);
       expect(empty.qualityReview.omittedSounds).toMatchObject([{missingGraphic:true}]);
       expect(empty.summary).not.toContain("Added the station marker");
+      expect(providerCalls.length).toBe(before + 2);
+    } finally {
+      nextOutput = original;
+    }
+  });
+  it("reports missing graphic actions before signing an automatic plan and preserves directed sounds", async () => {
+    const original = nextOutput;
+    const before = providerCalls.length;
+    const body = await input();
+    const check = (label: string, reason: string, start: number) => ({
+      type: "sound", label, reason, start, end: start + 0.27, targetClipIds: ["clip"],
+      parameters: { assetId: "catalog:zen-check", volume: 0.12 },
+    });
+    nextOutput = {
+      summary: "Marked the moving indicator",
+      changes: [
+        check("First beat", "Marks the rail's appearance in the saved design.", 3),
+        check("Second beat", "Checks as the dot advances.", 8),
+        check("Answer", "A short accent on the answer.", 12),
+      ],
+    };
+    try {
+      for (const graphicRequest of ["", "Use the three sounds at exactly 3, 8 and 12 seconds."]) {
+        const response = await request("/api/ai/edit-plan", {
+          ...body, command: "AUTONOMOUS COMPLETE EDIT. " + graphicRequest, graphicRequest,
+          range: { start: 0, end: 30 }, contentReview: true,
+        });
+        const plan = await response.json();
+        expect(response.status, JSON.stringify(plan)).toBe(200);
+        expect(plan.changes.every((op: EditOperation) => op.provenance)).toBe(true);
+        expect(plan.changes.map((op: EditOperation) => op.label)).toEqual(
+          graphicRequest ? ["First beat", "Second beat", "Answer"] : ["Answer"]
+        );
+        if (graphicRequest) expect(plan.qualityReview?.omittedSounds).toBeUndefined();
+        else {
+          expect(plan.qualityReview.omittedSounds).toMatchObject([
+            { label: "First beat", missingGraphic: true, missingGraphicAction: true },
+            { label: "Second beat", missingGraphic: true, missingGraphicAction: true },
+          ]);
+          expect(plan.summary).toBe("Prepared 1 change. Sound cues without their planned visual event were left out.");
+          expect(plan.summary).not.toContain("moving indicator");
+        }
+      }
       expect(providerCalls.length).toBe(before + 2);
     } finally {
       nextOutput = original;
@@ -2731,7 +2876,23 @@ describe("foreground K3 auto-edit planning", () => {
       graphicRequest: string;
     };
 
-  it.each(["mute", "sub-step", "ripple", "restored", "restored trim", "word gap", "level", "explicit"])(
+  it.each(["Mute only from 13.1 to 13.4 seconds.", "Silenzia solo da 13,1 a 13,4 secondi.", "Just mute 8s–6s",
+    "Mute only the selected sound.", "Silenzia solo la clip selezionata.", "Disattiva l’audio selezionato."])(
+    "keeps literal mutes out of the paid full-timeline route (%s)", async direction => {
+      const { project } = await input();
+      const calls = providerCalls.length, before = balance();
+      const response = await request("/api/ai/edit-plan", {
+        project, command: "AUTONOMOUS COMPLETE EDIT. " + direction, graphicRequest: direction,
+        contentReview: true, range: { start: 0, end: 30 }, selectedClipIds: [],
+      });
+      expect(response.status).toBe(422);
+      expect(await response.text()).toMatch(/mute this interval|one valid sound interval|Select a clip/);
+      expect(providerCalls).toHaveLength(calls);
+      expect(balance()).toEqual(before);
+    }
+  );
+
+  it.each(["mute", "sub-step", "track", "envelope", "ripple", "restored", "restored trim", "word gap", "level", "explicit"])(
     "protects speech inside the current answer when an earlier statement survives (%s)", async mode => {
       const { project } = await input();
       project.sourceSpeech = [{ assetId: "source", segments: [
@@ -2744,14 +2905,20 @@ describe("foreground K3 auto-edit planning", () => {
           ] } : {}) },
       ] }];
       const original = nextOutput, calls = providerCalls.length, before = balance();
-      const direction = mode === "explicit" ? "Mute from 13.1 to 13.4 seconds." : "";
+      if (mode === "track" || mode === "level")
+        project.trackSettings = [{ kind: "video", number: 1, gain: .1 }];
+      if (mode === "envelope") project.clips[0].audioMix = {
+        pan: 0, gainKeys: [{ at: 13.1, gain: 1 }, { at: 13.25, gain: .1 }, { at: 13.4, gain: 1 }],
+      };
+      const direction = mode === "explicit" ? "Mute from 13.1 to 13.4 seconds and lift the midtones." : "";
       const pause = { type: "silence", start: 4.38, end: 9.44, targetClipIds: ["clip"], parameters: {} };
       const restore = mode.startsWith("restored");
       const local = mode === "restored trim"
         ? { type: "trim", start: 0, end: 11.2, targetClipIds: ["clip"], parameters: { sourceIn: 0 } }
         : mode === "ripple" ? { ...pause, start: 13.1, end: 13.4 }
         : { type: "audio", start: 13.1, end: 13.4, targetClipIds: ["clip"],
-            parameters: { volume: mode === "level" ? .25 : mode === "sub-step" ? .001 : 0 } };
+            parameters: { volume: mode === "level" ? .25 : mode === "sub-step" ? .001 :
+              mode === "track" || mode === "envelope" ? .01 : 0 } };
       nextOutput = {
         summary: "Clean up the interview.",
         changes: [...(restore ? [pause] : []), local, { ...grade, start: 1, end: 3 }],
@@ -2768,7 +2935,7 @@ describe("foreground K3 auto-edit planning", () => {
         });
         const result = await response.json();
         expect(providerCalls).toHaveLength(calls + 1);
-        if (restore || mode === "mute" || mode === "sub-step") {
+        if (restore || mode === "mute" || mode === "sub-step" || mode === "track" || mode === "envelope") {
           expect(response.status).toBe(422);
           expect(result.validation.reason).toBe("audit_spoken_context_lost");
           expect(result.creditReceipt).toMatchObject({ status: "released", credits: 0 });
@@ -2862,7 +3029,7 @@ describe("foreground K3 auto-edit planning", () => {
     } finally { nextOutput = original; }
   });
 
-  it.each(["tail", "tail only", "between", "former", "explicit", "trim", "lead-in", "first syllable", "lost pivot"])(
+  it.each(["tail", "tail only", "between", "former", "explicit", "trim", "lead-in", "first syllable", "lost pivot", "earlier negative"])(
     "keeps the present answer in a delegated edit without retrying the model (%s)", async mode => {
       const { project } = await input();
       project.sourceSpeech = [{ assetId: "source", segments: [
@@ -2872,7 +3039,9 @@ describe("foreground K3 auto-edit planning", () => {
       ] }];
       const original = nextOutput, calls = providerCalls.length, before = balance();
       const direction = mode === "explicit" ? "Remove the second statement" : "";
-      const cut = ["trim", "lead-in", "first syllable"].includes(mode)
+      const cut = mode === "earlier negative"
+        ? { type: "silence", start: 7.99, end: 8.242, targetClipIds: ["clip"], parameters: {} }
+        : ["trim", "lead-in", "first syllable"].includes(mode)
         ? { type: "trim", start: 0, end: mode === "trim" ? 9.4 : mode === "lead-in" ? 11.2 : 9.46,
             targetClipIds: ["clip"], parameters: { sourceIn: 0 } }
         : { type: "silence", start: mode === "former" ? 4.38 : 9.3,
@@ -2901,7 +3070,7 @@ describe("foreground K3 auto-edit planning", () => {
           return;
         }
         expect(response.status, JSON.stringify(result.validation || result.reason)).toBe(200);
-        if (["tail", "trim", "lead-in", "first syllable", "lost pivot"].includes(mode)) {
+        if (["tail", "trim", "lead-in", "first syllable", "lost pivot", "earlier negative"].includes(mode)) {
           expect(result.changes.map((c: {type: string}) => c.type)).toEqual([grade.type]);
           expect(result.summary).not.toContain("Shorten");
           expect(result.editorialCoverage.scenes[0].purpose).toBe("Keep the earlier statement in context.");
@@ -2984,12 +3153,120 @@ describe("foreground K3 auto-edit planning", () => {
       if (mode === "multilingual") expect(sent.multilingualClips).toEqual(["clip"]);
       const path = "creativeDirection.continuity.statementPairs";
       if (mode === "captions" || mode === "delegated") {
-        expect(sent).toHaveProperty(path, [{ clipId: "clip", at: 4.38, pivot: 9.44, until: 17.74 }]);
+        expect(sent).toHaveProperty(path, [{ clipId: "clip", at: 4.38, pivot: 9.44, until: 17.74,
+          former: [{ at: 4.38, until: 9.28 }] }]);
         expect(JSON.stringify(sent.creativeDirection)).not.toContain("bridge");
       } else {
         expect(sent).not.toHaveProperty(path);
       }
     } finally { nextOutput = original; }
+  });
+
+  it("includes the full recorded line when framing a delegated screen tutorial", async () => {
+    const body = await graphicInput(), original = nextOutput;
+    const span = { start: 5, end: 15, confidence: .96 };
+    body.project.aspectRatio = "9:16";
+    body.project.clips[0].fit = "contain";
+    body.project.sourceReviews![0].visualProtection = {
+      version: 1, sourceDuration: 30, coverage: "partial",
+      reviewedRanges: [{ start: 0, end: 21 }],
+      regions: [{ ...span, id: "markup", kind: "text", rect: { x: .01, y: .45, width: .98, height: .09 } }],
+      observedText: [{ ...span, id: "line", text: "Paste [[ example ]] here", regionId: "markup" }],
+    };
+    nextOutput = {
+      summary: "Closer detail",
+      changes: [{ type: "style", start: 0, end: 30, targetClipIds: ["clip"], label: "Focus",
+        reason: "See the symbols.", parameters: { fit: "contain", contrast: 1.04, visual: { scale: 1.18 } } }],
+      editorialCoverage: [{ sceneId: "scene:0", purpose: "See the steps", decision: "preserve",
+        reason: "Keep both instructions.", evidence: { speechIds: ["speech:0"], observationIndexes: [] },
+        operationIndexes: [] }],
+    };
+    try {
+      for (const graphicRequest of ["", "Fai tu!", "Zoom to 118 percent"]) {
+        const calls = providerCalls.length;
+        const response = await request("/api/ai/edit-plan", {
+          ...body, graphicRequest, range: { start: 0, end: 30 }, contentReview: true,
+        });
+        const result = await response.json();
+        expect(response.status, JSON.stringify(result.validation || result.error)).toBe(200);
+        expect(providerCalls.length).toBe(calls + 1);
+        const delegated = !graphicRequest.startsWith("Zoom");
+        const [op] = result.changes;
+        expect(op.parameters).toMatchObject({ fit: "contain", contrast: 1.04, visual: { scale: delegated ? .92 : 1.18 } });
+        expect(op.provenance).toBeDefined();
+        expect(result.summary.includes(SCREEN_FIT_NOTE)).toBe(delegated);
+        if (delegated) {
+          const prompt = qualityInput(providerCalls[calls]).project;
+          expect(prompt).toHaveProperty("creativeDirection.continuity.recordedLines.check", [{ at: 5, until: 15 }]);
+          expect(result.qualityReview.repairedOperationIds).toContain(op.id);
+        }
+      }
+    } finally { nextOutput = original; }
+  });
+
+  it("measures existing caption rows before signing a delegated portrait crop", async () => {
+    const owner = "owner@example.com";
+    const current = async () => (await (await request("/api/workspace")).json()).workspace as WorkspaceDocument;
+    const initial = await current(), original = nextOutput;
+    const assetId = "portrait-answer";
+    const source = { ...initial.assets[0], width: 1920, height: 1080, duration: 30, id: assetId,
+      url: "/api/assets/" + assetId, name: "Wide interview.mp4" };
+    asset(assetId, owner, "video", "video/mp4", mp4(30));
+    const project = structuredClone(initial.projects[0]);
+    project.aspectRatio = "9:16";
+    project.clips[0].assetId = assetId;
+    project.clips[0].fit = "contain";
+    project.captionStyle = "classic";
+    project.captionAppearance = {
+      fontId: "notosansdevanagari-semibold", size: 5.7, outline: .14,
+      wrap: "phrase-v1", maxCharacters: 56, margin: 12, position: "top",
+    };
+    project.transcript = [{ id: "lesson", sourceClipId: "clip", start: 5, end: 8,
+      text: "तो अब मैं ये नहीं कहती कि\nविकिपीडिया से ही करिए सब कुछ।" }];
+    project.sourceSpeech = [{ assetId, segments: project.transcript }];
+    try {
+      const saved = await request("/api/workspace", { workspace: {
+        ...initial, assets: [...initial.assets, source], projects: [project],
+      } }, owner, "PUT");
+      expect(saved.status).toBe(200);
+      const proposed = { scale: 2, x: -49, y: 6 };
+      for (const graphicRequest of ["", "Fai tu!", "Keep this exact framing"]) {
+        // A camera move can improve legibility but cannot satisfy an
+        // unfulfilled content request. Keep that repair separate.
+        const improve = graphicRequest === "Fai tu!";
+        nextOutput = {
+          summary: "Bring the reply closer",
+          changes: [{ type: "style", start: 0, end: 30, targetClipIds: ["clip"], label: "Answer",
+            reason: "Watch the speaker.", parameters: { fit: "contain", visual: proposed } }],
+          editorialCoverage: [{ sceneId: "scene:0", purpose: "Show the speaker",
+            decision: improve ? "improve" : "preserve",
+            reason: improve ? "Add context for this answer." : "Keep the complete explanation.",
+            evidence: { speechIds: ["speech:0"], observationIndexes: [] },
+            operationIndexes: improve ? [0] : [] }],
+        };
+        const calls = providerCalls.length;
+        const response = await request("/api/ai/edit-plan", { ...await input(), project,
+          contentReview: true, range: { start: 0, end: 30 }, graphicRequest });
+        const result = await response.json();
+        expect(response.status, JSON.stringify(result.validation || result.reason || result.error)).toBe(200);
+        expect(providerCalls.length).toBe(calls + (improve ? 2 : 1));
+        expect(result.editorialCoverage.scenes[0].issues).toEqual(improve ? ["cosmetic-only"] : []);
+        const [op] = result.changes;
+        const delegated = !graphicRequest.startsWith("Keep");
+        expect(op.parameters.visual).toMatchObject({ ...proposed, y: delegated ? 8.53 : 6 });
+        expect(op.provenance).toBeDefined();
+        expect(result.summary.includes(CAPTION_BAND_NOTE)).toBe(delegated);
+        if (delegated) expect(result.qualityReview.repairedOperationIds).toContain(op.id);
+        expect(proposed.y).toBe(6);
+      }
+    } finally {
+      nextOutput = original;
+      const latest = await current();
+      const restored = await request("/api/workspace", { workspace: {
+        ...latest, projects: initial.projects, assets: initial.assets,
+      } }, owner, "PUT");
+      expect(restored.status).toBe(200);
+    }
   });
 
   it.each([
@@ -5635,6 +5912,7 @@ describe("authenticated paid editing chat route", () => {
       expect(response.status).toBe(200);
       const result = (await response.json()) as SavedAnalyzerReport["result"];
       if (focus === AUTONOMOUS_SOURCE_REVIEW_FOCUS) {
+        expect(result).not.toHaveProperty("directInput");
         expect(result.preparation).toEqual({
           purpose: "automatic-source-layout-v1",
           assetId: "source",
@@ -5692,6 +5970,7 @@ describe("authenticated paid editing chat route", () => {
     expect(good.status).toBe(200);
     const analyzed = (await good.json()) as { insights: unknown[] };
     expect(analyzed).not.toHaveProperty("preparation");
+    expect(analyzed).not.toHaveProperty("directInput");
     expect(analyzed).toMatchObject({
       schemaVersion: VIDEO_ANALYSIS_SCHEMA_VERSION,
       language: "it",
@@ -7342,5 +7621,85 @@ it("compiles the signed-in workshop typed cue from the measured catalog peak and
         )
       ).status
     ).toBe(200);
+  }
+});
+
+it("keeps an exact Editor chat grade under one hold, with one safe repair and no unrelated edits", async () => {
+  const previous = nextOutput, previousFactory = providerOutputFactory;
+  const path = "/api/ai/editor-chat";
+  const prompt = "Applica il colore solo da 7 a 10 secondi. Lascia invariato tutto il resto.";
+  const range = { start: 7, end: 10 };
+  const draft = (type: string, parameters: Record<string, number>) => ({
+    message: "Local edit",
+    actions: [{ id: "step", label: "Grade", reason: "Requested", scope: "requested",
+      requestExcerpt: prompt, kind: "edit", dependsOn: [],
+      operation: { ...range, type, targetClipIds: ["clip"], parameters } }],
+  });
+  const proposal = draft("style", { contrast: 1.1 });
+  const audio = draft("audio", { volume: 0.5 });
+  const signatures = () => sqlite.prepare(
+    "SELECT count(*) AS n FROM ai_provenance_records WHERE entity_type = 'edit-plan'"
+  ).get();
+  try {
+    const calls = providerCalls.length, balanceBefore = balance(), prior = signatures();
+    const conflict = await request(path, chat("grade-conflict-012345", {
+      prompt, range: { start: 7, end: 9 },
+    }));
+    expect(conflict.status).toBe(422);
+    expect(providerCalls).toHaveLength(calls);
+    nextOutput = audio;
+    const invalid = chat("grade-invalid-012345", { prompt, range });
+    expect((await request(path, invalid)).status).toBe(422);
+    expect(providerCalls).toHaveLength(calls + 2);
+    expect(signatures()).toEqual(prior);
+    expect(balance()).toBe(balanceBefore);
+    let attempt = 0;
+    providerOutputFactory = () => attempt++ === 0 ? audio : proposal;
+    const valid = chat("grade-repair-012345", { prompt, range });
+    const answer = await request(path, valid);
+    expect(answer.status).toBe(200);
+    const accepted = await answer.json() as import("../contracts/editor-chat").EditorChatResponse;
+    expect(accepted.actions).toHaveLength(1);
+    expect(accepted.actions[0]).toMatchObject({ operation: { type: "style", ...range, parameters: { contrast: 1.1 } } });
+    expect((await request(path, valid)).status).toBe(200);
+    expect(providerCalls).toHaveLength(calls + 4);
+    expect(balance()).toBe(balanceBefore - 5);
+    providerOutputFactory = undefined;
+    nextOutput = proposal;
+    expect((await request(path, chat("grade-direct-012345", { prompt, range }))).status).toBe(200);
+    expect(providerCalls).toHaveLength(calls + 5);
+    expect(balance()).toBe(balanceBefore - 10);
+
+    // Reconcile the accepted grade, Undo and Redo with the actual workspace route.
+    const { applyChatAction } = await import("../src/lib/editor-chat-execution");
+    const { restoreEditorRevision } = await import("../src/lib/editor-history");
+    const { acceptedChangesForBrief } = await import("../contracts/workspace");
+    const load = async () => ((await (await request("/api/workspace")).json()) as {
+      workspace: WorkspaceDocument;
+    }).workspace;
+    let workspace = await load();
+    const current = () => workspace.projects.find(p => p.id === valid.projectId)!;
+    const save = async (project: WorkspaceDocument["projects"][number]) => {
+      workspace.projects = workspace.projects.map(p => p.id === project.id ? project : p);
+      expect((await request("/api/workspace", { workspace }, "owner@example.com", "PUT")).status).toBe(200);
+      workspace = await load();
+      return current();
+    };
+    const source = current();
+    const saved = await save(applyChatAction(source, accepted.actions[0], workspace.assets));
+    expect(acceptedChangesForBrief(saved)).toHaveLength(acceptedChangesForBrief(source).length + 1);
+    expect(saved.clips.find(c => c.id === "clip")).toMatchObject({ start: 7, duration: 3, contrast: 1.1 });
+    const undo = await save(restoreEditorRevision(saved, saved.revisionIndex! - 1));
+    expect(undo.clips).toEqual(source.clips);
+    expect(acceptedChangesForBrief(undo)).toEqual(acceptedChangesForBrief(source));
+    const redo = await save(restoreEditorRevision(undo, saved.revisionIndex!));
+    expect(redo.clips).toEqual(saved.clips);
+    expect(acceptedChangesForBrief(redo)).toEqual(acceptedChangesForBrief(saved));
+    await save(source);
+    expect(providerCalls).toHaveLength(calls + 5);
+    expect(balance()).toBe(balanceBefore - 10);
+  } finally {
+    providerOutputFactory = previousFactory;
+    nextOutput = previous;
   }
 });

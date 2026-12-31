@@ -9,35 +9,60 @@ import { localSpeechSource } from "./local-speech-source";
 import { resolveVideoMetadata } from "./media-metadata";
 import type { UploadRequestScope } from "./platform-api";
 import { renderEngineBytes } from "./render-engine-bytes";
+import {
+  probeRenderSource,
+  sourceClockArguments,
+  type RenderSourceMetadata,
+} from "./render-source-probe";
 
 export function shortMediaArguments(
   start: number,
   duration: number,
-  decodeStart = start
+  decodeStart = start,
+  webm?: RenderSourceMetadata
 ) {
   const offset = start - decodeStart;
+  const clock = (webm?.webmOpusClockThrough ?? 0) >= start + duration - 1e-9
+    ? sourceClockArguments(webm) : [];
+  // A demuxer seek rounds the first Opus packet before audio filters run.
+  // Seek the picture independently and read only audio from the mounted
+  // original on its verified 48 kHz clock, preserving real gaps and overlaps.
+  const first = Math.round(start * 48000);
+  const last = first + Math.round(duration * 48000);
+  const audio = clock.length
+    ? [
+        "asettb=1/48000,asetpts='PTS-mod(N,48)'",
+        `atrim=end_pts=${last}`,
+        "aresample=48000:async=1:first_pts=0:min_hard_comp=0.0005:min_comp=0.0005",
+        // The cut may end inside a real gap, before a later packet proves
+        // how long the silence was. Never borrow sound past this endpoint.
+        `apad=whole_len=${last}`,
+        `atrim=start_sample=${first}:end_sample=${last}`,
+        "asetpts=PTS-STARTPTS",
+      ].join(",")
+    : offset > 0 ? `atrim=start=${offset},asetpts=PTS-${offset}/TB` : "";
   const picture = ["pad=ceil(iw/2)*2:ceil(ih/2)*2"];
   if (offset > 0)
     picture.unshift("settb=AVTB", `setpts=max(0\\,PTS-${offset}/TB)`);
   return [
     "-y",
+    ...clock,
     "-ss",
     String(decodeStart),
     "-i",
     "/source/media",
+    ...(clock.length ? [...clock, "-i", "/source/media"] : []),
     "-t",
     String(duration),
     "-map",
     "0:v:0",
     "-map",
-    "0:a:0?",
+    clock.length ? "1:a:0" : "0:a:0?",
     "-map_metadata",
     "-1",
     "-vf",
     picture.join(","),
-    ...(offset > 0
-      ? ["-af", `atrim=start=${offset},asetpts=PTS-${offset}/TB`]
-      : []),
+    ...(audio ? ["-af", audio] : []),
     "-enc_time_base:v",
     "1/90000",
     "-vsync",
@@ -84,6 +109,61 @@ export function shortDecodeStart(
   }
   // FFmpeg parses seek positions to microseconds. Round toward the wanted frame.
   return low ? Math.max(0, Math.floor(frames[low - 1] * 1e6) / 1e6) : start;
+}
+
+/** Prove which VP9 frame is already on screen, including a cut exactly
+ * on a frame. Do not infer frame times from an average rate. */
+export function shortWebmDecodeStart(start: number, packets: unknown) {
+  if (!Array.isArray(packets) || packets[0]?.flags !== "K_") return;
+  let previous = -1;
+  for (const packet of packets) {
+    const pts = packet?.pts;
+    if (
+      !Number.isSafeInteger(pts) || pts <= previous || packet.dts !== pts ||
+      (packet.flags !== "K_" && packet.flags !== "__")
+    ) return;
+    if (pts / 1000 > start) {
+      if (previous >= 0) return previous / 1000;
+      // Preserve a genuine initial picture offset rather than inventing a frame.
+      if (pts === 7 || pts === 47) return 0;
+      return;
+    }
+    previous = pts;
+  }
+}
+
+async function shortWebmClock(
+  ffmpeg: FFmpeg, source: Blob, start: number, end: number, signal: AbortSignal
+) {
+  if (source.size < 4 || source.size > 64 * 1024 * 1024) return;
+  const report = "short-clock.json";
+  let probing = false;
+  try {
+    const header = new DataView(await source.slice(0, 4).arrayBuffer());
+    if (header.getUint32(0) !== 0x1a45dfa3) return;
+    const metadata = await probeRenderSource(ffmpeg, "/source/media", undefined, true);
+    if (!metadata.webmOpusPreroll || !metadata.opaquePicture ||
+        (metadata.webmOpusClockThrough ?? 0) < end) return;
+    signal.throwIfAborted();
+    probing = true;
+    const code = await ffmpeg.ffprobe([
+      "-v", "error", "-show_error", "-select_streams", "v:0",
+      "-show_entries", "packet=pts,dts,flags",
+      "-read_intervals", `${start}%+#4096`, "-of", "json", "/source/media", "-o", report,
+    ]);
+    if (code !== 0 && code !== -1) return;
+    const text = await ffmpeg.readFile(report, "utf8");
+    if (typeof text !== "string") return;
+    const data = JSON.parse(text);
+    if (!data || "error" in data) return;
+    const decodeStart = shortWebmDecodeStart(start, data.packets);
+    if (decodeStart !== undefined) return { metadata, decodeStart };
+  } catch {
+    // An incomplete probe must not opt in to timestamp compensation.
+    signal.throwIfAborted();
+  } finally {
+    if (probing) await ffmpeg.deleteFile(report).catch(() => false);
+  }
 }
 
 /** The MP4 presentation edit list includes the entire last picture's hold.
@@ -141,10 +221,12 @@ export async function encodeShortMedia(
         { blobs: [{ name: "media", data: source }] },
         "/source"
       );
-      const decodeStart = shortDecodeStart(start, await mp4Timing(source));
+      const timing = await mp4Timing(source);
+      const webm = timing ? undefined : await shortWebmClock(ffmpeg, source, start, end, signal);
+      const decodeStart = webm?.decodeStart ?? shortDecodeStart(start, timing);
       signal.throwIfAborted();
       const code = await ffmpeg.exec(
-        shortMediaArguments(start, end - start, decodeStart)
+        shortMediaArguments(start, end - start, decodeStart, webm?.metadata)
       );
       signal.throwIfAborted();
       if (code !== 0)

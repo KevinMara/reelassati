@@ -1,4 +1,5 @@
 import { captionOnFrameGrid } from "@contracts/caption-frame-grid";
+import { captionReplySlots } from "@contracts/caption-replies";
 export { captionOnFrameGrid, captionFrameTime } from "@contracts/caption-frame-grid";
 import {
   getCaptionPreset,
@@ -115,11 +116,21 @@ export function captionAssEvents(
   const onGrid = options.frameRate !== undefined && fps > 0 && fps < 100;
   const stamp = (mark: number) =>
     onGrid ? Math.max(0, Math.ceil((mark * 100) / fps) - 1) / 100 : mark;
+  const replies = captionReplySlots(visibleSegments, preset);
   return visibleSegments
     .flatMap(segment => {
       const s = onGrid ? captionOnFrameGrid(segment, fps) : segment;
       const layout = options.width && options.height
         ? sideCaptionLayout(segment, preset, visibleSegments) : undefined;
+      const reply = replies.get(segment.id);
+      let replyPosition = "";
+      if (reply && options.width && options.height) {
+        const top = preset.animation === "motion"
+          ? options.height / 2 - (options.width * reply.height) / 200
+          : (options.height * preset.margin) / 100;
+        const y = top + (options.width * reply.offset) / 100;
+        replyPosition = `\\an8\\q2\\pos(${(options.width / 2).toFixed(2)},${y.toFixed(2)})`;
+      }
       const style = hasCaptionRtl(s.text) ? "CaptionBidi" : "Caption";
       const start = Math.max(0, s.start),
         end = Math.min(duration, s.end);
@@ -198,11 +209,11 @@ export function captionAssEvents(
         const alpha = Math.round((1 - motion.opacity) * 255)
           .toString(16)
           .padStart(2, "0");
-        const position = layout && options.width && options.height
+        const position = replyPosition || (layout && options.width && options.height
           ? `\\an${layout.side === "left" ? 4 : 6}\\q2\\pos(${(options.width * (layout.side === "left" ? layout.inset : 100 - layout.inset) / 100).toFixed(2)},${(options.height * layout.center / 100).toFixed(2)})`
           : options.width && options.height && preset.animation === "word-slide"
             ? `\\pos(${(options.width / 2).toFixed(2)},${(options.height * (preset.position === "top" ? preset.margin / 100 : 1 - preset.margin / 100) + (motion.y * options.width) / 100).toFixed(2)})`
-            : "";
+            : "");
         return text
           ? `Dialogue: 100000,${assTime(a)},${assTime(b)},${style},,0,0,0,,{\\fscx${scale}\\fscy${scale}\\alpha&H${alpha}&${position}}${text}`
           : "";

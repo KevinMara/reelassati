@@ -40,12 +40,13 @@ export async function prepareLibraryVideoDownload(
   asset: Asset,
   scope: UploadRequestScope,
   signal: AbortSignal,
-  current: () => boolean
+  current: () => boolean,
+  onProgress?: (percent: number) => void
 ) {
   const format = libraryVideoFormat(asset);
   signal.throwIfAborted();
   if (!format || !current()) throw new Error("Unavailable");
-  const blob = await downloadLibraryVideo(asset, signal, scope, current);
+  const blob = await downloadLibraryVideo(asset, signal, scope, current, onProgress);
   signal.throwIfAborted();
   if (blob.size !== asset.size || mime(blob.type) !== mime(asset.contentType))
     throw new Error("Unavailable");

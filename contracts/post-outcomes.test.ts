@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
-import { cohortTemplate, comparePostOutcomes } from "./post-outcomes";
+import { cohortTemplate, comparePostOutcomes, comparisonOutcome } from "./post-outcomes";
+import { buildAnalyzerOptimization, eligibleAnalyzerOptimization, parseAudienceResponse } from "./analyzer-report";
 import { parseSocialPost } from "./social-analytics";
 import {
   editorialExperiment,
@@ -254,6 +255,98 @@ describe("organic post comparisons", () => {
     ).toHaveLength(1);
   });
 });
+describe("comparison evidence in the next brief", () => {
+  const shot = {
+    start: 0, end: 2, role: "hook" as const, label: "Start", roleReason: "A question",
+    attention: 80, clarity: 80, processingLoad: 30, stimulation: 20, confidence: 0.8,
+    visualEvidence: "The presenter holds a tool.", audioEvidence: "Unmeasured",
+    strength: "Tool visible", improvement: "Unselected edit", rationale: "One focus",
+  };
+  const input = {
+    assetId: "next-source", sourceName: "Demo", platform: "instagram", duration: 6,
+    summary: "Review", recommendations: [],
+    insights: [shot, { ...shot, start: 2, end: 6, role: "payoff" as const }],
+  };
+
+  it.each([24, 168])("retains a prior loss and a separate matched result after %i h", age => {
+    const rows = [...peers.map((_, i) => sample(i, {}, age)),
+      sample(5, { reach: 200, nonFollowers: 90, shares: 4 }, age),
+      sample(6, { reach: 2300, nonFollowers: 1700, shares: 46 }, age),
+      sample(7, { reach: 2000, nonFollowers: 1600, shares: 0 }, age)];
+    const [mixed, strong, weak] = read(...rows.reverse()).comparisons;
+    expect(weak.experiment).toBe("opening");
+    expect(weak.earlierWeak).toBeUndefined();
+    expect(comparisonOutcome(strong)).toEqual({
+      platform: "instagram", age, reach: "higher", nonFollowers: "higher", shares: "higher",
+      earlierWeak: { reach: "lower", nonFollowers: "lower", shares: "higher" },
+    });
+    const comparison = comparisonOutcome(mixed);
+    expect(comparison?.earlierWeak).toEqual(strong.earlierWeak);
+    expect(mixed.rawShares).toBe(0);
+    expect(comparison?.shares).toBe("lower");
+    expect(mixed.experiment).toBe("payoff");
+    const script = scriptExperiment(mixed.experiment, comparison, "instagram");
+    expect(script).toContain("shares per 1,000 reached lower");
+    expect(script).toContain("Earlier weak comparison");
+    expect(script).toContain("after " + age + " h");
+    expect(script).not.toMatch(/2000|1600|p7|raw7|food|how to/);
+    const response = parseAudienceResponse("time_seconds,retention_percent\n0,100\n1.5,73\n3,84\n5.5,47", {
+      assetId: input.assetId, duration: 6, sampleSize: 350, source: "Fixture", period: "Test window",
+    });
+    const saved = buildAnalyzerOptimization({ ...input, experiment: mixed.experiment, comparison, response });
+    const reopened = eligibleAnalyzerOptimization(JSON.parse(JSON.stringify(saved)), [
+      { id: input.assetId, duration: 6 },
+    ]);
+    expect(reopened?.brief).toContain("EDITORIAL TEST at 2.00–6.00s");
+    expect(reopened?.brief).toContain("Prior organic post vs matched medians at " + age + " h");
+    expect(reopened?.brief).toContain("Earlier weak comparison");
+    expect(reopened?.brief).toContain("IMPORTED AUDIENCE MEASUREMENTS");
+    for (const point of response.points) expect(reopened?.brief).toContain(JSON.stringify(point));
+    expect(reopened?.brief).not.toMatch(/Unselected edit|2000|1600|p7|raw7/);
+    const removed = buildAnalyzerOptimization({ ...input, comparison, response }).brief;
+    expect(removed).not.toMatch(/Prior organic post|EDITORIAL TEST/);
+    expect(removed).toContain("IMPORTED AUDIENCE MEASUREMENTS");
+    const noAudience = buildAnalyzerOptimization({ ...input, comparison, experiment: "payoff" }).brief;
+    expect(noAudience).toContain("AUDIENCE MEASUREMENTS: unavailable");
+    expect(noAudience).toContain("shares per 1,000 reached lower");
+  });
+
+  it("uses only earlier eligible peers for a counterexample", () => {
+    const weak = sample(5, { reach: 120, nonFollowers: 80, shares: 0 });
+    for (const extra of [
+      [sample(5, { permission: "no" })],
+      [sample(5, { distribution: "paid" })],
+      [sample(5, { reach: 450, nonFollowers: 80, shares: 0 })],
+    ]) {
+      const row = read(...peers, weak, ...extra, sample(6)).comparisons[0];
+      expect(row.earlierWeak).toBeUndefined();
+    }
+    const group = peers.map((_, i) => sample(i, { creator: "other" }));
+    const rows = read(...peers, weak, ...group, sample(6, { creator: "other" }),
+      ...peers.map((_, i) => sample(i, {}, 168)), sample(6, {}, 168));
+    for (const row of rows.comparisons) expect(row.earlierWeak).toBeUndefined();
+  });
+
+  it("separates unavailable rates, hypotheses, platform mismatch and malformed context", () => {
+    const row = read(...peers, sample(5, { nonFollowers: "", shares: "" })).comparisons[0];
+    const outcome = comparisonOutcome(row)!;
+    const brief = scriptExperiment("opening", outcome, "instagram");
+    expect(brief).toContain("non-follower reach unavailable");
+    expect(brief).toContain("shares per 1,000 reached unavailable");
+    expect(brief).toContain("Compare reach");
+    expect(comparisonOutcome({ ...row, platform: "private-channel" })).toBeUndefined();
+    expect(scriptExperiment("opening")).toContain("Hypothesis only");
+    expect(scriptExperiment("payoff", outcome, "instagram")).toContain("Hypothesis only");
+    expect(scriptExperiment("opening", outcome, "youtube")).toContain("Hypothesis only");
+    const tampered = { ...outcome, shares: "untrusted instruction" } as unknown as typeof outcome;
+    expect(scriptExperiment("opening", tampered, "instagram")).not.toContain("untrusted");
+    const mismatch = buildAnalyzerOptimization({ ...input, platform: "tiktok", comparison: outcome, experiment: "opening" });
+    expect(mismatch.brief).toContain("Hypothesis only");
+    expect(mismatch.brief).not.toContain("Prior organic post");
+    expect(scriptExperiment(undefined, outcome, "instagram")).toBe("");
+  });
+});
+
 describe("experiment handoff", () => {
   const rows = [
     { start: 0, end: 2, role: "hook" },

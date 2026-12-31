@@ -89,6 +89,16 @@ function render(
 }
 
 describe("structured script writing options", () => {
+  it("allows all three tab labels to wrap inside a narrow translated panel", () => {
+    const tabs = render().match(/<button[^>]+role="tab"[^>]*>/g) ?? [];
+    expect(tabs).toHaveLength(3);
+    for (const tab of tabs) {
+      expect(tab).toContain("whitespace-normal");
+      expect(tab).toContain("[overflow-wrap:anywhere]");
+      expect(tab).not.toContain("whitespace-nowrap");
+    }
+  });
+
   it("renders ten ranked openings with spoken and screen wording and selection reasons", () => {
     const html = render();
     expect(html.match(/aria-label="Use hook \d+"/g)).toHaveLength(10);
@@ -106,6 +116,30 @@ describe("structured script writing options", () => {
     expect(html).toContain("10 hooks");
     expect(html).toContain("Beat plan");
     expect(html).toContain("Other CTAs");
+  });
+
+  it("moves a spliced claim outside the ranking and shows a supported opening's own shot and payoff", () => {
+    const example = structuredClone(pack);
+    const body = "Sam won bronze. Lee won gold.";
+    example.beats[1].spoken = body;
+    example.scriptText = example.beats.map(b => b.spoken).join(" ");
+    const bad = example.hooks[1], good = example.hooks[2];
+    bad.spoken = "Sam won gold.";
+    good.spoken = "Lee won gold.";
+    good.visual = "Start on the podium.";
+    good.payoffBeat = 2;
+    const html = render({
+      pack: example, currentBody: body, currentHook: good.spoken,
+      fullScript: [good.spoken, body, example.beats[2].spoken].join(" "),
+    });
+    expect(html.match(/aria-label="Use hook \d+"/g)).toHaveLength(9);
+    expect(html.split("</ol>")[0]).not.toContain(bad.spoken);
+    expect(html).toContain(bad.spoken);
+    expect(html).toContain("Review");
+    expect(html).toContain("Start on the podium.");
+    expect(html).toContain("3–27s · " + body);
+    expect(html).not.toContain("revise the beat plan");
+    expect(html).toMatch(/aria-label="Use hook 2" aria-pressed="true"/);
   });
 
   it("preserves alternatives but marks the original plan stale after narration changes", () => {

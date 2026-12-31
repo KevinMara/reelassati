@@ -1,3 +1,4 @@
+import { linkAnalyzerExport, type selectedAnalyzerMoments } from "@contracts/analyzer-return";
 import type { Asset } from "@contracts/workspace";
 
 export type ExportDestination = "download" | "library";
@@ -6,6 +7,11 @@ export interface BrowserRenderResult {
   width: number;
   height: number;
   duration: number;
+  analyzerReview?: {
+    selected: NonNullable<ReturnType<typeof selectedAnalyzerMoments>>;
+    sourceDigest: string;
+    exportDigest: string;
+  };
 }
 
 /** Download-only exports avoid storage. AI media retains server-finalized markings. */
@@ -32,7 +38,7 @@ export async function deliverBrowserExport(
     throw new Error(
       "The saved video has a different format than the export. Please retry saving to Library."
     );
-  const asset = {
+  const movie = {
     ...uploaded,
     projectId: options.projectId,
     timelineExport: true as const,
@@ -40,6 +46,10 @@ export async function deliverBrowserExport(
     width: result.width,
     height: result.height,
   };
+  const review = options.requiresMarking ? undefined : result.analyzerReview;
+  const asset = review ? linkAnalyzerExport(
+    movie, review.selected, review.sourceDigest, result.file, review.exportDigest
+  ) : movie;
   await options.save(asset);
   try {
     const bytes = await options.download(asset);

@@ -1,9 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { createEmptyWorkspace, type EditProject } from "@contracts/workspace";
+import { createEmptyWorkspace, type Asset, type EditProject } from "@contracts/workspace";
 import { EDIT_STYLE_TEMPLATE_LIMIT } from "@contracts/edit-style-template";
 import { EDITOR_SAVED_STYLE_LIMIT } from "@contracts/editor-style-library";
 import {
+  checkedStyleDraft,
+  copyStyleDraft,
   newWorkspaceStyle,
+  reconcileStyleDraft,
+  styleCopyAvailable,
+  styleCopySources,
   removeWorkspaceStyle,
   saveWorkspaceStyle,
   selectProjectEditingStyle,
@@ -18,6 +23,136 @@ function draft(kind: StyleKind, id: string = kind) {
   return value;
 }
 const empty = () => createEmptyWorkspace("styles@example.com");
+
+describe("concurrent Style edits", () => {
+  const asset = (id: string): Asset => ({
+    id, name: id, kind: "video", status: "ready", size: 12,
+    url: "/signed/old", contentType: "video/mp4", createdAt: "yesterday",
+  });
+
+  function native() {
+    const style = draft("editing", "native");
+    if (style.kind !== "editing") throw new Error("wrong draft");
+    style.value.blueprint = {
+      version: 1, duration: 2, aspectRatio: "9:16", transcript: [],
+      clips: [{ id: "c", assetId: "base", track: "video", start: 0,
+        duration: 2, inPoint: 0, outPoint: 2 }] as EditProject["clips"],
+    };
+    style.value.examples = [
+      { id: "example1", name: "Trip", source: "edit", profile: style.value.profile,
+        blueprint: { ...style.value.blueprint, clips: [
+          { ...style.value.blueprint.clips[0], assetId: "archive" },
+        ] } },
+      { id: "example2", name: "Direct", source: "reference", assetId: "direct",
+        feedback: "adjust", feedbackNotes: "Keep it natural" },
+    ];
+    const workspace = saveWorkspaceStyle(empty(), style, "create");
+    workspace.assets = ["base", "direct", "archive"].map(asset);
+    const opened = workspaceStyles(workspace)[0];
+    if (opened.kind !== "editing") throw new Error("missing original");
+    return { workspace, opened };
+  }
+
+  it.each(["editing", "captions", "graphic", "look"] as const)(
+    "detects a stale %s save and copies only under a fresh ID",
+    kind => {
+      const initial = saveWorkspaceStyle(empty(), draft(kind), "create");
+      const opened = workspaceStyles(initial)[0];
+      const local = structuredClone(opened);
+      const remote = structuredClone(opened);
+      local.value.name = "My copy";
+      remote.value.name = "Latest from another tab";
+      const changed = saveWorkspaceStyle(initial, remote, "update");
+      expect(checkedStyleDraft(initial, opened, local)).toEqual(local);
+      expect(() => checkedStyleDraft(changed, opened, local)).toThrow("changed");
+      expect(() => checkedStyleDraft(empty(), opened, local)).toThrow("removed");
+      expect(reconcileStyleDraft([opened, opened], opened, local)).toBeUndefined();
+      const sources = styleCopySources(changed.assets, local);
+      const copy = copyStyleDraft(changed, local, sources, "new-style");
+      const saved = saveWorkspaceStyle(changed, copy, "create");
+      expect(workspaceStyles(saved)).toEqual([remote, copy]);
+      expect(saved.projects).toBe(changed.projects);
+      expect(saved.jobs).toBe(changed.jobs);
+      expect(() => saveWorkspaceStyle(saved, copy, "create")).toThrow("exists");
+    }
+  );
+
+  it("merges only the late link on an otherwise unchanged native Style", () => {
+    const { workspace, opened } = native();
+    const local = structuredClone(opened);
+    local.value.name = "Local";
+    const remote = structuredClone(opened);
+    remote.value.referenceAssetId = "mp4";
+    const completed = saveWorkspaceStyle(workspace, remote, "update");
+    expect(checkedStyleDraft(completed, opened, local).value).toMatchObject({
+      name: "Local", referenceAssetId: "mp4",
+    });
+    remote.value.examples![1].feedback = "exclude";
+    expect(() => checkedStyleDraft(
+      saveWorkspaceStyle(completed, remote, "update"), opened, local
+    )).toThrow("changed");
+    local.value.referenceAssetId = "another";
+    expect(() => checkedStyleDraft(completed, opened, local)).toThrow("changed");
+  });
+
+  it("keeps a direct recording, but detaches an old generated MP4 and all nested decisions", () => {
+    const { workspace, opened } = native();
+    opened.value.referenceAssetId = "preview";
+    const sources = styleCopySources(workspace.assets, opened);
+    const copy = copyStyleDraft(workspace, opened, sources, "new");
+    if (copy.kind !== "editing") throw new Error("wrong draft");
+    expect(copy.value.referenceAssetId).toBeUndefined();
+    expect(copy.value.examples).toEqual(opened.value.examples);
+    copy.value.examples![1].feedback = "exclude";
+    expect(opened.value.examples![1].feedback).toBe("adjust");
+    expect(opened.value.referenceAssetId).toBe("preview");
+    delete opened.value.blueprint;
+    opened.value.source = "reference";
+    opened.value.referenceAssetId = "direct";
+    const direct = copyStyleDraft(workspace, opened, styleCopySources(workspace.assets, opened), "new");
+    expect(direct.value).toMatchObject({ referenceAssetId: "direct" });
+    const replaced = structuredClone(opened);
+    replaced.value.referenceAssetId = "another";
+    expect(reconcileStyleDraft([replaced], opened, opened)).toBeUndefined();
+  });
+
+  it.each(["base", "archive", "direct"])(
+    "requires the original %s file at the actual copy, even after another field edit",
+    id => {
+      const { workspace, opened } = native();
+      const sources = styleCopySources(workspace.assets, opened);
+      workspace.assets = workspace.assets.map(a => ({ ...a, url: "/fresh", name: "Renamed" }));
+      expect(styleCopyAvailable(workspace.assets, opened, sources)).toBe(true);
+      const rest = workspace.assets.filter(a => a.id !== id);
+      for (const files of [
+        [], [{ ...asset(id), status: "processing" as const }],
+        [{ ...asset(id), size: 24 }], [{ ...asset(id), createdAt: "today" }],
+        [asset(id), asset(id)],
+      ]) {
+        const current = { ...workspace, assets: [...rest, ...files] };
+        const pinned = styleCopySources(current.assets, opened, sources);
+        expect(styleCopyAvailable(current.assets, opened, pinned)).toBe(false);
+        expect(() => copyStyleDraft(current, opened, pinned, "new")).toThrow("unavailable");
+      }
+    }
+  );
+
+  it("permits explicitly removing an unavailable example and adding a fresh one", () => {
+    const { workspace, opened } = native();
+    const sources = styleCopySources(workspace.assets, opened);
+    workspace.assets = workspace.assets.filter(a => a.id !== "direct");
+    expect(styleCopyAvailable(workspace.assets, opened, sources)).toBe(false);
+    opened.value.examples!.pop();
+    const remaining = styleCopySources(workspace.assets, opened, sources);
+    expect(styleCopyAvailable(workspace.assets, opened, remaining)).toBe(true);
+    workspace.assets.push(asset("new-recording"));
+    opened.value.examples!.push({
+      id: "new", name: "New", source: "reference", assetId: "new-recording",
+    });
+    const refreshed = styleCopySources(workspace.assets, opened, remaining);
+    expect(styleCopyAvailable(workspace.assets, opened, refreshed)).toBe(true);
+  });
+});
 
 describe("style workspace persistence", () => {
   it.each(["editing", "captions", "graphic", "look"] as const)(

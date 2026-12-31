@@ -1,4 +1,5 @@
 import type { Asset, EditProject, TimelineClip } from "@contracts/workspace";
+import { isPrimaryFootage } from "@contracts/timeline-layers";
 import type { GradeOnlyRange } from "@contracts/grade-only";
 import { MAX_AI_MEDIA_BYTES } from "@contracts/uploads";
 import {
@@ -316,6 +317,9 @@ async function timedFrames(
           clipId: clip.id, sourceTime, url,
           ...(frame.plate && !grade ? { plate: frame.plate } : {}),
           ...(frame.box && !grade && groups.length === 1 ? { box: frame.box } : {}),
+          ...(frame.replay && !grade && groups.length === 1 && !project.sourceReviews?.length &&
+              !project.transcript?.length && !project.editStyleTemplate && !project.referenceStyleBrief &&
+              !project.analyzerOptimization ? { replay: frame.replay } : {}),
         });
       }
       if (
@@ -345,7 +349,8 @@ export async function planningStills(
   read = timelineThumbnails,
   mode?: "timed-frames",
   gradeRange?: GradeOnlyRange,
-  copy?: PlanningCopy
+  copy?: PlanningCopy,
+  inspectClosing = true
 ): Promise<PlannerStill[]> {
   signal.throwIfAborted();
   if (
@@ -365,9 +370,12 @@ export async function planningStills(
     const url = URL.createObjectURL(blob);
     try {
       const local = { ...asset, url, contentType: blob.type, size: blob.size };
-      const frames = await read(local, times, abort, mode, undefined, true);
+      const edges = typeof refine === "object" && "boundaryBefore" in refine ? refine : undefined;
+      const frames = await read(local, times, abort, mode, edges, true);
       abort.throwIfAborted();
-      return frames.map(({ url, sourceTime }) => ({ url, sourceTime }));
+      return frames.map(({ url, sourceTime, boundaryFrames }) => ({
+        url, sourceTime, ...(edges && boundaryFrames ? { boundaryFrames } : {}),
+      }));
     } finally {
       URL.revokeObjectURL(url);
     }
@@ -401,7 +409,13 @@ export async function planningStills(
     return [{ clip, a }];
   });
   if (!queue.length) return [];
-  const abort = AbortSignal.any([signal, AbortSignal.timeout(8500)]);
+  const timeout = 8500;
+  const closingBefore = performance.now() + timeout;
+  const abort = AbortSignal.any([signal, AbortSignal.timeout(timeout)]);
+  const ending = clips.filter(isPrimaryFootage).reduce<TimelineClip | undefined>(
+    (last, c) => !last || c.start + c.duration > last.start + last.duration ? c : last,
+    undefined
+  );
   const slots: PlannerStill[][] = [];
   const sourceEnd = (clip: TimelineClip, asset: Asset) =>
     Math.min(
@@ -436,8 +450,22 @@ export async function planningStills(
         times = timesFor(clip, a);
       if (!times.length) continue;
       try {
+        // Consider the actual last placement, including a return to a source
+        // used earlier. Never trade away an existing strip to inspect its end.
+        const inspect = inspectClosing && !gradeRange && clip === ending &&
+          a.kind === "video" && times.length === 3 && (work.length <= 2 || next === work.length) &&
+          times[2] - times[1] >= 0.8 && times[2] - times[1] <= 3 &&
+          work.reduce((n, item) => n + timesFor(item.clip, item.a).length, 2) <= STILL_COUNT;
+        const ends = inspectClosing && !gradeRange && copy && clip === ending &&
+          a.kind === "video" && a.size > TIMELINE_MEDIA_LIMITS.videoBytes &&
+          project.clips.length === 1 && !project.editStyleTemplate && !project.referenceStyleBrief?.trim() &&
+          !project.analyzerOptimization && !project.trackSettings?.length &&
+          !clip.hidden && !clip.locked && !clip.graphic && clip.start === 0 && clip.inPoint === 0 &&
+          (clip.speed ?? 1) === 1 && clip.duration >= 20 && clip.duration === project.duration &&
+          clip.outPoint === a.duration && clip.duration === a.duration;
         const frames = (index === firstPass ? readyReturn : undefined) ??
-          await decode(a, times, abort);
+          await decode(a, times, abort, undefined, inspect ? { closingBefore }
+            : ends ? { boundaryBefore: closingBefore } : undefined);
         slots[index] = frames
           .filter(
             f =>
@@ -452,6 +480,13 @@ export async function planningStills(
             clipId: clip.id,
             sourceTime: f.sourceTime,
             url: f.url,
+            ...(ends && f === frames[2] && f.boundaryFrames?.length === 4 &&
+              f.boundaryFrames.every(p => p.sourceTime >= clip.inPoint && p.sourceTime < sourceEnd(clip, a))
+              ? { boundaryFrames: f.boundaryFrames } : {}),
+            ...(inspect && f === frames[2] && f.neighbors &&
+              f.neighbors[0].sourceTime > frames[1].sourceTime &&
+              f.neighbors[1].sourceTime < f.sourceTime
+              ? { neighbors: f.neighbors } : {}),
           }));
       } catch {
         signal.throwIfAborted();
@@ -532,5 +567,11 @@ export async function planningStills(
     if (next < work.length) await Promise.all([worker(), worker()]);
   }
   if (work.length > firstPass) collect(firstPass, work.length);
+  // Overlapping placements can already show one side of the change.
+  if (ending?.assetId) {
+    const seen = sampled.get(ending.assetId);
+    const tail = out.find(f => f.clipId === ending.id && f.neighbors);
+    if (tail?.neighbors?.some(f => seen?.has(f.sourceTime))) delete tail.neighbors;
+  }
   return out;
 }

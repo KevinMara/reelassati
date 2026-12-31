@@ -1,10 +1,13 @@
+import { createHash } from "node:crypto";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Asset, EditProject } from "@contracts/workspace";
 import { renderVideo } from "./render-video";
 
 type Tick = (e: { time: number }) => void;
 const engine = vi.hoisted(() => ({
+  sourceProbe: vi.fn<(...args: unknown[]) => { hasAudio: boolean }>(() => ({ hasAudio: false })),
   late: undefined as Tick | undefined,
+  initialTicks: undefined as number[] | undefined,
   probe: undefined as (() => void) | undefined,
 }));
 vi.mock("@ffmpeg/ffmpeg", () => ({
@@ -16,6 +19,7 @@ vi.mock("@ffmpeg/ffmpeg", () => ({
     }
     off() { this.tick = undefined; }
     async exec() {
+      for (const time of engine.initialTicks ?? []) this.tick?.({ time });
       for (const seconds of [0, 6, 6, 0, 2, NaN, 15])
         this.tick?.({ time: seconds * 1_000_000 });
       return 0;
@@ -30,7 +34,7 @@ vi.mock("@ffmpeg/ffmpeg", () => ({
 }));
 vi.mock("./render-engine-bytes", () => ({ renderEngineBytes: () => new ArrayBuffer(1) }));
 vi.mock("./render-source-asset", () => ({ loadRenderSource: () => new Blob() }));
-vi.mock("./render-source-probe", () => ({ probeRenderSource: () => ({ hasAudio: false }) }));
+vi.mock("./render-source-probe", () => ({ probeRenderSource: engine.sourceProbe }));
 vi.mock("./editor-fonts", () => ({ renderFontIds: () => [] }));
 vi.mock("./color-lut", () => ({ projectColorLuts: () => [] }));
 vi.mock("./export-verification", () => ({ verifyExportContainer: vi.fn() }));
@@ -65,8 +69,18 @@ beforeEach(() => {
   vi.stubGlobal("fetch", async () => new Response(new Uint8Array([0])));
 });
 afterEach(() => {
+  engine.sourceProbe.mockClear();
   engine.late = engine.probe = undefined;
+  engine.initialTicks = undefined;
   vi.unstubAllGlobals();
+});
+
+it("reports the start of picture work and ignores unset or negative encoder timestamps", async () => {
+  engine.initialTicks = [2 ** 63, -(2 ** 63), Number.POSITIVE_INFINITY, -16_000, 3_000_000];
+  const { events, options } = capture();
+  await renderVideo(project, inputs, options);
+  expect(events.filter(([, label]) => label === "Rendering your video").slice(0, 4))
+    .toEqual([15, 35, 35, 55].map(n => [n, "Rendering your video"]));
 });
 
 it("keeps labels through source loading, repeated encoder ranges and final checks", async () => {
@@ -77,11 +91,53 @@ it("keeps labels through source loading, repeated encoder ranges and final check
     [3, "Loading caption styles"], [3, "Loading A"], [7, "Loading B"], [11, "Loading C"],
   ]);
   expect(events.map(([percent]) => percent)).toEqual([
-    0, 1, 2, 3, 3, 7, 11, 15, 55, 55, 55, 55, 55, 95, 96, 98,
+    0, 1, 2, 3, 3, 7, 11, 15, 15, 55, 55, 55, 55, 95, 96, 98,
   ]);
   expect(events.slice(-2)).toEqual([
     [96, "Checking duration, picture, frame rate and format"],
     [98, "Checking video and audio playback"],
+  ]);
+});
+
+it("measures only the selected source from the same bytes mounted for rendering", async () => {
+  const loadAsset = vi.fn(async (id: string) => new TextEncoder().encode("movie " + id));
+  const { options } = capture();
+  const measured = await renderVideo(project, inputs, { ...options, analyzerSourceId: "B", loadAsset });
+  expect(measured.analyzerSourceSha256).toBe(createHash("sha256").update("movie B").digest("hex"));
+  expect(loadAsset.mock.calls.map(args => args[0])).toEqual(["A", "B", "C"]);
+  const ordinary = await renderVideo(project, inputs, { ...options, loadAsset });
+  expect(ordinary).not.toHaveProperty("analyzerSourceSha256");
+  expect(loadAsset).toHaveBeenCalledTimes(6);
+});
+
+it("requests packet timing only for an audible, normal-speed zero-start clip", async () => {
+  const { options } = capture();
+  const clips = [
+    { assetId: "A", inPoint: 1 }, { assetId: "A" },
+    { assetId: "B", muted: true }, { assetId: "B", volume: 0 },
+    { assetId: "C", speed: 0.5 }, { assetId: "C", inPoint: 1 },
+  ].map((clip, start) => ({
+    id: String(start), track: "video", start, duration: 1, inPoint: 0, ...clip,
+  })) as EditProject["clips"];
+  await renderVideo({ ...project, clips }, inputs, options);
+  expect(engine.sourceProbe.mock.calls.map(args => args[3])).toEqual([true, false, false]);
+});
+
+it("limits terminal probes to that source's visible video cuts and the actual canvas rate", async () => {
+  const { options } = capture();
+  const assets = inputs.map((v, i) => ({ ...v, kind: i === 2 ? "audio" as const : "video" as const }));
+  const clips = [
+    { assetId: "A", start: 0, track: "video", speed: 0.5 },
+    { assetId: "A", start: 1, track: "audio" },
+    { assetId: "A", start: 2, track: "video", hidden: true },
+    { assetId: "B", start: 3, track: "video", muted: true },
+    { assetId: "C", start: 4, track: "audio" },
+  ].map(c => ({ id: String(c.start), inPoint: 0, duration: 1, ...c })) as EditProject["clips"];
+  await renderVideo({ ...project, clips }, assets, options);
+  expect(engine.sourceProbe.mock.calls.map(args => args[4])).toEqual([
+    { frameRate: 30, clips: [expect.objectContaining(clips[0])] },
+    { frameRate: 30, clips: [expect.objectContaining(clips[3])] },
+    undefined,
   ]);
 });
 

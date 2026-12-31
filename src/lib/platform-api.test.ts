@@ -1231,3 +1231,57 @@ describe("platform API transport", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("detached Style MP4 launch", () => {
+  const dispatch = { id: "request-1", ticket: "1".repeat(64) };
+  const recovery = "2".repeat(64);
+  const queued = () => Response.json({ status: "queued", dispatch, recovery });
+
+  it("allows the small worker launch to finish after navigation without sending private workspace details", async () => {
+    const send = vi.fn().mockResolvedValueOnce(queued()).mockResolvedValueOnce(new Response(null, { status: 202 }));
+    vi.stubGlobal("fetch", send);
+    const scope = await captureUploadRequestScope();
+    await expect(platformApi.stylePreview("proof", { scope }, true)).resolves.toEqual({ status: "rendering", jobId: dispatch.id });
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(send.mock.calls[1][1]).toMatchObject({
+      keepalive: true, credentials: "omit", redirect: "error", body: JSON.stringify(dispatch),
+    });
+    expect(send.mock.calls[1][1].headers).toEqual({ "Content-Type": "application/json" });
+  });
+
+  it.each(["rendering", "saving", "ready"])("recovers a lost reply for the exact %s job once", async status => {
+    const answer = { status, ...(status === "ready" ? { asset: { id: dispatch.id, name: "proof.mp4" } } : {}) };
+    const send = vi.fn().mockResolvedValueOnce(queued()).mockRejectedValueOnce(new TypeError("Reply lost"))
+      .mockResolvedValueOnce(Response.json({ ...answer, jobId: dispatch.id }));
+    vi.stubGlobal("fetch", send);
+    const scope = await captureUploadRequestScope();
+    await expect(platformApi.stylePreview("proof", { scope }, true)).resolves.toEqual({ ...answer, jobId: dispatch.id });
+    expect(send).toHaveBeenCalledTimes(3);
+    expect(send.mock.calls[2][1]).toMatchObject({ method: "DELETE", body: JSON.stringify({ ...dispatch, recovery }) });
+  });
+
+  it.each([
+    { status: "released" }, { status: "queued", jobId: dispatch.id },
+    { status: "rendering", jobId: "other" }, { status: "ready", jobId: dispatch.id },
+    { status: "ready", jobId: dispatch.id, asset: { id: "other" } },
+  ])("rejects a stale or unclaimed receipt without launching again", async receipt => {
+    const send = vi.fn().mockResolvedValueOnce(queued()).mockRejectedValueOnce(new TypeError("Reply lost"))
+      .mockResolvedValueOnce(Response.json(receipt));
+    vi.stubGlobal("fetch", send);
+    const scope = await captureUploadRequestScope();
+    await expect(platformApi.stylePreview("proof", { scope }, true)).rejects.toThrow("Reply lost");
+    expect(send).toHaveBeenCalledTimes(3);
+  });
+
+  it("cannot recover a response into a different brand", async () => {
+    const send = vi.fn().mockResolvedValueOnce(queued()).mockRejectedValueOnce(new TypeError("Reply lost"))
+      .mockImplementationOnce(async () => {
+        vi.stubGlobal("sessionStorage", { getItem: () => "switched" });
+        return Response.json({ status: "rendering", jobId: dispatch.id });
+      });
+    vi.stubGlobal("fetch", send);
+    const scope = await captureUploadRequestScope();
+    await expect(platformApi.stylePreview("proof", { scope }, true)).rejects.toThrow("Reply lost");
+    expect(send).toHaveBeenCalledTimes(3);
+  });
+});

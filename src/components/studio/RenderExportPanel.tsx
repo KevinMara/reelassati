@@ -1,3 +1,6 @@
+import { selectedAnalyzerMoments } from "@contracts/analyzer-return";
+import { analyzerMediaDigest } from "@/lib/analyzer-media";
+import { checkLibrarySource, libraryExportSource, registerLibraryExport } from "@/lib/register-library-export";
 import { editAttribution, editSourceAssetIds } from "@contracts/media-attribution";
 import { projectDisplayCaptions } from "@contracts/speech-cut-boundaries";
 import { useAuth } from "@/hooks/useAuth";
@@ -25,6 +28,7 @@ import { selectedBrand } from "@/lib/workspace-scope";
 import {
   deliverBrowserExport,
   type ExportDestination,
+  type BrowserRenderResult,
 } from "@/lib/export-delivery";
 import { useWorkspace } from "@/providers/workspace";
 import { CompactSelect } from "@/components/ui/compact-select";
@@ -53,7 +57,7 @@ export function RenderExportPanel({
 }) {
   const ui = useUiText();
   const { user } = useAuth();
-  const { workspace, updateWorkspace, getWorkspaceSnapshot, saving, error: workspaceError } = useWorkspace();
+  const { workspace, updateWorkspace, refreshProjectList, getWorkspaceSnapshot, saving, error: workspaceError } = useWorkspace();
   const attribution = editAttribution(project, workspace.assets);
   const sourceIds = editSourceAssetIds(project);
   const requiresMarking = Boolean(
@@ -95,10 +99,11 @@ export function RenderExportPanel({
   const briefJob = useRef<AbortController | null>(null);
   const [readingBrief, setReadingBrief] = useState(false);
   const [briefError, setBriefError] = useState("");
-  const pending = useRef<Awaited<
+  const pending = useRef<(BrowserRenderResult & Awaited<
     ReturnType<typeof import("@/lib/render-video").renderVideo>
-  > | null>(null);
+  >) | null>(null);
   const uploaded = useRef<Asset | null>(null);
+  const renderedFor = useRef<ReturnType<typeof libraryExportSource> | null>(null);
   const brandId = selectedBrand(workspace.profile.email.toLowerCase());
   const [openedFor] = useState({ id: project.id, requiresMarking });
   const workspaceChanged = Boolean(
@@ -175,14 +180,19 @@ export function RenderExportPanel({
       await verifyUploadRequestScope(scope);
       if (!pending.current) {
         const { renderVideo } = await import("@/lib/render-video");
+        const snapshot = structuredClone(project);
+        renderedFor.current = libraryExportSource(snapshot, workspace.assets);
+        const selected = !requiresMarking && actualDestination === "library"
+          ? selectedAnalyzerMoments(snapshot, workspace, scope) : undefined;
         const result = await renderVideo(
-          structuredClone(project),
+          snapshot,
           workspace.assets,
           {
             resolution,
             frameRate,
             format,
             signal: abort.current.signal,
+            ...(selected ? { analyzerSourceId: selected.sourceId } : {}),
             onProgress: (n, label) => {
               setProgress(n);
               setStage(label);
@@ -201,10 +211,24 @@ export function RenderExportPanel({
         // Keep the existing download fallback if an unmarked Library save fails.
         if (!requiresMarking && actualDestination === "library")
           setDownload(result.file);
+        // Keep this mapping with the finished file on a Library save retry.
+        // Neither the project nor its selection may be reread on that retry.
+        if (selected && result.analyzerSourceSha256 === selected.sourceDigest) {
+          const exportDigest = await analyzerMediaDigest(result.file, abort.current.signal);
+          if (exportDigest) pending.current = { ...result, analyzerReview: {
+            selected, sourceDigest: result.analyzerSourceSha256, exportDigest,
+          } };
+        }
       }
       const result = pending.current;
       assertTarget();
       await verifyUploadRequestScope(scope);
+      const registration = {
+        source: renderedFor.current!, scope, signal: abort.current.signal, assertTarget,
+        refreshProjectList, updateWorkspace,
+      };
+      let registered: Asset | null = null;
+      const retryingSave = !!uploaded.current;
       const delivery = await deliverBrowserExport(result, {
         destination: actualDestination,
         projectId: project.id,
@@ -213,6 +237,7 @@ export function RenderExportPanel({
           setStage("Saving to your Library");
           setProgress(99);
           assertTarget();
+          if (!uploaded.current) await checkLibrarySource(registration);
           uploaded.current ??= await platformApi.uploadAsset(
             result.file,
             "video",
@@ -225,16 +250,8 @@ export function RenderExportPanel({
           return uploaded.current;
         },
         save: async asset => {
-          await updateWorkspace(current => {
-            assertTarget();
-            return {
-              ...current,
-              assets: [asset, ...current.assets.filter(a => a.id !== asset.id)],
-              projects: current.projects.map(p =>
-                p.id === project.id ? { ...p, status: "review" as const } : p
-              ),
-            };
-          });
+          registered = await registerLibraryExport(registration, asset,
+            retryingSave && !getWorkspaceSnapshot().assets.some(a => a.id === asset.id));
         },
         download: async asset => {
           const bytes = await platformApi.downloadAsset(
@@ -248,7 +265,7 @@ export function RenderExportPanel({
       });
       assertTarget();
       setDownload(delivery.file);
-      setSaved(delivery.asset);
+      setSaved(registered ?? delivery.asset);
       setLocalDone(!delivery.asset);
       posthog?.capture("video_export_completed", {
         duration: result.duration,
@@ -445,7 +462,7 @@ export function RenderExportPanel({
         )}
         {error && (
           <p role="alert" className="text-sm text-destructive">
-            {error}
+            {ui(error)}
           </p>
         )}
         {workspaceChanged ? (
@@ -475,6 +492,14 @@ export function RenderExportPanel({
             >
               {ui("Open publisher")}
             </Link>
+            {saved.analyzerReturn && (
+              <Link
+                to={`/dashboard/analyze?asset=${encodeURIComponent(saved.id)}`}
+                className="mt-2 block rounded-lg border border-border p-3 text-center font-medium"
+              >
+                {ui("Review this export in Video Analyzer")}
+              </Link>
+            )}
           </div>
         ) : (
           <button

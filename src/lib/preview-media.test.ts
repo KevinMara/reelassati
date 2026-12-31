@@ -301,6 +301,32 @@ describe("preview media transport", () => {
     expect(media.pause).toHaveBeenCalledTimes(2);
   });
 
+  it("recues paused panels across the same WebM frame boundary even at sub-frame differences", () => {
+    const first = mediaMock();
+    const second = mediaMock();
+    first.currentTime = 54.249947;
+    second.currentTime = 54.242641;
+    const views = [first, second].map(createPreviewMediaTransport);
+    for (const transport of views) transport.sync(54.249947, 1, false);
+    expect([first.currentTime, second.currentTime]).toEqual([54.249947, 54.249947]);
+    for (const transport of views) transport.sync(54.241, 1, false, true);
+    expect([first.currentTime, second.currentTime]).toEqual([54.241, 54.241]);
+    for (const transport of views) transport.dispose();
+  });
+
+  it("respects a small explicit seek at quarter speed without chasing incidental playback drift", () => {
+    const media = mediaMock();
+    media.currentTime = 54.241;
+    media.paused = false;
+    const transport = createPreviewMediaTransport(media);
+    transport.sync(54.241, .25, true);
+    transport.sync(54.251, .25, true);
+    expect(media.currentTime).toBe(54.241);
+    transport.sync(54.251, .25, true, true);
+    expect(media.currentTime).toBe(54.251);
+    transport.dispose();
+  });
+
   it("performs accurate paused seeks and avoids restarting in-flight playback seeks", () => {
     const media = mediaMock();
     const transport = createPreviewMediaTransport(media);

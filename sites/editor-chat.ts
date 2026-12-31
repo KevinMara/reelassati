@@ -2,6 +2,7 @@ import {
   editorFontDirection,
   missingEditorFontCharacters,
 } from "../contracts/editor-fonts";
+import { assertGradeOnlyPlan, gradeOnlyTargets, parseGradeOnlyRequest } from "../contracts/grade-only";
 import { EDIT_CUT_GUIDANCE } from "../contracts/edit-cut-semantics";
 import {
   parseSpeechCutBoundaries,
@@ -14,10 +15,10 @@ import {
   resolveEditorPresetOperation,
 } from "../contracts/editor-preset-catalog";
 import { plannerPresetPayload } from "./planner-preset-payload";
+import { readSelectionRanges } from "../contracts/editor-selection-ranges";
 import {
-  readSelectionRanges,
-  assertActionWithinRanges,
-} from "../contracts/editor-selection-ranges";
+  assertChatTarget, explicitlySelectedOnly, missingClipSelection, needsClipSelection,
+} from "../contracts/editor-chat-targets";
 import { catalogSoundPeakSeconds, editorAudioCatalog } from "../contracts/editor-audio-catalog";
 import { chatCatalogGraphicCue, chatCatalogSound } from "./editor-chat-audio-cue";
 import {
@@ -36,7 +37,8 @@ import {
 } from "../contracts/editor-effect-catalog";
 import {
   normalizeEditStyleTemplate,
-  editTemplateDirection,
+  planningStyleContext,
+  projectWithActiveStyle,
   resolveEditStyleOperations,
   styleExampleUse,
   editStyleSourceAssetIds,
@@ -103,7 +105,7 @@ import {
 import { isPrimaryFootage } from "../contracts/timeline-layers";
 import { normalizeVisual, visualTransitions } from "../contracts/clip-visual";
 import { sharedCatalogPlacement } from "../contracts/shared-media-catalog";
-import { EDITOR_CHAT_PROMPT_LIMIT } from "../contracts/editor-chat";
+import { EDITOR_CHAT_CLIP_LIMIT, EDITOR_CHAT_PROMPT_LIMIT } from "../contracts/editor-chat";
 import {
   catalogColorLutCandidates,
   resolveCatalogColorLut,
@@ -167,6 +169,15 @@ export function parseEditorChatRequest(raw: unknown): EditorChatRequest {
     throw new EditorChatInputError("A valid chat request ID is required.");
   if (!text(value.projectId, 160))
     throw new EditorChatInputError("Choose an edit project.");
+  // A silent truncation would plan against a different set of targets.
+  const selected = value.selectedClipIds ?? [];
+  if (!Array.isArray(selected) || selected.some(id => typeof id !== "string" || !id.trim()))
+    throw new EditorChatInputError("Your edit changed. Please try again with the current timeline.");
+  const selectedClipIds = [...new Set<string>(selected)];
+  if (selectedClipIds.length > EDITOR_CHAT_CLIP_LIMIT)
+    throw new EditorChatInputError(
+      `Select up to ${EDITOR_CHAT_CLIP_LIMIT} clips or choose a time range.`
+    );
   if (
     typeof value.prompt !== "string" ||
     !value.prompt.trim() ||
@@ -248,9 +259,16 @@ export function parseEditorChatRequest(raw: unknown): EditorChatRequest {
   } catch {
     throw new EditorChatInputError("Choose valid section ranges.");
   }
+  const declared = object(value.range);
+  if (value.range != null && (
+    typeof declared.start !== "number" || !Number.isFinite(declared.start) ||
+    typeof declared.end !== "number" || !Number.isFinite(declared.end) ||
+    declared.start < 0 || declared.end <= declared.start ||
+    (ranges && ranges.some(r => r.start < Number(declared.start) || r.end > Number(declared.end)))
+  )) throw new EditorChatInputError("Choose valid section ranges.");
   const range = ranges?.length
     ? { start: ranges[0].start, end: ranges.at(-1)!.end }
-    : object(value.range);
+    : declared;
   const history: NonNullable<EditorChatRequest["history"]> = [];
   for (const entry of Array.isArray(value.history)
     ? value.history.slice(-12)
@@ -291,7 +309,7 @@ export function parseEditorChatRequest(raw: unknown): EditorChatRequest {
       ? { taskPreset: editorTaskPreset(value.taskPreset)!.id }
       : {}),
     maxCredits: Number(value.maxCredits),
-    selectedClipIds: uniqueStrings(value.selectedClipIds),
+    selectedClipIds,
     ...(Array.isArray(value.speechCutBoundaries)
       ? { speechCutBoundaries: parseSpeechCutBoundaries(value.speechCutBoundaries) }
       : {}),
@@ -332,8 +350,21 @@ export interface EditorChatContext {
   storyEvidence?: unknown;
 }
 
+export const CHAT_GRADE_CONFLICT =
+  "Return only numeric color adjustments covering the exact requested interval on the selected footage.";
+
+function chatGradeSelection(request: EditorChatRequest) {
+  const range = parseGradeOnlyRequest(request.prompt);
+  if (!range) return;
+  const contains = (r: { start: number; end: number }) => r.start <= range.start && r.end >= range.end;
+  if ((request.range && !contains(request.range)) || (request.ranges && !request.ranges.some(contains)))
+    throw new Error(CHAT_GRADE_CONFLICT);
+  return range;
+}
+
 export function editorChatModelContext(context: EditorChatContext) {
-  const { request, project, assets } = context;
+  const { request, assets } = context;
+  const project = projectWithActiveStyle(context.project);
   const speechCutBoundaries = verifiedSpeechCutBoundaries(project, request.speechCutBoundaries);
   const speechEvidence = buildEditorialSpeechEvidence(project, assets).map(segment => {
     if (!speechCutBoundaries.length) return segment;
@@ -448,15 +479,32 @@ export function editorChatModelContext(context: EditorChatContext) {
         : {}),
       ...(action.kind === "transcribe" ? { assetIds: action.assetIds } : {}),
     }));
+  let gradeOnly;
+  try {
+    const range = chatGradeSelection(request);
+    if (range) gradeOnly = {
+      range, targetClipIds: gradeOnlyTargets(project, range, request.selectedClipIds),
+      instruction: CHAT_GRADE_CONFLICT,
+    };
+  } catch {
+    throw new EditorChatInputError("Choose one exact color range inside the selected unlocked footage.");
+  }
+  const selectedClipIds = request.selectedClipIds ?? [];
+  if (needsClipSelection(request)) throw new EditorChatInputError(missingClipSelection);
+  // A queued instruction may outlive one or all of its selected clips.
+  if (selectedClipIds.some(id => !project.clips.some(clip => clip.id === id)))
+    throw new EditorChatInputError("Your edit changed. Please try again with the current timeline.");
   return {
     command: request.prompt,
+    ...(gradeOnly ? { gradeOnly } : {}),
     taskPreset: editorTaskPreset(request.taskPreset),
     executionMode: request.executionMode ?? "execute",
     maxCredits: request.maxCredits,
     completedEarlierSteps,
-    selectedClipIds: (request.selectedClipIds || []).filter(id =>
-      project.clips.some(clip => clip.id === id)
-    ),
+    selectedClipIds,
+    ...(selectedClipIds.length && explicitlySelectedOnly(request.prompt)
+      ? { restrictToSelectedClips: true }
+      : {}),
     selectedRange: request.range,
     selectedRanges: request.ranges,
     references: request.references,
@@ -494,13 +542,9 @@ export function editorChatModelContext(context: EditorChatContext) {
       ),
       sourceReviews: project.sourceReviews?.map(sourceReviewFacts),
       referenceStyleBrief: project.referenceStyleBrief,
-      editingStyle: normalizeEditStyleTemplate(project.editStyleTemplate)
-        ?.profile,
-      styleAdaptation: project.editStyleTemplate
-        ? editTemplateDirection(project.editStyleTemplate, request.prompt)
-        : undefined,
+      ...planningStyleContext(project.editStyleTemplate, request.prompt),
       ...(project.editStyleTemplate ? {
-        savedGraphicSources: savedGraphicSources(normalizeEditStyleTemplate(project.editStyleTemplate)),
+        savedGraphicSources: savedGraphicSources(normalizeEditStyleTemplate(project.editStyleTemplate), request.prompt),
       } : {}),
     },
     assets: candidates.map(
@@ -604,7 +648,7 @@ The current project.clips and validated source evidence are the authority for wh
 Every edit MUST be a complete nested action. Examples (replace IDs and times with actual project values):
 {"id":"cut","kind":"edit","label":"Trim ending","reason":"Remove measured dead air","scope":"requested","requestExcerpt":"trim ending","dependsOn":[],"operation":{"type":"trim","start":0,"end":8,"targetClipIds":["actual-clip-id"],"parameters":{"sourceIn":0}}}
 {"id":"remove","kind":"edit","label":"Remove selected callout","reason":"Requested removal","scope":"requested","requestExcerpt":"remove callout","dependsOn":[],"operation":{"type":"delete","start":0,"end":3,"targetClipIds":["actual-callout-id"],"parameters":{}}}
-Do not place type or targetClipIds beside kind. Do not use an operation string. Explicit IDs must exist; never guess IDs. Selected clips are context, not permission to change every clip. Selected ranges are a union: gaps between them are excluded. A selected time range is a hard boundary; plan only in-range actions and explain when a broader request needs the range cleared. Never emit actions you already know violate it.
+Do not place type or targetClipIds beside kind. Do not use an operation string. Explicit IDs must exist; never guess IDs. Selected clips give context. If restrictToSelectedClips is true, change only explicitly selected clips. Never add, substitute or infer a target. Selected ranges are a union: gaps between them are excluded. A selected time range is a hard boundary; plan only in-range actions and explain when a broader request needs the range cleared. Never emit actions you already know violate it.
 ${EDITOR_PRESET_GUIDANCE} Manual groups and audio/video links are distinct. Existing clips with the same valid linkId have explicitly linked AV timing. A trim, split, move, delete, pacing change, or partial-range style/audio segmentation must include every matching linked clip ID explicitly in operation.targetClipIds, with compatible source clocks. Never add a linked peer outside the requested scope or selected range; explain the constraint and have the user select that scope or unlink first. Whole-clip picture/style and sound controls may target only the requested member. Never silently expand target IDs or break a link.
 Kinds and fields:
 Graphic creation versus revision: use operation.type="graphic" and parameters.graphicMode="create" to add one. To revise an existing graphic use parameters.graphicMode="update", targetClipIds:[the exact unlocked graphic ID], start/end covering that graphic, and parameters.graphic with the fields to change. Existing design fields are preserved. For example replace a callout's words with {type:"graphic",targetClipIds:["actual-id"],start:0,end:3,parameters:{graphicMode:"update",graphic:{text:"Something New",animation:"slide",motion:[{at:0,x:35,y:30,scale:0.9,rotation:0,easing:"ease-out"},{at:0.2,x:50,y:30,scale:1,rotation:0,easing:"hold"},{at:0.85,x:50,y:30,scale:1,rotation:0,easing:"ease-in"},{at:1,x:65,y:30,scale:0.95,rotation:0}]}}}. Use actual target times. Do not invent update-graphic, animate, motion-path or text-replace operation types. To change a graphic's timing, use trim/move separately. A selected video is not a graphic target; new graphics use create.
@@ -632,7 +676,8 @@ export function normalizeEditorChatPlan(
   raw: unknown,
   context: EditorChatContext
 ): EditorChatResponse {
-  const { request, project, assets } = context;
+  const { request, assets } = context;
+  const project = projectWithActiveStyle(context.project);
   const output = object(raw);
   const speechBoundaries = verifiedSpeechCutBoundaries(project, request.speechCutBoundaries);
   const editorialNotes = normalizeEditorialNotes(output.editorialNotes);
@@ -853,7 +898,8 @@ export function normalizeEditorChatPlan(
                 reason: raw.reason ?? row.reason,
               },
             ],
-            project.editStyleTemplate
+            project.editStyleTemplate,
+            request.prompt
           )
         )[0];
         if (!operation)
@@ -1593,7 +1639,7 @@ export function normalizeEditorChatPlan(
           ...(splitClips ? { splitClips: true } : {}),
         };
       } else throw new Error("Reel cannot execute this action type.");
-      if (action) assertActionWithinRanges(action, request.ranges, project);
+      if (action) assertChatTarget(project, action, request);
     } catch (error) {
       action = undefined;
       addBlocked(
@@ -1639,6 +1685,20 @@ export function normalizeEditorChatPlan(
     );
     executable = executable.slice(0, replanIndex + 1);
   }
+  // Ordinary chat can contain unrelated actions. A standalone grade is one
+  // complete decision, including all of its shots and any linked audio peers.
+  try {
+    const range = chatGradeSelection(request);
+    if (range) {
+      const operations = executable.flatMap(a => a.kind === "edit" ? [a.operation] : []);
+      if (!Array.isArray(output.actions) || output.actions.length !== operations.length)
+        throw new Error(CHAT_GRADE_CONFLICT);
+      assertGradeOnlyPlan(project, range, operations, request.selectedClipIds);
+    }
+  } catch {
+    executable = [];
+    blockedReasons.push(CHAT_GRADE_CONFLICT);
+  }
   const finalCueReasons = executable.flatMap(action => cueReasons.has(action.id) ? [cueReasons.get(action.id)!] : []);
   const cueOnly = (finalCueReasons.length > 0 || cueFailure) && plannedSounds.length === rows.length;
   const cueNotes = cueOnly ? [] : finalCueReasons.length || cueFailure
@@ -1664,7 +1724,7 @@ export function normalizeEditorChatPlan(
     budgetExceeded: totalCredits > request.maxCredits,
     actions: executable,
     styleExampleUse: styleExampleUse(project.editStyleTemplate,
-      executable.flatMap(action => action.kind === "edit" ? [action.operation] : [])),
+      executable.flatMap(action => action.kind === "edit" ? [action.operation] : []), request.prompt),
     editTimeBasis: "original-timeline",
     blockedReasons,
     projectUpdatedAt: project.updatedAt,

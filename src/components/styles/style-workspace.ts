@@ -4,6 +4,7 @@ import {
   normalizeEditStyleTemplates,
   EDIT_STYLE_EXAMPLE_LIMIT,
   captureEditStyle,
+  editStyleSourceAssetIds,
   type EditStyleExample,
   type EditStyleTemplate,
 } from "@contracts/edit-style-template";
@@ -196,6 +197,115 @@ export function newWorkspaceStyle(kind: StyleKind, id: string): WorkspaceStyle {
   };
 }
 
+/** A detached MP4 may finish between opening the editor and saving.
+ * Only the preview of an unchanged native archive can be merged silently. */
+export function reconcileStyleDraft(
+  library: WorkspaceStyle[],
+  opened: WorkspaceStyle,
+  draft: WorkspaceStyle
+): WorkspaceStyle | undefined {
+  const matches = library.filter(
+    style => style.kind === opened.kind && style.value.id === opened.value.id
+  );
+  if (
+    matches.length !== 1 ||
+    draft.kind !== opened.kind ||
+    draft.value.id !== opened.value.id ||
+    styleKind(draft) !== styleKind(opened)
+  ) return;
+  const current = matches[0];
+  if (current === opened || JSON.stringify(current) === JSON.stringify(opened))
+    return draft;
+  if (
+    current.kind === "editing" &&
+    opened.kind === "editing" &&
+    opened.value.blueprint &&
+    draft.kind === "editing"
+  ) {
+    const { referenceAssetId: previous, ...original } = opened.value;
+    const { referenceAssetId, ...latest } = current.value;
+    if (
+      draft.value.referenceAssetId === previous &&
+      JSON.stringify(original) === JSON.stringify(latest)
+    ) return { ...draft, value: { ...draft.value, referenceAssetId } };
+  }
+}
+
+export function checkedStyleDraft(
+  workspace: WorkspaceDocument,
+  opened: WorkspaceStyle,
+  draft: WorkspaceStyle
+): WorkspaceStyle {
+  const library = workspaceStyles(workspace);
+  const checked = reconcileStyleDraft(library, opened, draft);
+  if (checked) return checked;
+  if (!library.some(s => s.kind === opened.kind && s.value.id === opened.value.id))
+    throw new Error(
+      "This style was removed. Create a new style to save your changes."
+    );
+  throw new Error("The saved style changed. Open it again before saving.");
+}
+
+// Archive IDs and uploaded examples refer to this Library. Signed URLs,
+// display names and measured durations can change without replacing a file.
+export function styleCopySources(
+  assets: Asset[],
+  style: WorkspaceStyle,
+  previous?: ReadonlyMap<string, string>
+): Map<string, string> {
+  const sources = new Map<string, string>();
+  if (style.kind !== "editing") return sources;
+  const value = style.value;
+  const ids = editStyleSourceAssetIds(
+    value.blueprint ? { ...value, referenceAssetId: undefined } : value
+  );
+  const videos = new Set(
+    value.examples?.filter(e => e.source === "reference").map(e => e.assetId)
+  );
+  if (!value.blueprint && value.referenceAssetId) videos.add(value.referenceAssetId);
+  const byId = new Map<string, Asset | null>();
+  for (const asset of assets) {
+    if (ids.has(asset.id))
+      byId.set(asset.id, byId.has(asset.id) ? null : asset);
+  }
+  for (const id of ids) {
+    const asset = byId.get(id);
+    const available = asset && asset.status === "ready" &&
+      (!videos.has(id) || asset.kind === "video");
+    sources.set(id, previous?.get(id) ?? (available
+      ? JSON.stringify([asset.kind, asset.size, asset.contentType, asset.createdAt])
+      : ""));
+  }
+  return sources;
+}
+
+export function styleCopyAvailable(
+  assets: Asset[],
+  style: WorkspaceStyle,
+  sources: ReadonlyMap<string, string>
+) {
+  const current = styleCopySources(assets, style);
+  return current.size === sources.size &&
+    [...current].every(([id, identity]) => identity && sources.get(id) === identity);
+}
+
+export function copyStyleDraft(
+  workspace: WorkspaceDocument,
+  draft: WorkspaceStyle,
+  sources: ReadonlyMap<string, string>,
+  id: string
+): WorkspaceStyle {
+  if (!styleCopyAvailable(workspace.assets, draft, sources))
+    throw new Error("A source file is unavailable.");
+  const copy = structuredClone(draft);
+  copy.value.id = id;
+  // A rendered MP4 belongs to the old Style and must not become a direct
+  // reference on the new one. The native archive itself stays editable.
+  if (copy.kind === "editing" && copy.value.blueprint)
+    delete copy.value.referenceAssetId;
+  return copy;
+}
+
 /** Updates only the matching library. Updating cannot resurrect a deleted style. */
 export function saveWorkspaceStyle(
   workspace: WorkspaceDocument,
@@ -204,7 +314,7 @@ export function saveWorkspaceStyle(
 ): WorkspaceDocument {
   const value =
     draft.kind === "editing"
-      ? normalizeEditStyleTemplate(draft.value)
+      ? normalizeEditStyleTemplate(draft.value, "form")
       : normalizeEditorSavedStyle(draft.value);
   if (!value) throw new Error("Use a style name of 1 to 60 characters.");
   if (draft.kind === "editing") {

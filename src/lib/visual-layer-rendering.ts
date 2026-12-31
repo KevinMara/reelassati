@@ -99,7 +99,10 @@ export function visualLayerSourceFilter(
   const padding = options.still
     ? ""
     : terminalVideoPadding(clip, options.metadata, frameRate);
-  const transform = visualRenderFilter(clip, { width, height });
+  const transform = visualRenderFilter(clip, { width, height }, {
+    frameRate,
+    firstSample: window ? clip.inPoint : firstSample,
+  });
   const boundedFade = (value: number) =>
     Math.min(
       clip.duration,

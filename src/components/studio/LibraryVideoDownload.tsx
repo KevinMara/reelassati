@@ -85,6 +85,7 @@ function ScopedDownload({
   const ui = useUiText();
   const { getWorkspaceSnapshot } = useWorkspace();
   const request = useRef<AbortController | null>(null);
+  const [percent, setPercent] = useState(0);
   const [state, setState] = useState<"idle" | "busy" | "failed" | VideoLink>(
     "idle"
   );
@@ -116,13 +117,17 @@ function ScopedDownload({
     if (request.current) return;
     const controller = new AbortController();
     request.current = controller;
+    setPercent(0);
     setState("busy");
     try {
       const link = await prepareLibraryVideoDownload(
         asset,
         scope,
         controller.signal,
-        current
+        current,
+        value => {
+          if (!controller.signal.aborted) setPercent(value);
+        }
       );
       if (!controller.signal.aborted) setState(link);
     } catch {
@@ -161,6 +166,9 @@ function ScopedDownload({
             : state === "failed"
               ? ui("Retry")
               : ui("Download video")}
+          {busy && percent > 0 && (
+            <span aria-live="off" className="tabular-nums">{percent}%</span>
+          )}
           <span className="sr-only"> · {asset.name}</span>
         </button>
       )}

@@ -4,7 +4,7 @@ import type {
   EditProject,
   WorkspaceDocument,
 } from "@contracts/workspace";
-import { EDITOR_PLANNING_PLACEHOLDER, type EditorChatAction } from "@contracts/editor-chat";
+import { EDITOR_PLANNING_PLACEHOLDER, type EditorChatAction, type EditorChatRequest } from "@contracts/editor-chat";
 import { editorEffectCatalog } from "@contracts/editor-effect-catalog";
 import {
   sharedCatalogPlanningAssets,
@@ -14,6 +14,7 @@ import type { CatalogOverlayPreflightOptions } from "@/lib/catalog-overlay-prefl
 
 const harness = vi.hoisted(() => ({
   workspace: undefined as unknown as WorkspaceDocument,
+  brand: "brand",
   cleanups: [] as Array<() => void>,
   effects: [] as Array<() => void>,
   update: vi.fn(),
@@ -48,7 +49,7 @@ vi.mock("@/lib/i18n/ui", () => ({ translateUi: (text: string) => text }));
 vi.mock("@/lib/timeline-media", () => ({
   timelineWaveform: (...args: unknown[]) => harness.waveform(...args),
 }));
-vi.mock("@/lib/workspace-scope", () => ({ selectedBrand: () => "brand" }));
+vi.mock("@/lib/workspace-scope", () => ({ selectedBrand: () => harness.brand }));
 vi.mock("@/providers/workspace", () => ({
   useWorkspace: () => ({
     workspace: harness.workspace,
@@ -88,6 +89,8 @@ vi.mock("@/lib/catalog-overlay-preflight", () => ({
     harness.overlayBinding(...args),
 }));
 
+import { normalizeEditorChatState } from "@contracts/editor-chat-state";
+import { editorChatTargetContext } from "@/lib/editor-chat-target";
 import { useEditorChat } from "./useEditorChat";
 import { activeEditorProjects, editorRunKey } from "@/lib/editor-run-lock";
 import { beginGradeRun } from "@/lib/grade-correction";
@@ -106,6 +109,7 @@ const savedMessage = () =>
 
 beforeEach(() => {
   vi.clearAllMocks();
+  harness.brand = "brand";
   harness.cleanups = [];
   harness.effects = [];
   activeEditorProjects.clear();
@@ -401,6 +405,600 @@ describe("Reel cancellation while persisting an action claim", () => {
     expect(savedMessage().status).toBe("completed");
     expect(savedMessage().plan!.actions[0].status).toBe("completed");
     expect(activeEditorProjects.size).toBe(0);
+  });
+});
+
+describe("continuing an addition while its parent awaits approval", () => {
+  function useWaitingAddition() {
+    const project = harness.workspace.projects[0];
+    const parent = savedMessage();
+    parent.request = {
+      requestId: parent.plan!.requestId, projectId: project.id, prompt: "Review the source",
+      mode: "ask", executionMode: "plan", maxCredits: 200,
+    };
+    parent.status = "planning";
+    const key = editorRunKey(scope.ownerEmail, scope.brandId, project.id);
+    activeEditorProjects.add(key);
+    const chat = useEditorChat(project, { onSeek: vi.fn() });
+    return enqueue(chat, key);
+  }
+
+  async function enqueue(chat: ReturnType<typeof useEditorChat>, key: string) {
+    await chat.send("Set the frame rate to 25", [], undefined, [], { executionMode: "execute" });
+    activeEditorProjects.delete(key);
+    savedMessage().status = "ready";
+    const current = () => harness.workspace.projects[0].editorChat!.messages.at(-1)!;
+    const dispatch = async () => {
+      chat.state.messages = harness.workspace.projects[0].editorChat!.messages;
+      harness.effects[1]();
+      await new Promise(resolve => setTimeout(resolve, 0));
+    };
+    await dispatch();
+    expect(harness.editorChat).not.toHaveBeenCalled();
+    harness.editorChat.mockImplementation(async request => ({
+      ...savedMessage().plan,
+      requestId: request.requestId,
+      projectUpdatedAt: harness.workspace.projects[0].updatedAt,
+      message: "Use 25 fps",
+      actions: [{
+        ...savedMessage().plan!.actions[0], kind: "settings", id: "frame-rate", frameRate: 25,
+        status: "pending", credits: 0,
+      }],
+    }));
+    return { chat, current, dispatch };
+  }
+
+  it.each(["success", "interrupted"] as const)(
+    "never redispatches a manually continued addition after %s", async outcome => {
+      const { chat, current, dispatch } = await useWaitingAddition();
+      if (outcome === "interrupted")
+        harness.editorChat.mockRejectedValueOnce(new Error("Connection lost"));
+      await chat.resume(current().id);
+      expect(harness.editorChat).toHaveBeenCalledOnce();
+      const saved = structuredClone(current());
+      expect(saved.status).toBe(outcome === "success" ? "completed" : "failed");
+      await chat.resume("message", undefined, true);
+      expect(savedMessage().status).toBe("completed");
+      await dispatch();
+      await dispatch();
+      expect(harness.editorChat).toHaveBeenCalledOnce();
+      expect(current()).toEqual(saved);
+      expect(harness.workspace.projects[0].revisions.filter(r => r.id === "chat-revision-frame-rate"))
+        .toHaveLength(outcome === "success" ? 1 : 0);
+    }
+  );
+
+  it("applies an untouched addition once with its original approval mode and credit cap", async () => {
+    const { chat, current, dispatch } = await useWaitingAddition();
+    const saved = structuredClone(current().request!);
+    await chat.setPreferences({ mode: "auto", maxCredits: 500 });
+    await chat.resume("message", undefined, true);
+    await dispatch();
+    await dispatch();
+    expect(harness.editorChat).toHaveBeenCalledOnce();
+    expect(harness.editorChat.mock.calls[0][0]).toMatchObject(saved);
+    expect(current()).toMatchObject({ status: "completed", mode: "ask", maxCredits: 200 });
+    expect(harness.workspace.projects[0].frameRate).toBe(25);
+    expect(harness.workspace.projects[0].revisions.filter(r => r.id === "chat-revision-frame-rate"))
+      .toHaveLength(1);
+  });
+
+  it("never overwrites the result of a manual continuation when stopping the parent", async () => {
+    const { chat, current } = await useWaitingAddition();
+    await chat.resume(current().id);
+    const completed = structuredClone(current());
+    chat.stop();
+    await Promise.resolve();
+    expect(current()).toEqual(completed);
+    expect(harness.editorChat).toHaveBeenCalledOnce();
+  });
+
+  it("does not submit a replacement body under the same saved user and assistant IDs", async () => {
+    const { chat, current, dispatch } = await useWaitingAddition();
+    const messages = harness.workspace.projects[0].editorChat!.messages;
+    for (const m of messages.slice(-2))
+      m.request = { ...m.request!, range: { start: 5, end: 9 } };
+    await chat.resume("message", undefined, true);
+    await dispatch();
+    expect(harness.editorChat).not.toHaveBeenCalled();
+    expect(current().status).toBe("stopped");
+  });
+
+  it("accepts unchanged saved data after storage reorders its properties", async () => {
+    const { chat, current, dispatch } = await useWaitingAddition();
+    current().request = Object.fromEntries(
+      Object.entries(current().request!).reverse()
+    ) as unknown as EditorChatRequest;
+    await chat.resume("message", undefined, true);
+    await dispatch();
+    expect(harness.editorChat).toHaveBeenCalledOnce();
+    expect(current().status).toBe("completed");
+  });
+
+  it("checks the latest limit after measuring audio for a queued request", async () => {
+    const { chat, current, dispatch } = await useWaitingAddition();
+    const project = harness.workspace.projects[0];
+    project.clips = [{ id: "c", assetId: "video" }] as EditProject["clips"];
+    project.sourceSpeech = [{
+      assetId: "video",
+      segments: [{ id: "s", text: "Hello", start: 0, end: 1, words: [{ text: "Hello", start: 0, end: 1 }] }],
+    }];
+    harness.waveform.mockImplementationOnce(async () => {
+      harness.workspace.projects[0].editorChat!.maxCredits = 50;
+      throw new Error("Offline");
+    });
+    await chat.resume("message", undefined, true);
+    await dispatch();
+    expect(harness.waveform).toHaveBeenCalledOnce();
+    expect(harness.editorChat).toHaveBeenCalledOnce();
+    expect(harness.editorChat.mock.calls[0][0].maxCredits).toBe(50);
+    expect(current().maxCredits).toBe(50);
+  });
+
+  it("respects a lower current limit on manual continuation before the first attempt", async () => {
+    const { chat, current } = await useWaitingAddition();
+    await chat.setPreferences({ mode: "auto", maxCredits: 50 });
+    await chat.resume(current().id);
+    expect(harness.editorChat).toHaveBeenCalledOnce();
+    expect(harness.editorChat.mock.calls[0][0]).toMatchObject({ mode: "ask", maxCredits: 50 });
+    expect(current()).toMatchObject({ mode: "ask", maxCredits: 50 });
+  });
+
+  it("uses a lower current credit cap for an unstarted addition", async () => {
+    const { chat, current, dispatch } = await useWaitingAddition();
+    await chat.setPreferences({ mode: "ask", maxCredits: 50 });
+    await chat.resume("message", undefined, true);
+    await dispatch();
+    expect(harness.editorChat).toHaveBeenCalledOnce();
+    expect(harness.editorChat.mock.calls[0][0].maxCredits).toBe(50);
+    expect(current().maxCredits).toBe(50);
+  });
+
+  it("does not resume another project's saved addition on this project", async () => {
+    const { chat, current } = await useWaitingAddition();
+    current().request!.projectId = "other-project";
+    const saved = structuredClone(current());
+    await chat.resume(current().id);
+    expect(harness.editorChat).not.toHaveBeenCalled();
+    expect(current()).toEqual(saved);
+  });
+
+  it.each(["attempted", "legacy", "different project", "mismatched ID", "changed prompt"] as const)(
+    "does not auto-submit a saved request that is %s", async reason => {
+      const { chat, current, dispatch } = await useWaitingAddition();
+      if (reason === "attempted") current().planningAttempted = true;
+      if (reason === "legacy") delete current().planningAttempted;
+      if (reason === "different project") current().request!.projectId = "other-project";
+      if (reason === "mismatched ID") current().request!.requestId = "other-request";
+      if (reason === "changed prompt") current().request!.prompt = "Replace the soundtrack";
+      await chat.resume("message", undefined, true);
+      await dispatch();
+      expect(harness.editorChat).not.toHaveBeenCalled();
+    }
+  );
+});
+
+describe("submitted clip selection", () => {
+  it.each(["resume", "recover"])("never launches an older replan that lost excluded time on %s", async mode => {
+    const message = savedMessage();
+    message.request = {
+      requestId: message.plan!.requestId, projectId: "project", mode: "ask", maxCredits: 200,
+      prompt: "Edit these two sections only.", range: { start: 0, end: 10 },
+      ranges: [{ start: 0, end: 2 }, { start: 8, end: 10 }],
+    };
+    message.plan!.actions = [{
+      id: "replan", kind: "replan", prompt: "Review source", credits: 5, label: "Replan",
+      status: mode === "recover" ? "interrupted" : "pending", scope: "requested", requestExcerpt: "Edit",
+      reason: "Source measured", dependsOn: [],
+      runtime: { request: { ...message.request, requestId: "request-0000000002", ranges: undefined } },
+    }];
+    const chat = useEditorChat(harness.workspace.projects[0], { onSeek: vi.fn() });
+    if (mode === "recover") await chat.recover("message", "replan");
+    else await chat.resume("message");
+    expect(harness.editorChat).not.toHaveBeenCalled();
+    expect(savedMessage().usedCredits).toBe(5);
+    expect(savedMessage().plan!.actions[0].status).toBe(mode === "recover" ? "interrupted" : "blocked");
+  });
+
+  it.each(["send", "queued", "resume"])("retains the original display on %s and sends only the IDs", async mode => {
+    const project = harness.workspace.projects[0];
+    const ids = ["first", "second"];
+    project.clips = ids.map((id, i) => ({
+      id, track: "video", assetId: "video", start: i * 5, duration: 5, inPoint: i * 5,
+      outPoint: (i + 1) * 5, color: "blue", label: "Original", locked: false,
+    }));
+    const key = editorRunKey(scope.ownerEmail, scope.brandId, project.id);
+    if (mode !== "send") activeEditorProjects.add(key);
+    const chat = useEditorChat(project, { onSeek: vi.fn() });
+    harness.editorChat.mockImplementation(async request => ({
+      ...savedMessage().plan, requestId: request.requestId, message: "Selected", actions: [],
+    }));
+    const messages = () => harness.workspace.projects[0].editorChat!.messages;
+    await chat.send("Only use these two shots", [], undefined, ids);
+    const user = messages().at(-2)!;
+    expect(user.inputDetails).toEqual([{
+      label: "Selected clip", value: "Original · 0.0–5.0s, Original · 5.0–10.0s",
+    }]);
+    if (mode !== "send") {
+      expect(harness.editorChat).not.toHaveBeenCalled();
+      activeEditorProjects.delete(key);
+      harness.workspace.projects[0].clips[0].label = "New name";
+      if (mode === "resume") {
+        chat.stop();
+        await chat.resume(messages().at(-1)!.id);
+      } else {
+        chat.state.messages = messages();
+        harness.effects[1]();
+        await new Promise(resolve => setTimeout(resolve, 0));
+      }
+    }
+    expect(harness.editorChat).toHaveBeenCalledOnce();
+    const planned = harness.editorChat.mock.calls[0][0];
+    expect(planned.selectedClipIds).toEqual(ids);
+    expect(JSON.stringify(planned)).not.toContain("Original");
+    expect(messages().at(-2)?.inputDetails).toEqual(user.inputDetails);
+    expect(messages().at(-1)?.inputDetails).toBeUndefined();
+  });
+});
+
+describe("continuity on return to a saved project", () => {
+  const savedText = "Your addition is saved. Resume it when you're ready.";
+  const key = editorRunKey(scope.ownerEmail, scope.brandId, "project");
+
+  it("keeps a second project's addition manual while the first project's run finishes", async () => {
+    const original = harness.workspace.projects[0];
+    savedMessage().status = "running";
+    const second = { ...original, id: "second", editorChat: undefined };
+    harness.workspace.projects.push(second);
+    const before = structuredClone(original);
+    activeEditorProjects.add(key);
+    const chat = useEditorChat(second, { onSeek: vi.fn(), externalBusy: true, busyElsewhere: true });
+    await chat.send("Set the frame rate to 25");
+    expect(harness.workspace.projects[0]).toEqual(before);
+    const child = harness.workspace.projects[1].editorChat!.messages.at(-1)!;
+    expect(child).toMatchObject({
+      pendingAddition: true, text: savedText, planningAttempted: false,
+      request: { projectId: second.id },
+    });
+    activeEditorProjects.delete(key);
+    await Promise.resolve();
+    for (const cleanup of harness.cleanups.splice(0)) cleanup();
+    useEditorChat(harness.workspace.projects[1], { onSeek: vi.fn() });
+    expect(harness.editorChat).not.toHaveBeenCalled();
+    expect(harness.update).toHaveBeenCalledOnce();
+  });
+
+  it("waits across an immediate planner to action handoff and ignores other workspaces", async () => {
+    savedMessage().status = "running";
+    activeEditorProjects.add(key);
+    useEditorChat(harness.workspace.projects[0], { onSeek: vi.fn() });
+    activeEditorProjects.delete(key);
+    activeEditorProjects.add(key);
+    const elsewhere = editorRunKey(scope.ownerEmail, "other", "project");
+    activeEditorProjects.add(elsewhere);
+    activeEditorProjects.delete(elsewhere);
+    await Promise.resolve();
+    expect(harness.update).not.toHaveBeenCalled();
+    activeEditorProjects.delete(key);
+    await Promise.resolve();
+    expect(harness.update).toHaveBeenCalledOnce();
+    expect(savedMessage().status).toBe("stopped");
+    expect(harness.editorChat).not.toHaveBeenCalled();
+  });
+
+  it("waits for the original local run and preserves its completed receipt", async () => {
+    const parent = savedMessage();
+    parent.status = "running";
+    activeEditorProjects.add(key);
+    const first = useEditorChat(harness.workspace.projects[0], { onSeek: vi.fn(), externalBusy: true });
+    await first.send("Set the frame rate to 25");
+    for (const cleanup of harness.cleanups.splice(0)) cleanup();
+    const before = structuredClone(harness.workspace.projects[0]);
+    useEditorChat(harness.workspace.projects[0], { onSeek: vi.fn(), externalBusy: true });
+    expect(harness.workspace.projects[0]).toEqual(before);
+    savedMessage().status = "completed";
+    savedMessage().text = "Review complete";
+    savedMessage().creditReceiptsComplete = true;
+    savedMessage().creditReceipts = [];
+    activeEditorProjects.delete(key);
+    await Promise.resolve();
+    expect(savedMessage()).toMatchObject({
+      status: "completed", text: "Review complete", creditReceiptsComplete: true,
+    });
+    expect(harness.workspace.projects[0].editorChat!.messages.at(-1)).toMatchObject({
+      pendingAddition: true, text: savedText, planningAttempted: false,
+    });
+    expect(harness.editorChat).not.toHaveBeenCalled();
+  });
+
+  it.each(["interrupted", "left", "other owner", "other brand"] as const)(
+    "reconciles an unfinished local operation only in its original mounted scope (%s)", async reason => {
+      const parent = savedMessage();
+      parent.status = "running";
+      parent.plan!.actions[0].status = "running";
+      activeEditorProjects.add(key);
+      useEditorChat(harness.workspace.projects[0], { onSeek: vi.fn() });
+      expect(harness.update).not.toHaveBeenCalled();
+      if (reason === "left") for (const cleanup of harness.cleanups) cleanup();
+      if (reason === "other owner") harness.workspace.profile.email = "second@example.com";
+      if (reason === "other brand") harness.brand = "second-brand";
+      activeEditorProjects.delete(key);
+      await Promise.resolve();
+      if (reason === "interrupted") {
+        expect(savedMessage()).toMatchObject({ status: "stopped", creditReceiptsComplete: false });
+        expect(savedMessage().plan!.actions[0].status).toBe("interrupted");
+      } else {
+        expect(harness.update).not.toHaveBeenCalled();
+        expect(savedMessage().status).toBe("running");
+      }
+      expect(harness.editorChat).not.toHaveBeenCalled();
+      expect(harness.provider).not.toHaveBeenCalled();
+    }
+  );
+
+  it("does not commit a second save for an already paused addition on each reopen", async () => {
+    const first = useEditorChat(harness.workspace.projects[0], { onSeek: vi.fn(), externalBusy: true });
+    await first.send("Change only my correction");
+    first.stop();
+    for (const cleanup of harness.cleanups.splice(0)) cleanup();
+    const writes = harness.update.mock.calls.length;
+    expect(harness.workspace.projects[0].editorChat!.messages.at(-1)?.text).toBe(savedText);
+    useEditorChat(harness.workspace.projects[0], { onSeek: vi.fn() });
+    expect(harness.update).toHaveBeenCalledTimes(writes);
+    expect(harness.editorChat).not.toHaveBeenCalled();
+  });
+});
+
+describe("the complete editor request at the save boundary", () => {
+  const ranges = [{ start: 0, end: 2 }, { start: 8, end: 10 }];
+  const range = { start: 0, end: 10 };
+  const sections = ranges.map((span, i) => ({
+    ...span, id: "s" + i, label: i ? "CTA" : "Hook",
+    kind: i ? "cta" as const : "hook" as const,
+  }));
+  const detail = editorChatTargetContext({ range, ranges, sections }).sectionReference!;
+  const assets = Array.from({ length: 8 }, (_, i) => ({ assetId: "asset-" + i }));
+  const text = (length: number) => ({ name: "notes.txt", text: "x".repeat(length) });
+  const full = [text(16000), text(16000), text(8000 - ("text" in detail ? detail.text.length : 0))];
+  const options = { executionMode: "plan" as const, ranges, effort: "balanced" as const };
+
+  it.each([false, true])("declines lossy references before saving or planning (busy=%s)", async externalBusy => {
+    const chat = useEditorChat(harness.workspace.projects[0], { onSeek: vi.fn(), externalBusy });
+    for (const refs of [
+      [...assets, detail],
+      [...full, text(1), detail],
+      [text(16001)],
+      [{ url: "https://example.test/" + "a".repeat(1980) }],
+    ]) {
+      expect(await chat.send("Only these sections", refs, range, [], options)).toBe(false);
+    }
+    expect(harness.update).not.toHaveBeenCalled();
+    expect(harness.editorChat).not.toHaveBeenCalled();
+    expect(harness.workspace.projects[0].editorChat!.messages).toHaveLength(1);
+    expect(activeEditorProjects.size).toBe(0);
+  });
+
+  // Multibyte text can reach the conversation's byte limit while all
+  // reference character counts still fit. Check the actual dispatch row.
+  const large = [
+    { name: "字".repeat(158) + "🔊 end", text: "示".repeat(16000) },
+    { name: "B", text: "例".repeat(16000) },
+    { name: "C", text: "字".repeat(8000) },
+  ];
+  it.each(["send", "queued", "resume"])("allows a complete multibyte draft without an oversized fourth copy on %s", async mode => {
+    const current = () => harness.workspace.projects[0];
+    const rows = () => current().editorChat!.messages;
+    const bytes = () => new TextEncoder().encode(JSON.stringify(rows())).length;
+    const key = editorRunKey(scope.ownerEmail, scope.brandId, current().id);
+    if (mode !== "send") activeEditorProjects.add(key);
+    const chat = useEditorChat(current(), { onSeek: vi.fn() });
+    let measured = 0;
+    harness.editorChat.mockImplementationOnce(async request => {
+      measured = bytes();
+      return { ...savedMessage().plan, requestId: request.requestId, message: "Selected", actions: [] };
+    });
+    expect(await chat.send("Only this title", large, undefined, [], { executionMode: "plan" })).toBe(true);
+    activeEditorProjects.delete(key);
+    if (mode === "queued") {
+      chat.state.messages = rows();
+      harness.effects[1]();
+      await new Promise(resolve => setTimeout(resolve, 0));
+    } else if (mode === "resume") {
+      chat.stop();
+      await chat.resume(rows().at(-1)!.id);
+    }
+    expect(harness.editorChat).toHaveBeenCalledOnce();
+    expect(measured).toBeGreaterThan(360000);
+    expect(measured).toBeLessThanOrEqual(400000);
+    expect(bytes()).toBeLessThanOrEqual(400000);
+    const original = harness.editorChat.mock.calls[0][0].references;
+    expect(original[0].name).toBe("字".repeat(158) + "…");
+    expect(original[0].text).toBe(large[0].text);
+    const reopened = normalizeEditorChatState(JSON.parse(JSON.stringify(current().editorChat)))!;
+    expect(reopened.messages.at(-2)?.references).toEqual(original);
+    expect(reopened.messages.at(-1)?.request?.references).toEqual(original);
+  });
+
+  it.each([false, true])("declines an unrepresentable draft without removing another message (busy=%s)", async externalBusy => {
+    const before = structuredClone(harness.workspace);
+    const chat = useEditorChat(harness.workspace.projects[0], { onSeek: vi.fn(), externalBusy });
+    await expect(chat.send("字".repeat(6000), large)).rejects.toThrow("saved chat limit");
+    expect(harness.editorChat).not.toHaveBeenCalled();
+    expect(harness.workspace).toEqual(before);
+    expect(activeEditorProjects.size).toBe(0);
+  });
+
+  it.each(["queued", "resume"])("holds a saved request if history grows before %s and permits one later attempt", async mode => {
+    const current = () => harness.workspace.projects[0];
+    const rows = () => current().editorChat!.messages;
+    const key = editorRunKey(scope.ownerEmail, scope.brandId, current().id);
+    activeEditorProjects.add(key);
+    const chat = useEditorChat(current(), { onSeek: vi.fn() });
+    expect(await chat.send("Use the notes", large, undefined, [], { executionMode: "plan" })).toBe(true);
+    activeEditorProjects.delete(key);
+    const pending = structuredClone(rows().at(-1)!);
+    const user = structuredClone(rows().at(-2)!);
+    // Material added to the earlier conversation fits while paused, but
+    // there is no space to copy that context into a new planning request.
+    rows().unshift(...["A", "B"].map(id => ({
+      id, role: "assistant" as const, status: "ready" as const, text: "字".repeat(6000),
+      createdAt: "2026-10-25T10:00:00Z",
+    })));
+    expect(new TextEncoder().encode(JSON.stringify(rows())).length).toBeLessThan(400000);
+    if (mode === "queued") {
+      chat.state.messages = rows();
+      harness.effects[1]();
+      await new Promise(resolve => setTimeout(resolve, 0));
+    } else {
+      chat.stop();
+      await chat.resume(pending.id);
+    }
+    expect(harness.editorChat).not.toHaveBeenCalled();
+    expect(rows().at(-1)).toMatchObject({
+      status: "stopped", planningAttempted: false, pendingAddition: true, usedCredits: 0,
+      request: pending.request,
+    });
+    expect(rows().at(-2)).toEqual(user);
+    for (const message of rows().slice(0, 2)) message.text = "Done";
+    harness.editorChat.mockRejectedValueOnce(Error("Offline"));
+    await chat.resume(pending.id);
+    expect(harness.editorChat).toHaveBeenCalledOnce();
+    expect(harness.editorChat.mock.calls[0][0]).toMatchObject(pending.request!);
+  });
+
+  it.each(["send", "queued", "resume"])("preserves eight references with exactly 40,000 characters through %s", async mode => {
+    const project = harness.workspace.projects[0];
+    const key = editorRunKey(scope.ownerEmail, scope.brandId, project.id);
+    if (mode !== "send") activeEditorProjects.add(key);
+    const chat = useEditorChat(project, { onSeek: vi.fn() });
+    harness.editorChat.mockImplementation(async request => ({
+      ...savedMessage().plan, requestId: request.requestId, message: "Selected", actions: [],
+    }));
+    const references = [...assets.slice(0, 4), ...full, detail];
+    expect(await chat.send("Only these sections", references, range, [], options)).toBe(true);
+    const current = harness.workspace.projects[0];
+    const reopened = normalizeEditorChatState(JSON.parse(JSON.stringify(current.editorChat)))!;
+    current.editorChat = reopened;
+    const user = reopened.messages.at(-2)!;
+    expect(user.references).toEqual(references);
+    expect(user.request).toMatchObject({ references, range, ...options });
+    if (mode !== "send") {
+      const queued = reopened.messages.at(-1)!;
+      expect(queued).toMatchObject({ pendingAddition: true, usedCredits: 0, planningAttempted: false });
+      expect(queued.request).toEqual(user.request);
+      expect(harness.editorChat).not.toHaveBeenCalled();
+      activeEditorProjects.delete(key);
+      if (mode === "resume") {
+        chat.stop();
+        const refreshed = useEditorChat(current, { onSeek: vi.fn() });
+        expect(harness.editorChat).not.toHaveBeenCalled();
+        await refreshed.resume(queued.id);
+      } else {
+        chat.state.messages = reopened.messages;
+        harness.effects[1]();
+        await new Promise(resolve => setTimeout(resolve, 0));
+      }
+      chat.state.messages = harness.workspace.projects[0].editorChat!.messages;
+      harness.effects[1]();
+      await new Promise(resolve => setTimeout(resolve, 0));
+    }
+    expect(harness.editorChat).toHaveBeenCalledOnce();
+    expect(harness.editorChat.mock.calls[0][0]).toMatchObject({
+      requestId: user.requestId, references, range, ...options, mode: "ask", maxCredits: 200,
+    });
+  });
+});
+
+describe("continuing a stopped local sound instruction", () => {
+  const prompt = "Mute only from 1.001 to 1.023 seconds.";
+  const ranges = [{ start: 0, end: 2 }, { start: 8, end: 10 }];
+  const range = { start: 0, end: 10 };
+  const assets = Array.from({ length: 7 }, (_, i) => ({ assetId: "asset-" + i }));
+  const detail = { name: "Hook + CTA", text: JSON.stringify({ selectedRanges: ranges }) };
+  const current = () => harness.workspace.projects[0];
+  const last = () => current().editorChat!.messages.at(-1)!;
+  function usePaused(text = prompt, plan = false) {
+    const project = current();
+    harness.workspace.assets[0].status = "ready";
+    project.clips = ["first", "other"].map((id, i) => ({
+      id, assetId: "video", track: "video", lane: i + 1,
+      label: "Scene", color: "blue", locked: false, start: 0, duration: 10, inPoint: 0, outPoint: 10,
+    }));
+    const key = editorRunKey(scope.ownerEmail, scope.brandId, project.id);
+    activeEditorProjects.add(key);
+    const chat = useEditorChat(project, { onSeek: vi.fn() });
+    return enqueue(chat, key, text, plan);
+  }
+  async function enqueue(chat: ReturnType<typeof useEditorChat>, key: string, text: string, plan: boolean) {
+    expect(await chat.send(text, [...assets, detail], range, ["first"], {
+      executionMode: plan ? "plan" : "execute", ranges,
+    })).toBe(true);
+    activeEditorProjects.delete(key);
+    chat.stop();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const saved = current();
+    saved.editorChat = normalizeEditorChatState(JSON.parse(JSON.stringify(saved.editorChat)));
+    saved.editorChat!.maxCredits = 15;
+    expect(last()).toMatchObject({ status: "stopped", pendingAddition: true, planningAttempted: false, usedCredits: 0 });
+    expect(harness.editorChat).not.toHaveBeenCalled();
+    expect(current().revisions).toHaveLength(0);
+  }
+
+  it("applies only the original selection once on manual resume, preserving history, scope and the lower cap", async () => {
+    await usePaused();
+    const chat = useEditorChat(current(), { onSeek: vi.fn() }), id = last().id;
+    const before = structuredClone(current());
+    await Promise.all([chat.resume(id), chat.resume(id)]);
+    expect(harness.editorChat).not.toHaveBeenCalled();
+    expect(harness.provider).not.toHaveBeenCalled();
+    expect(harness.analyzeMedia).not.toHaveBeenCalled();
+    expect(current().editorChat!.maxCredits).toBe(15);
+    expect(current().editorChat!.messages.slice(0, -1)).toEqual(before.editorChat!.messages.slice(0, -1));
+    expect(last()).toMatchObject({ id, status: "completed", usedCredits: 0, creditReceipts: [],
+      creditReceiptsComplete: true, selectedClipIds: ["first"], range, ranges });
+    expect(last().pendingAddition).toBeUndefined();
+    expect(current().clips[0].audioMix?.gainKeys).toHaveLength(4);
+    expect(current().clips[1]).toEqual(before.clips[1]);
+    expect(current().revisions).toHaveLength(2);
+    expect(activeEditorProjects.size).toBe(0);
+  });
+
+  it.each(["gap", "missing", "locked", "changed", "brand", "interrupted", "receipt"])(
+    "holds an unsafe paused mute without dispatch or a new receipt (%s)", async reason => {
+      await usePaused(reason === "gap" ? "Mute only from 3 to 4 seconds." : prompt);
+      const chat = useEditorChat(current(), { onSeek: vi.fn() });
+      if (reason === "missing") current().clips.shift();
+      if (reason === "locked") current().clips[0].locked = true;
+      if (reason === "changed") current().editorChat!.messages.at(-2)!.text += " changed";
+      if (reason === "brand") harness.brand = "different";
+      if (reason === "interrupted") harness.update.mockRejectedValueOnce(Error("Workspace changed"));
+      if (reason === "receipt") last().usedCredits = 5;
+      const before = structuredClone(current());
+      await chat.resume(last().id);
+      expect(harness.editorChat).not.toHaveBeenCalled();
+      expect(current()).toEqual(before);
+      expect(activeEditorProjects.size).toBe(0);
+    }
+  );
+
+  it.each(["attempted", "legacy", "plan"])("keeps the existing planner path and identity for %s", async reason => {
+    await usePaused(prompt, reason === "plan");
+    const chat = useEditorChat(current(), { onSeek: vi.fn() });
+    const row = last();
+    if (reason !== "plan") {
+      row.pendingAddition = undefined;
+      row.planningAttempted = reason === "attempted" ? true : undefined;
+      row.usedCredits = 5;
+    }
+    const original = structuredClone(row.request);
+    harness.editorChat.mockRejectedValueOnce(Error("Planning unavailable"));
+    await chat.resume(row.id);
+    expect(harness.editorChat).toHaveBeenCalledOnce();
+    const planned = harness.editorChat.mock.calls[0][0];
+    if (reason !== "plan") expect(planned).toEqual(original);
+    else expect(planned).toMatchObject({ requestId: original!.requestId, maxCredits: 15, executionMode: "plan" });
+    expect(current().revisions).toHaveLength(0);
+    expect(current().clips[0].audioMix).toBeUndefined();
   });
 });
 

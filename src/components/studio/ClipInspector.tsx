@@ -164,8 +164,8 @@ function AudioMixControls({
                 <input
                   type="number"
                   min={0}
-                  max={sourceLimit}
-                  step={0.01}
+                  max={Math.max(sourceLimit, key.at)}
+                  step="any"
                   className={field}
                   value={key.at}
                   disabled={clip.locked}
@@ -201,7 +201,7 @@ function AudioMixControls({
                   type="number"
                   min={0}
                   max={2}
-                  step={0.05}
+                  step="any"
                   className={field}
                   value={Number(key.gain.toFixed(3))}
                   disabled={clip.locked}

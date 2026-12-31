@@ -851,6 +851,37 @@ const contextNote: Record<InterfaceLanguage, string> = {
   th: "ดูตัวอย่างเพื่อตรวจสอบว่าสามารถเข้าใจเนื้อหาช่วงนี้ได้โดยไม่ต้องดูส่วนอื่น",
 };
 
+const opening: Record<InterfaceLanguage, [string, string]> = {
+  en: ["Preview from the start", "Include the original opening"],
+  it: ["Anteprima dall’inizio", "Includi l’inizio originale"],
+  es: ["Vista previa desde el inicio", "Incluir el inicio original"],
+  fr: ["Aperçu depuis le début", "Inclure le début d’origine"],
+  de: ["Vorschau ab Anfang", "Originalanfang einbeziehen"],
+  pt: ["Prévia desde o início", "Incluir o início original"],
+  nl: ["Voorbeeld vanaf het begin", "Oorspronkelijk begin opnemen"],
+  pl: ["Podgląd od początku", "Dołącz oryginalny początek"],
+  ro: ["Previzualizare de la început", "Include începutul original"],
+  tr: ["Baştan önizle", "Orijinal başlangıcı dahil et"],
+  uk: ["Переглянути з початку", "Додати оригінальний початок"],
+  ru: ["Предпросмотр с начала", "Включить исходное начало"],
+  ar: ["معاينة من البداية", "تضمين البداية الأصلية"],
+  hi: ["शुरुआत से पूर्वावलोकन देखें", "मूल शुरुआत शामिल करें"],
+  ja: ["最初からプレビュー", "元の冒頭を含める"],
+  ko: ["처음부터 미리 보기", "원본의 시작 부분 포함"],
+  zh: ["从头预览", "保留原视频的开头"],
+  vi: ["Xem trước từ đầu", "Giữ phần mở đầu gốc"],
+  da: ["Forhåndsvis fra starten", "Medtag den oprindelige start"],
+  sv: ["Förhandsgranska från början", "Ta med originalets inledning"],
+  no: ["Forhåndsvis fra starten", "Ta med den opprinnelige starten"],
+  fi: ["Esikatsele alusta", "Sisällytä alkuperäinen alku"],
+  cs: ["Náhled od začátku", "Zahrnout původní začátek"],
+  hu: ["Előnézet az elejétől", "Az eredeti kezdés megtartása"],
+  el: ["Προεπισκόπηση από την αρχή", "Συμπερίληψη της αρχικής εισαγωγής"],
+  he: ["תצוגה מקדימה מההתחלה", "כלול את הפתיחה המקורית"],
+  id: ["Pratinjau dari awal", "Sertakan bagian awal asli"],
+  th: ["ดูตัวอย่างตั้งแต่ต้น", "รวมช่วงต้นของวิดีโอต้นฉบับ"],
+};
+
 const closingCard: Record<InterfaceLanguage, string> = {
   en: "Include the original end card",
   it: "Includi la schermata finale originale",
@@ -1011,6 +1042,8 @@ export const clippingUi = Object.fromEntries(
     locale,
     {
       ...Object.fromEntries(keys.map((key, index) => [key, values[index]])),
+      [opening.en[0]]: opening[locale as InterfaceLanguage][0],
+      [opening.en[1]]: opening[locale as InterfaceLanguage][1],
       [closingCard.en]: closingCard[locale as InterfaceLanguage],
       [languageNote.en]: languageNote[locale as InterfaceLanguage],
       [contextNote.en]: contextNote[locale as InterfaceLanguage],

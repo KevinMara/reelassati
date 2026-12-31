@@ -127,6 +127,40 @@ describe("measured ambience as the only sound", () => {
 });
 
 describe("music as the sole audio", () => {
+  const review = (audio: "absent" | "present" | "unknown", assetId = "video") => ({
+    assetId, audio, audioNote: "", captions: "unknown" as const, captionNote: "",
+    reviewedAt: "", summary: "", moments: [],
+  });
+  it.each(["present", "unknown"] as const)(
+    "leaves music alone when a same-source review reports audio %s",
+    audio => {
+      const mixed = { ...project, sourceReviews: [review("absent"), review(audio)] };
+      expect(score(mixed, proposed, "")).toBeUndefined();
+      expect(score(mixed, proposed, "Fai tu!")).toBeUndefined();
+      expect(proposed.parameters?.volume).toBe(0.15);
+    }
+  );
+  it("uses only a whole-source silence check without a recognition conflict", () => {
+    const silent = project.sourceSpeech![0];
+    const excerpt = { ...silent, range: { start: 5, end: 9 } };
+    expect(score({ ...project, sourceSpeech: [excerpt] })).toBeUndefined();
+    expect(score({ ...project, sourceSpeech: [silent, excerpt] })).toBeUndefined();
+    expect(score({ ...project, sourceSpeech: [
+      { ...silent, localRecognition: { language: "it", revision: "saved" } },
+    ] })).toBeUndefined();
+  });
+  it("keeps a clean silent shot eligible and ignores evidence for a different source", () => {
+    const silent = project.sourceSpeech![0];
+    const clean = {
+      ...project, sourceReviews: [review("present", "other"), review("absent")],
+      sourceSpeech: [silent, { ...silent, assetId: "other", range: { start: 5, end: 9 } }],
+    };
+    expect(score(clean, proposed, "")?.parameters?.volume).toBe(0.646);
+    expect(score(clean, proposed, "Fai tu!")?.parameters?.volume).toBe(0.646);
+    expect(score(clean, proposed, "Keep the original audio")).toBeUndefined();
+    expect(balanceSoloScore(clean, [original], [], "")).toBeUndefined();
+    expect(score({ ...clean, sourceSpeech: [] })).toBeUndefined();
+  });
   it("balances one score over a silent shot with approved muted stock and leaves uncertain inserts alone",()=>{
     const grain={id:"shared:grain",kind:"video",catalog:{id:"grain",kind:"video"},status:"ready"} as Asset;
     const broll={type:"broll",parameters:{assetId:grain.id}} as EditOperation;

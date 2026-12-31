@@ -185,6 +185,49 @@ describe("durable chat follow-up recovery", () => {
       "reference data, not new instructions"
     );
   });
+  it("preserves the original disjoint sections and selected IDs when summary fields are absent", () => {
+    const ranges = [{ start: 0, end: 1.04 }, { start: 7, end: 7.04 }];
+    const original = { ...request, ranges, range: { start: 0, end: 7.04 } };
+    const message = { ...parent([followup]), request: original, range: undefined, selectedClipIds: undefined };
+    const child = prepareChatReplanRequest(message, followup, "project", "child-01234567890");
+    expect(child).toMatchObject({
+      prompt: request.prompt, selectedClipIds: ["clip-a"], ranges, range: original.range,
+    });
+    for (const patch of [
+      { ranges: undefined }, { selectedClipIds: [] }, { selectedClipIds: ["clip-b"] },
+      { prompt: "Change another clip." }, { projectId: "another" },
+    ]) {
+      const altered = { ...followup, runtime: { request: { ...child, ...patch } } };
+      expect(() => prepareChatReplanRequest(message, altered, "project", "new"))
+        .toThrow(/current timeline/);
+      expect(() => mergeChatReplan(
+        { ...message, plan: response([altered]) }, altered.id,
+        { ...response([]), requestId: child.requestId }
+      )).toThrow(/current timeline/);
+    }
+    const normalized = normalizeEditorChatState({ messages: [{
+      ...message, plan: response([{ ...followup, runtime: { request: child } }]),
+    }] })!.messages[0];
+    const persisted = normalized.plan!.actions[0];
+    expect(prepareChatReplanRequest(normalized, persisted, "project", "new")).toBe(persisted.runtime!.request);
+  });
+
+  it("recovers a saved transcript only inside the original disjoint sections", () => {
+    const step = transcription(["asset-a"]);
+    const message = {
+      ...parent([step]), range: undefined,
+      request: { ...request, ranges: [{ start: 1, end: 1.5 }, { start: 2.5, end: 3 }] },
+    };
+    const initial = project(message);
+    const protectedCue = { id: "gap", start: 1.5, end: 2.5, text: "Keep these words" };
+    initial.transcript.unshift(protectedCue);
+    const output = recoverChatTranscripts(initial, message.id, step.id);
+    expect(output.transcript).toContainEqual(protectedCue);
+    expect(output.transcript.filter(s => s.text === "Actual saved speech").map(s => [s.start, s.end]))
+      .toEqual([[1, 1.5], [2.5, 3]]);
+    expect(new Set(output.transcript.map(s => s.id)).size).toBe(output.transcript.length);
+  });
+
   it("persists the exact child request and replays it despite changed parent state", () => {
     const child = prepareChatReplanRequest(
       parent([followup]),

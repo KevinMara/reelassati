@@ -21,10 +21,16 @@ export function consumeAuthNext(fallback?: string | null): string {
 
 const reopen = "/dashboard/reopen-project";
 
+// Analyzer creates UUIDs directly. Other editors also use project-prefixed
+// IDs. Both routes carry a locator only, with ownership resolved on return.
+export function isSavedProjectId(id: string) {
+  return /^(?:project-[a-zA-Z0-9_-]{1,120}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/.test(id);
+}
+
 function projectId(search: string) {
   const values = new URLSearchParams(search).getAll("project");
   const id = values[0];
-  return values.length === 1 && /^project-[a-zA-Z0-9_-]{1,120}$/.test(id)
+  return values.length === 1 && isSavedProjectId(id)
     ? id : undefined;
 }
 
