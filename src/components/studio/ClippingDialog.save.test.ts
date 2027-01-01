@@ -4,6 +4,7 @@ import { transformSync } from "esbuild";
 import { describe, expect, it, vi } from "vitest";
 import type { Asset, WorkspaceDocument } from "@contracts/workspace";
 import * as shorts from "@contracts/short-clips";
+import * as direction from "@contracts/editorial-direction";
 import * as clipping from "@/lib/clipping-project";
 import * as identity from "@/lib/short-project-id";
 import * as shortCanvas from "@/lib/short-canvas";
@@ -11,6 +12,7 @@ import * as canvasSampling from "@/lib/short-canvas-sampling";
 import * as subtitles from "@/lib/subtitle-files";
 import * as shortRelease from "@/lib/short-speech-release";
 import * as shortOpening from "@/lib/short-speech-opening";
+import * as shortEnding from "@/lib/short-speech-ending";
 import { shortSpeechWarning } from "@/lib/speech-cut-safety";
 import { buildRenderPlan } from "@/lib/render-plan";
 
@@ -49,6 +51,7 @@ const initial = () => ({
 
 function dialog(start = initial(), preview?: {
   player: EventTarget; read: typeof shortOpening.readShortOpening;
+  ending?: typeof shortEnding.readShortEnding;
 }) {
   const state = {
     local: start, remote: structuredClone(start), beforeWrite: () => {}, beforeRead: () => {},
@@ -80,6 +83,7 @@ function dialog(start = initial(), preview?: {
     return { type, props };
   };
   const modules: Record<string, unknown> = {
+    "@contracts/editorial-direction":direction,
     react: {
       useState: slot, useRef: (current: unknown) => slot({ current })[0],
       useMemo: (f: () => unknown) => f(), useEffect: () => {},
@@ -93,6 +97,8 @@ function dialog(start = initial(), preview?: {
     "@/lib/short-speech-release": shortRelease,
     "@/lib/short-speech-opening": preview
       ? { ...shortOpening, readShortOpening: preview.read } : shortOpening,
+    "@/lib/short-speech-ending": preview?.ending
+      ? { ...shortEnding, readShortEnding: preview.ending } : shortEnding,
     "@/providers/workspace": { useWorkspace: () => ({
       workspace: state.local, capabilities: {}, updateWorkspace: writes,
       getWorkspaceSnapshot: () => state.local,
@@ -224,7 +230,8 @@ it("extends only a verified recording's final response and saves the chosen cloc
 
 describe("previewing the source before the first subtitle", () => {
   const opening = "1\n00:00:00,550 --> 00:00:03,000\nMy sister was there.";
-  const setup = async (read: typeof shortOpening.readShortOpening) => {
+  const setup = async (read: typeof shortOpening.readShortOpening,
+    ending?: typeof shortEnding.readShortEnding, track = opening) => {
     vi.stubGlobal("window", globalThis);
     vi.stubGlobal("VideoFrame", class {});
     vi.stubGlobal("OfflineAudioContext", class {});
@@ -238,11 +245,84 @@ describe("previewing the source before the first subtitle", () => {
       closest: () => panel, getAttribute: () => null,
       getBoundingClientRect: () => ({ top: 80 - panel.scrollTop, bottom: 256 - panel.scrollTop, height: 176 }),
     });
-    const ui = dialog(workspace, { player, read });
-    await ui.load(opening);
+    const ui = dialog(workspace, { player, read, ending });
+    await ui.load(track);
     const option = () => elements(ui.rows()[0]).filter(n => n.props.type === "checkbox")[1];
     return { ui, option, panel, player };
   };
+  const imported = "1\n00:00:00,550 --> 00:00:08,500\nMy sister was there.";
+  it.each([true, false])("keeps explicit choices at either edge independently, ending first %s", async first => {
+    try {
+      const read = vi.fn(async () => true);
+      const ending = vi.fn(async () => true);
+      const { ui, player } = await setup(read, ending, imported);
+      const check = (finish: boolean) => {
+        const label = elements(ui.rows()[0]).find(n => n.type === "label" &&
+          text(n).includes(finish ? "Include the extra time" : "Include the original opening"));
+        return label && elements(label).find(n => n.props.type === "checkbox");
+      };
+      expect(check(true)).toBeUndefined();
+      expect(ending).not.toHaveBeenCalled();
+      for (const finish of [first, !first]) {
+        const before = ui.ranges();
+        ui.buttons(finish ? "Preview past the cut" : "Preview from the start")[0].props.onClick!();
+        await vi.waitFor(() => expect(check(finish)?.props.checked).toBe(false), { interval: 5 });
+        expect(player.currentTime).toBeCloseTo(finish ? 6.9 : 0);
+        expect(ui.ranges()).toEqual(before);
+        check(finish)!.props.onChange!({ target: { checked: true } });
+        expect(check(finish)?.props.checked).toBe(true);
+      }
+      expect(ui.ranges()).toEqual([[0, 10]]);
+      check(true)!.props.onChange!({ target: { checked: false } });
+      expect(ui.ranges()).toEqual([[0, 8.5]]);
+      expect(check(false)?.props.checked).toBe(true);
+      check(true)!.props.onChange!({ target: { checked: true } });
+      check(false)!.props.onChange!({ target: { checked: false } });
+      expect(check(true)?.props.checked).toBe(true);
+      expect(ui.ranges()).toEqual([[.55, 10]]);
+      check(false)!.props.onChange!({ target: { checked: true } });
+      expect(ending).toHaveBeenCalledTimes(1);
+      await ui.save(0);
+      expect(ui.errors()).toEqual([]);
+      expect(ui.state.remote.projects[0].clips[0]).toMatchObject({ inPoint: 0, outPoint: 10 });
+      expect(ui.state.remote.projects[0].transcript[0]).toMatchObject({ start: .55, end: 8.5 });
+    } finally { vi.unstubAllGlobals(); }
+  });
+  it("ignores an earlier audition when the user types a clock or replaces the subtitle track", async () => {
+    try {
+      let finish!: (value: boolean) => void;
+      const read = vi.fn(() => new Promise<boolean>(resolve => { finish = resolve; }));
+      const { ui, option } = await setup(async () => false, read, imported);
+      ui.buttons("Preview past the cut")[0].props.onClick!();
+      await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(1), { interval: 5 });
+      elements(ui.rows()[0]).filter(n => n.props.type === "number")[1].props.onChange!({ target: { value: "9" } });
+      finish(true);
+      await Promise.resolve();
+      expect(option()).toBeUndefined();
+      expect(ui.buttons("Preview past the cut")).toHaveLength(0);
+      expect(ui.ranges()).toEqual([[.55, 9]]);
+      await ui.load(imported);
+      ui.buttons("Preview past the cut")[0].props.onClick!();
+      await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2), { interval: 5 });
+      await ui.load(imported.replace("sister", "mother"));
+      finish(true);
+      await Promise.resolve();
+      expect(option()).toBeUndefined();
+      expect(ui.ranges()).toEqual([[.55, 8.5]]);
+    } finally { vi.unstubAllGlobals(); }
+  });
+  it("leaves a failed ending decode available for listening without suggesting a different cut", async () => {
+    try {
+      const read = vi.fn(async () => { throw new Error("unsupported"); });
+      const { ui, option, player } = await setup(async () => false, read, imported);
+      ui.buttons("Preview past the cut")[0].props.onClick!();
+      await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(1), { interval: 5 });
+      expect(player.play).toHaveBeenCalledOnce();
+      expect(option()).toBeUndefined();
+      await ui.save(.55);
+      expect(ui.state.remote.projects[0].clips[0]).toMatchObject({ inPoint: .55, outPoint: 8.5 });
+    } finally { vi.unstubAllGlobals(); }
+  });
   it("uses the requested opening only after playing the source and explicit choice", async () => {
     try {
       const read = vi.fn(async () => true);
@@ -403,6 +483,21 @@ describe("Create shorts with a same-range imported correction", () => {
     } finally {
       Object.defineProperty(Intl, "Segmenter", { value: segmenter, configurable: true });
     }
+  });
+  it("uses the last complete thought even when the introduction is short", async () => {
+    const ui = dialog();
+    const introduction = "My name is Sandra. I came from Guyana in 1995.";
+    const rest = "And when I was little, I always wanted to come to America.";
+    await ui.load(original.replace("Which setting should I check?", introduction+" "+rest));
+    const title = elements(ui.rows()[0]).find(n => n.type === "input" && !n.props.type)!;
+    expect(title.props.value).toBe(introduction);
+  });
+  it("shows truncation instead of implying a clipped quote is a complete sentence", async () => {
+    const ui = dialog();
+    await ui.load(original.replace("Which setting should I check?", "Eventually, Aitchison was able to hear the clearance from ATC to make an emergency landing at Southampton Airport in Hampshire."));
+    const title = elements(ui.rows()[0]).find(n => n.type === "input" && !n.props.type)!;
+    expect(title.props.value).toMatch(/landing…$/u);
+    expect(String(title.props.value).length).toBeLessThanOrEqual(100);
   });
   it("ends a generated long title at a complete question without rewriting the transcript", async () => {
     const ui = dialog();
@@ -597,5 +692,145 @@ describe("Create shorts with a same-range imported correction", () => {
     expect(ui.errors()).toHaveLength(1);
     expect(ui.buttons("Open in editor")).toHaveLength(0);
     expect(winner.projects[0].transcript).toHaveLength(2);
+  });
+});
+
+describe("an editable margin after an ordinary full portrait preview", () => {
+  const spoken = "1\n00:00:01,000 --> 00:00:04,000\nThe result.";
+  const setup = async () => {
+    const pixels = new Uint8ClampedArray(360 * 192 * 4);
+    for (let i = 3; i < pixels.length; i += 4) pixels[i] = 255;
+    pixels.fill(255, (101 * 360 + 130) * 4, (101 * 360 + 230) * 4);
+    const media = { ...asset, duration: 10, width: 720, height: 1280, size: 4000,
+      url: "blob:local", createdAt: "first" };
+    const workspace = initial();
+    workspace.assets = [media];
+    let next: VideoFrameRequestCallback | undefined;
+    const player = Object.assign(new EventTarget(), {
+      currentTime: 0, paused: false, seeking: false, readyState: 4, playbackRate: 1,
+      src: media.url, currentSrc: media.url, getAttribute: () => media.url, duration: 10,
+      videoWidth: 720, videoHeight: 1280, closest: () => null,
+      play: vi.fn(async () => {}), pause: vi.fn(),
+      requestVideoFrameCallback: vi.fn((f: VideoFrameRequestCallback) => { next = f; return 73; }),
+      cancelVideoFrameCallback: vi.fn(() => { next = undefined; }),
+    });
+    const close = vi.fn();
+    vi.stubGlobal("window", globalThis);
+    vi.stubGlobal("document", { createElement: () => ({ getContext: () => ({
+      drawImage: () => {}, getImageData: () => ({ data: pixels }),
+    }) }) });
+    vi.stubGlobal("VideoFrame", class {
+      timestamp = Math.round(player.currentTime * 1e6);
+      displayWidth = 720;
+      displayHeight = 1280;
+      close = close;
+    });
+    const ui = dialog(workspace, { player, read: async () => false });
+    await ui.load(spoken);
+    expect(ui.ranges()).toEqual([[1, 4]]);
+    const option = () => {
+      const label = elements(ui.rows()[0]).find(n => n.type === "label" && text(n).includes("Move captions into"));
+      return label && elements(label).find(n => n.props.type === "checkbox");
+    };
+    const tick = (i: number) => {
+      const f = next;
+      next = undefined;
+      player.currentTime = 1 + i / 25;
+      f?.(0, { presentedFrames: 100 + i, mediaTime: player.currentTime,
+        width: media.width, height: media.height } as VideoFrameCallbackMetadata);
+    };
+    const preview = async () => {
+      ui.buttons("Preview")[0].props.onClick!();
+      for (let i = 0; i < 75; i++) tick(i);
+      await vi.waitFor(() => expect(option()?.props.checked).toBe(false), { interval: 5 });
+    };
+    const save = async () => {
+      ui.buttons("Create shorts")[0].props.onClick!();
+      await vi.waitFor(() => expect(ui.buttons("Import subtitle file")[0].props.disabled).toBe(false),
+        { interval: 5 });
+    };
+    const edge = (value: string) => elements(ui.rows()[0]).filter(n => n.props.type === "number")[1]
+      .props.onChange!({ target: { value } });
+    return { ui, player, media, close, tick, preview, option, save, edge };
+  };
+
+  it("adds only a confirmed margin to the new short and leaves the saved edit alone on reuse", async () => {
+    try {
+      for (const enabled of [false, true]) {
+        const { ui, option, preview, save, close } = await setup();
+        expect(option()).toBeUndefined();
+        await preview();
+        expect(close).toHaveBeenCalledTimes(75);
+        option()!.props.onChange!({ target: { checked: true } });
+        expect(option()!.props.checked).toBe(true);
+        option()!.props.onChange!({ target: { checked: enabled } });
+        await save();
+        expect(ui.errors()).toEqual([]);
+        expect(option()).toBeUndefined();
+        const prior = structuredClone(ui.state.remote.projects[0]);
+        expect(prior.captionAppearance).toEqual(enabled ? { margin: 9 } : undefined);
+        expect(prior.transcript[0]).toMatchObject({ start: 0, end: 3, text: "The result." });
+        expect(prior.clips[0]).toMatchObject({ fit: "contain", inPoint: 1, outPoint: 4 });
+        await save();
+        expect(ui.errors()).toEqual([]);
+        expect(ui.state.remote.projects).toEqual([prior]);
+      }
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it("invalidates old offers on a manual edit, even when reverted, a new subtitle file or changed source", async () => {
+    try {
+      const { ui, option, preview, edge } = await setup();
+      await preview();
+      edge("4.1");
+      expect(option()).toBeUndefined();
+      edge("4");
+      expect(option()).toBeUndefined();
+      await preview();
+      await ui.load(spoken);
+      expect(option()).toBeUndefined();
+      await preview();
+      ui.state.local = { ...ui.state.local, assets: [{ ...ui.state.local.assets[0], url: "blob:other" }] };
+      expect(option()).toBeUndefined();
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it("ignores individual cue playback, interrupted previews and unreadable frames without blocking play", async () => {
+    try {
+      const { ui, option, player, tick, edge } = await setup();
+      ui.buttons("Transcript")[0].props.onClick!();
+      const cue = elements(ui.rows()[0]).find(n => n.type === "button" &&
+        elements(n).some(e => e.type === "bdi" && text(e) === "The result."));
+      cue!.props.onClick!();
+      expect(player.play).toHaveBeenCalledTimes(1);
+      expect(player.requestVideoFrameCallback).not.toHaveBeenCalled();
+      ui.buttons("Preview")[0].props.onClick!();
+      for (let i = 0; i < 74; i++) tick(i);
+      expect(option()).toBeUndefined();
+      edge("4.1");
+      expect(player.cancelVideoFrameCallback).toHaveBeenCalledWith(73);
+      tick(74);
+      expect(option()).toBeUndefined();
+      vi.stubGlobal("VideoFrame", class { constructor() { throw new Error("Unreadable"); } });
+      ui.buttons("Preview")[0].props.onClick!();
+      tick(0);
+      expect(player.play).toHaveBeenCalledTimes(3);
+      expect(option()).toBeUndefined();
+      expect(ui.errors()).toEqual([]);
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it("refuses a confirmed move when the source dimensions change during the write", async () => {
+    try {
+      const { ui, preview, option, save } = await setup();
+      await preview();
+      option()!.props.onChange!({ target: { checked: true } });
+      ui.state.beforeWrite = () => {
+        ui.state.local = { ...ui.state.local, assets: [{ ...ui.state.local.assets[0], width: 1080 }] };
+      };
+      await save();
+      expect(ui.errors()).toContain("Your edit changed. Please try again with the current timeline.");
+      expect(ui.state.remote.projects).toEqual([]);
+    } finally { vi.unstubAllGlobals(); }
   });
 });

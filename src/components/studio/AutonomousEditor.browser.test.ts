@@ -36,7 +36,7 @@ const chrome = [
 // Exercise the actual editor, retry restoration, deadlines, cache and still
 // sampler offline. Replace the decoder, provider and persistent workspace.
 const runEditor =
-  (testCase: "retry" | "protected-picture" | "mute") =>
+  (testCase: "retry" | "protected-picture" | "mute" | "pillarbox") =>
   async () => {
     const built = await build({
       stdin: {
@@ -90,6 +90,17 @@ const runEditor =
           const project={id:"project",title:"Test",platform:"instagram",aspectRatio:"9:16",duration:8,playhead:0,
             clips:[clip],transcript:[],proposedChanges:[],revisions:[],qualitySignals:[],
             editorChat:{mode:"ask",messages:[input,failure],maxCredits:200}};
+          if(scenario.startsWith("boxed")){
+            window.retry=undefined;window.scans=0;project.template="blank";project.editorChat.messages=[];
+            asset.createdAt=createdAt;
+            if(scenario==="boxed-framed")clip.fit="contain";
+            if(scenario==="boxed-retry"){
+              window.retry="failed";
+              input.inputDetails=[autoEditDirectionInput("Automatic"),...autoEditOptionInputs({
+                duration:{mode:"none"},ending:true,captions:false,stock:false})];
+              project.editorChat.messages=[input,failure];
+            }
+          }
           if(scenario==="grade-analyzer")project.analyzerOptimization={
             version:1,assetId:asset.id,createdAt,sourceDuration:8,brief:"ANALYZER OPTIMIZATION BRIEF"
           };
@@ -151,6 +162,7 @@ const runEditor =
               if (
                 (args.importer.endsWith("AutonomousEditor.tsx") &&
                   mocks.has(args.path)) ||
+                (args.importer.endsWith("pillarbox-fit.ts") && args.path === "./pillarbox-scan") ||
                 (args.importer.endsWith("planning-stills.ts") &&
                   args.path === "./timeline-media")
               )
@@ -163,11 +175,14 @@ const runEditor =
             export const getUiLocale=()=>"en",useUiText=()=>key=>key;
             export const selectedBrand=()=>"brand";
             export const useWorkspace=()=>({workspace:window.ws,capabilities:window.caps,getWorkspaceSnapshot:()=>window.ws,
+              canSubmitForWorkspace:scope=>window.scenario!=="stale-document"&&scope.ownerId==="owner"&&
+                scope.ownerEmail===window.ws.profile.email&&scope.brandId===selectedBrand(),
               updateWorkspace:async fn=>window.ws=fn(window.ws)});
             export const captureUploadRequestScope=async()=>({ownerId:"owner",ownerEmail:"qa@example.invalid",brandId:"brand"});
             export const verifyUploadRequestScope=async()=>{};
             export const resolveAutonomousSourceMetadata=async()=>[],mergeAutonomousSourceMetadata=assets=>assets;
             export const createAutonomousPreparationCache=()=>({}),savedSourceSpeech=()=>undefined;
+            export const findSavedAutonomousReview=()=>undefined;
             export const prepareAutonomousSources=async({project,sourceMode,sources,transcribe,review})=>{
               window.preparedFrom=sourceMode??"full";
               if(["review-limit","large-limit"].includes(window.scenario)&&!sourceMode)await review(sources[0]);
@@ -183,7 +198,17 @@ const runEditor =
               args[8]({id:"released-review",status:"released",credits:0});
               throw Object.assign(new PlatformApiError("Busy"),{status:429,reason:"provider_rate_limited"});
             };
-            export const measureLabelChanges=async()=>[],measureShotLight=async()=>"";
+            export const measureLabelChanges=async()=>[],measureShotLight=async(...args)=>{
+              if(window.scenario.startsWith("boxed"))args[5]?.();
+              return "";
+            };
+            export const inspectPillarbox=async()=>{
+              window.scans++;
+              if(window.scenario==="boxed-followup")window.messages().push({
+                id:"next",role:"user",text:"Keep the framing.",createdAt:new Date().toISOString()
+              });
+              return {columns:192,frames:240};
+            };
             export const TIMELINE_MEDIA_LIMITS={imageBytes:50000,videoBytes:50000,sourcePixels:1000000,videoSeconds:30,decoders:2};
             export const cachedTimelineThumbnails=()=>undefined;
             export const timelineThumbnails=async(_,times)=>["missing","swallowed"].includes(window.scenario)?[]:
@@ -197,6 +222,13 @@ const runEditor =
                 throw Object.assign(new PlatformApiError("The edit plan is incomplete. No edit was applied."),{
                   status:504,...(released?{releasedPlanTimeoutReceiptId:"plan-timeout"}:{})
                 });
+              }
+              if(window.scenario.startsWith("boxed")){
+                options.onCreditReceipt?.(window.scenario==="boxed-stale" ? undefined :
+                  {id:"plan-1",status:"settled",credits:5});
+                return {changes:[{id:"grade",type:"style",label:"Contrast",reason:"Match exposure",start:0,end:8,
+                  targetClipIds:["clip"],status:"proposed",parameters:{contrast:1.04}}],
+                  summary:"Adjusted the contrast.",provenance:{}};
               }
               if(window.scenario.startsWith("grade")||window.scenario==="protected-picture"||window.scenario.startsWith("selected-")){
                 const changes=[{id:"color-only",label:"Selective exposure",reason:"Match this shot",type:"style",start:3,end:6,
@@ -248,6 +280,56 @@ const runEditor =
       await page.waitForFunction("Boolean(window.choice())", {
         timeout: 10000,
       });
+      if (testCase === "pillarbox") {
+        const note = "Enlarged the picture by trimming only the black side borders.";
+        const project = async () => await page.evaluate("window.ws.projects[0]") as import("@contracts/workspace").EditProject;
+        for (const scenario of ["boxed", "boxed-estimate", "boxed-stale", "boxed-followup", "boxed-framed", "boxed-directed", "boxed-retry"]) {
+          await render("window.configure('" + scenario + "')");
+          const cached = scenario === "boxed-estimate" || scenario === "boxed-stale";
+          const applied = scenario === "boxed" || scenario === "boxed-estimate";
+          if (cached) {
+            await page.type("textarea", "Fai tu");
+            await page.evaluate("window.clickAction('Estimate credits')");
+            await waitDone(1);
+            await page.waitForFunction(
+              "[...document.querySelectorAll('button')].some(b=>b.textContent.includes('Build my edit')&&!b.disabled)"
+            );
+            const preview = await project();
+            expect(preview.clips[0].visual).toBeUndefined();
+            expect(preview.revisions).toHaveLength(0);
+            expect(preview.editorChat?.messages.at(-1)?.status).toBe("ready");
+            expect(preview.editorChat?.messages.at(-1)?.activity?.notices ?? []).not.toContain(note);
+            const copy = await page.evaluate("document.body.innerText");
+            expect(copy).toContain(scenario === "boxed-stale" ? "Credit total unavailable" : "Credits used · 5");
+            expect(copy).toMatch(/Build my edit\s*· 0 credits/);
+            expect(copy).not.toMatch(/5–5|15–15/);
+          }
+          if (scenario === "boxed-stale")
+            await render("window.messages().push({id:'later',role:'user',text:'Keep my framing.',createdAt:new Date().toISOString()})");
+          if (scenario === "boxed-directed") await page.type("textarea", "Keep the original framing.");
+          await page.evaluate("window.clickAction('Build my edit')");
+          await waitDone(cached ? 2 : 1);
+          const saved = await project();
+          const reply = saved.editorChat?.messages.filter(m => m.role === "assistant").at(-1);
+          // The stub supplies no scene decisions. Keep that warning even if the picture fits.
+          expect(reply?.status, scenario).toBe("partial");
+          expect(reply?.activity?.notices).toContain("Content decisions need review: 1.");
+          expect(saved.clips[0].visual?.scale, scenario).toBe(applied ? 2.3 : undefined);
+          expect(saved.clips[0].contrast).toBe(1.04);
+          expect(saved.revisions).toHaveLength(2);
+          expect(saved.revisions[0].clips[0].visual).toBeUndefined();
+          expect(saved.revisions[1].autoEditKeys).toHaveLength(1);
+          expect(saved.proposedChanges.map(c => [c.id, c.parameters, c.status]))
+            .toEqual([["grade", { contrast: 1.04 }, "accepted"]]);
+          expect(reply?.activity?.appliedTypes).toEqual(["style"]);
+          expect(reply?.activity?.notices?.includes(note) ?? false).toBe(applied);
+          if (applied) expect(reply?.activity?.planSummary).toBeUndefined();
+          expect(await page.evaluate("[window.sent.length,window.reviewCalls,window.scans]"))
+            .toEqual([1, 0, cached || applied || scenario === "boxed-followup" ? 1 : 0]);
+        }
+        expect(pageErrors).toEqual([]);
+        return;
+      }
       if (testCase === "mute") {
         await render("window.configure('new');window.caps.ai=false;window.reopen()");
         await page.type("textarea", "Mute only the selected sound.");
@@ -271,6 +353,17 @@ const runEditor =
         expect(saved.revisions).toHaveLength(2);
         expect(saved.editorChat?.messages.at(-1)).toMatchObject({
           status: "completed", usedCredits: 0, activity: { appliedTypes: ["audio"] },
+        });
+        await render("window.configure('new');window.caps.ai=false;window.reopen()");
+        await page.type("textarea",'Add only the caption "Look here" from 2 to 4 seconds.');
+        expect(await page.evaluate("document.body.innerText")).toContain("0 credits");
+        expect(await page.evaluate("document.body.innerText")).not.toContain("Estimate credits");
+        await page.evaluate("window.clickAction('Add captions')");
+        await waitDone(1);
+        const captioned = await page.evaluate("window.ws.projects[0]") as import("@contracts/workspace").EditProject;
+        expect(captioned.transcript).toMatchObject([{start:2,end:4,text:"Look here"}]);
+        expect(captioned.editorChat?.messages.at(-1)).toMatchObject({
+          status: "completed", usedCredits: 0, activity: { appliedTypes: ["caption"] },
         });
         expect(await page.evaluate("[window.sent.length,window.reviewCalls]")).toEqual([0,0]);
         expect(pageErrors).toEqual([]);
@@ -311,6 +404,14 @@ const runEditor =
         );
         expect(await page.evaluate("window.sent.length")).toBe(0);
       }
+      await render("window.configure('stale-document')");
+      await page.evaluate("window.clickAction('Build my edit')");
+      await waitDone(1);
+      expect(await page.evaluate("window.messages().at(-1).status")).toBe("failed");
+      expect(await page.evaluate("window.messages().at(-1).text")).toContain("Reopen the intended workspace");
+      expect(await page.evaluate("window.preparedFrom")).toBeNull();
+      expect(await page.evaluate("window.reviewCalls")).toBe(0);
+      expect(await page.evaluate("window.sent")).toEqual([]);
       await render("window.configure()");
       expect(await page.evaluate("window.choice().checked")).toBe(false);
       expect(
@@ -367,7 +468,7 @@ const runEditor =
       );
       expect(
         await page.evaluate("window.messages().at(-1).activity.steps")
-      ).toContain("K3 planned from sampled frames.");
+      ).toContain("Reel planned from sampled frames.");
       expect(
         await page.evaluate("window.messages().at(-2).inputDetails")
       ).toContainEqual({
@@ -441,9 +542,11 @@ const runEditor =
           expect(saved.editorChat?.messages.at(-1)?.text).toContain("This change needs an explicit timeline decision.");
         }
       }
+      expect(await page.evaluate("document.body.innerText")).not.toContain("Stills have no sound.");
       // The large source becomes eligible only in the same editor, after
       // verification and a confirmed release. Explicit consent still applies.
       await render("window.configure('large-limit')");
+      expect(await page.evaluate("document.body.innerText")).toContain("Stills have no sound.");
       expect(await page.evaluate("Boolean(window.choice())")).toBe(false);
       await page.evaluate("window.clickAction('Build my edit')");
       await waitDone(1);
@@ -451,6 +554,10 @@ const runEditor =
       expect(await page.evaluate("window.choice()?.checked")).toBe(false);
       expect(await page.evaluate("window.sent.length")).toBe(0);
       await render("window.choice().click()");
+      const frameNote = await page.evaluate("document.body.innerText");
+      expect(frameNote).toContain("It skips a new audio review.");
+      expect(frameNote).not.toContain("Leave off for full video.");
+      expect(frameNote).not.toContain("Large videos are reviewed");
       await page.evaluate("window.clickAction('Continue edit')");
       await waitDone(2);
       expect(await page.evaluate("window.reviewCalls")).toBe(1);
@@ -572,5 +679,11 @@ it.skipIf(!chrome)(
 it.skipIf(!chrome)(
   "offers a timed mute with no AI service, review or planner charge",
   runEditor("mute"),
+  90000
+);
+
+it.skipIf(!chrome)(
+  "applies a verified phone fit only to the current Build and keeps the grade proposal unchanged",
+  runEditor("pillarbox"),
   90000
 );

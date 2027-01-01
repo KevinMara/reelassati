@@ -42,7 +42,9 @@ import type {
   TrendPlatform,
   TrendScope,
 } from "@contracts/trends";
+import { UNCONFIRMED_EDITORIAL_DELIVERY } from "@contracts/action-tariff";
 import { customTrendResearchCreditCost } from "@contracts/pricing";
+import { quoteWorkspace } from "@/lib/quote-workspace";
 import { platformApi } from "@/lib/platform-api";
 import { useWorkspace } from "@/providers/workspace";
 import { usePrivacyPreferences } from "@/components/compliance/PrivacyChoices";
@@ -273,8 +275,15 @@ function Metric({
 }
 
 export default function TrendsPage() {
+  const { workspace } = useWorkspace();
+  const owner = quoteWorkspace(workspace.profile.email);
+  return <TrendsWorkspace key={JSON.stringify([owner.ownerEmail, owner.brandId])} />;
+}
+
+function TrendsWorkspace() {
   const ui = useUiText();
   const { workspace, updateWorkspace, saving } = useWorkspace();
+  const quotedFor = quoteWorkspace(workspace.profile.email);
   const [weeklyFeed, setWeeklyFeed] = useState<TrendFeedResponse | null>(null);
   const [customFeed, setCustomFeed] = useState<TrendFeedResponse | null>(null);
   const [activeFeedKind, setActiveFeedKind] = useState<"weekly" | "custom">(
@@ -292,7 +301,7 @@ export default function TrendsPage() {
   const [contentType, setContentType] = useState<TrendContentType>("overall");
   const [objective, setObjective] = useState<TrendObjective>("overall");
   const [region, setRegion] = useState("Global");
-  const [researchLanguage, setResearchLanguage] = useState("");
+  const [researchLanguage, setResearchLanguage] = useState(workspace.profile.contentLanguage || "en");
   const [platformFilter, setPlatformFilter] = useState<"all" | TrendPlatform>(
     "all"
   );
@@ -523,8 +532,9 @@ export default function TrendsPage() {
 
   const runResearch = async (event: FormEvent) => {
     event.preventDefault();
+    if (researching) return;
     const scope: TrendScope = {
-      query: query.trim() || "hyperviral organic brand promotion",
+      query: query.trim(),
       platform: researchPlatform,
       contentType,
       objective,
@@ -535,7 +545,7 @@ export default function TrendsPage() {
     setResearching(true);
     setResearchError(null);
     try {
-      const result = await platformApi.researchTrends(scope);
+      const result = await platformApi.researchTrends(scope, { quotedFor });
       setCustomFeed(result);
       setActiveFeedKind("custom");
       setPlatformFilter("all");
@@ -544,7 +554,7 @@ export default function TrendsPage() {
       setResearchError(
         cause instanceof Error
           ? cause.message
-          : "The custom trend research could not be completed. No credits were used."
+          : UNCONFIRMED_EDITORIAL_DELIVERY
       );
     } finally {
       setResearching(false);
@@ -635,6 +645,7 @@ export default function TrendsPage() {
                     {ui("Topic, niche, product, or audience")}
                   </span>
                   <input
+                    maxLength={140}
                     value={query}
                     onChange={event => setQuery(event.target.value)}
                     placeholder={ui("Leave blank for an overall scan")}
@@ -702,6 +713,7 @@ export default function TrendsPage() {
                     {ui("Region")}
                   </span>
                   <input
+                    maxLength={60}
                     value={region}
                     onChange={event => setRegion(event.target.value)}
                     className="w-full rounded-lg border border-border bg-background px-3 py-2.5 text-sm outline-none focus:ring-2 focus:ring-primary/30"
@@ -712,11 +724,8 @@ export default function TrendsPage() {
                     {ui("Language")}
                   </span>
                   <input
-                    value={
-                      researchLanguage ||
-                      workspace.profile.contentLanguage ||
-                      "en"
-                    }
+                    maxLength={32}
+                    value={researchLanguage}
                     onChange={event => setResearchLanguage(event.target.value)}
                     className="w-full rounded-lg border border-border bg-background px-3 py-2.5 text-sm outline-none focus:ring-2 focus:ring-primary/30"
                   />

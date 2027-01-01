@@ -169,3 +169,46 @@ describe("Analyzer selected actions", () => {
     }
   );
 });
+
+describe("selected button wording", () => {
+  function bound(action: string, ids = ["end"]) {
+    const p = structuredClone(project(ids, false, true));
+    const sources = structuredClone(workspace);
+    const handoff = p.analyzerOptimization!;
+    const rows = sources.analyzerReports![0].result.recommendations!.filter(row => ids.includes(row.id));
+    const last = rows.find(row => row.id === "end")!;
+    last.action = action;
+    last.label = "Rewrite the button";
+    handoff.selection!.actions = rows;
+    handoff.brief = analyzerActionLines(rows, true, false, origin).join("\n");
+    return analyzerSelection(p, handoff.brief, sources)!;
+  }
+  const layer = (kind = "text", text = "Original wording", secondaryText?: string) =>
+    ({ ...end, type: "graphic", parameters: { graphic: { kind, text, secondaryText } } } as EditOperation);
+  it.each([
+    "Riformulare il pulsante (es. 'LEGGI') o riprendere la dicitura del video per coerenza semantica.",
+    "Riscrivi solo la dicitura del bottone finale.",
+    "Rewrite the CTA button label for clarity.",
+    "Rephrase the wording on the button (e.g. “Read more”).",
+  ])("restricts the checked action to candidate copy pending independent graphic checks (%s)", action => {
+    const s = bound(action);
+    assertAnalyzerOperations(s, []);
+    assertAnalyzerOperations(s, [layer()]);
+    assertAnalyzerOperations(s, [layer("callout")]);
+    for (const change of [
+      end, { ...open, start: 17, end: 20 }, layer("arrow", ""), layer("text", "  "),
+      layer("text", "Original wording", "Extra"), { ...end, type: "caption" }, { ...end, type: "sound" },
+      { ...end, type: "broll", parameters: { assetId: "other" } },
+    ] as EditOperation[]) reject(() => assertAnalyzerOperations(s, [layer(), change]));
+  });
+  it("allows another checked assignment only across its own exact interval", () => {
+    const s = bound("Rewrite the button", ["end", "overlap"]);
+    assertAnalyzerOperations(s, [{ ...end, end: 18 }]);
+    reject(() => assertAnalyzerOperations(s, [end]));
+    assertAnalyzerOperations(s, [layer()]);
+  });
+  it.each(["Riformula il pulsante e alza il volume", "Rewrite the button and adjust gain",
+    "Don't rewrite the button", "Fade the audio", "Review 'Rewrite the button'"])(
+    "keeps existing authority for mixed and unrecognized instructions even with a wording label (%s)",
+    action => assertAnalyzerOperations(bound(action), [end]));
+});

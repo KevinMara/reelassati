@@ -2,6 +2,7 @@ import { getUiLocale, useUiText } from "@/lib/i18n/ui";
 import { useEffect, useState } from "react";
 import { platformApi } from "@/lib/platform-api";
 import type { OperationsStatus } from "@contracts/operations";
+import { OwnerCostExport } from "./OwnerCostExport";
 export function OwnerOperations() {
   const ui = useUiText();
   const locale = getUiLocale();
@@ -71,6 +72,7 @@ export function OwnerOperations() {
               </div>
             ))}
           </div>
+          <OwnerCostExport />
           {data.billingReadiness && !data.billingReadiness.ready ? (
             <div className="mt-4 rounded-xl border border-amber-500/30 bg-amber-500/5 p-4">
               <h3 className="font-medium">{ui("Finish payment setup")}</h3>

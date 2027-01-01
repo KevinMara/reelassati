@@ -1803,3 +1803,67 @@ describe("separate quoted title requests and chat-only wording by command", () =
     )).toBe("withheld");
   });
 });
+
+describe("an automatic title repeating two adjacent burned-in captions", () => {
+  function pair() {
+    const rows = [
+      { id: "a", start: 1, end: 2, text: "Choose your", regionId: "prop", confidence: .9 },
+      { id: "b", start: 2, end: 3, text: "colour below.", regionId: "prop", confidence: .9 },
+    ];
+    const p = project(evidence({ regions: [region()], observedText: rows }));
+    const line = p.sourceSpeech![0].segments[0];
+    line.text = "Choose your colour below.";
+    line.start = 1.1; line.end = 2.85;
+    line.words = [
+      { text: "Choose", start: 1.1, end: 1.5 },
+      { text: "your", start: 1.5, end: 1.95 },
+      { text: "colour", start: 1.95, end: 2.5 },
+      { text: "below.", start: 2.5, end: 2.85 },
+    ];
+    const card = graphic();
+    card.graphic = { ...card.graphic!, y: 20, text: "CHOOSE YOUR COLOUR BELOW" };
+    return { p, rows, card, line };
+  }
+
+  it("uses both visible chunks and the audible source clock through a trim and speed change", () => {
+    const { p, card } = pair();
+    for (const request of ["", "Fai tu"]) {
+      const review = preflightAutonomousPlan(p, [operation(card)], [asset], () => {}, { request });
+      expect(review.changes).toEqual([]);
+      expect(review.omitted[0].issues.map(i => i.reason)).toEqual(["repeated-source-text"]);
+    }
+    p.clips = [{ ...source, start: 2, inPoint: 1, outPoint: 5, speed: .5, duration: 8 }];
+    card.start = 2;
+    card.duration = card.outPoint = 4;
+    card.graphic!.text = "your colour below";
+    expect(reasons(p, card)).toContain("repeated-source-text");
+    expect(automaticGraphicProblems(p, card, [asset], "requested")).toEqual([]);
+  });
+
+  it("does not assemble unrelated regions, simultaneous text, uncertain times or a later echo", () => {
+    for (const alter of [
+      ({ rows }) => { rows[1].regionId = "other"; },
+      ({ rows }) => { rows[0].end = 1.7; },
+      ({ rows }) => { rows[0].end = 2.1; },
+      ({ rows }) => { rows[1].confidence = .3; },
+      ({ rows }) => { rows[1].text = "number below."; },
+      ({ p }) => { p.sourceReviews![0].captions = "unknown"; },
+      ({ p }) => { p.sourceReviews![0].audio = "unknown"; },
+      ({ p }) => { p.sourceSpeech![0].provenance = { humanReview: { status: "rejected" } } as never; },
+      ({ p }) => { p.trackSettings = [{ kind: "video", number: 1, gain: 0 }]; },
+      ({ p }) => { p.clips = [{ ...source, fit: "cover" }]; },
+      ({ line }) => { line.end = 2.4; },
+      ({ p }) => { p.clips = [{ ...source, muted: true }]; },
+      ({ p }) => { p.sourceSpeech![0].assetId = "other"; },
+      ({ line }) => { line.words = undefined; },
+      ({ line }) => { line.words![3].text = "above"; },
+      ({ line }) => { line.words!.forEach(w => { w.start += 2; w.end += 2; }); },
+      ({ card }) => { card.start = 2; },
+      ({ card }) => { card.duration = card.outPoint = 1; },
+    ] satisfies Array<(f: ReturnType<typeof pair>) => void>) {
+      const f = pair();
+      alter(f);
+      expect(reasons(f.p, f.card)).not.toContain("repeated-source-text");
+    }
+  });
+});

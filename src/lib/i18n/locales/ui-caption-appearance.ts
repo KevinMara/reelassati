@@ -17,6 +17,7 @@ const labels = [
   "Characters per line",
   "Bold",
   "Uppercase",
+  "Move captions into the clear space below",
 ] as const;
 
 type TranslationRow<T extends readonly string[]> = { [K in keyof T]: string };
@@ -38,6 +39,7 @@ const translations = {
     "Caratteri per riga",
     "Grassetto",
     "Maiuscolo",
+    "Sposta i sottotitoli nello spazio libero in basso",
   ],
   es: [
     "Frase completa",
@@ -56,6 +58,7 @@ const translations = {
     "Caracteres por línea",
     "Negrita",
     "Mayúsculas",
+    "Mover los subtítulos al espacio libre de abajo",
   ],
   fr: [
     "Phrase entière",
@@ -74,6 +77,7 @@ const translations = {
     "Caractères par ligne",
     "Gras",
     "Majuscules",
+    "Déplacer les sous-titres dans l’espace libre en bas",
   ],
   de: [
     "Ganzer Satz",
@@ -92,6 +96,7 @@ const translations = {
     "Zeichen pro Zeile",
     "Fett",
     "Großbuchstaben",
+    "Untertitel in den freien Bereich unten verschieben",
   ],
   pt: [
     "Frase inteira",
@@ -110,6 +115,7 @@ const translations = {
     "Caracteres por linha",
     "Negrito",
     "Maiúsculas",
+    "Mover as legendas para o espaço livre embaixo",
   ],
   nl: [
     "Hele zin",
@@ -128,6 +134,7 @@ const translations = {
     "Tekens per regel",
     "Vet",
     "Hoofdletters",
+    "Ondertitels naar de vrije ruimte onderaan verplaatsen",
   ],
   pl: [
     "Cała fraza",
@@ -146,6 +153,7 @@ const translations = {
     "Znaki w wierszu",
     "Pogrubienie",
     "Wielkie litery",
+    "Przenieś napisy w wolne miejsce na dole",
   ],
   ro: [
     "Fraza întreagă",
@@ -164,6 +172,7 @@ const translations = {
     "Caractere pe rând",
     "Aldin",
     "Majuscule",
+    "Mută subtitrările în spațiul liber de jos",
   ],
   tr: [
     "Tüm ifade",
@@ -182,6 +191,7 @@ const translations = {
     "Satır başına karakter",
     "Kalın",
     "Büyük harf",
+    "Altyazıları alttaki boş alana taşı",
   ],
   uk: [
     "Уся фраза",
@@ -200,6 +210,7 @@ const translations = {
     "Символів у рядку",
     "Жирний",
     "Великі літери",
+    "Перемістити субтитри у вільне місце внизу",
   ],
   ru: [
     "Вся фраза",
@@ -218,6 +229,7 @@ const translations = {
     "Символов в строке",
     "Полужирный",
     "Прописные",
+    "Переместить субтитры в свободное место внизу",
   ],
   ar: [
     "العبارة كاملة",
@@ -236,6 +248,7 @@ const translations = {
     "عدد الأحرف في السطر",
     "عريض",
     "أحرف كبيرة",
+    "نقل الترجمة إلى المساحة الفارغة بالأسفل",
   ],
   hi: [
     "पूरा वाक्यांश",
@@ -254,6 +267,7 @@ const translations = {
     "प्रति पंक्ति वर्ण",
     "बोल्ड",
     "बड़े अक्षर",
+    "सबटाइटल नीचे की खाली जगह में ले जाएँ",
   ],
   ja: [
     "フレーズ全体",
@@ -272,6 +286,7 @@ const translations = {
     "1行の文字数",
     "太字",
     "大文字",
+    "字幕を下の空きスペースに移動",
   ],
   ko: [
     "문구 전체",
@@ -290,6 +305,7 @@ const translations = {
     "줄당 글자 수",
     "굵게",
     "대문자",
+    "자막을 아래쪽 빈 공간으로 이동",
   ],
   zh: [
     "整句显示",
@@ -308,6 +324,7 @@ const translations = {
     "每行字符数",
     "粗体",
     "大写",
+    "将字幕移到下方空白区域",
   ],
   vi: [
     "Toàn bộ cụm từ",
@@ -326,6 +343,7 @@ const translations = {
     "Số ký tự mỗi dòng",
     "Đậm",
     "Chữ hoa",
+    "Chuyển phụ đề xuống khoảng trống bên dưới",
   ],
   da: [
     "Hele udtrykket",
@@ -344,6 +362,7 @@ const translations = {
     "Tegn pr. linje",
     "Fed",
     "Store bogstaver",
+    "Flyt underteksterne til den ledige plads nederst",
   ],
   sv: [
     "Hela frasen",
@@ -362,6 +381,7 @@ const translations = {
     "Tecken per rad",
     "Fetstil",
     "Versaler",
+    "Flytta undertexterna till det tomma utrymmet längst ned",
   ],
   no: [
     "Hele frasen",
@@ -380,6 +400,7 @@ const translations = {
     "Tegn per linje",
     "Fet",
     "Store bokstaver",
+    "Flytt undertekstene til den ledige plassen nederst",
   ],
   fi: [
     "Koko fraasi",
@@ -398,6 +419,7 @@ const translations = {
     "Merkkiä rivillä",
     "Lihavointi",
     "Isot kirjaimet",
+    "Siirrä tekstitys alhaalla olevaan tyhjään tilaan",
   ],
   cs: [
     "Celá fráze",
@@ -416,6 +438,7 @@ const translations = {
     "Znaky na řádek",
     "Tučné",
     "Velká písmena",
+    "Přesunout titulky do volného místa dole",
   ],
   hu: [
     "Teljes kifejezés",
@@ -434,6 +457,7 @@ const translations = {
     "Karakter soronként",
     "Félkövér",
     "Nagybetűs",
+    "Feliratok áthelyezése az alsó üres területre",
   ],
   el: [
     "Ολόκληρη φράση",
@@ -452,6 +476,7 @@ const translations = {
     "Χαρακτήρες ανά γραμμή",
     "Έντονα",
     "Κεφαλαία",
+    "Μετακίνηση υπότιτλων στον κενό χώρο κάτω",
   ],
   he: [
     "הביטוי המלא",
@@ -470,6 +495,7 @@ const translations = {
     "תווים בשורה",
     "מודגש",
     "אותיות רישיות",
+    "העברת הכתוביות לשטח הפנוי למטה",
   ],
   id: [
     "Seluruh frasa",
@@ -488,6 +514,7 @@ const translations = {
     "Karakter per baris",
     "Tebal",
     "Huruf besar",
+    "Pindahkan subtitel ke ruang kosong di bawah",
   ],
   th: [
     "ทั้งวลี",
@@ -506,6 +533,7 @@ const translations = {
     "อักขระต่อบรรทัด",
     "ตัวหนา",
     "ตัวพิมพ์ใหญ่",
+    "ย้ายคำบรรยายไปยังพื้นที่ว่างด้านล่าง",
   ],
 } satisfies Record<Exclude<InterfaceLanguage, "en">, TranslationRow<typeof labels>>;
 

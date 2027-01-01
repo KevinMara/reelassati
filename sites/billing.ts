@@ -1,3 +1,4 @@
+import { ALLOWANCE_INDEX, RETURNABLE_INCLUDED, SAME_ALLOWANCE, STAMP_ALLOWANCE, TEXT_INDEX } from "./immediate-credit";
 import type Stripe from "stripe";
 import { redactBillingError } from "./billing-diagnostics";
 import { hasStripeKey, stripeClient } from "./stripe-client";
@@ -178,6 +179,8 @@ export async function initializeBillingSchema(
           settled_at TEXT
         )
       `),
+      env.DB.prepare(ALLOWANCE_INDEX),
+      env.DB.prepare(TEXT_INDEX),
       env.DB.prepare(
         "CREATE INDEX IF NOT EXISTS credit_ledger_owner_created_idx ON credit_ledger (owner_email, created_at)"
       ),
@@ -858,7 +861,7 @@ export async function reserveCredits(
           status, operation_key, reference_id, description, metadata_json,
           applied, created_at)
        SELECT ?, owner_email, -?, -MIN(included_balance, ?),
-              -( ? - MIN(included_balance, ?) ), ?, 'reserved', ?, ?, ?, ?, 0, ?
+              -( ? - MIN(included_balance, ?) ), ?, 'reserved', ?, ?, ?, ${input.metadata?.workspaceSha256 ? STAMP_ALLOWANCE : "?"}, 0, ?
        FROM credit_accounts
        WHERE owner_email = ? AND included_balance + topup_balance >= ?
        ON CONFLICT(operation_key) DO NOTHING`
@@ -939,7 +942,7 @@ export async function releaseCreditReservation(
     env.DB.prepare(
       `UPDATE credit_accounts SET
          included_balance = included_balance - COALESCE((
-           SELECT included_amount FROM credit_ledger
+           SELECT ${RETURNABLE_INCLUDED} FROM credit_ledger
            WHERE id = ? AND status = 'reserved'
          ), 0),
          topup_balance = topup_balance - COALESCE((
@@ -975,7 +978,7 @@ export async function settleMeasuredCreditReservation(
     env.DB.prepare(
       `UPDATE credit_accounts SET
       included_balance = included_balance + COALESCE((
-        SELECT -included_amount - MIN(-included_amount, ?)
+        SELECT CASE WHEN ${SAME_ALLOWANCE} THEN -included_amount - MIN(-included_amount, ?) ELSE 0 END
         FROM credit_ledger WHERE id = ? AND status = 'reserved' AND amount = ? AND applied = 1
       ), 0),
       topup_balance = topup_balance + COALESCE((

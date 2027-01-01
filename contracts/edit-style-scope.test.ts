@@ -271,6 +271,80 @@ describe("saved Style selection", () => {
     ]);
   });
 
+  function exposureStyle() {
+    const donor = { ...source, clips: source.clips.map(c => c.graphic ? c : { ...c, exposure: 0.625 }) };
+    const draft = original();
+    draft.profile = captureEditStyle(donor);
+    draft.blueprint = captureEditBlueprint(donor);
+    draft.examples = [projectStyleExample({ ...donor, title: "Workshop" }, "Workshop")];
+    return draft;
+  }
+
+  it.each([
+    "Keep my exposure, but use the saved colors.",
+    "Use only the saved grade. Don’t adjust the current exposure.",
+    "Apply the saved exposure and leave my original exposure alone.",
+    "Use the saved colors without changing exposure.",
+    "Do not copy the saved exposure. Use the saved grade.",
+    "Mantieni la mia esposizione, ma usa i colori dello stile salvato.",
+    "Usa i colori dello stile e lascia invariata l’esposizione attuale.",
+    "Copia il colore dello stile senza modificare l'esposizione.",
+    "Non applicare l’esposizione dello stile salvato.",
+  ])("holds only exposure across the profile and linked layers for %j", direction => {
+    const draft = exposureStyle();
+    draft.profile.grade = { ...draft.profile.grade!, contrast: 1.4, exposure: -0.75 };
+    const saved = reopen(draft).editStyleTemplate!;
+    const before = structuredClone(saved);
+    const context = planningStyleContext(saved, direction);
+    expect(context.editingStyle?.grade).toMatchObject({ contrast: 1.4, temperature: 0.3 });
+    expect(context.editingStyle?.grade).not.toHaveProperty("exposure");
+    expect(context.styleAdaptation).not.toContain('"exposure":');
+    expect(editTemplateDirection(saved, direction)).not.toContain('"exposure":');
+    const operations = [undefined, "Workshop"].map(templateExampleId => ({
+      type: "style", parameters: { templateExampleId, templateClipId: "layer-0", exposure: 1.5 },
+    }));
+    const result = resolveEditStyleOperations(operations, saved, direction) as typeof operations;
+    for (const [i, op] of result.entries()) {
+      expect(op.parameters).toMatchObject({ contrast: i ? 1.2 : 1.4, temperature: 0.3 });
+      expect(op.parameters).not.toHaveProperty("exposure");
+    }
+    expect(resolvedStyleLayerSource(result[1], saved, direction)).toEqual({ exampleId: "Workshop", layerId: "layer-0" });
+    expect(saved).toEqual(before);
+    expect(operations[0].parameters.exposure).toBe(1.5);
+  });
+
+  it.each([
+    "", "Use my saved exposure.", "Do not keep my exposure.", "Keep the exposure of the saved layer.",
+    "Keep the exposure in the first shot.", "Keep my exposure at +0.25.", "Keep the caption exposure unchanged.",
+    "Non mantenere la mia esposizione.", "Mantieni l'esposizione solo a 2s.",
+    "Keep my exposure. Actually, apply the saved exposure.",
+    "Leave exposure unchanged. Use the exposure from the saved Style.",
+    "Non toccare l’esposizione. Anzi, usa l'esposizione dello stile salvato.",
+  ])("leaves explicit donor calls and ambiguous or local requests to the existing planner for %j", direction => {
+    const draft = exposureStyle();
+    draft.name = "Keep my exposure";
+    draft.examples![0].feedbackNotes = "Mantieni la mia esposizione.";
+    const saved = reopen(draft).editStyleTemplate!;
+    expect(planningStyleContext(saved, direction).editingStyle?.grade?.exposure).toBe(0.625);
+    expect(resolveEditStyleOperations([styleOperation], saved, direction)).toMatchObject([
+      { parameters: { exposure: 0.625, contrast: 1.2 } },
+    ]);
+  });
+
+  it("does not restore disabled color or rewrite independent edits when keeping exposure", () => {
+    const direction = "Keep my exposure but use the saved colors.";
+    const draft = exposureStyle();
+    draft.profile.disabledTreatments = ["color"];
+    draft.profile.grade = undefined;
+    const saved = reopen(draft).editStyleTemplate!;
+    expect(planningStyleContext(saved, direction).editingStyle?.grade).toBeUndefined();
+    const direct = { type: "style", parameters: { exposure: 0.25 } };
+    const result = resolveEditStyleOperations([styleOperation, direct], saved, direction) as typeof direct[];
+    expect(result[0].parameters).not.toHaveProperty("exposure");
+    expect(result[0].parameters).not.toHaveProperty("contrast");
+    expect(result[1]).toEqual(direct);
+  });
+
   it("keeps a later grade hold when color was the only requested trait", () => {
     const saved = reopen(original()).editStyleTemplate!;
     const direction = "Use only the saved color. Actually, keep my existing grade.";

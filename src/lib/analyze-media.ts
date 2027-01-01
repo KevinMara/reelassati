@@ -1,4 +1,8 @@
 import { getUiLocale, translateUi } from "./i18n/ui";
+import { analysisSourceVersion } from "@contracts/source-analysis";
+import { AI_CREDIT_COSTS, timedCreditCost } from "@contracts/billing";
+import { directAnalyzerDigest } from "@contracts/analyzer-return";
+import type { AnalysisProxyDescriptor } from "@contracts/analysis-proxy";
 import { renderEngineBytes } from "./render-engine-bytes";
 import { FFmpeg, FFFSType } from "@ffmpeg/ffmpeg";
 import { VIDEO_ANALYSIS_SCHEMA_VERSION } from "@contracts/video-analysis";
@@ -52,13 +56,18 @@ export async function analyzeMedia(
   language = getUiLocale(),
   extractStyle = false,
   onCreditReceipt?: import("./platform-api").UploadRequestOptions["onCreditReceipt"],
-  onVerifiedCopy?: (file: Blob, duration: number) => void
+  onVerifiedCopy?: (file: Blob, duration: number) => void,
+  reviewPurpose?: "analyzer" | "shortlist",
+  checkpoint?: import("@contracts/analyzer-checkpoint").AnalysisCheckpoint
 ) {
   const scope = requestScope ?? (await captureUploadRequestScope());
   const input = {
     schemaVersion: VIDEO_ANALYSIS_SCHEMA_VERSION,
+    acceptedCredits: timedCreditCost(asset.duration, AI_CREDIT_COSTS.videoAnalysisPerMinute),
     language,
     extractStyle,
+    ...(reviewPurpose ? { reviewPurpose } : {}),
+    ...(checkpoint ? { checkpoint } : {}),
     assetId: asset.id,
     platform,
     focus,
@@ -85,16 +94,77 @@ export async function analyzeMedia(
       return result;
     } catch (error) {
       // A rejected-size request has not purchased an analysis. Never repeat other paid failures.
-      if (!(error instanceof PlatformApiError) || error.status !== 413) {
+      if (!(error instanceof PlatformApiError) || error.status !== 413 || directReceipt) {
         onCreditReceipt?.(directReceipt);
         throw error;
       }
     }
   }
 
+  let temporaryAssetId: string | undefined;
+  try {
+    let sourceVersion: string | undefined;
+    const analysisProxy: AnalysisProxyDescriptor = { version: "full-frame-v1" };
+    const { file, sourceSize, duration, hasAudio: sourceAudio } = await makeFullReviewCopy(asset, async () => {
+      const source = await platformApi.downloadAssetBlob(asset.id, signal, {
+        scope, onVersion: tag => { sourceVersion = analysisSourceVersion(tag); },
+      });
+      if (source.size !== asset.size)
+        throw new Error(translateUi("A source file could not be downloaded. Reload your Library and try again."));
+      return source;
+    }, signal, onProgress, (bytes, videoFrames, hasAudio) => {
+      if (!sourceVersion || extractStyle) return;
+      const reviewedSha256 = directAnalyzerDigest(bytes);
+      if (reviewedSha256) analysisProxy.lineage = { sourceVersion, reviewedSha256, videoFrames, hasAudio };
+    });
+    signal?.throwIfAborted();
+    onProgress?.(translateUi("Uploading the temporary private analysis copy…"));
+    // Upload is intentionally not inserted into the client workspace or timeline.
+    // If Cancel occurs during upload, wait for its ID so the server file can still be deleted.
+    const uploaded = await platformApi.uploadAsset(
+      file,
+      "video",
+      undefined,
+      undefined,
+      { scope, signal }
+    );
+    temporaryAssetId = uploaded.id;
+    signal?.throwIfAborted();
+    // Keep the already-verified local bytes available to this Auto-edit only.
+    // An interrupted or mismatched download cannot establish source identity.
+    if (sourceSize === asset.size) onVerifiedCopy?.(file, duration);
+    onProgress?.(
+      sourceAudio
+        ? translateUi("Analyzing {{name}} · source frame cadence and complete audio…", { name: asset.name })
+        : translateUi("Analyzing {{name}}…", { name: asset.name }) + " · " + translateUi("No audio track")
+    );
+    return await platformApi.analyzeVideo(
+      {
+        ...input,
+        analysisAssetId: uploaded.id,
+        analysisProxy,
+      },
+      signal,
+      scope,
+      onCreditReceipt
+    );
+  } finally {
+    if (temporaryAssetId)
+      await platformApi
+        .deleteAsset(temporaryAssetId, scope)
+        .catch(() => undefined);
+  }
+}
+
+/** Use a single checked path for source analysis and a rendered export.
+ * Never sample stills or drop the end to make the byte budget. */
+export async function makeFullReviewCopy(
+  asset: Pick<Asset,"name">, media: () => Promise<Blob>, signal?: AbortSignal,
+  onProgress?: (stage:string)=>void,
+  checked?: (bytes: ArrayBuffer, videoFrames: number, hasAudio: boolean) => void
+) {
   const ffmpeg = new FFmpeg();
   let wasmUrl = "";
-  let temporaryAssetId: string | undefined;
   const cancel = () => ffmpeg.terminate();
   signal?.addEventListener("abort", cancel, { once: true });
   try {
@@ -110,9 +180,7 @@ export async function analyzeMedia(
       wasmURL: wasmUrl,
     });
     signal?.throwIfAborted();
-    const source = await platformApi.downloadAssetBlob(asset.id, signal, {
-      scope,
-    });
+    const source = await media();
     await ffmpeg.createDir("/source");
     await ffmpeg.mount(
       FFFSType.WORKERFS,
@@ -128,7 +196,10 @@ export async function analyzeMedia(
         Math.min(99, Math.floor((time / 1_000_000 / metadata.duration) * 100))
       );
       onProgress?.(
-        translateUi("Preparing full-length analysis · {{percent}}% · source frame cadence, complete audio", { percent: fraction })
+        metadata.hasAudio
+          ? translateUi("Preparing full-length analysis · {{percent}}% · source frame cadence, complete audio", { percent: fraction })
+          : translateUi("Preparing a full-length analysis copy of {{name}}…", { name: asset.name }) +
+            " " + fraction + "% · " + translateUi("No audio track")
       );
     };
     ffmpeg.on("progress", progress);
@@ -187,46 +258,16 @@ export async function analyzeMedia(
         "The analysis copy failed its playback check. Your original file is unchanged."
       );
     signal?.throwIfAborted();
-    onProgress?.(translateUi("Uploading the temporary private analysis copy…"));
+    checked?.(output.buffer as ArrayBuffer, metadata.frameTimes.length, metadata.hasAudio);
     const file = new File(
       [output.buffer as ArrayBuffer],
       `Temporary analysis · ${asset.name.replace(/\.[^.]+$/, "")}.mp4`,
       { type: "video/mp4" }
     );
-    // Upload is intentionally not inserted into the client workspace or timeline.
-    // If Cancel occurs during upload, wait for its ID so the server file can still be deleted.
-    const uploaded = await platformApi.uploadAsset(
-      file,
-      "video",
-      undefined,
-      undefined,
-      { scope, signal }
-    );
-    temporaryAssetId = uploaded.id;
-    signal?.throwIfAborted();
-    // Keep the already-verified local bytes available to this Auto-edit only.
-    // An interrupted or mismatched download cannot establish source identity.
-    if (source.size === asset.size) onVerifiedCopy?.(file, metadata.duration);
-    onProgress?.(
-      translateUi("Analyzing {{name}} · source frame cadence and complete audio…", { name: asset.name })
-    );
-    return await platformApi.analyzeVideo(
-      {
-        ...input,
-        analysisAssetId: uploaded.id,
-        analysisProxy: { version: "full-frame-v1" },
-      },
-      signal,
-      scope,
-      onCreditReceipt
-    );
+    return {file, duration:metadata.duration, sourceSize:source.size, hasAudio:metadata.hasAudio};
   } finally {
     signal?.removeEventListener("abort", cancel);
     ffmpeg.terminate();
     if (wasmUrl) URL.revokeObjectURL(wasmUrl);
-    if (temporaryAssetId)
-      await platformApi
-        .deleteAsset(temporaryAssetId, scope)
-        .catch(() => undefined);
   }
 }

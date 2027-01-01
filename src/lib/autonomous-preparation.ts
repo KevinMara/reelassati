@@ -1,3 +1,5 @@
+import { analyzerInput } from "@contracts/analyzer-return";
+import { analysisSourceKey, isAnalysisDigest, type ReviewScope, type SourceAnalysis } from "@contracts/source-analysis";
 import type { Asset, EditProject } from "@contracts/workspace";
 import { isAutonomousSpeechSource, reportSpeechRows, sourceSpeechEligibility, withBoundedReview, type SourceSpeech } from "@contracts/source-speech";
 import { isMeasuredSourceSilence } from "@contracts/analyzer-speech";
@@ -80,7 +82,7 @@ type Review = Pick<
       Awaited<ReturnType<typeof import("./analyze-media").analyzeMedia>>,
       "insights"
     >
-  > & { savedAt?: string; preparation?: AutonomousReviewOrigin };
+  > & { savedAt?: string; preparation?: AutonomousReviewOrigin; sourceAnalysis?: SourceAnalysis | false };
 type Transcript = {
   transcript: string;
   segments: EditProject["transcript"];
@@ -137,7 +139,8 @@ export function findSavedAutonomousReview(
   platform: EditProject["platform"],
   reports: SavedAnalyzerReport[] | undefined,
   requireSpatialEvidence = false,
-  preparationLanguage?: string
+  preparationLanguage?: string,
+  scope?: ReviewScope
 ): Review | undefined {
   if (asset.kind !== "video" || !asset.duration) return;
   const candidates = reports
@@ -148,23 +151,32 @@ export function findSavedAutonomousReview(
         Math.abs(candidate.duration - asset.duration!) <= 0.001
     )
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-  const report = normalizeSavedAnalyzerReports(candidates).find(
-    candidate =>
-      candidate.result.review &&
-      normalizeVideoStructure(
-        candidate.result.structure,
-        candidate.result.insights
-      ).length === 5 &&
-      (!requireSpatialEvidence ||
-        (candidate.result.preparation && preparationLanguage
-          ? matchesPreparation(candidate.result.preparation, asset, platform, preparationLanguage)
-          : normalizeReview(candidate.result.review, asset.duration)
-              .visualProtection?.coverage === "complete"))
-  );
+  const report = normalizeSavedAnalyzerReports(candidates).find(candidate => {
+    const { review, directInput, preparation, sourceAnalysis, provenance, coverage } = candidate.result;
+    if (!review || sourceAnalysis === false || provenance.humanReview?.status === "rejected" ||
+        normalizeVideoStructure(candidate.result.structure, candidate.result.insights).length !== 5) return false;
+    if (directInput !== undefined && scope &&
+        (!isAnalysisDigest(directInput?.sha256) || !provenance.recordId ||
+         provenance.operation !== "video-analysis" || coverage?.input !== "full-duration-original" ||
+         coverage.durationSeconds !== asset.duration ||
+         directInput.key !== analyzerInput(scope, asset, platform, provenance.recordId, directInput.sha256).key ||
+         (sourceAnalysis && directInput.sha256 !== sourceAnalysis.reviewedSha256))) return false;
+    if (sourceAnalysis && (!scope?.ownerEmail || !scope.brandId || asset.status !== "ready" ||
+        sourceAnalysis.sourceKey !== analysisSourceKey(scope, asset, platform) ||
+        sourceAnalysis.language !== preparationLanguage?.toLowerCase().split("-")[0])) return false;
+    if (preparation && preparationLanguage)
+      return matchesPreparation(preparation, asset, platform, preparationLanguage);
+    // All current source reviews request time-bounded layout observations.
+    // Reuse a complete authorized review with its gaps. Graphic preflight
+    // must still find actual coverage at the proposed times and positions.
+    return !requireSpatialEvidence || !!sourceAnalysis ||
+      normalizeReview(review, asset.duration).visualProtection?.coverage === "complete";
+  });
   if (!report) return;
   const review = normalizeReview(report.result.review, asset.duration);
   return {
     savedAt: report.createdAt,
+    sourceAnalysis: report.result.sourceAnalysis || undefined,
     preparation: report.result.preparation,
     summary: report.result.summary,
     review,
@@ -324,6 +336,7 @@ export async function prepareAutonomousSources(input: {
   automaticCaptionLayout?: boolean;
   speechTiming?: boolean;
   reviewLanguage?: string;
+  reviewScope?: ReviewScope;
   context: string;
   /** Changes only for a new explicit user run; never schedules another attempt. */
   runId?: string;
@@ -349,6 +362,12 @@ export async function prepareAutonomousSources(input: {
     input.checkpoint();
     const key = JSON.stringify([
       input.context,
+      input.reviewScope?.ownerEmail.toLowerCase(),
+      input.reviewScope?.brandId,
+      input.reviewLanguage ?? "en",
+      asset.createdAt,
+      asset.kind,
+      asset.status,
       asset.id,
       asset.size,
       asset.duration,
@@ -363,10 +382,15 @@ export async function prepareAutonomousSources(input: {
         input.project.platform,
         input.savedReports,
         true,
-        input.reviewLanguage ?? "en"
+        input.reviewLanguage ?? "en",
+        input.reviewScope
       );
+      // A newer, revoked or removed checkpoint takes precedence over memory.
+      // Never revive an attested result through a weaker legacy fallback.
+      const currentReport = input.savedReports?.some(row =>
+        row.assetId === asset.id && row.platform === input.project.platform);
       const reusableCached =
-        cached && (cached.preparation
+        cached && !currentReport && cached.sourceAnalysis === undefined && (cached.preparation
           ? matchesPreparation(cached.preparation, asset, input.project.platform, input.reviewLanguage ?? "en")
           : hasCompleteAutonomousLayout(cached, asset))
           ? cached

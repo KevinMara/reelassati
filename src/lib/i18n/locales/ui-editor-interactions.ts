@@ -2,6 +2,9 @@ import type { InterfaceLanguage } from "@contracts/interface-language";
 import { EDITOR_CHAT_CLIP_HINT, EDITOR_INPUT_LIMIT_HINT } from "@contracts/editor-chat";
 import { clipSelectionConflict } from "@contracts/editor-chat-targets";
 import { analyzerReturnEntries } from "./ui-analyzer-return";
+import { imageEditEntries } from "./ui-image-edit";
+import { videoContinuityEntries } from "./ui-video-continuity";
+import { exportCheckEntries } from "./ui-export-check";
 import { autoEditProgressEntries } from "./ui-auto-edit-progress";
 
 export const editorInteractionKeys = [
@@ -308,6 +311,9 @@ export const editorInteractionUi = Object.fromEntries(
       language,
       Object.fromEntries([
         ...analyzerReturnEntries(language as InterfaceLanguage),
+        ...videoContinuityEntries(language as InterfaceLanguage),
+        ...exportCheckEntries(language as InterfaceLanguage),
+        ...imageEditEntries(language as InterfaceLanguage),
         ...autoEditProgressEntries(language as Exclude<InterfaceLanguage, "en">),
         [draftReview.en[0], draftReview[language as InterfaceLanguage][0]],
         [draftReview.en[1], draftReview[language as InterfaceLanguage][1]],

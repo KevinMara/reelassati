@@ -47,8 +47,10 @@ export function reusableShort(
   assetId: string,
   start: number,
   end: number,
-  speech?: SourceSpeech
+  speech?: SourceSpeech,
+  platform?: EditProject["platform"]
 ) {
+  if (platform && project.platform !== platform) return false;
   const prior = project.sourceSpeech?.find(s => s.assetId === assetId);
   if (prior) {
     const eligible = sourceSpeechEligibility(
@@ -77,15 +79,18 @@ export async function shortProjectId(
   end: number,
   workspace: Sources,
   supplied?: SourceSpeech,
-  preserveSourceCaptions = false
+  preserveSourceCaptions = false,
+  platform?: EditProject["platform"]
 ) {
   const parts = [assetId, start, end];
   // Never reuse or overwrite an earlier edit with a generated subtitle layer.
   if (preserveSourceCaptions) parts.push("source-captions-v1");
+  // An Instagram or YouTube handoff must never reopen a TikTok project.
+  if (platform && platform !== "tiktok") parts.push("destination-v1", platform);
   const base = await id(parts);
   const projects = new Map(workspace.projects.map(p => [p.id, p]));
   const matches = (p: EditProject) =>
-    reusableShort(p, workspace, assetId, start, end, supplied);
+    reusableShort(p, workspace, assetId, start, end, supplied, platform);
   const previous = projects.get(base);
   if (previous && matches(previous)) return base;
   if (!previous && (!supplied || supplied.assetId !== assetId)) return base;

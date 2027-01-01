@@ -1,3 +1,4 @@
+import { RETURNABLE_INCLUDED } from "./immediate-credit";
 interface Statement {
   bind(...values: unknown[]): Statement;
 }
@@ -32,13 +33,14 @@ const incident = `SELECT l.* FROM credit_ledger l JOIN ai_invocations i
 // an ordinary historical planner hold must never match this reconciliation.
 // This is database reconciliation on an authenticated billing read, never a job
 // recovery loop, a scheduler, a provider request or a model-using watchdog.
-const expired = `SELECT * FROM credit_ledger
+const expired = `SELECT *, ${RETURNABLE_INCLUDED} AS restore_included FROM credit_ledger
   WHERE owner_email = ? AND category IN ('analysis', 'edit-plan') AND status = 'reserved' AND applied = 1
     AND amount < 0 AND included_amount <= 0 AND topup_amount <= 0
     AND included_amount + topup_amount = amount
     AND CASE WHEN json_valid(metadata_json) THEN
       json_extract(metadata_json, '$.analyzerTransport') = 'foreground-v1'
       AND json_type(metadata_json, '$.analyzerDeadlineAt') IN ('integer', 'real')
+      AND json_type(metadata_json, '$.immediateTextDeadlineV1') IS NULL
       AND json_extract(metadata_json, '$.analyzerDeadlineAt') <= ? ELSE 0 END
     AND EXISTS (SELECT 1 FROM credit_accounts a WHERE a.owner_email = credit_ledger.owner_email)`;
 
@@ -75,7 +77,7 @@ export async function reconcileAnalyzerCredits(
   await DB.batch([
     DB.prepare(
       `WITH eligible AS (${expired}) UPDATE credit_accounts SET
-      included_balance = included_balance - (SELECT COALESCE(SUM(included_amount), 0) FROM eligible),
+      included_balance = included_balance - (SELECT COALESCE(SUM(restore_included), 0) FROM eligible),
       topup_balance = topup_balance - (SELECT COALESCE(SUM(topup_amount), 0) FROM eligible), updated_at = ?
       WHERE owner_email IN (SELECT owner_email FROM eligible)`
     ).bind(owner, cutoff, stamp),
@@ -111,7 +113,7 @@ export async function cancelAnalyzerCredits(
 ) {
   const key = analyzerOperationKey(owner, brand, requestId, category);
   const stamp = new Date().toISOString();
-  const eligible = `SELECT * FROM credit_ledger WHERE owner_email = ? AND operation_key = ?
+  const eligible = `SELECT *, ${RETURNABLE_INCLUDED} AS restore_included FROM credit_ledger WHERE owner_email = ? AND operation_key = ?
     AND category = '${category}' AND status = 'reserved' AND applied = 1 AND amount < 0
     AND included_amount <= 0 AND topup_amount <= 0 AND included_amount + topup_amount = amount
     AND CASE WHEN json_valid(metadata_json) THEN json_extract(metadata_json, '$.analyzerTransport') = 'foreground-v1' ELSE 0 END
@@ -119,7 +121,7 @@ export async function cancelAnalyzerCredits(
   await DB.batch([
     DB.prepare(
       `WITH eligible AS (${eligible}) UPDATE credit_accounts SET
-      included_balance = included_balance - (SELECT included_amount FROM eligible),
+      included_balance = included_balance - (SELECT restore_included FROM eligible),
       topup_balance = topup_balance - (SELECT topup_amount FROM eligible), updated_at = ?
       WHERE owner_email IN (SELECT owner_email FROM eligible)`
     ).bind(owner, key, stamp),

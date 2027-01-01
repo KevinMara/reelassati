@@ -19,6 +19,8 @@ it.skipIf(!chrome)(
       "@/lib/i18n/ui": `export const useUiText=()=> (s,v)=>s.replace("{{name}}",v?.name),
       getUiLocale=()=>"en", translateUi=s=>s;`,
       "@/providers/workspace": `export const useWorkspace=()=>({workspace:window.ws,capabilities:{uploads:false}});`,
+      "./workspace-scope": "export const selectedBrand=()=> 'default';",
+      "@/lib/workspace-scope": "export const selectedBrand=()=> 'default';",
       "./SharedCatalogLibrary": "export const SharedCatalogLibrary=()=>null;",
     };
     const built = await build({

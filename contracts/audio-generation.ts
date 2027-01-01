@@ -2,6 +2,12 @@ import { DELIVERY_COST_USD_PER_CREDIT } from "./billing";
 
 export type GeneratedAudioKind = "music" | "sfx";
 
+/** Longer instrumentals are a separate flat-price product. Effects never
+ * inherit this limit when a person switches the duration control. */
+export function musicSecondsLimit(specialist = false) {
+  return specialist ? 300 : 30;
+}
+
 export const SOUND_EFFECT_MODEL = "bytedance-seed/seed-audio-1-0";
 export const SOUND_EFFECT_USD_PER_SECOND = 0.15 / 60;
 export const SOUND_EFFECT_MAX_PROVIDER_SECONDS = 120;

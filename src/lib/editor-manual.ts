@@ -1,4 +1,4 @@
-import { bindPlannedGraphicSounds, followGraphicSoundEdges, withDependentSoundIds } from "@contracts/graphic-sound-cues";
+import { bindPlannedGraphicSounds, followGraphicSoundEdges, projectGraphicSoundEdges, withDependentSoundIds } from "@contracts/graphic-sound-cues";
 import { mapTranscriptTime } from "@contracts/transcript-timing";
 import { followReplacementCues } from "@contracts/replacement-cues";
 import type {
@@ -81,7 +81,7 @@ export function splitClipGroup(
   );
   return {
     project: followReplacementCues(project, {
-      ...splitGrouping(project, splits, makeId),
+      ...projectGraphicSoundEdges(project, splitGrouping(project, splits, makeId), splits),
       transcript: projectSplitCaptions(project, splits),
     }, splits),
     ids: splits.map(s => s.pieces[1].id),

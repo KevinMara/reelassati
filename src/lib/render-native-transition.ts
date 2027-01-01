@@ -90,12 +90,17 @@ export async function renderNativeTransition(
       const count = Math.min(batchSize, frames - frame);
       const file = `${options.prefix}-${role}.rgba`;
       temporary.add(file);
+      const source = options.sourceMetadata.get(asset.id);
       const filter = visualLayerSourceFilter(
         span,
         { width, height, frameRate: fps },
         {
           scope: role === "outgoing" ? 9001 : 9002,
           still: false,
+          // Match the displayed picture without changing batch timing.
+          metadata: source?.nonSquarePixels || source?.hlgBt2020
+            ? { hasAudio: source.hasAudio, nonSquarePixels: source.nonSquarePixels, hlgBt2020: source.hlgBt2020 }
+            : undefined,
           colorLuts: options.colorLuts,
           frameWindow: { start: frame, count },
         }
@@ -112,9 +117,9 @@ export async function renderNativeTransition(
       ];
       if (asset.catalog?.alpha === true) args.push("-c:v", "libvpx-vp9");
       args.push(
-        ...sourceClockArguments(options.sourceMetadata.get(asset.id)),
+        ...(source?.av1Picture ? [] : sourceClockArguments(source)),
         "-i",
-        path,
+        source?.av1Picture ?? path,
         "-an",
         "-vf",
         `${filter},setpts=PTS-STARTPTS`,

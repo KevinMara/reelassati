@@ -99,6 +99,7 @@ interface ClippingProjectInput {
   importedSubtitles?: boolean;
   keepFullSourceSpeech?: boolean;
   projectId?: string;
+  platform?: EditProject["platform"];
 }
 
 /** Source speech stays on the asset clock. Only editable captions move to the short clock. */
@@ -176,6 +177,7 @@ export function createClippingProject({
   sourceSpeech,
   captionReview,
   importedSubtitles = false,
+  platform = "tiktok",
   keepFullSourceSpeech = true,
   projectId = `project-${crypto.randomUUID()}`,
 }: ClippingProjectInput): EditProject {
@@ -247,7 +249,7 @@ export function createClippingProject({
     ...project,
     ...layout,
     transcript: layout && speech ? holdShortEnding(project.transcript, speech, clip) : project.transcript,
-    platform: "tiktok",
+    platform,
     createdAt: now,
     updatedAt: now,
     activeAssetId: asset.id,

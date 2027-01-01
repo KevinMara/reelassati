@@ -7,6 +7,7 @@ import { historyFingerprint, timelineFingerprint } from "./autonomous-live-publi
 import { recordChatEdit } from "./editor-chat-execution";
 import { unstartedReelAddition } from "./reel-additions";
 import { applyTimedMute, muteSelectedClips } from "./timed-mute";
+import { changeLiteral, type LocalLiteral } from "./local-literal-edit";
 
 const rejected = "Your edit changed. Please try again with the current timeline.";
 const sameEdit = (a: EditProject, b: EditProject) =>
@@ -17,7 +18,6 @@ type Input = {
   id: string;
   prompt: string;
   summary: string;
-  interval: MuteRange | "selection";
   // Auto-edit uses timeline IDs only for a named selection. Chat retains
   // its own scope, including chips explicitly removed by the user.
   selectedClipIds?: string[];
@@ -25,11 +25,14 @@ type Input = {
     priorKey?: string;
     inputDetails?: EditorChatMessage["inputDetails"];
   };
-};
+} & (
+  | { interval: MuteRange | "selection"; literal?: never }
+  | { literal: LocalLiteral; interval?: never }
+);
 
 /** One ordinary editor mutation. An unstarted addition keeps its place in
- * the chat. Undo and the receipt are persisted with the same sound change. */
-export function localMuteEdit({ original, id, prompt, summary, interval, chat, selectedClipIds }: Input) {
+ * the chat. Undo and the receipt are persisted with the same change. */
+export function localEditorChange({ original, id, prompt, summary, interval, literal, chat, selectedClipIds }: Input) {
   const requestId = chat ? id : id + "-input";
   const assistantId = chat ? id + "-reel" : id;
   let previous: EditProject | undefined;
@@ -53,17 +56,22 @@ export function localMuteEdit({ original, id, prompt, summary, interval, chat, s
       : prior.some(m => m.id === requestId || m.id === assistantId))
       throw new Error(rejected);
     if (interval === "selection" && (chat?.range || chat?.ranges?.length)) return rejectMute();
-    const next = interval === "selection"
+    const next = literal ? changeLiteral(current, workspace.assets, {
+      prompt, selectedClipIds: chat ? chat.selectedClipIds : selectedClipIds,
+      range: chat?.range, ranges: chat?.ranges, references: chat?.references,
+    }, literal, requestId) : interval === "selection"
       ? muteSelectedClips(current, workspace.assets, (chat ? chat.selectedClipIds : selectedClipIds) ?? [])
       : applyTimedMute(current, workspace.assets, interval, chat);
     const createdAt = new Date().toISOString();
     const scope = chat ? {
       requestId, range: chat.range, ranges: chat.ranges, selectedClipIds: chat.selectedClipIds,
-    } : interval === "selection" ? { selectedClipIds } : {};
+    } : interval === "selection" || literal ? { selectedClipIds } : {};
     const reply: EditorChatMessage = {
       id: assistantId, role: "assistant", status: "completed", createdAt, text: summary,
       ...scope, usedCredits: 0, creditReceipts: [], creditReceiptsComplete: true,
-      ...(chat ? {} : { activity: { kind: "auto-edit", steps: [summary], appliedTypes: ["audio"] } }),
+      ...(chat ? {} : { activity: { kind: "auto-edit", steps: [summary], appliedTypes: [
+        literal?.kind === "label" ? "graphic" : literal?.kind === "caption" ? "caption" : "audio",
+      ] } }),
     };
     const messages = retainEditorChatMessages(queued
       ? prior.map(m => m.id === assistantId ? { ...reply, createdAt: m.createdAt } : m)
@@ -96,9 +104,15 @@ export function localMuteEdit({ original, id, prompt, summary, interval, chat, s
       );
       return {
         ...p, clips: before.clips, revisions: before.revisions, revisionIndex: before.revisionIndex,
+        ...(literal?.kind === "caption" ? {
+          transcript: before.transcript,
+          transcriptProvenance: before.transcriptProvenance,
+        } : {}),
         editorChat: messages && p.editorChat ? { ...p.editorChat, messages } : before.editorChat,
       };
     }) };
   }
   return { update, undoRejected };
 }
+
+export const localMuteEdit = localEditorChange;

@@ -92,12 +92,59 @@ function farewell(text: string) {
 // statement is weaker evidence for Q&A than a separate interview question.
 const consequence = /^(?:(?:entonces[,\s]+)?por eso|(?:and\s+)?that['’]s why|as a result|(?:ed è )?per questo|c['’]est pourquoi|deshalb)(?![\p{L}\d])/iu;
 const tagQuestion = /,\s*(?:¿?no(?:\s+\p{L}+)?|¿?verdad|right|vero|oder|non|n['’]est-ce pas)\s*\?$/iu;
+// Distinguish an interrupted take from a mid-sentence restart or a
+// handoff. No new cut inside a timed caption is inferred here.
+function stopped(a: Utterance, b?: Utterance) {
+  if (!/\p{L}—[”’»"'）)\]]*$/u.test(a.text)) return false;
+  if (!b || b.start - a.end > settings.interview.gap) return true;
+  if (b.start - a.end < .9 || a.speaker !== b.speaker || a.uncertainSpeaker || b.uncertainSpeaker ||
+      continuation.test(b.text) || !/^\p{Lu}/u.test(b.text)) return false;
+  const words = a.text.toLowerCase().match(/\p{L}+/gu);
+  const next = b.text.toLowerCase().match(/^\p{L}+/u)?.[0];
+  return !!words && !!next && words[0] !== next && !next.startsWith(words[words.length - 1]);
+}
+
+// A caption may split a clause across a reflective pause. Also keep a
+// tightly connected consequence in the same turn with its premise.
+function attached(a: Utterance, b: Utterance, gap: number) {
+  const pause = b.start - a.end;
+  return pause <= gap && !a.uncertainSpeaker && !b.uncertainSpeaker &&
+    a.speaker === b.speaker && !question.test(a.text) && !question.test(b.text) &&
+    (/[,，]$/u.test(a.text) && /^\p{Ll}/u.test(b.text) ||
+      pause <= .25 && /^(?:and so|e così|y así|et donc|und so)\s+\p{L}/iu.test(b.text) &&
+      !/^(?:and so\s+(?:on|far|many|much|forth)|e così via|y así sucesivamente|und so weiter)\b/iu.test(b.text));
+}
+
+// A direct promise of an explanation often stands on its own caption.
+const forwardLead = /^(?:(?:now[ ,]+)?(?:let (?:me|us)|let['’]s|i(?:['’]ll| will))\s+(?:(?:just|briefly|quickly|first)\s+)?(?:go over|walk you through|show you|explain|demonstrate|outline)\s+(?:the|these|this|our)|(?:ora|adesso)\s+(?:vi|ti)\s+(?:spiego|mostro|illustro)\s+(?:il|lo|i|la|le|gli))\s+[^,.!?:;]+[.!:…]$/iu;
+
+// Two short exchanges of thanks after an answer are evidence of closure
+// when the recording breaks off during the last one. A new remark, even
+// one starting with thanks, does not count.
+function brokenFarewell(units: Utterance[], j: number) {
+  if (j + 3 !== units.length) return false;
+  const host = units[j + 1], reply = units[j + 2];
+  return reply.end - units[j].end <= farewellSeconds && reply.start - host.end <= .25 &&
+    !!farewell(host.text) && stopped(reply) &&
+    reply.text.replace(/(?:\s+(?:very|much|mille|beaucoup))?—$/iu, "")
+      .split(/[.!?…。！？؟।]+/u).every(farewell);
+}
+
 function contextNeeded(units: Utterance[], start: number, end: number, gap: number) {
   const i = units.findIndex(u => u.start === start);
   if (i < 0) return false;
   const j = units.findIndex(u => u.end === end);
-  if (j >= i && interrupted(units[j], units[j + 1], gap)) return true;
+  if (j >= i) {
+    const last = units[j], after = units[j + 1];
+    // Keep an unfinished take or a promise to explain the next topic
+    // editable at its original clocks. Do not silently select a substitute.
+    if (stopped(last, after) || interrupted(last, after, gap) ||
+        after && (attached(last, after, gap) ||
+          after.start - end <= settings.interview.gap && after.speaker === last.speaker &&
+          forwardLead.test(last.text))) return true;
+  }
   const first = units[i], prior = units[i - 1];
+  if (prior && attached(prior, first, gap)) return true;
   // A subtitle gap can separate the end of an addressed recap from
   // the exchange of thanks. Keep a possible missing clause reviewable,
   // without guessing an end time or joining a distant scene.
@@ -235,16 +282,18 @@ function candidate(
 
 function speechCandidates(
   units: Utterance[],
-  preset: ShortClipPreset
+  preset: ShortClipPreset,
+  cutoffs: Set<number>
 ): Scored[] {
   const { target, maximum, gap } = settings[preset];
   const result: Scored[] = [];
+  const joins = units.map((u, j) => j > 0 && attached(units[j - 1], u, gap));
   for (let i = 0; i < units.length; i++) {
     const first = units[i];
     if (i && first.start-units[i-1].end<=gap &&
         first.end-units[i-1].start<=maximum &&
         !question.test(first.text) &&
-        (question.test(units[i-1].text) || setup.test(units[i-1].text) || continuation.test(first.text))) continue;
+        (joins[i] || question.test(units[i-1].text) || setup.test(units[i-1].text) || continuation.test(first.text))) continue;
     let bestEnd = -1,
       bestScore = -Infinity;
     for (let j = i; j < units.length && j < i + 90; j++) {
@@ -260,13 +309,31 @@ function speechCandidates(
         question.test(current.text)
       )
         break;
-      // A question without its answer is a poor standalone interview cut.
       const next = units[j+1];
       const nearby = next && next.start-current.end<=gap;
+      const cutoff = cutoffs.has(current.end);
+      // Use the previous complete beat only if there is room for its
+      // release. Otherwise keep the interrupted take for explicit review.
+      if (cutoff && bestEnd >= i && current.start - units[bestEnd].end >= .25) {
+        // A brief thanks can interrupt a respondent's correction. Require
+        // a real sign-off before treating that earlier answer as complete.
+        if (bestEnd !== j - 2 || !farewell(units[j - 1].text) || brokenFarewell(units, bestEnd)) break;
+      }
+      if (joins[j + 1] && next.end - first.start <= maximum) continue;
+      // Keep a brief introductory word with the interview it introduces.
+      // Let the question itself compete, without a second, isolated clip.
+      if (preset === "interview" && j === i && length < .6 && /^\p{L}+\.$/u.test(first.text) &&
+          (!i || first.start - units[i - 1].end > gap) && next && next.start - first.end <= .25 &&
+          first.speaker === next.speaker && question.test(next.text)) {
+        const reply = units[j + 2];
+        if (reply && reply.start - next.end <= gap && reply.end - first.start <= maximum &&
+            !question.test(reply.text)) continue;
+      }
+      // A question without its answer is a poor standalone interview cut.
       if (question.test(current.text) && (preset==="interview" || nearby)) continue;
       // Avoid ending on the enticing lead-in when the very next sentence
       // contains the explanation. If it won't fit, try another complete beat.
-      if (nearby && (setup.test(current.text) || continuation.test(next.text) ||
+      if (!cutoff && nearby && (setup.test(current.text) || continuation.test(next.text) ||
           (interrupted(current, next, gap) && next.end - first.start <= maximum))) continue;
       const answer = question.test(first.text) && j > i;
       const speakerChange =
@@ -276,7 +343,8 @@ function speechCandidates(
         first.speaker !== current.speaker;
       const cleanOpening = i === 0 || first.start - units[i - 1].end >= 0.9;
       const cleanEnding =
-        j === units.length - 1 || units[j + 1].start - current.end >= 0.9;
+        j === units.length - 1 || next.start - current.end >= 0.9 ||
+        (answer && terminal.test(current.text) && brokenFarewell(units, j));
       const score =
         1 -
         Math.abs(length - target) / target +
@@ -285,10 +353,11 @@ function speechCandidates(
         (cleanEnding ? 0.6 : 0) +
         (answer ? (preset === "interview" ? 1.8 : .45) : 0) +
         (speakerChange ? 0.5 : 0);
-      if (score > bestScore) {
+      if (cutoff || score > bestScore) {
         bestEnd = j;
         bestScore = score;
       }
+      if (cutoff) break;
     }
     if (bestEnd >= i)
       result.push(
@@ -681,7 +750,9 @@ export function reviewShortClips(input: ShortClipDiscoveryInput): {
   // still keeps both statements and doesn't split the change of view.
   const statements = revisions.filter(span => !span.incomplete)
     .map(span => ({ start: span.statementStart, end: span.answerEnd ?? span.end }));
-  const scored = speechCandidates(units, preset);
+  const cutoffs = new Set(units.filter((u, j) => stopped(u, units[j + 1])).map(u => u.end));
+  const scored = speechCandidates(units, preset, cutoffs);
+  for (const clip of scored) if (cutoffs.has(clip.end)) clip.needsContext = true;
   // Scoring for a short duration can hide the only complete answer. Offer
   // its measured range as a separate candidate if it fits the chosen preset.
   for (const span of revisions) {
@@ -803,7 +874,9 @@ export function reviewShortClips(input: ShortClipDiscoveryInput): {
         Math.floor((((item.start + item.end) * 0.5) / duration) * limit)
       );
       if (
-        (spread && regions.has(region)) ||
+        // A stopped take can fill an otherwise empty slot after complete
+        // choices. It must not claim a region just because the take ended.
+        (spread && (regions.has(region) || (item.evidence === "speech" && cutoffs.has(item.end)))) ||
         chosen.some(c => c.start < item.end && item.start < c.end)
       )
         continue;

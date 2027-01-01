@@ -1,3 +1,4 @@
+import { exportName } from "./export-name";
 import { renderEngineBytes } from "./render-engine-bytes";
 import { FFmpeg, FFFSType } from "@ffmpeg/ffmpeg";
 import { withFfmpegLease } from "./ffmpeg-lease";
@@ -30,6 +31,7 @@ import type {
   ExportFrameRate,
   ExportFormat,
 } from "@contracts/export-settings";
+import { hlgDisplayInstaller } from "./render-hlg";
 import { verifyExportContainer } from "./export-verification";
 import { loadColorLut, projectColorLuts } from "./color-lut";
 import {
@@ -37,6 +39,8 @@ import {
   type ClipColorLut,
   type CubeLut,
 } from "@contracts/color-lut";
+
+class EncodedMovieFailure extends Error {}
 
 export function renderVideo(
   project: EditProject,
@@ -47,6 +51,19 @@ export function renderVideo(
     const release = beginNativeGraphicExport();
     try {
       return await renderVideoWithLease(project, assets, options);
+    } catch (cause) {
+      // Only a completed but invalid local encode can trigger a rebuild.
+      // Never replay an upload, AI action, input authorization or user edit.
+      options.signal.throwIfAborted();
+      if (!(cause instanceof EncodedMovieFailure) || options.nativePreviewOnly) throw cause;
+      await options.beforeRebuild?.();
+      options.signal.throwIfAborted();
+      const clean = await renderVideoWithLease(project, assets, {
+        ...options,
+        onProgress: (progress, stage) =>
+          options.onProgress(progress, "Rebuilding export · " + stage),
+      }, true);
+      return {...clean, rebuilt:true as const};
     } finally {
       release();
     }
@@ -62,6 +79,7 @@ async function renderVideoWithLease(
     format?: ExportFormat;
     signal: AbortSignal;
     onProgress: (percent: number, stage: string) => void;
+    beforeRebuild?: () => Promise<void>;
     /** Internal silent transition preview; uses the same native export path. */
     nativePreviewOnly?: string;
     /** Measure only the selected source on an eligible Library export. */
@@ -71,7 +89,8 @@ async function renderVideoWithLease(
       reference: ClipColorLut,
       signal: AbortSignal
     ) => Promise<CubeLut>;
-  }
+  },
+  rebuilding = false
 ): Promise<{
   file: File;
   width: number;
@@ -81,11 +100,13 @@ async function renderVideoWithLease(
   format: ExportFormat;
   audioPeakDbfs?: number;
   analyzerSourceSha256?: string;
+  rebuilt?: true;
 }> {
   // Encoder clocks can repeat or restart. Keep the highest value per export
   // but still announce stage changes, including two assets at the same value.
   let percent = 0;
   let reporting = true;
+  let verifying = false;
   const report = (next: number, stage: string) => {
     if (!reporting || options.signal.aborted) return;
     if (Number.isFinite(next)) percent = Math.max(percent, Math.min(95, next));
@@ -161,6 +182,7 @@ async function renderVideoWithLease(
     const sourceBlobs: Array<{ name: string; data: Blob }> = [];
     const audioIds = new Set<string>();
     const sourceMetadata = new Map<string, RenderSourceMetadata>();
+    const installHlgDisplay = hlgDisplayInstaller(ffmpeg);
     for (const [i, asset] of firstPlan.inputs.entries()) {
       options.signal.throwIfAborted();
       report(
@@ -195,8 +217,30 @@ async function renderVideoWithLease(
         } : undefined
       );
       options.signal.throwIfAborted();
+      // A catalog alpha override selects a different decoder. Never
+      // flatten it through the opaque RGB conversion.
+      if (asset.catalog?.alpha) delete metadata.hlgBt2020;
       sourceMetadata.set(asset.id, metadata);
+      if (metadata.hlgBt2020 && effectiveClips.some(c =>
+        c.assetId === asset.id && c.track !== "audio" && c.track !== "captions" &&
+        !c.graphic && !c.hidden
+      )) await installHlgDisplay();
       if (metadata.hasAudio) audioIds.add(asset.id);
+    }
+    const av1 = firstPlan.inputs.map((asset, index) => ({ asset, index }))
+      .filter(({ asset }) => asset.kind !== "audio" && sourceMetadata.get(asset.id)?.av1 !== undefined &&
+        effectiveClips.some(c => c.assetId === asset.id && c.track !== "audio" &&
+          c.track !== "captions" && !c.graphic && !c.hidden));
+    if (av1.length) {
+      const { prepareAv1Picture } = await import("./render-av1");
+      const budget = { pixels: 0, bytes: 0 };
+      for (const [i, { asset, index }] of av1.entries()) {
+        const prepared = await prepareAv1Picture(
+          ffmpeg, index, sourceMetadata.get(asset.id)!, options.signal, budget,
+          fraction => report(15 + Math.floor(20 * (i + fraction) / av1.length), "Preparing AV1 video")
+        );
+        sourceMetadata.set(asset.id, prepared);
+      }
     }
     for (const look of firstPlan.luts)
       await ffmpeg.writeFile(look.file, serializeCubeLut(look.lut));
@@ -214,7 +258,7 @@ async function renderVideoWithLease(
         duration: Math.min(c.duration, project.duration - c.start),
       }));
     const preparationCount = nativeRecipes.length + nativeClips.length;
-    const renderingStart = nativeRecipes.length || nativeClips.length ? 35 : 15;
+    const renderingStart = nativeRecipes.length || nativeClips.length || av1.length ? 35 : 15;
     if (
       options.nativePreviewOnly &&
       !nativeRecipes.some(recipe => recipe.key === options.nativePreviewOnly)
@@ -477,7 +521,7 @@ async function renderVideoWithLease(
       code = await renderWithMeasuredAac(
         ffmpeg,
         options.signal,
-        plan.aacTrial && mountedArgs(plan, plan.aacTrial.encode),
+        !rebuilding && plan.aacTrial ? mountedArgs(plan, plan.aacTrial.encode) : undefined,
         async reuse => {
           ffmpeg.on("progress", renderProgress);
           try {
@@ -496,6 +540,7 @@ async function renderVideoWithLease(
     // Queued encoder events must not replace the verification messages.
     reporting = false;
     options.onProgress(96, "Checking duration, picture, frame rate and format");
+    verifying = true;
     if (nativeRuns.length) {
       // Discard the encoder's accumulated state before probing a packed title
       // export. The fresh worker receives only the completed, unchanged file.
@@ -514,7 +559,7 @@ async function renderVideoWithLease(
       await ffmpeg.writeFile(plan.filename, encoded, { signal: options.signal });
     }
     const probeTimeout = setTimeout(cancel, 60_000);
-    const verified = await probeExportMetadata(ffmpeg, plan).finally(() =>
+    const verified = await probeExportMetadata(ffmpeg, {...plan,requireMix:!options.nativePreviewOnly}).finally(() =>
       clearTimeout(probeTimeout)
     );
     options.signal.throwIfAborted();
@@ -556,17 +601,10 @@ async function renderVideoWithLease(
     if (typeof result === "string" || result.byteLength === 0)
       throw new Error("The export was empty. Your project is still saved.");
     verifyExportContainer(result, plan.format);
-    const name =
-      Array.from(project.title, character =>
-        character.charCodeAt(0) < 32 ? "-" : character
-      )
-        .join("")
-        .replace(/[\\/<>:"|?*]/g, "-")
-        .slice(0, 140) || "My video";
     return {
       file: new File(
         [new Uint8Array(result).buffer],
-        `${name}.${plan.extension}`,
+        exportName(project.title, plan.format),
         {
           type: plan.mimeType,
         }
@@ -577,6 +615,10 @@ async function renderVideoWithLease(
       audioPeakDbfs: exportAudioPeak(audioStats),
       ...(analyzerSourceSha256 ? { analyzerSourceSha256 } : {}),
     };
+  } catch (cause) {
+    if (verifying && !rebuilding && cause instanceof Error && cause.name !== "AbortError")
+      throw new EncodedMovieFailure(cause.message, {cause});
+    throw cause;
   } finally {
     reporting = false;
     options.signal.removeEventListener("abort", cancel);

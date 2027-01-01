@@ -35,14 +35,19 @@ export interface CapabilityState {
   editPlanTransportVersion?: "foreground-v1";
   reviewedDialogueVersion?: "text-v1";
   timedFramePlanningVersion?: "frames-v1";
-  editingModel?: "moonshotai/kimi-k3";
+  planningReviewVersion?: "source-review-copy-v1";
+  generationChoiceVersion?: "supporting-media-v1";
+  specialistModels?: boolean;
+  editingModel?: ReturnType<typeof import("./model-plan").executionModel>;
   editStyleTemplates?: boolean;
   transcription: boolean;
   speech: boolean;
   musicGeneration?: boolean;
   soundGeneration?: boolean;
   imageGeneration: boolean;
+  imageEditing?: boolean;
   videoGeneration: boolean;
+  videoContinuation?: boolean;
   publishing: boolean;
   /** Versioned rollout: older backends do not accept the automatic composer. */
   publicationComposer?: boolean;
@@ -492,6 +497,7 @@ export interface GenerationJob {
     rootJobId: string;
     parentJobId?: string;
     sourceAssetId?: string;
+    requiresPersonConsent?: boolean;
   };
 }
 

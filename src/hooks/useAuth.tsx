@@ -1,3 +1,4 @@
+import { clearTextAttempts } from "@/lib/text-attempt";
 import {
   createContext,
   useCallback,
@@ -165,7 +166,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const { data } = supabase.auth.onAuthStateChange((event, session) => {
       if (!active) return;
       if (event === "PASSWORD_RECOVERY") setRecoverySession(true);
-      if (event === "SIGNED_OUT") setRecoverySession(false);
+      if (event === "SIGNED_OUT") {
+        clearTextAttempts();
+        setRecoverySession(false);
+      }
       if (event === "SIGNED_IN" && session?.user) setIntentionalLogout(false);
       const mappedUser = mapUser(session?.user ?? null);
       identifyAnalyticsUser(mappedUser);
@@ -290,6 +294,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     try {
       await supabase.auth.signOut({ scope: "local" });
     } finally {
+      clearTextAttempts();
       posthog?.reset();
       setRecoverySession(false);
       setUser(null);

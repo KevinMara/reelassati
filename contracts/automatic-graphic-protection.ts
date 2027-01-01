@@ -18,7 +18,7 @@ import {
 import { graphicShapes, graphicShapePixels } from "./graphic-layout";
 import { nativeSlidePaint } from "./native-slide-paint";
 import { graphicSelectionBounds } from "./graphic-selection";
-import { effectiveTimelineClips } from "./timeline-mixer";
+import { effectiveTimelineClips, timelineTrackGain } from "./timeline-mixer";
 import { normalizeSourceVisualEvidence } from "./source-visual-evidence";
 import { sourcePointToCanvas } from "./source-canvas-point";
 import {
@@ -204,6 +204,50 @@ function timedSpeechPhrases(
     }
   }
   return phrases;
+}
+
+/** Two consecutive burned-in lines may repeat one proposed label. Require
+ * the same measured utterance across the break, the same observed text band
+ * and a visible label during both lines. Never join separate title fields. */
+function repeatsCaptionPair(
+  key: string, lines: ReturnType<typeof normalizeSourceVisualEvidence>,
+  speech: NonNullable<EditProject["sourceSpeech"]>[number], clip: TimelineClip,
+  start: number, end: number, shown: (start: number, end: number) => boolean,
+  provisional?: ReadonlyMap<number, string>
+) {
+  const tokens = key.split(" ");
+  if (tokens.length < 3 || tokens.length > 32 || clip.muted || clip.audioMix ||
+      (clip.volume ?? 1) <= 0 || clip.visual || clip.fit === "cover") return false;
+  const rows = lines.observedText.filter(t =>
+    t.regionId && t.start < end && t.end > start
+  ).sort((a, b) => a.start - b.start);
+  for (const [i, left] of rows.entries()) {
+    const right = rows[i + 1];
+    if (!right || left.regionId !== right.regionId || left.confidence < .85 ||
+        right.confidence < .85 || right.start < left.end || right.start - left.end > .08 ||
+        !lines.regions.some(r => r.kind === "text" && r.id === left.regionId &&
+          r.start <= left.start && r.end >= right.end && r.confidence >= .8)) continue;
+    const a = copyKey(left.text), b = copyKey(right.text);
+    const phrase = " " + key + " ";
+    if (!(" " + a + " " + b + " ").includes(phrase) ||
+        (" " + a + " ").includes(phrase) || (" " + b + " ").includes(phrase)) continue;
+    const from = Math.max(left.start, start), to = Math.min(right.end, end);
+    const spoken = speech.segments.some(s => {
+      if (s.start >= left.end || s.end <= right.start) return false;
+      const measured = normalizeTranscriptWords(s.text, s.words);
+      if (!measured || measured.some(w => w.start < s.start - .001 || w.end > s.end + .001))
+        return false;
+      return reliableWordRuns(measured, automaticCueSource(speech), provisional).some(run => {
+        const words = run.flatMap(w => copyKey(w.text).split(" ").map(token => ({ ...w, token })));
+        return words.some((word, first) => word.start >= from && word.start < left.end &&
+          words[first + tokens.length - 1]?.end > right.start &&
+          words[first + tokens.length - 1].end <= to &&
+          tokens.every((t, j) => words[first + j]?.token === t));
+      });
+    });
+    if (spoken && shown(from, left.end) && shown(right.start, to)) return true;
+  }
+  return false;
 }
 
 /** Scope prohibitions to their own command. Keep punctuation, command words
@@ -775,9 +819,9 @@ export function automaticGraphicProblems(
     )
     .map(clip => {
       const asset = assets.find(a => a.id === clip.assetId);
+      const review = project.sourceReviews?.find(r => r.assetId === clip.assetId);
       const evidence = normalizeSourceVisualEvidence(
-        project.sourceReviews?.find(r => r.assetId === clip.assetId)
-          ?.visualProtection,
+        review?.visualProtection,
         asset?.duration
       );
       const start = Math.max(clip.start, graphicClip.start),
@@ -790,6 +834,7 @@ export function automaticGraphicProblems(
         clip,
         asset,
         evidence,
+        review,
         covered:
           evidence.coverage !== "unknown" &&
           covered(
@@ -821,7 +866,7 @@ export function automaticGraphicProblems(
       { start: 0, end: project.duration }
     );
     const captionCount = sourceCopy.length;
-    for (const { clip, evidence } of sources) {
+    for (const { clip, evidence, review, covered: reviewed } of sources) {
       const speed = clip.speed ?? 1;
       const start =
         clip.inPoint + Math.max(0, graphicClip.start - clip.start) * speed;
@@ -842,6 +887,23 @@ export function automaticGraphicProblems(
       );
       const speech = project.sourceSpeech?.find(s => s.assetId === clip.assetId);
       const provisional = intent === "automatic" ? provisionalSpeechWords(project, clip, speech, assets) : undefined;
+      if (intent === "automatic" && reviewed && sources.length === 1 && timelineTrackGain(project, clip) > 0 &&
+          review?.captions === "present" && review.audio === "present" &&
+          speech && speech.provenance?.humanReview?.status !== "rejected" &&
+          (graphic.kind === "text" || graphic.kind === "callout")) {
+        const key = copyKey(graphic.text);
+        const shown = (from: number, to: number) => times.some(time => {
+          const at = clip.inPoint + (time - clip.start) * speed;
+          if (at < from || at >= to) return false;
+          const frame = visibleGraphicAt(graphicClip, time, canvas);
+          return frame && frame.opacity >= .75 && copyKey(frame.text) === key;
+        });
+        if (repeatsCaptionPair(key, evidence, speech, clip, start, end, shown, provisional))
+          record({
+            reason: "repeated-source-text",
+            detail: "The graphic repeats the same spoken words across two visible source captions.",
+          });
+      }
       if (provisional?.size && Array.from(provisional).some(([at, reason]) =>
         reason === "question" && at >= start && at < end)) checkQuestion = true;
       sourceCopy.push(

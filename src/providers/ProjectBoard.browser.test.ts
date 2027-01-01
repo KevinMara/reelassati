@@ -19,8 +19,15 @@ describe.skipIf(!chrome)("cross-tab project list", { timeout: 20000 }, () => {
       "@/lib/i18n/ui": 'export const useUiText = () => k => k, getUiLocale = () => "en", translateUi = k => k',
       "@/lib/platform-api": `
         export class PlatformApiError extends Error {}
-        export const captureUploadRequestScope = async () => ({ ownerEmail: "a@example.invalid", brandId: window.brand });
+        export const captureUploadRequestScope = async () => ({ ownerId: window.user.id, ownerEmail: "a@example.invalid", brandId: window.brand });
+        export const verifyUploadRequestScope = async scope => {
+          if (scope.ownerId !== window.user.id || scope.brandId !== window.brand) throw Error("changed");
+        };
         export const platformApi = {
+          myAiCosts: async () => {
+            window.reportReads++;
+            return {format:"reel-operator-costs-v1", calls:[], receipts:[]};
+          },
           workspace: () => new Promise((resolve, reject) => window.reads.push({resolve, reject})),
           saveWorkspace: () => new Promise((resolve, reject) => { window.save = {resolve, reject} })
         };`,
@@ -42,11 +49,13 @@ describe.skipIf(!chrome)("cross-tab project list", { timeout: 20000 }, () => {
         import { MemoryRouter } from "react-router-dom";
         import { WorkspaceProvider, useWorkspace, WORKSPACE_SAVES_CHANNEL } from "@/providers/workspace";
         import { ProjectBrowser } from "@/components/studio/ProjectBrowser";
+        import { OwnerCostExport } from "@/components/studio/OwnerCostExport";
         const root = createRoot(document.querySelector("main"));
         const peer = new BroadcastChannel(WORKSPACE_SAVES_CHANNEL);
         if (!crypto.randomUUID) crypto.randomUUID = () => "test-id";
         function View({board, busy}) {
           window.api = useWorkspace();
+          if (board === "costs") return <OwnerCostExport />;
           return board ? <ProjectBrowser busy={busy} /> : null;
         }
         Object.assign(window, {
@@ -89,6 +98,39 @@ describe.skipIf(!chrome)("cross-tab project list", { timeout: 20000 }, () => {
     await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     return [reads.length, api.getWorkspaceSnapshot().revision, document.querySelector("article h3")?.textContent ?? null];
   })()`);
+
+  it("keeps a second download behind the original identity even before an auth redraw", async () => {
+    await run(`
+      window.reportReads = 0;
+      window.downloads = [];
+      HTMLAnchorElement.prototype.click = function() { window.downloads.push(this.download); };
+      show("costs");
+      document.querySelector("main button").click();
+    `);
+    await page.waitForFunction('document.querySelectorAll("main button").length === 2');
+    expect(await page.evaluate('document.querySelector("a[download]")')).toBeNull();
+    await run('document.querySelectorAll("main button")[1].click()');
+    await page.waitForFunction('window.downloads.length === 2');
+    await run('window.user = {id:"new"}; document.querySelectorAll("main button")[1].click()');
+    await page.waitForSelector('main [role="alert"]');
+    expect(await page.evaluate('[reportReads,downloads.length,downloads[0]===downloads[1],document.querySelectorAll("main button").length]'))
+      .toEqual([1, 2, true, 1]);
+  });
+
+  it("keeps delayed saves and adoptions with their original brand after a fresh load", async () => {
+    await run('window.previous = api; window.brand = "second"; await api.refresh()');
+    await run(`
+      window.ran = false;
+      window.refused = false;
+      void previous.updateWorkspace(w => { window.ran = true; return w; })
+        .catch(() => { window.refused = true; });
+      previous.adoptWorkspace(result(9).workspace);
+    `);
+    expect(await page.evaluate("[ran, refused, !!window.save, api.getWorkspaceSnapshot().revision]"))
+      .toEqual([false, true, false, 1]);
+    await run("edit()");
+    expect(await run("save.resolve(result(2))")).toEqual([0, 2, null]);
+  });
 
   it("only consumes real save signals on return and stops after a clean read", async () => {
     expect(await run("await hint({revision:99}); show(); online()")).toEqual([0, 1, "P1"]);

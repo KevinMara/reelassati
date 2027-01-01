@@ -154,6 +154,33 @@ it("keeps stock section progress below delivery", async () => {
   expect(values.slice(-3)).toEqual([95, 96, 98]);
 });
 
+it("rebuilds one failed final verification locally, validating the origin first", async()=>{
+  const {events,options}=capture();
+  const beforeRebuild=vi.fn(async()=>{});
+  const firstProbe=vi.fn(()=>{ throw new Error("Missing encoded mix"); });
+  engine.probe=()=>{engine.probe=undefined; firstProbe();};
+  const result=await renderVideo(project,inputs,{...options,beforeRebuild});
+  expect(result.rebuilt).toBe(true);
+  expect(beforeRebuild).toHaveBeenCalledTimes(1);
+  expect(firstProbe).toHaveBeenCalledTimes(1);
+  expect(events.at(-1)).toEqual([98,"Rebuilding export · Checking video and audio playback"]);
+  expect(engine.sourceProbe).toHaveBeenCalledTimes(inputs.length*2);
+});
+
+it("keeps a second invalid movie unavailable and never loops",async()=>{
+  const {options}=capture();
+  const count=engine.probe=vi.fn(()=>{throw new Error("Partial audio");});
+  await expect(renderVideo(project,inputs,options)).rejects.toThrow("Partial audio");
+  expect(count).toHaveBeenCalledTimes(2);
+});
+
+it("stops a rebuild on a different account or timeline",async()=>{
+  const {options}=capture();
+  const count=engine.probe=vi.fn(()=>{throw new Error("Partial audio");});
+  await expect(renderVideo(project,inputs,{...options,beforeRebuild:async()=>{throw new Error("Changed");}})).rejects.toThrow("Changed");
+  expect(count).toHaveBeenCalledTimes(1);
+});
+
 it("stops reporting on cancellation and starts a retry at zero", async () => {
   const cancel = new AbortController();
   const first = capture(cancel);

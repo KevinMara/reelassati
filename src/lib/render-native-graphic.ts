@@ -1,6 +1,7 @@
 import type { FFmpeg } from "@ffmpeg/ffmpeg";
 import type { TimelineClip } from "@contracts/workspace";
 import { nativeGraphicTemplate } from "@contracts/native-graphics";
+import { nativeGraphicClock } from "./native-graphic-clock";
 import { NativeGraphicRenderer } from "./native-graphic-renderer";
 
 /** Transparent, lossless intermediate. The final export keeps ordinary layer
@@ -29,7 +30,7 @@ export async function renderNativeGraphic(
     cancel = () => renderer.close();
   options.signal.throwIfAborted();
   options.signal.addEventListener("abort", cancel, { once: true });
-  const frames = Math.ceil(clip.duration * options.frameRate),
+  const { first, frames } = nativeGraphicClock(clip.start, clip.duration, options.frameRate),
     bytes = options.width * options.height * 4;
   const batchSize = Math.max(1, Math.min(30, Math.floor(24_000_000 / bytes))),
     owned = new Set<string>(),
@@ -50,7 +51,7 @@ export async function renderNativeGraphic(
       options.signal.throwIfAborted();
       const result = await renderer.render(
         clip.graphic,
-        clip.inPoint + (frame / options.frameRate) * (clip.speed ?? 1),
+        clip.inPoint + ((first + frame) / options.frameRate - clip.start) * (clip.speed ?? 1),
         clip.graphicDuration ?? clip.outPoint ?? clip.duration,
         options.width,
         options.height

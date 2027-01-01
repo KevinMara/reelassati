@@ -1,3 +1,4 @@
+import { jpegLayout } from "../contracts/image-container";
 import { AI_BINARY_MARKER_PREFIX } from "../contracts/compliance";
 
 const encoder = new TextEncoder();
@@ -13,6 +14,7 @@ export type EmbeddedMediaMarkingMethod =
   | "mp4-uuid-box"
   | "webm-simple-tag"
   | "mp3-id3v2-private-frame"
+  | "jpeg-comment"
   | "png-text-chunk"
   | "wav-provenance-chunk";
 
@@ -501,6 +503,18 @@ export function embedMediaProvenanceMarker(
   if (isMp3(bytes, contentType)) return embedMp3(bytes, token);
   if (contentType === "audio/wav" && wave(bytes))
     return embedWave(bytes, token);
+  if (contentType.toLowerCase() === "image/jpeg") {
+    const layout = jpegLayout(bytes);
+    if (!layout) return null;
+    // Place a standard COM segment before the first scan. Keep JFIF, EXIF,
+    // quantization tables and the compressed picture exactly as received.
+    const marker = encoder.encode(AI_BINARY_MARKER_PREFIX + token);
+    const comment = new Uint8Array([0xff, 0xfe, 0, marker.length + 2, ...marker]);
+    return {
+      method: "jpeg-comment",
+      bytes: arrayBuffer(concatBytes(bytes.subarray(0, layout.scan), comment, bytes.subarray(layout.scan))),
+    };
+  }
   if (isPng(bytes, contentType)) return embedPng(bytes, token);
   return null;
 }
@@ -652,6 +666,22 @@ export function inspectMediaProvenanceMarker(
   value: ArrayBuffer
 ): InspectedMediaMark | null {
   const bytes = new Uint8Array(value);
+  if (bytes[0] === 0xff && bytes[1] === 0xd8) {
+    const layout = jpegLayout(bytes);
+    if (!layout) return null;
+    const matches = layout.comments.filter(([start, end]) =>
+      end - start <= 128 && decoder.decode(bytes.subarray(start + 4, end)).startsWith(AI_BINARY_MARKER_PREFIX)
+    );
+    if (matches.length !== 1) return null;
+    const [start, end] = matches[0];
+    const token = decoder.decode(bytes.subarray(start + 4, end)).slice(AI_BINARY_MARKER_PREFIX.length);
+    if (!TOKEN_PATTERN.test(token)) return null;
+    return {
+      token,
+      method: "jpeg-comment",
+      unmarkedBytes: arrayBuffer(concatBytes(bytes.subarray(0, start), bytes.subarray(end))),
+    };
+  }
   return (
     inspectWebm(bytes) ||
     inspectMp4(bytes) ||

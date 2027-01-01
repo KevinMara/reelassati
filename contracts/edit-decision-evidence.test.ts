@@ -67,6 +67,28 @@ it("tracks evidence, replacement, withdrawal, placement and local omission separ
   });
   expect(reopen?.messages[0].activity?.decisionEvidence).toEqual(stored);
 });
+it("retains just the two timed editorial alternatives across apply, save and reopen",()=>{
+ const opening={clipId:"clip-2",assetId:"a",at:4.15,sourceTime:0.65,sceneId:"scene:2",basis:"still" as const};
+ const payoff={clipId:"clip-3",assetId:"b",at:10.7,sourceTime:8.2,sceneId:"scene:3",basis:"original" as const};
+ const comparison={selected:"b" as const,a:{opening,payoff},b:{opening:payoff,payoff:opening}};
+ const recorded=planningEvidence([{assetId:"a",input:"stills",times:[0.65]},{assetId:"b",input:"original"}],catalog,[],[],comparison);
+ expect(recorded?.comparison).toEqual(comparison);
+ const stored=appliedEvidence(recorded,[],[],[]);
+ const prior=normalizeEditorChatState({messages:[{
+   id:"prior",role:"assistant",text:"Ready",createdAt:"2026-12-01T10:00:00Z",
+   activity:{kind:"auto-edit",status:"complete",steps:["Saved"],decisionEvidence:stored},
+ }]});
+ expect(prior?.messages[0]?.activity?.decisionEvidence?.comparison).toEqual(comparison);
+ for(const wrong of [{basis:"copy"},{assetId:"elsewhere"},{sourceTime:0.78},{at:NaN},{clipId:"https://bad"}]){
+  const altered=readDecisionEvidence({...recorded,comparison:{...comparison,b:{opening:payoff,payoff:{...opening,...wrong}}}});
+  expect(altered?.comparison).toBeUndefined();
+  expect(altered?.sources).toEqual(recorded?.sources);
+ }
+ const clean=readDecisionEvidence({...recorded,comparison:{
+  ...comparison,a:{opening:{...opening,command:"run",url:"https://bad"},payoff},raw:"unused",
+ }});
+ expect(clean).toEqual(recorded);
+});
 it("does not preserve unknown keys, URLs, invalid identifiers or unverified insertions", () => {
   const unsafe = "https://invalid.example";
   const normalized = readDecisionEvidence({

@@ -15,6 +15,9 @@ import {
   readMp4VideoTimingByRange,
   sameAnalysisVideoTiming,
 } from "@contracts/analysis-proxy";
+import { directAnalyzerDigest } from "@contracts/analyzer-return";
+import { analysisSourceVersion } from "@contracts/source-analysis";
+import { reviewSubmission } from "../../sites/source-analysis";
 import { verifyFullFrameAnalysisProxy } from "../../sites/analysis-media";
 
 it("requires readable video, bounded duration and decoded frame timing", () => {
@@ -135,6 +138,65 @@ describe("installed browser engine full-frame analysis copy", () => {
     core.FS.mkdir("/source");
   }, 15000);
   afterAll(() => vi.unstubAllGlobals());
+
+  it("separates short or delayed audio presentation from the movie end for export review", () => {
+    fixture(24);
+    const full = readMp4VideoTiming(buffer("source.mp4"), true)!;
+    expect(full.audioWindow?.[0]).toBe(0);
+    expect(full.audioWindow?.[1]).toBeCloseTo(1.5, 2);
+    expect(run("-y", "-v", "error", "-i", "source.mp4", "-vn",
+      "-t", "0.35", "-c", "copy", "short.m4a")).toBe(0);
+    const inspect = (offset: number, extra: string[] = []) => {
+      expect(run(
+        "-y", "-v", "error", "-i", "source.mp4", "-itsoffset", String(offset),
+        "-i", "short.m4a", "-map", "0:v", "-map", "1:a",
+        ...extra, "-c", "copy", "window.mp4"
+      )).toBe(0);
+      return readMp4VideoTiming(buffer("window.mp4"), true)!;
+    };
+    const early = inspect(0);
+    expect(early.audioWindow?.[0]).toBe(0);
+    expect(early.audioWindow?.[1]).toBeGreaterThan(.3);
+    expect(early.audioWindow?.[1]).toBeLessThan(.4);
+    const late = inspect(1);
+    expect(late.audioWindow?.[0]).toBeGreaterThan(.95);
+    expect(late.audioWindow?.[1]).toBeGreaterThan(1.3);
+    expect(late.audioWindow?.[1]).toBeLessThan(1.4);
+    expect(inspect(1, ["-map","0:a"]).audioWindow).toBeUndefined();
+  });
+
+  it("binds the submitted copy bytes and current source separately from the clock check", async () => {
+    fixture(24);
+    const source = await probeAnalysisVideo(engine, "/source/media");
+    expect(run(...analysisProxyArguments(source))).toBe(0);
+    const copy = buffer("output.mp4");
+    const size = buffer("source.mp4").byteLength;
+    const stored = { size, httpEtag: '"current"', etag: "current" };
+    const lookup = vi.fn(async () => stored);
+    const lineage = {
+      sourceVersion: analysisSourceVersion(stored.httpEtag)!,
+      reviewedSha256: directAnalyzerDigest(copy), videoFrames: 36, hasAudio: true,
+    };
+    const request = (data = copy, change = {}, compared = false) => reviewSubmission(
+      data, lookup, size, { version: "full-frame-v1", lineage: { ...lineage, ...change } }, compared
+    );
+    expect(await reviewSubmission(copy, lookup, size, { version: "full-frame-v1" }, false)).toBeUndefined();
+    expect(lookup).not.toHaveBeenCalled();
+    expect(await request()).toMatchObject({ transport: "client-reported-clocks" });
+    expect(await request(copy, {}, true)).toMatchObject({ transport: "server-compared-clocks" });
+    const changed = copy.slice(0);
+    const view = new Uint8Array(changed);
+    view[view.length - 1] ^= 1;
+    expect(readMp4VideoTiming(changed)?.frameTimes.length).toBe(36);
+    await expect(request(changed)).rejects.toThrow("changed");
+    await expect(request(copy, { hasAudio: false })).rejects.toThrow("incomplete");
+    await expect(request(copy, { videoFrames: 35 })).rejects.toThrow("incomplete");
+    const broken = copy.slice(0, -123);
+    await expect(request(broken, { reviewedSha256: directAnalyzerDigest(broken) }))
+      .rejects.toThrow("incomplete");
+    stored.httpEtag = '"same-size-new-revision"';
+    await expect(request()).rejects.toThrow("changed");
+  });
 
   it.each([
     { rate: 24, filter: "setsar=2", frames: 36, aspect: 1.2 },

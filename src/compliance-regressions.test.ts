@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
+import { publicationLabelLanguage } from "../contracts/publication-options";
 
 function source(relativePath: string): string {
   return readFileSync(new URL(relativePath, import.meta.url), "utf8");
@@ -114,7 +115,13 @@ describe("protected product and compliance invariants", () => {
 
   it("keeps audience language independent with the requested English default", () => {
     const publisher = source("./pages/dashboard/PublisherPage.tsx");
-    expect(publisher).toContain('useState<DisclosureLanguage>("en")');
+    expect(publicationLabelLanguage()).toBe("en");
+    expect(publicationLabelLanguage(null)).toBe("en");
+    expect(publicationLabelLanguage({disclosureLanguage:"en"})).toBe("en");
+    expect(publicationLabelLanguage({disclosureLanguage:"it"})).toBe("it");
+    expect(publisher).toMatch(/useState<DisclosureLanguage>\(\s*publicationLabelLanguage\(initialDraft\?\.complianceReview\)/);
+    expect(publisher).toContain('setDisclosureLanguage("en")');
+    expect(publisher).toContain("setDisclosureLanguage(publicationLabelLanguage(post.complianceReview))");
     expect(publisher).toContain('id="publisher-language"');
     expect(publisher).not.toContain("TriStateQuestion");
     expect(publisher).not.toContain(

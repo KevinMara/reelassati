@@ -12,8 +12,12 @@ const reject = (): never => {
 };
 
 // Match a standalone request, never a keyword somewhere in a longer brief.
-const only = /^(?:only|just|solo|soltanto|esclusivamente|unicamente)\s+/;
-const grade = /^(?:(?:apply |do |fai |applica |adjust )?(?:(?:the|la|il|una) )?(?:(?:colou?r[ -])?(?:grade|grading)|colou?r[ -]correct(?:ion)?|correzione (?:del )?colore|colore)|correggi (?:il colore|i colori))\b[\s:]+/;
+const restriction = "(?:only|just|solo|soltanto|solamente|esclusivamente|unicamente)";
+const only = new RegExp("^" + restriction + " ");
+const innerOnly = new RegExp(
+  "^(correggi|fai|applica|modifica|cambia|regola|aggiusta|adjust|change|correct|apply|do) " + restriction + " "
+);
+const grade = /^(?:(?:apply |do |fai |applica |adjust )?(?:(?:the|la|il|una) )?(?:(?:colou?r[ -])?(?:grade|grading)|colou?r[ -]correct(?:ion)?|correzione (?:del )?colore|colore)|(?:correggi|modifica|cambia|regola|aggiusta) (?:il colore|i colori)|(?:adjust|change|correct) (?:the )?colou?rs?)\b[\s:]+/;
 
 /** No match for mixed, denied or open briefs. A clearly restrictive but
  * unusable time range is an error, never permission for a complete edit. */
@@ -23,13 +27,14 @@ export function parseGradeOnlyRequest(request: unknown): GradeOnlyRange | undefi
     .replace(gradeCorrectionPrefix, "")
     .replace(/^(?:please|per favore)[, ]+/, "").replace(/[.! ]+$/, "");
   const core = isolateDirection(normalized);
-  const text = core.replace(only, "").replace(/^(correggi|fai|applica) (?:solo|soltanto) /, "$1 ");
+  const text = core.replace(only, "").replace(innerOnly, "$1 ");
   if (!grade.test(text)) return;
   const rest = text.replace(grade, "").replace(/^(?:the )?(?:video|footage|clip) /, "");
-  const times = rest.replace(only, "").replace(/ (?:only|solo|soltanto)$/, "")
+  const times = rest.replace(only, "").replace(new RegExp(" " + restriction + "$"), "")
     .replace(/^(seconds?|secondi) (?:only|solo) /, "$1 ");
   if (text === core && core === normalized && times === rest) return;
-  return exactTimelineInterval(times, reject);
+  // Removing the article does not itself make an instruction restrictive.
+  return exactTimelineInterval(times.replace(/^(tra|fra) i secondi /, "$1 secondi "), reject);
 }
 
 const limits = {
@@ -37,6 +42,7 @@ const limits = {
   shadows: [-1, 1], whites: [-1, 1], blacks: [-1, 1], brightness: [-0.5, 0.5],
   contrast: [0.5, 2], saturation: [0, 3],
 } as const;
+export { limits as GRADE_LIMITS };
 type Control = keyof typeof limits;
 
 export function isNumericGrade(parameters: EditOperation["parameters"]) {

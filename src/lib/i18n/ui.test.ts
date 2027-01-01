@@ -1,10 +1,15 @@
 import { createInstance } from "i18next";
 import { describe, expect, it } from "vitest";
 import { INTERFACE_LANGUAGE_CODES } from "@contracts/interface-language";
-import { editorFailureMessage } from "@contracts/editor-errors";
+import { editorFailureMessage, ORIGINAL_CLIP_LOCKED, REFERENCE_UNAVAILABLE } from "@contracts/editor-errors";
+import { exactProblems } from "@contracts/literal-command";
+import { speechCreditsText, voicePriceUi } from "./locales/ui-voice-price";
+import { cloudSpeechUi } from "./locales/ui-cloud-speech";
 import { uiLocales } from "./locales/ui";
 import { westernUi } from "./locales/ui-critical-west";
 import { loadUiLocale } from "./load-ui-locale";
+import { imageEditEntries } from "./locales/ui-image-edit";
+import { videoContinuityEntries } from "./locales/ui-video-continuity";
 import { autoEditProgressKeys } from "./locales/ui-auto-edit-progress";
 import { localizedLegacyKeys } from "./translation-resources";
 import { globalLocales } from "./locales/global";
@@ -16,6 +21,48 @@ function placeholders(text: string) {
 }
 
 describe("interface localization", () => {
+  it("distinguishes preview language and price in both voice catalogs", async () => {
+    for (const code of INTERFACE_LANGUAGE_CODES) {
+      expect(speechCreditsText(1, code)).not.toContain("undefined");
+      expect(speechCreditsText(100, code)).not.toContain("undefined");
+      if (code === "en") continue;
+      const loaded = await loadUiLocale(code);
+      for (const key of Object.keys(voicePriceUi.en)) {
+        expect(loaded[key], code).toBeTruthy();
+        expect(loaded[key], code).not.toBe(key);
+        expect(uiLocales[code][key], code).toBe(loaded[key]);
+      }
+    }
+    expect(speechCreditsText(1, "it-IT")).toBe("1 credito");
+    expect(speechCreditsText(2, "it")).toBe("2 crediti");
+    expect(speechCreditsText(1, "en")).toBe("1 credit");
+    expect(speechCreditsText(30, "en")).toBe("30 credits");
+    expect(speechCreditsText(2, "pl")).toBe("2 kredyty");
+    expect(speechCreditsText(5, "pl")).toBe("5 kredytów");
+    expect(speechCreditsText(21, "uk")).toBe("21 кредит");
+  });
+  it("explains speech language and timing failures in both catalogs", async () => {
+    for (const code of INTERFACE_LANGUAGE_CODES) {
+      if (code === "en") continue;
+      const loaded = await loadUiLocale(code);
+      for (const key of Object.keys(cloudSpeechUi.en)) {
+        expect(loaded[key], code).toBeTruthy();
+        expect(loaded[key], code).not.toBe(key);
+        expect(uiLocales[code][key], code).toBe(loaded[key]);
+      }
+    }
+  });
+  it("explains image edits, reference frames and saved video availability in both catalogs", async () => {
+    for (const language of INTERFACE_LANGUAGE_CODES) {
+      if (language === "en") continue;
+      const loaded = await loadUiLocale(language);
+      for (const [key, value] of [...videoContinuityEntries(language), ...imageEditEntries(language)]) {
+        expect(value).not.toBe(key);
+        expect(loaded[key]).toBe(value);
+        expect(uiLocales[language][key]).toBe(value);
+      }
+    }
+  });
   it("uses the same translated portrait controls and proof time in both catalogs", async () => {
     for (const code of INTERFACE_LANGUAGE_CODES) {
       if (code === "en") continue;
@@ -29,6 +76,21 @@ describe("interface localization", () => {
         expect(placeholders(catalog[key]), code).toEqual(placeholders(key));
       }
     }
+  });
+  it("explains reference and local target rejections after reopening in both catalogs", async () => {
+    for (const code of INTERFACE_LANGUAGE_CODES) {
+      const loaded = await loadUiLocale(code);
+      for (const reason of [...Object.values(exactProblems), REFERENCE_UNAVAILABLE, ORIGINAL_CLIP_LOCKED]) {
+        const key = editorFailureMessage(new Error(reason));
+        expect(key).toBe(reason);
+        if (code === "en") continue;
+        expect(loaded[key], code).toBeTruthy();
+        expect(loaded[key], code).not.toBe(key);
+        expect(uiLocales[code][key], code).toBe(loaded[key]);
+      }
+    }
+    expect(uiLocales.it[REFERENCE_UNAVAILABLE]).toContain("file di riferimento");
+    expect(uiLocales.it[ORIGINAL_CLIP_LOCKED]).toContain("clip originale");
   });
   it("shows a localized next step for a cut-short edit plan after reopening", async () => {
     const message = editorFailureMessage({ status: 422, reason: "edit_plan_output_limit" });

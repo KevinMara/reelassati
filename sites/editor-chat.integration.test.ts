@@ -1,20 +1,25 @@
 import { compareAnalyzerMoments, linkAnalyzerExport, selectedAnalyzerMoments } from "../contracts/analyzer-return";
 import { answerWindow } from "../contracts/answer-hold";
+import { analysisSourceVersion } from "../contracts/source-analysis";
+import { encodePlanReview } from "../contracts/planning-review";
+import { activePlanningReview } from "../src/lib/planning-review";
 import { editorChatRetryAt, editorRateLimitRetryAt, manualEditorRetryRequest } from "../contracts/editor-errors";
 import { catalogSoundPeakSeconds } from "../contracts/edit-planning-context";
 import * as picture from "../contracts/picture-beats";
 import * as creative from "../contracts/creative-direction";
 import * as direction from "../contracts/automatic-direction";
 import * as endingOffer from "./ending-offer";
+import { confirmedEndingNotes } from "../contracts/ending-offer";
 import { CAMERA_CONTINUITY_NOTE } from "../contracts/automatic-push";
 import { CAPTION_BAND_NOTE, SCREEN_FIT_NOTE } from "../contracts/editorial-repair-notes";
 import { editorAudioCatalog } from "../contracts/editor-audio-catalog";
 import { LOCAL_SILENCE_CHECK } from "../contracts/local-speech-model";
-import { CAPTION_PRESETS } from "../contracts/editor-presets";
+import { CAPTION_PRESETS, GRAPHIC_PRESETS } from "../contracts/editor-presets";
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
+import { EXPORT_REVIEW_VERSION, exportRevision, packExportReview } from "../contracts/export-review";
 import worker from "./server";
 import { analyzerOperationKey } from "./analyzer-credit-recovery";
 import {
@@ -144,6 +149,8 @@ const env = {
   SUPABASE_PUBLISHABLE_KEY: "test-only",
   OPENROUTER_API_KEY: "test-only-provider",
   OPENROUTER_TEXT_MODEL: "moonshotai/kimi-k2.5",
+  // Replay these recorded provider contracts against the rollback route.
+  REEL_MODEL_ROLLOUT: "previous",
   AI_CREDIT_ACCESS_EMAIL: "owner@example.com",
   SHARED_CATALOG_OWNER_EMAIL: "owner@example.com",
   AI_PROVENANCE_SIGNING_KEY:
@@ -173,7 +180,7 @@ function expectAuthorCompatibleK3(payload: Record<string, unknown>) {
     require_parameters: true,
     allow_fallbacks: false,
     data_collection: "deny",
-    max_price: { prompt: 3, completion: 15 },
+    max_price: { prompt: "3", completion: "15" },
     ...(hasVideo ? { only: ["moonshotai"] } : {}),
   });
   // Keep capacity selection for non-video; never substitute another model.
@@ -573,7 +580,8 @@ beforeAll(async () => {
   await request("/api/billing/summary");
   sqlite
     .prepare(
-      "UPDATE credit_accounts SET included_balance=1000 WHERE owner_email='owner@example.com'"
+      // The full suite now settles over 1,000 test credits on this fixture.
+      "UPDATE credit_accounts SET included_balance=2000 WHERE owner_email='owner@example.com'"
     )
     .run();
   const { workspace } = (await (await request("/api/workspace")).json()) as {
@@ -838,6 +846,75 @@ describe("foreground K3 auto-edit planning", () => {
     } finally {
       nextOutput = previous;
       await save({ ...original, revision:(await current()).revision });
+    }
+  });
+  it("reports an unresolved selected button rewrite privately and rejects an unrelated grade at the same time", async () => {
+    const previous = nextOutput;
+    const current = async () => (await (await request("/api/workspace")).json()).workspace as WorkspaceDocument;
+    const original = await current();
+    const save = async (workspace: WorkspaceDocument) => {
+      expect((await request("/api/workspace", { workspace }, "owner@example.com", "PUT")).status).toBe(200);
+    };
+    try {
+      const analysis = videoAnalysisOutput();
+      analysis.recommendations.push({ ...analysis.recommendations[0], start: 26, end: 30,
+        label: "Button wording", action: "Rewrite the button label", observation: "The heading and button differ" });
+      nextOutput = analysis;
+      const analyzed = await request("/api/ai/analyze", { assetId: "source", platform: "instagram", language: "en" });
+      expect(analyzed.status).toBe(200);
+      const result = await analyzed.json() as SavedAnalyzerReport["result"];
+      const workspace = structuredClone(original);
+      workspace.analyzerReports = checkpointAnalyzerReport(workspace.analyzerReports, {
+        assetId: "source", duration: 30, platform: "instagram", createdAt: new Date().toISOString(), result,
+      });
+      const handoff = buildAnalyzerOptimization({
+        assetId: "source", sourceName: "Source.mp4", platform: "instagram", duration: 30,
+        selectedRecommendationIds: [result.recommendations!.find(r => r.start === 26)!.id],
+        reportRecordId: result.provenance.recordId, summary: result.summary,
+        insights: result.insights, recommendations: result.recommendations!,
+      });
+      workspace.projects[0].analyzerOptimization = handoff;
+      await save(workspace);
+      const body = { ...await graphicInput(), command: handoff.brief, graphicRequest: handoff.brief,
+        range: { start: 0, end: 30 }, contentReview: true, captionStyling: false, transitionPlanning: false,
+        stock: false, catalogMedia: false };
+      body.project.sourceSpeech![0].segments = [
+        { id: "risk", start: 11, end: 12, text: "Look at the risks." },
+        { id: "signs", start: 22, end: 24, text: "Consider the early signs." },
+      ];
+      const review = body.project.sourceReviews![0];
+      review.ending = { completed: true, confidence: 0.9, time: 26, trailingContent: "meaningful", note: "Card" };
+      const view = review.visualProtection!;
+      view.regions = [{ ...view.regions[0], id: "card", kind: "text", start: 26 }];
+      view.observedText = ["CHECK FOR WARNING SIGNS", "TRY THE PERSONALITY QUIZ"].map((text, i) => ({
+        id: "line" + i, regionId: "card", text, confidence: 0.95, start: 26.5, end: 30,
+      }));
+      const path = "/api/ai/edit-plan", before = balance();
+      nextOutput = { summary: "Edit exposure", changes: [{ ...grade, start: 26, end: 30 }] };
+      const rejected = await request(path, body);
+      expect(rejected.status).toBe(422);
+      expect(await rejected.json()).toMatchObject({ validation: { reason: "selection_conflict" },
+        creditReceipt: { status: "released", credits: 0 } });
+      expect(balance()).toBe(before);
+      nextOutput = { summary: "Hold the existing card", changes: [] };
+      const accepted = await request(path, body);
+      const returned = await accepted.json();
+      expect(accepted.status, JSON.stringify(returned.validation)).toBe(200);
+      expect(returned).toMatchObject({ summary: "The original button wording stays in place.", changes: [], editorialNotes: [
+        { kind: "limitation", text: expect.stringContaining("whether there is a link") },
+      ] });
+      expect(balance()).toBe(before - 5);
+      const notes = () => confirmedEndingNotes(body.project, handoff.brief, returned.editorialNotes);
+      expect(notes()).toEqual(returned.editorialNotes);
+      expect(confirmedEndingNotes(body.project, "Use a neutral look", returned.editorialNotes)).toBeUndefined();
+      view.observedText[1].text = "CHECK THE WARNING SIGNS";
+      expect(notes()).toBeUndefined();
+      const ordinary = await request(path, body);
+      expect(ordinary.status).toBe(200);
+      expect((await ordinary.json()).editorialNotes).toBeUndefined();
+    } finally {
+      nextOutput = previous;
+      await save({ ...original, revision: (await current()).revision });
     }
   });
   it.each(["Build", "Estimate"])("certifies a narrower running grade once from %s without another hold", async origin => {
@@ -1694,6 +1771,9 @@ describe("foreground K3 auto-edit planning", () => {
       ).toEqual(["trim", "audio"]);
       expect(result.changes[1].parameters.volume).toBe(0.8);
       expect(providerCalls.length).toBe(calls + 2);
+      expect(sqlite.prepare(
+        "SELECT stage FROM ai_provider_usage WHERE reservation_id = ? ORDER BY rowid"
+      ).all(result.creditReceipt.id)).toEqual([{ stage: "legacy" }, { stage: "repair" }]);
       expect(before - balance()).toBe(5);
     } finally {
       providerOutputFactory = undefined;
@@ -2424,6 +2504,498 @@ describe("foreground K3 auto-edit planning", () => {
         "PUT"
       );
     }
+  });
+  describe("a second opinion for a complete Analyzer report", () => {
+    const advice = {
+      takeaway:"Keep the result and the hand together.",
+      caution:"A close punch-in might hide the result.",
+      assessments:[{id:"recommendation-1",note:"Reframe only when the hand carries the prop."}],
+      highlights:[{format:"general",opening:1.75,payoff:17,reason:"The same hand performs both steps."}],
+    };
+    it.each(["lost-response","stale-quote","unrelated-edit","replaced","canceled","commit-failed","replaced-file"])(
+      "files a paid Analyzer review together with its debit or releases the hold (%s)", async scenario => {
+        const {analysisCheckpoint}=await import("../contracts/analyzer-checkpoint");
+        const ws=async()=> (await (await request("/api/workspace")).json()).workspace as WorkspaceDocument;
+        const previous=env.REEL_MODEL_ROLLOUT, calls=providerCalls.length, before=balance();
+        const original=await ws(), owner="owner@example.com", initialBatch=DB.batch.bind(DB);
+        const first=await request("/api/workspace",{workspace:original},owner,"PUT");
+        expect(first.status).toBe(200);
+        const start=await ws();
+        const source=start.assets.find(a=>a.id==="source")!;
+        const checkpoint=analysisCheckpoint(source,"instagram",undefined,crypto.randomUUID());
+        const input={assetId:source.id,platform:"instagram",language:"en",reviewPurpose:"analyzer",
+          checkpoint,requestId:crypto.randomUUID()};
+        if(scenario==="stale-quote") checkpoint.acceptedCredits--;
+        const charged=scenario==="lost-response"||scenario==="unrelated-edit";
+        let injected=false;
+        const spy=vi.spyOn(DB,"batch").mockImplementation(async statements=>{
+          if (!injected && statements[0]?.sql.includes("UPDATE workspace_state SET document=")) {
+            injected=true;
+            if(scenario==="unrelated-edit" || scenario==="replaced" || scenario==="replaced-file") {
+              const next=structuredClone(start);
+              if(scenario==="unrelated-edit") next.brandKit.voice="Another tab";
+              if(scenario==="replaced-file") next.assets.find(a=>a.id==="source")!.duration=30.25;
+              if(scenario==="replaced") next.analyzerReports=[{
+                assetId:"source",duration:30,platform:"instagram",createdAt:new Date().toISOString(),
+                result:{...videoAnalysisOutput(),hook:{score:80,note:"The opening."},
+                  pacing:{score:80,note:"The ending."},retention:[],changes:[],
+                  provenance:{recordId:"other-paid-review"}}
+              } as never];
+              next.revision++;
+              sqlite.prepare("UPDATE workspace_state SET revision=revision+1,document=? WHERE owner_email=?")
+                .run(JSON.stringify(next),owner);
+            }
+            if(scenario==="commit-failed") sqlite.exec(`CREATE TRIGGER fail_analysis_commit
+              BEFORE UPDATE OF status ON credit_ledger WHEN NEW.status='settled'
+              BEGIN SELECT RAISE(ABORT,'Injected settlement failure'); END`);
+            if(scenario==="canceled") await request("/api/ai/analyze/cancel",{requestId:input.requestId});
+          }
+          return initialBatch(statements);
+        });
+        try {
+          env.REEL_MODEL_ROLLOUT="owner";
+          providerOutputFactory=payload=>payload.model==="google/gemini-4-neon" ? advice : videoAnalysisOutput();
+          const response=await request("/api/ai/analyze",input);
+          const fresh=await ws();
+          const row=fresh.analyzerReports?.find(r=>r.submission===checkpoint.submission);
+          const body=await response.json();
+          expect(response.status,JSON.stringify({error:body.error,scenario})).toBe(charged?200:scenario==="commit-failed"?503:409);
+          expect(balance()).toBe(before-(charged?10:0));
+          expect(providerCalls.length-calls).toBe(scenario==="stale-quote"?0:2);
+          expect(injected).toBe(scenario!=="stale-quote");
+          if(charged) {
+            expect(row).toMatchObject({platform:"instagram",creditsUsed:10,
+              result:{provenance:{recordId:body.provenance.recordId},editorialDirection:advice}});
+            expect(body.filedAnalysis).toBe(checkpoint.submission);
+            expect(body.creditReceipt.status).toBe("settled");
+            expect(fresh.revision).toBe(start.revision+(scenario==="unrelated-edit"?2:1));
+            if(scenario==="unrelated-edit") expect(fresh.brandKit.voice).toBe("Another tab");
+            const again=await request("/api/ai/analyze",{...input,requestId:crypto.randomUUID()});
+            expect(again.status).toBe(409);
+            expect(providerCalls).toHaveLength(calls+2);
+            expect(balance()).toBe(before-10);
+          } else {
+            expect(row).toBeUndefined();
+            if(scenario==="replaced") expect(fresh.analyzerReports?.[0]?.result.provenance.recordId).toBe("other-paid-review");
+            if(scenario==="commit-failed") expect(fresh.revision).toBe(start.revision);
+          }
+        } finally {
+          spy.mockRestore();
+          sqlite.exec("DROP TRIGGER IF EXISTS fail_analysis_commit");
+          env.REEL_MODEL_ROLLOUT=previous;
+          providerOutputFactory=undefined;
+          const revert=await request("/api/workspace",{workspace:{...original,revision:(await ws()).revision}},owner,"PUT");
+          expect(revert.status).toBe(200);
+        }
+      });
+    it.each(["analyzer","shortlist","untrusted","invalid-payoff","invalid-id"])(
+      "uses one charged review and original bytes, or releases the hold before returning %s",
+      async reviewPurpose => {
+        const previous=env.REEL_MODEL_ROLLOUT, calls=providerCalls.length, before=balance();
+        const broken=reviewPurpose.startsWith("invalid");
+        const purpose=broken?"analyzer":reviewPurpose;
+        const hasDirection=purpose!=="untrusted";
+        const assetId="source";
+        const packet = reviewPurpose==="invalid-payoff" ? {
+          ...advice,highlights:[{...advice.highlights[0],payoff:30}],
+        } : reviewPurpose==="invalid-id" ? {
+          ...advice,assessments:[{id:"unobserved",note:"Do something"}],
+        } : advice;
+        try {
+          env.REEL_MODEL_ROLLOUT="owner";
+          providerOutputFactory=payload=>payload.model==="google/gemini-4-neon" ? packet :
+            {...videoAnalysisOutput(),editorialDirection:{...advice,caution:"Forged by source model."}};
+          const response=await request("/api/ai/analyze",{
+            assetId, platform:"instagram",language:"en",reviewPurpose:purpose,
+          });
+          const result=await response.json();
+          const sent=providerCalls.slice(calls);
+          expect(response.status,JSON.stringify(result)).toBe(broken ? 422 : 200);
+          expect(sent.map(p=>p.model)).toEqual(["qwen/qwen3.8-omni-flash",
+            ...(hasDirection?["google/gemini-4-neon"]:[])]);
+          const media=(p:Record<string,unknown>)=>(p.messages as Array<{
+            content: {type:string;video_url?:{url:string}}[]
+          }>)[1].content.find(part=>part.type==="video_url")?.video_url?.url;
+          expect(media(sent[0])).toBe("data:video/mp4;base64,"+Buffer.from(objects.get(assetId)!).toString("base64"));
+          if(hasDirection) {
+            expect(media(sent[1])).toBe(media(sent[0]));
+            expect(sent[1]).toMatchObject({service_tier:"default",provider:{allow_fallbacks:false,require_parameters:true}});
+            expect(JSON.stringify(sent[1])).not.toContain("Forged by source model.");
+          }
+          expect(balance()).toBe(before-(broken ? 0 : 10));
+          const receipts=sqlite.prepare(
+            "SELECT stage, reservation_id FROM ai_provider_usage ORDER BY rowid DESC LIMIT ?"
+          ).all(sent.length);
+          expect(receipts.map(r=>r.stage)).toEqual([...(hasDirection?[purpose]:[]),"footage"]);
+          expect(receipts[0].reservation_id).toBeTruthy();
+          expect(new Set(receipts.map(r=>r.reservation_id)).size).toBe(1);
+          if(broken) {
+            expect(result).toMatchObject({analysisIncomplete:true});
+            expect(result.editorialDirection).toBeUndefined();
+          } else if (hasDirection) {
+            expect(result.editorialDirection).toMatchObject({...advice,assetId,bytes:objects.get(assetId)!.byteLength});
+            expect(result.overall).toMatchObject({status:"complete",coveragePercent:100,score:76});
+            expect(result.recommendations[0].priority).toBe("medium");
+            expect(result.changes).toEqual([]);
+          } else {
+            expect(result.editorialDirection).toBeUndefined();
+          }
+        } finally {
+          env.REEL_MODEL_ROLLOUT=previous;
+          providerOutputFactory=undefined;
+        }
+      });
+  });
+  describe("specialist editing at the authenticated boundary", () => {
+    const sourceMoment = (at:number) => ({sceneId:"scene:0",at,evidence:"The demonstrator holds the prop."});
+    const a = {opening:sourceMoment(0),payoff:sourceMoment(25), arc:"Set up the experiment in sequence.",
+      tempo:"Keep the wait for contact.",look:"Keep both hands in frame.",mix:"Retain the original sound.",
+      reasonToShare:"The method is easy to repeat.",chiefRisk:"The setup may drag."};
+    const b = {...a, opening:sourceMoment(3), arc:"Begin with the held object, then show how the hand reaches it."};
+    const choice = {a,b,audience:"First time makers",choice:"b",decision:"The prop identifies the method.",protect:"Keep the full result."};
+    const execute = {
+      summary:"The sequence is legible as recorded.", changes:[],
+      editorialCoverage:[{sceneId:"scene:0",purpose:"Show the demonstration.",decision:"preserve",
+        reason:"The visible prop and the original explanation are clear.",evidence:{speechIds:[],observationIndexes:[0]},operationIndexes:[]}]
+    };
+    const prepare = async (direction:string) => {
+      const current = await input();
+      current.project.sourceReviews=[{
+        assetId:"source",reviewedAt:"2026-11-11",summary:"",captions:"absent",captionNote:"",
+        audio:"present",audioNote:"Measured speech",moments:[],
+        observations:[{start:0,end:30,visualEvidence:"The source shows the prop.",
+          audioEvidence:"The speaker explains the demonstrated result.",confidence:0.9}],
+      }];
+      return {...current, command:"AUTONOMOUS COMPLETE EDIT. "+direction, graphicRequest:direction,contentReview:true,
+        range:{start:0,end:30}, transitionPlanning:true, model:"moonshotai/kimi-k3.2-flash", acceptedCredits:5};
+    };
+    it("carries only the exact reviewed MP4 into the director and planner, with no second analysis", async () => {
+      const previous = env.REEL_MODEL_ROLLOUT, calls = providerCalls.length, before = balance();
+      const raw = objects.get("source")!, proxy = objects.get("proxy")!, original = env.BUCKET.get;
+      const read = async () => ((await (await request("/api/workspace")).json()) as {workspace:WorkspaceDocument}).workspace;
+      const save = async (workspace: WorkspaceDocument) =>
+        expect((await request("/api/workspace",{workspace},"owner@example.com","PUT")).status).toBe(200);
+      const old = await read(), owner = { ownerEmail:"owner@example.com", brandId:"default" };
+      const restore = (id: string, bytes: Uint8Array) => {
+        objects.set(id,bytes);
+        sqlite.prepare("UPDATE assets SET bytes=? WHERE id=?").run(bytes.length,id);
+      };
+      // The sparse source and MP4 sample table model storage. Actual decode is separate.
+      const mdat = Buffer.alloc(908,23);
+      mdat.writeUInt32BE(mdat.length);
+      mdat.write("mdat",4);
+      const bytes = new Uint8Array(Buffer.concat([mp4(30).subarray(0,12),mp4FrameMetadata(30),mdat]));
+      const file = new Blob([bytes],{type:"video/mp4"});
+      const originalSize = 26*1024*1024;
+      let etag = '"first"';
+      try {
+        env.REEL_MODEL_ROLLOUT = "owner";
+        sqlite.prepare("UPDATE assets SET bytes=? WHERE id='source'").run(originalSize);
+        restore("proxy",bytes);
+        env.BUCKET.get=async (key,options)=>{
+          const item=await original(key,options);
+          if (!item || key!=="source") return item;
+          return {...item,size:originalSize,httpEtag:etag};
+        };
+        providerOutputFactory=payload=>payload.model==="qwen/qwen3.8-omni-flash"
+          ? videoAnalysisOutput() : payload.model==="google/gemini-4-neon" ? choice : execute;
+        const result = await request("/api/ai/analyze",{
+          focus:AUTONOMOUS_SOURCE_REVIEW_FOCUS,platform:"instagram",language:"en",assetId:"source",
+          analysisAssetId:"proxy",analysisProxy:{version:"full-frame-v1",lineage:{
+            sourceVersion:analysisSourceVersion(etag),reviewedSha256:createHash("sha256").update(bytes).digest("hex"),
+            videoFrames:900,hasAudio:false,
+          }},
+        });
+        const analysis=await result.json();
+        expect(result.status,JSON.stringify(analysis)).toBe(200);
+        expect(analysis.sourceAnalysis).toMatchObject({transport:"client-reported-clocks"});
+        const current=await read();
+        current.analyzerReports=checkpointAnalyzerReport(current.analyzerReports,{
+          assetId:"source",duration:30,platform:"instagram",createdAt:new Date().toISOString(),result:analysis,
+        });
+        await save(current);
+        const workspace=await read();
+        const body = await prepare("");
+        const control = new AbortController();
+        const select = (overrides: Partial<typeof owner>={},language="en",movie=file)=>
+          activePlanningReview(body.project,workspace.assets,workspace.analyzerReports,{...owner,...overrides},
+            language,()=>movie,control.signal);
+        const selected=await select();
+        expect(selected).toMatchObject({assetId:"source",recordId:analysis.provenance.recordId});
+        expect(await select({ownerEmail:"another@example.com"})).toBeUndefined();
+        expect(await select({brandId:"other"})).toBeUndefined();
+        expect(await select({},"it")).toBeUndefined();
+        const damaged=bytes.slice();
+        damaged[damaged.length-1]^=1;
+        const altered=new Blob([damaged],{type:"video/mp4"});
+        expect(await select({},"en",altered)).toBeUndefined();
+        control.abort();
+        await expect(select()).rejects.toMatchObject({name:"AbortError"});
+        const plan = (changes:object={},copy=selected!)=>{
+          const packet=encodePlanReview(JSON.stringify({...body,...changes,requestId:crypto.randomUUID()}),copy)!;
+          return worker.fetch(new Request("https://studio.example/api/ai/edit-plan",{
+            method:"POST",headers:{Authorization:"Bearer owner@example.com",Accept:ANALYZER_STREAM_TYPE},body:packet,
+          }),env as never).then(unwrapAnalyzerResponse);
+        };
+        const holds=()=>Number(sqlite.prepare("SELECT COUNT(*) AS n FROM credit_ledger").get()!.n);
+        const count=holds();
+        const afterReview=balance();
+        for(const patch of [{range:{start:0,end:10}},{selectedClipIds:["clip"]},{sourceMode:"timed-frames"},
+          {project:{...body.project,clips:body.project.clips.map(c=>({...c,inPoint:1}))}}])
+          expect((await plan(patch)).status).toBe(409);
+        expect((await plan({},{...selected!,file:altered})).status).toBe(409);
+        expect((await plan({},{...selected!,recordId:"different"})).status).toBe(409);
+        etag='"replaced"';
+        expect((await plan()).status).toBe(409);
+        etag='"first"';
+        env.REEL_MODEL_ROLLOUT="previous";
+        expect((await plan()).status).toBe(409);
+        env.REEL_MODEL_ROLLOUT="owner";
+        expect(holds()).toBe(count);
+        expect(balance()).toBe(afterReview);
+        expect(providerCalls).toHaveLength(calls+1);
+        const response=await plan();
+        const receipt=await response.json();
+        expect(response.status,JSON.stringify(receipt)).toBe(200);
+        expect(receipt.decisionEvidence.sources).toEqual([{assetId:"source",input:"indirect",
+          reviewCopy:{fps:30,clocks:"browser",audio:false}}]);
+        expect(providerCalls.slice(calls).map(p=>p.model)).toEqual([
+          "qwen/qwen3.8-omni-flash","google/gemini-4-neon","moonshotai/kimi-k3.2-flash"
+        ]);
+        const url="data:video/mp4;base64,"+Buffer.from(bytes).toString("base64");
+        for (const payload of providerCalls.slice(calls)) expect(JSON.stringify(payload).split(url)).toHaveLength(2);
+        expect(JSON.stringify(receipt)).not.toContain(url);
+        expect(JSON.stringify(await read())).not.toContain(url);
+        expect(balance()).toBe(before-15);
+        expect(holds()).toBe(count + 1);
+      } finally {
+        providerOutputFactory=undefined;
+        env.REEL_MODEL_ROLLOUT=previous;
+        env.BUCKET.get=original;
+        restore("source",raw);
+        restore("proxy",proxy);
+        const current=await read();
+        await save({...current,analyzerReports:old.analyzerReports});
+      }
+    });
+    describe("included MP4 review", () => {
+      const offer = "/api/ai/export-check/available";
+      const critique = {
+        summary: "The result is visible except for a brief crop.",
+        unresolved: [],
+        issues: [{area:"framing",start:1,end:2,observation:"The crop hides the rim.",next:"Widen the shot to retain the rim."}],
+      };
+      const mount = async () => {
+        const previous = env.REEL_MODEL_ROLLOUT, before=balance();
+        onTestFinished(()=>{
+          providerOutputFactory=undefined;
+          env.REEL_MODEL_ROLLOUT=previous;
+        });
+        env.REEL_MODEL_ROLLOUT="owner";
+        providerOutputFactory=payload=>payload.model==="google/gemini-4-neon" ? choice :
+          payload.model==="moonshotai/kimi-k3.2-flash"?execute:critique;
+        const planned=await request("/api/ai/edit-plan", await prepare(""));
+        const result=await planned.json();
+        expect(planned.status,JSON.stringify(result)).toBe(200);
+        const planId=result.creditReceipt.id as string;
+        const {project}=await input();
+        const identity={projectId:project.id,revision:exportRevision(project)};
+        const available=await request(offer,identity);
+        expect(await available.json()).toMatchObject({eligible:true,planId,credits:0});
+        const calls=providerCalls.length;
+        const submit=async (tag=1, overrides: Record<string,unknown>={}, options: {
+          owner?:string; signal?:AbortSignal; seconds?:number; missing?:boolean; short?:boolean;
+        }={})=>{
+          // Sample table and media length fixture. No claims about decoding from this mock.
+          const seconds=options.seconds??30, size=seconds*30-(options.short?1:0);
+          const mdat=Buffer.alloc(size+8,tag);
+          mdat.writeUInt32BE(mdat.length);
+          mdat.write("mdat",4);
+          const data=Buffer.concat([mp4(seconds).subarray(0,12),mp4FrameMetadata(seconds),...(options.missing?[]:[mdat])]);
+          const digest=createHash("sha256").update(data).digest("hex");
+          const packet=packExportReview({version:EXPORT_REVIEW_VERSION,...identity,planId,
+            language:"en",mode:"direct",consent:true,deliveredSha256:digest,reviewedSha256:digest,
+            ...overrides},new Blob([new Uint8Array(data)]));
+          return unwrapAnalyzerResponse(await worker.fetch(new Request("https://studio.example/api/ai/export-check",{
+            method:"POST",headers:{Authorization:"Bearer "+(options.owner??"owner@example.com"),
+              "Content-Type":"application/octet-stream",Accept:ANALYZER_STREAM_TYPE},
+            signal: options.signal, body:packet,
+          }), env as never));
+        };
+        return {submit,calls,identity,planId,before};
+      };
+      it("links checks and a corrected film to one settled plan, without a second debit",async()=>{
+        const {submit,calls,before,planId,identity}=await mount();
+        const first=await submit();
+        const report=await first.json();
+        expect(first.status,JSON.stringify(report)).toBe(200);
+        expect(report).toMatchObject({...critique,mode:"direct",sampled:true,unresolved:["speech","mix"]});
+        const replay=await submit();
+        expect(await replay.json()).toMatchObject({...report,replay:true});
+        expect(providerCalls.length).toBe(calls+1);
+        providerOutputFactory=()=>({...critique,issues:[]});
+        expect((await submit(2)).status).toBe(200);
+        expect((await submit(3)).status).toBe(409);
+        const prior=await (await request(offer,identity)).json();
+        expect(prior).toMatchObject({closed:true,planId,credits:0});
+        expect(prior.previous).toHaveLength(2);
+        expect(prior.previous).toContainEqual(report);
+        const reviews=providerCalls.slice(calls);
+        expect(reviews.map(c=>c.model)).toEqual(["qwen/qwen3.8-omni-flash","qwen/qwen3.8-omni-flash"]);
+        expect(JSON.stringify(reviews[0])).toContain("data:video/mp4;base64,");
+        expect(JSON.stringify(reviews)).not.toContain("owner@example.com");
+        expect(sqlite.prepare("SELECT stage FROM ai_provider_usage WHERE reservation_id=? ORDER BY rowid")
+          .all(planId).map(r=>r.stage)).toEqual(["creative","execute","export-review","export-review"]);
+        expect(balance()).toBe(before-5);
+      });
+      it("rejects foreign, stale, unconfirmed, incomplete and corrupted material before dispatch",async()=>{
+        const {submit,calls,before,identity}=await mount();
+        expect((await request(offer,identity,"stranger@example.com")).status).toBe(200);
+        expect(await (await request(offer,{...identity,revision:"f".repeat(64)})).json()).toEqual({eligible:false});
+        expect((await submit(1,{},{owner:"stranger@example.com"})).status).toBe(403);
+        expect((await submit(1,{planId:"old"})).status).toBe(409);
+        expect((await submit(1,{revision:"0".repeat(64)})).status).toBe(409);
+        expect((await submit(1,{consent:false})).status).toBe(422);
+        expect((await submit(1,{},{seconds:22})).status).toBe(422);
+        expect((await submit(1,{},{missing:true})).status).toBe(422);
+        expect((await submit(1,{},{short:true})).status).toBe(422);
+        expect((await submit(1,{deliveredSha256:"f".repeat(64),reviewedSha256:"f".repeat(64)})).status).toBe(422);
+        expect(providerCalls.length).toBe(calls);
+        expect(balance()).toBe(before-5);
+      });
+      it("declines the damaged cached result without spending again or uploading it as a new repair",async()=>{
+        const {submit,calls,before,planId,identity}=await mount();
+        const original=await (await submit()).json();
+        for(const broken of ["{",null,JSON.stringify({...original, issues:undefined}),JSON.stringify({...original,summary:1})]) {
+          sqlite.prepare("UPDATE ai_export_checks SET report=? WHERE plan_id=?").run(broken,planId);
+          const previous=await (await request(offer,identity)).json();
+          expect(previous).toMatchObject({eligible:true,superseded:[original.deliveredSha256]});
+          expect(previous).not.toHaveProperty("previous");
+          expect((await submit()).status).toBe(409);
+        }
+        expect(providerCalls.length).toBe(calls+1);
+        expect(balance()).toBe(before-5);
+      });
+      it("deduplicates in flight, rejects unsupported hearing and permits an intentional retry",async()=>{
+        const {submit,calls,before,identity}=await mount();
+        providerOutputFactory=()=>({...critique,issues:[{...critique.issues[0],area:"mix"}]});
+        const gate=foregroundGate();
+        const pending=submit();
+        gate.retained.push(pending);
+        await gate.entered;
+        expect(await (await request(offer,identity)).json()).toEqual({eligible:false});
+        expect((await submit()).status).toBe(409);
+        expect((await submit(2)).status).toBe(409);
+        await gate.close();
+        expect((await pending).status).toBe(422);
+        providerOutputFactory=()=>({...critique,issues:[]});
+        const copy=await submit(2,{mode:"copy",deliveredSha256:"b".repeat(64)});
+        expect(await copy.json()).toMatchObject({mode:"copy",unresolved:["speech","mix","playback"]});
+        expect(providerCalls.length).toBe(calls+2);
+        expect(balance()).toBe(before-5);
+      });
+    });
+    it("refuses a generated insert on opt-out and distinguishes an allowed estimate from a purchase",async()=>{
+      const previous=env.REEL_MODEL_ROLLOUT, calls=providerCalls.length, before=balance();
+      try {
+        env.REEL_MODEL_ROLLOUT="owner";
+        const proposed = {
+          ...execute, summary:"Insert a diagram of the result.",
+          changes:[{type:"broll",label:"Diagram",start:2,end:5,
+            parameters:{mediaKind:"image",prompt:"A diagram showing the movement of the wheel."}}],
+          editorialCoverage:[{...execute.editorialCoverage[0],decision:"improve",operationIndexes:[0]}],
+        };
+        providerOutputFactory=payload=>payload.model==="google/gemini-4-neon"?choice:proposed;
+        const path="/api/ai/edit-plan";
+        const base=await prepare("Show the result.");
+        expect((await request(path,{...base,generateMedia:"off"})).status).toBe(422);
+        expect(providerCalls).toHaveLength(calls);
+        for (const patch of [{generateMedia:false},{generateMedia:true,graphicRequest:"No generated media."}]){
+          const rejected=await request(path,{...base,...patch});
+          const body=await rejected.json();
+          expect(rejected.status,JSON.stringify(body)).toBe(422);
+          expect(body).toMatchObject({reason:"edit_plan_invalid",creditReceipt:{status:"released",credits:0}});
+          expect(JSON.stringify(providerCalls.at(-1))).toContain("Paid image and video generation is off.");
+          expect(balance()).toBe(before);
+        }
+        const response=await request(path,{...base,generateMedia:true});
+        const allowed=await response.json();
+        expect(response.status,JSON.stringify(allowed)).toBe(200);
+        expect(allowed.changes[0]).toMatchObject({type:"broll",parameters:{mediaKind:"image"}});
+        expect(providerCalls).toHaveLength(calls+3);
+        expect(balance()).toBe(before-5);
+      } finally {
+        providerOutputFactory=undefined;
+        env.REEL_MODEL_ROLLOUT=previous;
+      }
+    });
+    it.each(["","Fai tu","Leave the pacing and color alone."])("keeps one reservation with the correct roles for %s",async direction=>{
+      const previous = env.REEL_MODEL_ROLLOUT, calls=providerCalls.length, before=balance();
+      const whole = direction === "" || direction === "Fai tu";
+      try {
+        env.REEL_MODEL_ROLLOUT="owner";
+        const caps = (await (await request("/api/capabilities")).json()).capabilities;
+        expect(caps).toMatchObject({specialistModels:true,editingModel:"moonshotai/kimi-k3.2-flash"});
+        const other = (await (await request("/api/capabilities",undefined,"stranger@example.com")).json()).capabilities;
+        expect(other).not.toHaveProperty("specialistModels",true);
+        providerOutputFactory = payload => payload.model==="google/gemini-4-neon" ? choice : execute;
+        const response=await request("/api/ai/edit-plan", await prepare(direction));
+        const result=await response.json();
+        expect(response.status,JSON.stringify(result)).toBe(200);
+        const requests=providerCalls.slice(calls);
+        expect(requests.map(r=>r.model)).toEqual([
+          ...(whole?["google/gemini-4-neon"]:[]),"moonshotai/kimi-k3.2-flash"
+        ]);
+        if(whole) {
+          expect(requests[0]).toMatchObject({service_tier:"default",response_format:{type:"json_schema"}});
+          expect(JSON.stringify(requests[0])).toContain("data:video/mp4;base64,");
+          expect(JSON.stringify(requests[0])).not.toContain("presetCatalog");
+          expect(qualityInput(requests.at(-1)!).project).toMatchObject({director:{treatment:b,decision:choice.decision}});
+          expect(result.decisionEvidence.comparison).toMatchObject({
+            selected:"b",
+            a:{opening:{assetId:"source",clipId:"clip",at:0,sourceTime:0,basis:"original"}},
+            b:{opening:{assetId:"source",clipId:"clip",at:3,sourceTime:3,basis:"original"},
+               payoff:{assetId:"source",clipId:"clip",at:25,sourceTime:25,basis:"original"}},
+          });
+          expect(JSON.stringify(result.decisionEvidence.comparison)).not.toContain(a.arc);
+          expect(JSON.stringify(requests.at(-1)!)).not.toContain(a.arc);
+        } else {
+          expect(qualityInput(requests[0]).project).not.toHaveProperty("director");
+          expect(result.decisionEvidence).not.toHaveProperty("comparison");
+        }
+        for (const r of requests) {
+          expect(r).not.toHaveProperty("temperature");
+          expect(r).not.toHaveProperty("top_p");
+          expect(r.provider).toMatchObject({data_collection:"deny",require_parameters:true,allow_fallbacks:false});
+        }
+        expect(requests.at(-1)).toMatchObject({provider:{only:["moonshotai"],max_price:{prompt:"0.3",completion:"1.2"}}});
+        expect(balance()).toBe(before-5);
+        expect(result.creditReceipt).toMatchObject({status:"settled",credits:5});
+        const receipt = sqlite.prepare("SELECT stage,cost_usd,state FROM ai_provider_usage WHERE reservation_id=? ORDER BY rowid")
+          .all(result.creditReceipt.id);
+        expect(receipt.map(r=>r.stage)).toEqual(whole?["creative","execute"]:["execute"]);
+        expect(receipt.every(r=>r.cost_usd===null&&r.state==="received")).toBe(true);
+        expect(JSON.stringify(result)).not.toMatch(/moonshotai|gemini-4|provider_usage|cost_usd|private reasoning/);
+      } finally {
+        providerOutputFactory=undefined;
+        env.REEL_MODEL_ROLLOUT=previous;
+      }
+    });
+    it("releases the original hold for unsupported evidence and never switches models", async()=>{
+      const previous=env.REEL_MODEL_ROLLOUT,calls=providerCalls.length,before=balance();
+      try {
+        env.REEL_MODEL_ROLLOUT="owner";
+        providerOutputFactory=()=>({...choice,b:{...b,payoff:sourceMoment(30)}});
+        const response=await request("/api/ai/edit-plan", await prepare(""));
+        expect(response.status).toBe(422);
+        expect((await response.json()).creditReceipt).toMatchObject({status:"released",credits:0});
+        expect(balance()).toBe(before);
+        expect(providerCalls.slice(calls).map(c=>c.model)).toEqual(["google/gemini-4-neon"]);
+      } finally {
+        providerOutputFactory=undefined;
+        env.REEL_MODEL_ROLLOUT=previous;
+      }
+    });
   });
   it("advertises K3 and rejects legacy planning before charging or contacting a provider", async () => {
     const caps = await (await request("/api/capabilities")).json();
@@ -3578,6 +4150,67 @@ describe("foreground K3 auto-edit planning", () => {
       expect(balance()).toBe(before - 5);
     } finally { nextOutput = original; }
   });
+  it.each([
+    { brief: "", eligible: true },
+    { brief: "Fai tu!", eligible: true, withSound: true },
+    { brief: "Use Blue lower thirds · side crop.", eligible: false },
+    { brief: "", eligible: false, blocked: true },
+    { brief: "", eligible: false, rangeEnd: 10 },
+  ])("checks a new delegated widescreen label against the final picture ($brief $blocked $rangeEnd)", async ({ brief, eligible, blocked, rangeEnd, withSound }) => {
+    const original = nextOutput, before = balance(), calls = providerCalls.length;
+    const body = await graphicInput();
+    body.project.aspectRatio = "16:9";
+    const speech = body.project.sourceSpeech![0].segments[0];
+    speech.text = "Sam from Dublin.";
+    speech.words = [{ text: "Sam", start: 1, end: 1.4 }, { text: "from", start: 1.4, end: 2 },
+      { text: "Dublin.", start: 2, end: 3 }];
+    if (blocked) body.project.sourceReviews![0].visualProtection!.regions.push({
+      id: "sign", kind: "text", start: 0, end: 5, confidence: 0.96,
+      rect: { x: 0.02, y: 0.78, width: 0.3, height: 0.035 },
+    });
+    nextOutput = {
+      summary: "Introduce Sam from Dublin.",
+      editorialCoverage: [{
+        sceneId: "scene:0", purpose: "Introduce the speaker", decision: "improve",
+        reason: "Match the words spoken.", evidence: { speechIds: ["speech:0"], observationIndexes: [] },
+        operationIndexes: withSound ? [0, 1] : [0],
+      }],
+      changes: [{
+        type: "graphic", label: "Introduction", start: 0.1, end: 4.1, targetClipIds: ["clip"],
+        parameters: { graphicMode: "create", presetId: "motion-fe0b89a4b4e2",
+          graphic: { text: "SAM", secondaryText: "DUBLIN" } },
+      }, ...(withSound ? [{
+        type: "sound", label: "Entry", start: 0.1, end: 0.736984, targetClipIds: [],
+        parameters: { assetId: "catalog:zen-complete", syncGraphicLabel: "Introduction", volume: 0.14 },
+      }] : [])],
+    };
+    try {
+      const response = await request("/api/ai/edit-plan", {
+        ...body, command: brief || body.command, graphicRequest: brief, contentReview: true, catalogMedia: false,
+        range: { start: 0, end: rangeEnd ?? 30 },
+      });
+      const result = await response.json();
+      expect(response.status, JSON.stringify(result.validation)).toBe(200);
+      expect(result.changes).toHaveLength(withSound ? 2 : 1);
+      if (withSound) expect(result.changes[1]).toMatchObject({
+        type: "sound", start: 0.1, end: 0.736984, parameters: {
+          assetId: "catalog:zen-complete", syncGraphicLabel: "Introduction", volume: 0.14,
+        },
+      });
+      const op = result.changes[0], graphic = op.parameters.graphic;
+      expect(op).toMatchObject({ label: "Introduction", start: 0.1, end: 4.1, targetClipIds: ["clip"] });
+      expect(op.provenance).toBeTruthy();
+      const expected = GRAPHIC_PRESETS.find(p => p.id === (eligible ? "motion-6933cb4e83a6" : "motion-fe0b89a4b4e2"))!;
+      expect(graphic).toEqual(normalizeGraphic({ ...expected.graphic, text: "SAM", secondaryText: "DUBLIN" }));
+      if (eligible) {
+        expect(result.qualityReview.repairedOperationIds).toEqual([op.id]);
+        expect(result.summary).toContain("x 31.8%, y 86.3%");
+        expect(op.reason).toContain("Blue lower thirds · opposing slide");
+      } else expect(result.qualityReview?.repairedOperationIds ?? []).toEqual([]);
+      expect(providerCalls).toHaveLength(calls + 1);
+      expect(balance()).toBe(before - 5);
+    } finally { nextOutput = original; }
+  });
   it("corrects rejected graphics once before signing, preserves accepted IDs, charges one quote and binds the final plan", async () => {
     const before = balance(),
       calls = providerCalls.length;
@@ -3629,6 +4262,9 @@ describe("foreground K3 auto-edit planning", () => {
       const result = await response.json();
       expect(response.status, JSON.stringify(result)).toBe(200);
       expect(providerCalls.length).toBe(calls + 2);
+      expect(sqlite.prepare(
+        "SELECT stage FROM ai_provider_usage WHERE reservation_id = ? ORDER BY rowid"
+      ).all(result.creditReceipt.id)).toEqual([{ stage: "legacy" }, { stage: "repair" }]);
       expect(balance()).toBe(before - 5);
       expect(result.changes).toHaveLength(3);
       expect(result.editorialNotes).toEqual([
@@ -5392,7 +6028,7 @@ describe("authenticated paid editing chat route", () => {
           provider: {
             require_parameters: true,
             allow_fallbacks: false,
-            max_price: { prompt: 3, completion: 15 },
+            max_price: { prompt: "3", completion: "15" },
           },
         });
         const maximum = providerCalls.at(-1)!.max_tokens as number;
@@ -5639,25 +6275,20 @@ describe("authenticated paid editing chat route", () => {
   it("rejects another owner's project/reference before buying model work", async () => {
     const before = balance();
     const calls = providerCalls.length;
-    expect(
-      (
-        await request(
-          "/api/ai/editor-chat",
-          chat("route-request-000002"),
-          "stranger@example.com"
-        )
-      ).status
-    ).toBe(404);
-    expect(
-      (
-        await request(
-          "/api/ai/editor-chat",
-          chat("route-request-000003", {
-            references: [{ assetId: "foreign-proxy" }],
-          })
-        )
-      ).status
-    ).toBe(404);
+    const missingProject = await request(
+      "/api/ai/editor-chat", chat("route-request-000002"), "stranger@example.com"
+    );
+    expect(missingProject.status).toBe(404);
+    expect(await missingProject.json()).not.toHaveProperty("reason");
+    const unavailable = await request(
+      "/api/ai/editor-chat",
+      chat("route-request-000003", { references: [{ assetId: "foreign-proxy" }] })
+    );
+    expect(unavailable.status).toBe(404);
+    expect(await unavailable.json()).toEqual({
+      error: "A reference file is not available in this workspace.",
+      reason: "editor_reference_unavailable",
+    });
     expect(balance()).toBe(before);
     expect(providerCalls.length).toBe(calls);
   });
@@ -5896,6 +6527,20 @@ describe("authenticated paid editing chat route", () => {
       failureLog.mockRestore();
     }
   });
+  it("rejects a stale source review price before provider access or a credit hold", async () => {
+    const calls = providerCalls.length;
+    const before = balance();
+    for (const acceptedCredits of [0, "10", 20, -1, null]) {
+      const response = await request("/api/ai/analyze", {
+        assetId: "source", platform: "tiktok", focus: AUTONOMOUS_SOURCE_REVIEW_FOCUS,
+        acceptedCredits
+      });
+      expect(response.status).toBe(409);
+      expect(await response.text()).toContain("The credit quote changed");
+    }
+    expect(providerCalls).toHaveLength(calls);
+    expect(balance()).toBe(before);
+  });
   it("identifies completed automatic source preparation from the owned input and keeps explicit Analyzer refreshes independent", async () => {
     const calls = providerCalls.length;
     for (const focus of [
@@ -5908,6 +6553,7 @@ describe("authenticated paid editing chat route", () => {
         platform: "tiktok",
         focus,
         language: "it-IT",
+        acceptedCredits: 10,
       });
       expect(response.status).toBe(200);
       const result = (await response.json()) as SavedAnalyzerReport["result"];
@@ -6027,6 +6673,58 @@ describe("authenticated paid editing chat route", () => {
         .get()
     ).toMatchObject({ model: "moonshotai/kimi-k3", provider: "OpenRouter" });
     expect(balance()).toBe(before - 10);
+  });
+  it("seals source observations on their actual file revision without selling a second review of unknown layout", async () => {
+    const original = env.BUCKET.get, previous = nextOutput, before = balance(), calls = providerCalls.length;
+    const owner = { ownerEmail: "owner@example.com", brandId: "default" };
+    const read = async () => ((await (await request("/api/workspace")).json()) as
+      { workspace: WorkspaceDocument }).workspace;
+    const save = async (workspace: WorkspaceDocument) =>
+      expect((await request("/api/workspace", { workspace }, owner.ownerEmail, "PUT")).status).toBe(200);
+    const previousReports = (await read()).analyzerReports;
+    try {
+      // Storage supplies a quoted strong validator on both full reads and ranges.
+      env.BUCKET.get = async (key, options) => {
+        const item = await original(key, options);
+        return item && { ...item, httpEtag: '"initial-version"' };
+      };
+      nextOutput = videoAnalysisOutput();
+      const response = await request("/api/ai/analyze", {
+        assetId: "source", platform: "tiktok", reviewPurpose: "shortlist", language: "en",
+      });
+      expect(response.status).toBe(200);
+      const result = await response.json() as SavedAnalyzerReport["result"];
+      expect(result.review?.visualProtection?.coverage).toBe("unknown");
+      expect(result.sourceAnalysis).toMatchObject({
+        transport: "original", reviewedSha256: result.directInput?.sha256,
+        provenanceRecordId: result.provenance.recordId,
+      });
+      const base = await read();
+      base.analyzerReports = checkpointAnalyzerReport(previousReports, {
+        assetId: "source", duration: 30, platform: "tiktok", createdAt: new Date().toISOString(), result,
+      });
+      await save(base);
+      const reopened = await read();
+      const source = reopened.assets.find(item => item.id === "source")!;
+      const quote = (workspace: WorkspaceDocument) =>
+        autonomousSourceReviewCost([source], "tiktok", workspace.analyzerReports, "en", owner);
+      expect(quote(reopened)).toBe(0);
+      // A structurally plausible replacement must still match signed metadata.
+      const saved = reopened.analyzerReports!.find(r => r.assetId === source.id && r.platform === "tiktok")!;
+      if (!saved.result.sourceAnalysis) throw Error("Missing receipt");
+      saved.result.sourceAnalysis.sourceVersion = "1".repeat(64);
+      await save(reopened);
+      const damaged = await read();
+      expect(quote(damaged)).toBe(10);
+      expect(damaged.analyzerReports?.find(r => r.assetId === source.id && r.platform === "tiktok")
+        ?.result.sourceAnalysis).toBe(false);
+      expect(providerCalls.length).toBe(calls + 1);
+      expect(balance()).toBe(before - 10);
+    } finally {
+      env.BUCKET.get = original;
+      nextOutput = previous;
+      await save({ ...await read(), analyzerReports: previousReports });
+    }
   });
   it("preserves model coverage only after independently matching both owned MP4 frame tables", async () => {
     const source = objects.get("source")!,

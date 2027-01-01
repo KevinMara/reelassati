@@ -303,3 +303,95 @@ it("keeps earlier omissions and revises any coverage that depended on the remove
   );
   expect(JSON.stringify(result.editorialNotes)).not.toContain("chime");
 });
+
+function emphasis(id: string, kind = "arrow"): EditOperation {
+  return {
+    ...cue(25.8), id, type: "graphic", label: id, end: 28.245, targetClipIds: ["take"],
+    parameters: { graphicMode: "create", graphic: { kind, text: "" } },
+  } as EditOperation;
+}
+
+it.each(["", "Fai tu", "You decide"])("keeps the original disputed card without new visual emphasis (%s)", request => {
+  const { project } = fixture();
+  const shapes = ["arrow", "highlight", "rectangle", "ellipse", "star", "line"].map(k => emphasis(k, k));
+  const zoom: EditOperation = { ...shapes[0], id: "zoom", type: "style", parameters: { visual: { scale: 1.05 } } };
+  shapes[0].parameters!.graphic!.text = "Arrow";
+  const keyframes = [1, 1.04].map((scale, at) =>
+    ({ x: 0, y: 0, rotation: 0, opacity: 1, scale, at, easing: "linear" as const }));
+  const push = { ...zoom, id: "move", parameters: { scaleMove: { from: 1, to: 1.04 }, visual: { keyframes } } };
+  const before = { ...zoom, id: "before", start: 17, end: 19 };
+  const grade = { ...zoom, id: "grade", parameters: { exposure: 0.1 } };
+  const draft = { summary: "Added a pointer", editorialNotes: [], changes: [before, ...shapes, zoom, push, grade],
+    qualityReview: { repairedOperationIds: ["arrow", "grade"], withdrawn: [] } };
+  const saved = structuredClone(draft);
+  const review = guardEndingOffer(endingOfferCheck(project), request, draft, project);
+  expect(review.changes).toEqual([before, grade]);
+  expect(review.qualityReview?.repairedOperationIds).toEqual(["grade"]);
+  expect(review.qualityReview?.omittedSounds).toEqual([]);
+  expect(review.summary).not.toContain("pointer");
+  expect(review.editorialNotes[0].kind).toBe("limitation");
+  expect(draft).toEqual(saved);
+  const sound = cue(26);
+  const both = guardEndingOffer(endingOfferCheck(project), request, { ...draft, changes: [zoom, sound] }, project);
+  expect(both.changes).toEqual([]);
+  expect(both.qualityReview?.omittedSounds?.map(c => c.operationId)).toEqual([sound.id]);
+});
+
+it("distinguishes direct, unrelated, linked and existing work from extra emphasis", () => {
+  const { project } = fixture();
+  const check = endingOfferCheck(project);
+  const arrow = emphasis("arrow");
+  const plan = { summary: "Original", editorialNotes: [], changes: [arrow] };
+  expect(guardEndingOffer(check, "Aggiungi una freccia", plan, project)).toBe(plan);
+  expect(guardEndingOffer(check, "", plan).changes).toEqual([arrow]);
+  expect(guardEndingOffer(undefined, "", plan, project)).toBe(plan);
+  for (const supplied of [
+    { ...project, editStyleTemplate: {} as never },
+    { ...project, referenceStyleBrief: "Reference" },
+    { ...project, analyzerOptimization: {} as never },
+    { ...project, clips: [{ ...project.clips[0], locked: true }] },
+    { ...project, clips: [{ ...project.clips[0], visual: {} as never }] },
+  ]) expect(guardEndingOffer(check, "", plan, supplied).changes).toEqual([arrow]);
+  const zoom: EditOperation = { ...arrow, type: "style", parameters: { visual: { scale: 1.05 } } };
+  const linked = { ...cue(26), parameters: { ...cue(26).parameters, syncGraphicLabel: "arrow" } };
+  for (const changes of [
+    [arrow, linked],
+    [arrow, { ...arrow, id: "move", type: "move" }],
+    [{ ...arrow, start: 25.19 }],
+    [{ ...arrow, start: 25.79, end: 27 }],
+    [{ ...arrow, end: 28.246 }],
+    [{ ...arrow, targetClipIds: ["other"] }],
+    [{ ...arrow, status: "accepted" }],
+    [{ ...arrow, reviewedAt: "earlier" }],
+    [{ ...arrow, provenance: {} }],
+    [{ ...arrow, parameters: { ...arrow.parameters, graphicMode: "update" } }],
+    [{ ...arrow, parameters: { ...arrow.parameters, styleSource: { exampleId: "x", layerId: "y" } } }],
+    [{ ...arrow, parameters: { graphic: { kind: "callout", text: "Other" } } }],
+    [{ ...zoom, parameters: { visual: { scale: 0.95 } } }],
+    [{ ...zoom, parameters: { scaleMove: { from: 0.95, to: 1.05 } } }],
+    [{ ...zoom, parameters: { visual: { scale: 1.05, opacity: 0.5 } } }],
+    [{ ...zoom, parameters: { visual: { scale: 1.05, x: 2 } } }],
+    [{ ...zoom, parameters: { ...zoom.parameters, exposure: 0.1 } }],
+  ] as EditOperation[][]) {
+    expect(guardEndingOffer(check, "", { ...plan, changes }, project).changes).toEqual(changes);
+  }
+});
+
+it("distinguishes a full-card accent from a prior subject at the word entrance", () => {
+  const { project, picture } = fixture();
+  const clip = project.clips[0];
+  clip.inPoint = 4;
+  clip.speed = 2;
+  clip.duration = project.duration = (project.duration - 4) / 2;
+  const check = endingOfferCheck(project)!;
+  const entry = (picture.regions[0].start - 4) / 2;
+  const arrow = { ...emphasis("arrow"), start: entry, end: project.duration };
+  const filter = (op: EditOperation) => guardEndingOffer(check, "", {
+    summary: "Arrow", editorialNotes: [], changes: [op],
+  }, project).changes;
+  expect(entry).toBeLessThan(check.at);
+  expect(filter(arrow)).toEqual([]);
+  expect(filter({ ...arrow, start: entry - .01 })).toHaveLength(1);
+  picture.regions.push({ ...picture.regions[0], id: "other", start: 25.1, end: 25.4 });
+  expect(filter(arrow)).toEqual([arrow]);
+});

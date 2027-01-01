@@ -1,5 +1,9 @@
 /** This descriptor requests verification; it never proves that a model saw every frame. */
-export type AnalysisProxyDescriptor = { version: "full-frame-v1" };
+export type AnalysisProxyDescriptor = {
+  version: "full-frame-v1";
+  // A local render statement, checked against both owned object revisions.
+  lineage?: { sourceVersion: string; reviewedSha256: string; videoFrames: number; hasAudio: boolean };
+};
 
 export const MAX_MP4_METADATA_BYTES = 8 * 1024 * 1024;
 export const MAX_ANALYSIS_FRAMES = 432_000;
@@ -13,6 +17,9 @@ export interface AnalysisVideoTiming {
   width: number;
   height: number;
   audioDuration: number | null;
+  /** Declared presentation bounds of one soundtrack, when unambiguous.
+   * Neither the existence of samples nor these clocks proves audible sound. */
+  audioWindow?: [number, number];
 }
 
 type Box = { type: string; data: number; end: number };
@@ -22,7 +29,8 @@ const invalid = () => {
 
 /** Fixed-depth, bounded parsing of ordinary (non-fragmented) MP4 sample tables. */
 export function readMp4VideoTiming(
-  buffer: ArrayBuffer
+  buffer: ArrayBuffer,
+  requireMediaData = false
 ): AnalysisVideoTiming | null {
   try {
     const bytes = new Uint8Array(buffer);
@@ -81,6 +89,11 @@ export function readMp4VideoTiming(
     };
     const top = boxes(0, bytes.length);
     if (top.some(box => box.type === "moof")) invalid();
+    // A header-only probe is enough for some timing checks. A file sent
+    // for paid review must at least contain all declared sample bytes.
+    let remaining = top
+      .filter(box => box.type === "mdat")
+      .reduce((n, box) => n + (box.end - box.data), 0);
     const moov = one(top, "moov")!;
     if (moov.end - moov.data > MAX_MP4_METADATA_BYTES) invalid();
     const movie = boxes(moov.data, moov.end);
@@ -88,6 +101,7 @@ export function readMp4VideoTiming(
     const movieTime = timeHeader(one(movie, "mvhd")!);
     let video: Omit<AnalysisVideoTiming, "audioDuration"> | undefined;
     let audioDuration: number | null = null;
+    let audioWindow: [number, number] | undefined;
     for (const trak of movie.filter(box => box.type === "trak")) {
       const track = boxes(trak.data, trak.end);
       const mdia = one(track, "mdia")!;
@@ -98,6 +112,25 @@ export function readMp4VideoTiming(
         ...bytes.subarray(handler.data + 8, handler.data + 12)
       );
       if (kind !== "vide" && kind !== "soun") continue;
+      if (requireMediaData) {
+        const info = one(media, "minf")!;
+        const table = one(boxes(info.data, info.end), "stbl")!;
+        const sizes = one(boxes(table.data, table.end), "stsz")!;
+        need(sizes, sizes.data, 12);
+        const fixed = view.getUint32(sizes.data + 4);
+        const count = view.getUint32(sizes.data + 8);
+        if (!count || count > remaining) invalid();
+        if (fixed) remaining -= fixed * count;
+        else {
+          need(sizes, sizes.data + 12, 4 * count);
+          for (let i = 0; i < count; i++) {
+            const size = view.getUint32(sizes.data + 12 + i * 4);
+            if (!size) invalid();
+            remaining -= size;
+          }
+        }
+        if (remaining < 0) invalid();
+      }
       const mediaTime = timeHeader(one(media, "mdhd")!);
       let mediaStart = 0,
         emptyLead = 0,
@@ -139,6 +172,12 @@ export function readMp4VideoTiming(
         }
       }
       if (kind === "soun") {
+        // An empty leading edit advances the movie clock without playing any
+        // samples. Do not combine alternative language tracks into one signal.
+        const end = Math.min(movieTime.duration, emptyLead + Math.min(
+          editDuration ?? mediaTime.duration, mediaTime.duration - mediaStart
+        ));
+        audioWindow = audioDuration === null && end > emptyLead ? [emptyLead, end] : undefined;
         audioDuration = Math.max(
           audioDuration ?? 0,
           emptyLead + (editDuration ?? mediaTime.duration)
@@ -276,7 +315,7 @@ export function readMp4VideoTiming(
         height,
       };
     }
-    return video ? { ...video, audioDuration } : null;
+    return video ? { ...video, audioDuration, ...(requireMediaData && audioWindow && { audioWindow }) } : null;
   } catch {
     return null;
   }

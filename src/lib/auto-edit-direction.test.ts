@@ -97,6 +97,16 @@ describe("Reopen the failed Auto-edit with the submitted scope", () => {
   } as EditProject;
   const style = project.editStyleTemplate!;
   const canvas = autoEditStyleCanvasInput(project)!;
+  it("keeps paid generation off on retry without converting the original choice to a new consent",()=>{
+    const veto=autoEditOptionInputs({...off,stock:true,generateMedia:false});
+    const allowed=autoEditOptionInputs({...off,stock:true,generateMedia:true});
+    expect(autoEditRetryOptions([request,...veto,...allowed])).toMatchObject({stock:true,generateMedia:false});
+    expect(autoEditRetryOptions([request,...allowed])).not.toHaveProperty("generateMedia");
+    const row=veto.find(d=>d.label==="Generate new images and videos")!;
+    expect(displayAutoEditInput(row,ui("it")).label).toBe("Genera nuove immagini e nuovi video");
+    for (const language of INTERFACE_LANGUAGE_CODES)
+      if(language!=="en")expect(displayAutoEditInput(row,ui(language)).label,language).not.toBe(row.label);
+  });
 
   it("restores the explicit style canvas after normalization without exposing internal identities", () => {
     const saved = normalizeEditorChatState(

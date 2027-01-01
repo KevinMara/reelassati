@@ -1,3 +1,4 @@
+import { pendingVoice } from "@contracts/editor-voice-review";
 import { isPrimaryFootage } from "@contracts/timeline-layers";
 import type { GraphicSoundCue } from "@contracts/graphic-sound-cues";
 import { applyShotTransition } from "@contracts/shot-transition";
@@ -493,7 +494,7 @@ export function canRunChatAction(
     remaining < 0
   )
     return false;
-  if (!["pending", "awaiting-approval"].includes(action.status)) return false;
+  if (pendingVoice(action) || !["pending", "awaiting-approval"].includes(action.status)) return false;
   if (
     action.dependsOn.some(
       id => actions.find(a => a.id === id)?.status !== "completed"

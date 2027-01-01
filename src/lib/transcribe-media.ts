@@ -1,6 +1,8 @@
 import { renderEngineBytes } from "./render-engine-bytes";
 import { FFmpeg, FFFSType } from "@ffmpeg/ffmpeg";
 import type { Asset } from "@contracts/workspace";
+import { AI_CREDIT_COSTS, timedCreditCost } from "@contracts/billing";
+import { pcmWaveHasSignal } from "@contracts/audio-chunks";
 import {
   captureUploadRequestScope,
   platformApi,
@@ -15,11 +17,14 @@ export async function transcribeMedia(
   onProgress?: (stage: string) => void,
   signal?: AbortSignal,
   requestScope?: UploadRequestScope,
-  onCreditReceipt?: import("./platform-api").UploadRequestOptions["onCreditReceipt"]
+  onCreditReceipt?: import("./platform-api").UploadRequestOptions["onCreditReceipt"],
+  chatStep?: { messageId: string; actionId: string }
 ) {
   const scope = requestScope ?? (await captureUploadRequestScope());
   const ffmpeg = new FFmpeg();
   const temporary: string[] = [];
+  const partHashes: string[] = [];
+  let hasSignal = false;
   let wasmUrl = "";
   const cancel = () => ffmpeg.terminate();
   signal?.throwIfAborted();
@@ -86,8 +91,14 @@ export async function transcribeMedia(
       if (typeof data === "string")
         throw new Error("Speech extraction returned an invalid file");
       if (data.length < 100) break;
+      const bytes = new Uint8Array(data).buffer;
+      hasSignal ||= pcmWaveHasSignal(bytes);
+      // A silent initial chunk can precede speech. Keep its exact offset.
+      if (!hasSignal && bytes.byteLength < 600 * 16000 * 2) break;
+      const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+      partHashes.push(Array.from(hash, byte => byte.toString(16).padStart(2, "0")).join(""));
       const file = new File(
-        [new Uint8Array(data).buffer],
+        [bytes],
         `Caption source ${index + 1}.wav`,
         { type: "audio/wav" }
       );
@@ -102,16 +113,25 @@ export async function transcribeMedia(
       temporary.push(uploaded.id);
       if (data.length < 600 * 16000 * 2) break;
     }
-    if (!temporary.length)
+    if (!temporary.length || !hasSignal)
       return { transcript: "", segments: [], provenance: undefined };
     signal?.throwIfAborted();
     onProgress?.(`Transcribing ${asset.name}…`);
+    // Two tabs may run the same saved step. A later plan is a new intent.
+    const requestId = chatStep && Array.from(new Uint8Array(await crypto.subtle.digest(
+      "SHA-256", new TextEncoder().encode(JSON.stringify([
+        projectId, chatStep.messageId, chatStep.actionId, asset.id,
+      ]))
+    )), byte => byte.toString(16).padStart(2, "0")).join("");
     return await platformApi.transcribe(
       asset.id,
       language,
       projectId,
       temporary,
-      { scope, signal, onCreditReceipt }
+      {
+        scope, signal, onCreditReceipt, partHashes, requestId,
+        acceptedCredits: timedCreditCost(asset.duration, AI_CREDIT_COSTS.transcriptionPerMinute),
+      }
     );
   } finally {
     signal?.removeEventListener("abort", cancel);

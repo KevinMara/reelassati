@@ -1,4 +1,5 @@
 import { useUiText } from "@/lib/i18n/ui";
+import { editorClipCount } from "@/lib/i18n/editor-clips";
 import { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { ArrowRight, CheckCircle2, Film } from "lucide-react";
@@ -41,7 +42,7 @@ export function CreationStart() {
           </p>
           <h2 className="mt-2 text-2xl font-semibold">{latest.title}</h2>
           <p className="mt-2 text-sm text-foreground/70">
-            {latest.clips.length} {ui("clips ·")} {latest.aspectRatio} ·{" "}
+            {editorClipCount(ui,latest.clips.length)} · {latest.aspectRatio} ·{" "}
             {projectStatus[latest.status]}
           </p>
         </div>

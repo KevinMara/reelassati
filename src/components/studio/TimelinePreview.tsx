@@ -51,6 +51,8 @@ import {
 } from "@contracts/timeline-mixer";
 import {
   createPreviewMediaTransport,
+  nativeGraphicRuns,
+  nativeGraphicsAt,
   previewMediaAt,
   previewMediaRuns,
   previewSourceTime,
@@ -527,6 +529,10 @@ export function TimelinePreview({
     () => poster ? [] : previewMediaRuns(effectiveClips),
     [effectiveClips, poster]
   );
+  const graphicRuns = useMemo(
+    () => poster ? [] : nativeGraphicRuns(effectiveClips),
+    [effectiveClips, poster]
+  );
   const active = effectiveClips
     .filter(
       c =>
@@ -539,8 +545,12 @@ export function TimelinePreview({
   const order = new Map(effectiveClips.map((clip, index) => [clip.id, index]));
   const previewLayers = [
     ...previewMediaAt(mediaRuns, time),
+    ...nativeGraphicsAt(graphicRuns, time),
     ...active
-      .filter(clip => clip.graphic || (poster && !clip.hidden && clip.track !== "audio"))
+      .filter(clip => poster
+        ? clip.graphic || (!clip.hidden && clip.track !== "audio")
+        : clip.graphic && !clip.graphic.native
+      )
       .map(clip => ({
         key: clip.id,
         clip,
@@ -811,7 +821,12 @@ export function TimelinePreview({
             const clip = displayed(original);
             if (clip.graphic)
               return (
-                <MotionGraphicLayer key={clip.id} clip={clip} time={time} />
+                <MotionGraphicLayer
+                  key={JSON.stringify([project.id, key])}
+                  clip={clip}
+                  time={mediaActive ? time : clip.start}
+                  preparing={!mediaActive}
+                />
               );
             const asset = assets.find(a => a.id === clip.assetId);
             return asset && !(poster && asset.kind === "audio") ? (

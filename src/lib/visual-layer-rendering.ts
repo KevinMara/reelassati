@@ -1,5 +1,6 @@
 import type { TimelineClip } from "@contracts/workspace";
 import { normalizeClipColorLut, type CubeLut } from "@contracts/color-lut";
+import { hlgDisplayFilter } from "./render-hlg";
 import { colorGradeFilter } from "./color-grade";
 import { colorLutFilter } from "./color-lut";
 import { visualRenderFilter } from "./visual-rendering";
@@ -23,7 +24,7 @@ export function visualLayerSourceFilter(
     /** Verified source swatch for a contained, graded short. */
     canvasColor?: string;
     metadata?: RenderSourceMetadata;
-    /** True only when the entire plan uses verified limited BT.709. */
+    /** True only when all visible sources can share the SDR BT.709 output. */
     bt709?: boolean;
     colorLuts?: ReadonlyMap<string, CubeLut>;
     /** Select from one continuous FPS clock before expensive visual treatment.
@@ -77,15 +78,26 @@ export function visualLayerSourceFilter(
   const panel = !options.still && width * 16 === height * 9
     ? twoViewPanelHeight(clip, width, options.metadata?.opaquePicture)
     : undefined;
-  const contain = panel
-    ? `scale=w='max(1,min(${width},round(${panel}*dar)))':h='max(1,min(${panel},round(${width}/dar)))'`
+  // Chrome fits the displayed picture. A camera rotation can invert the
+  // pixel ratio, so use the frame's aspect after decoder autorotation.
+  const anamorphic = !options.still && options.metadata?.nonSquarePixels;
+  const hlg = !options.still && options.metadata?.hlgBt2020;
+  const expand = hlg ? hlgDisplayFilter : "";
+  const fitHeight = panel ?? (anamorphic ? height : undefined);
+  const contain = fitHeight
+    ? `scale=w='max(1,min(${width},round(${fitHeight}*dar)))':h='max(1,min(${fitHeight},round(${width}/dar)))'`
     : `scale=${width}:${height}:force_original_aspect_ratio=decrease`;
+  // Crop at source size before scaling so an extreme pixel ratio cannot
+  // allocate an oversized intermediate image.
+  const cover = anamorphic || hlg
+    ? `crop=w='max(1,min(iw,round(ih*${width}/${height}/sar)))':h='max(1,min(ih,round(iw*${height}/${width}*sar)))',scale=${width}:${height}${expand}`
+    : `scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height}`;
   const fit =
     clip.fit === "cover"
-      ? `scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height}`
+      ? cover
       // Pad on the full pixel grid. Subsampled output can round an odd
       // scaled side down, dropping the last row or column of the image.
-      : `${contain},format=rgba,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:color=${padColor}`;
+      : `${contain}${expand},format=rgba,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:color=${padColor}`;
   const look = normalizeClipColorLut(clip.colorLut);
   let lut = "";
   if (look && look.amount > 0) {
@@ -124,8 +136,13 @@ export function visualLayerSourceFilter(
   // The default 4:2:0 to RGBA path in the shipped core darkens even a
   // constant field. Expand chroma within its 2x2 block at source size.
   // Keep the fit and any later geometric resampling independent.
-  const unpack = options.bt709 && options.metadata?.bt709Sdr && !options.still
-    ? "scale=in_color_matrix=bt709:in_range=tv:out_range=full:flags=neighbor+full_chroma_int+accurate_rnd,format=rgba"
-    : "format=rgba";
-  return `${clock},${unpack},${fit},setsar=1,${padding}${lut}${grade}${transform ? `,${transform}` : ""}${fades ? `,${fades}` : ""},${placement}`;
+  const unpack = hlg ? "" : options.bt709 && options.metadata?.bt709Sdr && !options.still
+    ? "scale=in_color_matrix=bt709:in_range=tv:out_range=full:flags=neighbor+full_chroma_int+accurate_rnd,format=rgba,"
+    : "format=rgba,";
+  // When the verified AV1 stream ends between output ticks, fps can discard
+  // its last picture. Retain the endpoint before sampling, then bound the
+  // result to the original half-open edit as usual.
+  const endpoint = padding && options.metadata?.av1Picture && !window
+    ? "tpad=stop_mode=clone:stop_duration=1," : "";
+  return `${endpoint}${clock},${unpack}${fit},setsar=1,${padding}${lut}${grade}${transform ? `,${transform}` : ""}${fades ? `,${fades}` : ""},${placement}`;
 }

@@ -34,12 +34,13 @@ import type {
   WorkspaceEvent,
 } from "@contracts/workspace";
 import {
-  captureUploadRequestScope,
   platformApi,
   verifyUploadRequestScope,
   type UploadRequestScope,
 } from "@/lib/platform-api";
 import { useWorkspace } from "@/providers/workspace";
+import { isEditorialNotice } from "@contracts/action-tariff";
+import { quoteWorkspace } from "@/lib/quote-workspace";
 import { useAuth } from "@/hooks/useAuth";
 import { selectedBrand } from "@/lib/workspace-scope";
 import { WRITING_LANGUAGES, localizedLanguageLabel } from "@/lib/languages";
@@ -47,7 +48,7 @@ import { useTranslation } from "react-i18next";
 import { AiProvenanceBadge } from "@/components/compliance/AiProvenanceBadge";
 import { copyTextWithProvenance } from "@/lib/provenance";
 import posthog from "@/lib/posthog";
-import { AI_CREDIT_COSTS } from "@contracts/billing";
+import { aiCreditCosts } from "@contracts/billing";
 
 const InterviewMe = lazy(() => import("./InterviewMe"));
 
@@ -168,7 +169,10 @@ function DirectScriptSession() {
     saving,
     updateWorkspace,
     getWorkspaceSnapshot,
+    captureForWorkspace,
   } = useWorkspace();
+  const quotedFor = quoteWorkspace(workspace.profile.email);
+  const scriptCost = aiCreditCosts(capabilities.specialistModels).script;
   const { user } = useAuth();
   const mounted = useRef(true);
   const controllerRef = useRef<AbortController | null>(null);
@@ -236,7 +240,7 @@ function DirectScriptSession() {
     };
     const authenticate = async () => {
       current();
-      const scope = await captureUploadRequestScope();
+      const scope = await captureForWorkspace();
       current();
       if (
         scope.ownerId !== expected.ownerId ||
@@ -341,6 +345,7 @@ function DirectScriptSession() {
       task.current();
       const { script } = await platformApi.generateScript(
         {
+          acceptedCredits: scriptCost,
           topic: topic.trim(),
           platform,
           tone,
@@ -348,7 +353,7 @@ function DirectScriptSession() {
           language,
           brandVoice: brandInstructions || undefined,
         },
-        { scope, signal: task.controller.signal }
+        { scope, quotedFor, signal: task.controller.signal }
       );
       task.current();
       setGeneratedScript(script);
@@ -659,7 +664,7 @@ function DirectScriptSession() {
               ) : (
                 <>
                   <WandSparkles className="h-4 w-4" />
-                  {ui("Generate script ·")} {AI_CREDIT_COSTS.script}{" "}
+                  {ui("Generate script ·")} {scriptCost}{" "}
                   {ui("credits")}
                 </>
               )}
@@ -667,7 +672,7 @@ function DirectScriptSession() {
 
             {error ? (
               <p className="mt-3 text-sm text-red-500" role="alert">
-                {error}
+                {isEditorialNotice(error) ? ui(error) : error}
               </p>
             ) : null}
           </section>

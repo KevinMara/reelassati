@@ -6,7 +6,7 @@ import {
   ANALYZER_STREAM_TYPE,
   type AnalyzerFrame,
 } from "../contracts/analyzer-transport";
-import { ProviderStreamFailure } from "./provider-diagnostics";
+import { failureReceipt, ProviderStreamFailure } from "./provider-diagnostics";
 import { parseProviderFrame } from "./model-json";
 
 /** Cleanup callbacks must contain database bookkeeping only, never inference. */
@@ -27,6 +27,8 @@ export interface AnalysisControl {
   deadlineAt: number;
   onAbort(cleanup: () => Promise<unknown>): void;
   onInvocation?: (id: string) => Promise<void>;
+  /** Private link between corrections and the original reservation. */
+  reservationId?: string;
   onCheck?: () => Promise<boolean>;
 }
 
@@ -195,7 +197,8 @@ export function foregroundAnalysisResponse(
 /** Consume OpenRouter SSE; reasoning stays upstream and is never retained. */
 export async function readAnalysisCompletion(
   response: Response,
-  signal: AbortSignal
+  signal: AbortSignal,
+  observe?: (payload: unknown) => void
 ) {
   signal.throwIfAborted();
   if (!response.body) throw new Error("Analysis provider response is empty");
@@ -203,6 +206,7 @@ export async function readAnalysisCompletion(
   const decoder = new TextDecoder();
   let buffer = "";
   let content = "";
+  const receipt = failureReceipt(reader, observe);
   let finished = false;
   let doneEvent = false;
   const consume = (event: string) => {
@@ -213,6 +217,7 @@ export async function readAnalysisCompletion(
       .join("\n");
     if (!data) return;
     if (data === "[DONE]") {
+      if (receipt.error) throw receipt.error;
       doneEvent = true;
       return;
     }
@@ -225,18 +230,19 @@ export async function readAnalysisCompletion(
         delta?: { content?: unknown };
       }>;
     };
+    if (!receipt.record(payload)) return;
     if (payload.error)
-      throw new ProviderStreamFailure(payload, response.headers);
+      return receipt.reject(new ProviderStreamFailure(payload, response.headers));
     const choice =
       payload.choices?.find((item: { index?: number }) => item.index === 0) ??
       payload.choices?.[0];
     if (!choice) return; // usage-only events
     if (choice.finish_reason === "length")
-      throw new Error("Analysis provider output limit reached");
+      return receipt.reject(new Error("Analysis provider output limit reached"));
     if (choice.finish_reason === "content_filter")
-      throw new Error("Analysis provider response was filtered");
-    if (choice.finish_reason && choice.finish_reason !== "stop")
-      throw new Error("Analysis provider did not complete its report");
+      return receipt.reject(new Error("Analysis provider response was filtered"));
+    if (choice.finish_reason != null && choice.finish_reason !== "stop")
+      return receipt.reject(new Error("Analysis provider did not complete its report"));
     const text = choice.delta?.content;
     if (finished && typeof text === "string" && text.length)
       throw new Error("Unexpected analysis content after finish");
@@ -254,6 +260,7 @@ export async function readAnalysisCompletion(
       signal.throwIfAborted();
       const chunk = await reader.read();
       signal.throwIfAborted();
+      receipt.check(chunk.value?.byteLength ?? 0);
       buffer = (
         buffer + decoder.decode(chunk.value, { stream: !chunk.done })
       ).replace(/\r\n/g, "\n");
@@ -267,12 +274,18 @@ export async function readAnalysisCompletion(
       if (chunk.done) break;
     }
     if (buffer.trim()) consume(buffer);
+    if (receipt.error) throw receipt.error;
     if (!finished || !doneEvent || !content.trim())
       throw new Error("Analysis provider response is incomplete");
     return { choices: [{ message: { content } }] };
+  } catch (cause) {
+    signal.throwIfAborted();
+    throw receipt.error ?? cause;
   } finally {
+    receipt.clear();
     signal.removeEventListener("abort", canceled);
-    await reader.cancel().catch(() => undefined);
+    const closing = reader.cancel().catch(() => undefined);
+    if (!receipt.error) await closing;
     reader.releaseLock();
   }
 }

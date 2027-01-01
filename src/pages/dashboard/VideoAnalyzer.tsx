@@ -3,12 +3,18 @@ import { compareAnalyzerMoments, savedAnalyzerReturn } from "@contracts/analyzer
 import { AnalyzerMomentReview } from "@/components/studio/AnalyzerMomentReview";
 import { AnalyzerWorkspace } from "@/components/studio/AnalyzerWorkspace";
 import { ExperimentNote } from "@/components/analytics/ExperimentNote";
+import { shortlistReport } from "@contracts/editorial-direction";
+import { analysisCheckpoint } from "@contracts/analyzer-checkpoint";
+import {
+  registerAnalysisSource, registerAnalysisReport, savedSubmission,
+  ChangedAnalysisSource, type CompletedAnalysis, type AnalysisSubmission,
+} from "@/lib/register-analysis";
 import { currentAnalyzerSource } from "@/lib/analyzer-project";
 import { useComparisonResult } from "@/components/analytics/comparison-handoff";
 import { editorialExperiment, type EditorialExperiment } from "@contracts/editorial-experiments";
 import { videoReviewFailureMessage } from "@contracts/video-analysis-errors";
 import {
-  checkpointAnalyzerReport,
+  requiresAnalysisQuoteReview,
   attachAnalyzerSourceEvidence,
   normalizeAnalyzerSourceAudio,
   attachReportAudience,
@@ -45,6 +51,7 @@ import type {
   Platform,
   QualitySignal,
   WorkspaceEvent,
+  WorkspaceDocument,
 } from "@contracts/workspace";
 import {
   platformApi,
@@ -70,7 +77,7 @@ import { AiProvenanceBadge } from "@/components/compliance/AiProvenanceBadge";
 import { validateFileSelection } from "@/lib/file-validation";
 import posthog from "@/lib/posthog";
 import { AI_CREDIT_COSTS, timedCreditCost } from "@contracts/billing";
-import { Link, useSearchParams } from "react-router-dom";
+import { Link, useLocation, useSearchParams } from "react-router-dom";
 
 type AnalysisResult = Awaited<ReturnType<typeof platformApi.analyzeVideo>>;
 type SourceMode = "upload" | "url";
@@ -116,9 +123,18 @@ function createEvent(
 }
 
 export default function VideoAnalyzer() {
-  const { workspace } = useWorkspace();
+  const { workspace, loading, refreshProjectList } = useWorkspace();
   const owner = workspace.profile.email.toLowerCase();
   const brand = selectedBrand(owner);
+  const location = useLocation();
+  // The provider outlives the route. A prior tab or detached page may have
+  // settled a review while this in-memory copy was elsewhere in Studio.
+  useEffect(() => {
+    if (loading || !owner) return;
+    const read = new AbortController();
+    void refreshProjectList(read.signal,"analyzer-project");
+    return () => read.abort();
+  }, [owner,brand,location.key,loading,refreshProjectList]);
   const [search] = useSearchParams();
   const requested = search.get("asset");
   const initial = requested ? workspace.assets.find(asset =>
@@ -127,14 +143,17 @@ export default function VideoAnalyzer() {
   // A new route or workspace owns a fresh selection, including any pending
   // choice of original media. Never transfer an analysis or dialog across it.
   return <AnalyzerSession
-    key={JSON.stringify([owner, brand, requested, initial?.id])}
+    key={JSON.stringify([owner, brand, requested, initial?.id,search.get("shortlist")])}
     owner={owner} brand={brand} initial={initial}
+    shortlist={search.get("shortlist") === "interview" || search.get("shortlist") === "general"
+      ? search.get("shortlist")! : undefined}
     experiment={editorialExperiment(search.get("experiment"))}
   />;
 }
 
-function AnalyzerSession({ owner, brand, initial, experiment }: {
+function AnalyzerSession({ owner, brand, initial, experiment, shortlist }: {
   owner: string; brand: string; initial?: Asset;
+  shortlist?: string;
   experiment?: EditorialExperiment;
 }) {
   const ui = useUiText();
@@ -171,6 +190,12 @@ function AnalyzerSession({ owner, brand, initial, experiment }: {
   const videoOnly = useVideoOnlyChoice();
   const [analyzedAsset, setAnalyzedAsset] = useState<Asset | null>(null);
   const controller = useRef<AbortController | null>(null);
+  const canceledByUser = useRef<AbortController | null>(null);
+  const [canceling, setCanceling] = useState(false);
+  type PendingRead = AnalysisSubmission & {
+    scope: UploadRequestScope; id: number; delivered?: CompletedAnalysis;
+  };
+  const [pendingRead, setPendingRead] = useState<PendingRead>();
   const generation = useRef(0);
   const analyzedScope = useRef<UploadRequestScope | null>(null);
   const openingProject = useRef<AbortController | null>(null);
@@ -191,10 +216,16 @@ function AnalyzerSession({ owner, brand, initial, experiment }: {
     generation.current++;
     openingProject.current?.abort();
     controller.current?.abort();
+    controller.current = null;
+    canceledByUser.current = null;
+    setCanceling(false);
+    setPendingRead(undefined);
     setAnalyzing(false);
     setError(null);
     setNotice(null);
     setAnalyzedAsset(null);
+    setUnfiled(undefined);
+    setRetrying(false);
     analyzedScope.current = null;
     setResult(null);
     setQueued(false);
@@ -239,41 +270,126 @@ function AnalyzerSession({ owner, brand, initial, experiment }: {
     capabilities.analysisTransportVersion === "foreground-v1" &&
     capabilities.analysisSchemaVersion === VIDEO_ANALYSIS_SCHEMA_VERSION;
 
-  const saveUploadedAsset = async (asset: Asset, scope: UploadRequestScope) => {
-    await updateWorkspace(current => {
-      if (
-        current.profile.email.toLowerCase() !== scope.ownerEmail ||
-        selectedBrand(scope.ownerEmail) !== scope.brandId
-      )
-        throw new Error(
-          ui("The workspace changed before the imported video could be saved.")
-        );
-      return {
-        ...current,
-        assets: [
-          asset,
-          ...current.assets.filter(candidate => candidate.id !== asset.id),
-        ],
-        activity: [
-          createEvent("upload", "Video uploaded for analysis", asset.name),
-          ...current.activity,
-        ].slice(0, 100),
-      };
-    });
+  const quotedCredits = sourceAsset?.duration && sourceAsset.duration > 0 && Number.isFinite(sourceAsset.duration)
+    ? timedCreditCost(sourceAsset.duration, AI_CREDIT_COSTS.videoAnalysisPerMinute) : undefined;
+
+  const registration = (scope: UploadRequestScope, signal: AbortSignal, id: number) => ({
+    updateWorkspace, refreshProjectList, signal,
+    assertOwner(current: WorkspaceDocument) {
+      if (id !== generation.current || scope.ownerEmail !== owner || scope.brandId !== brand ||
+          current.profile.email.toLowerCase() !== scope.ownerEmail ||
+          selectedBrand(scope.ownerEmail) !== scope.brandId)
+        throw new Error(ui("The analysis workspace changed before saving its activity."));
+    },
+  });
+
+  // Preserve a paid answer in the tab even if a concurrent report prevents
+  // a merge. Neither recovery action sends the footage to a model.
+  const [unfiled, setUnfiled] = useState<CompletedAnalysis & {superseded?:boolean}>();
+  const [retrying, setRetrying] = useState(false);
+  const retryRegistration = async () => {
+    const scope = analyzedScope.current;
+    if (!scope || !unfiled || unfiled.superseded || retrying || analyzing) return;
+    const id = generation.current;
+    const abort = new AbortController();
+    controller.current = abort;
+    setRetrying(true);
+    try {
+      await verifyUploadRequestScope(scope);
+      await registerAnalysisReport(registration(scope,abort.signal,id), unfiled);
+      if (generation.current !== id || abort.signal.aborted) return;
+      setUnfiled(undefined);
+      setError(null);
+      setNotice("saved");
+    } catch (cause) {
+      if (generation.current === id && !abort.signal.aborted)
+        setError(cause instanceof Error ? cause : "The workspace review could not be refreshed.");
+    } finally {
+      if (controller.current === abort) controller.current = null;
+      if (generation.current === id) setRetrying(false);
+    }
+  };
+
+  const downloadReport = () => {
+    if (!unfiled || !analyzedScope.current || brand !== selectedBrand(owner)) return;
+    const type = "application/json";
+    const href = URL.createObjectURL(new Blob([JSON.stringify(unfiled.report, null, 2)], {type}));
+    const link = document.createElement("a");
+    link.href = href;
+    link.download = "reelassati-analysis.json";
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(href),60000);
+  };
+
+  const reconcileSubmission = async (attempt: PendingRead) => {
+    const {scope, id, source} = attempt;
+    if (generation.current !== id) return;
+    const read = new AbortController();
+    controller.current = read;
+    setCanceling(true);
+    setAnalyzing(true);
+    setAnalysisStage(ui("Refresh review"));
+    setError(null);
+    try {
+      await verifyUploadRequestScope(scope);
+      const saved = await savedSubmission(registration(scope, read.signal, id), attempt);
+      await verifyUploadRequestScope(scope);
+      if (id !== generation.current || read.signal.aborted) return;
+      setPendingRead(undefined);
+      if (!saved) {
+        // A confirmed cancel has no delivery. A later authorized replacement
+        // may instead have overtaken a paid result already received here.
+        // Keep a downloadable copy, but never offer to overwrite that report.
+        setResult(null);
+        setAnalyzedAsset(null);
+        if (attempt.delivered) {
+          analyzedScope.current = scope;
+          setUnfiled({...attempt.delivered, superseded:true});
+          setError(new ChangedAnalysisSource());
+        } else {
+          analyzedScope.current = null;
+        }
+        return;
+      }
+      analyzedScope.current = scope;
+      setSourceAsset(source.asset);
+      setAnalyzedAsset(source.asset);
+      setResult(saved.result);
+      setNotice("saved");
+      setUnfiled(undefined);
+    } catch (cause) {
+      if (id !== generation.current || read.signal.aborted) return;
+      if (cause instanceof ChangedAnalysisSource) {
+        selectVideoFile(null);
+        setError(cause);
+        return;
+      }
+      // Connectivity failure cannot establish that the hold was released.
+      // Offer a read-only retry before permitting a new paid request.
+      setPendingRead(attempt);
+      setError(cause instanceof Error ? cause : ui("The workspace review could not be refreshed."));
+    } finally {
+      if (id === generation.current && controller.current === read) {
+        controller.current = null;
+        setCanceling(false);
+        setAnalyzing(false);
+        setAnalysisStage("");
+      }
+    }
   };
 
   const handleAnalyze = async (estimateOnly = false, original?: File) => {
-    if (!sourceReady || !analysisReady || analyzing) return;
+    if (!sourceReady || !analysisReady || analyzing || retrying || unfiled || pendingRead || controller.current) return;
     if (original && (!recoverable || !capabilities.uploads || sourceMode !== "url"))
       return;
     const id = ++generation.current;
-    controller.current?.abort();
     const abort = new AbortController();
     controller.current = abort;
     setAnalyzing(true);
     setError(null);
     setNotice(null);
     setAnalysisStage(ui("Preparing source…"));
+    let attempt: PendingRead | undefined;
     if (!original) setUnavailable(undefined);
     setResult(null);
     setQueued(false);
@@ -318,18 +434,21 @@ function AnalyzerSession({ owner, brand, initial, experiment }: {
       abort.signal.throwIfAborted();
       await verifyUploadRequestScope(scope);
       if (id !== generation.current) return;
-      const readyAsset = asset;
-      await saveUploadedAsset(readyAsset, scope);
+      const session = registration(scope, abort.signal, id);
+      const source = await registerAnalysisSource(session,sourceAsset,asset,platform,
+        () => createEvent("upload","Video uploaded for analysis",asset.name));
+      const readyAsset = source.asset;
       if (id !== generation.current || abort.signal.aborted) return;
       setSourceAsset(readyAsset);
+      setFile(null);
+      setUploadProgress(0);
       setUnavailable(undefined);
       if (original || changedSource) {
         setSourceMode("upload");
         setPublicUrl("");
-        setFile(null);
       }
       // Supplying a file never resumes a previous request for paid analysis.
-      if (estimateOnly || original || changedSource) {
+      if (estimateOnly || original || changedSource || requiresAnalysisQuoteReview(sourceAsset,readyAsset)) {
         setNotice({
           credits: timedCreditCost(
             readyAsset.duration,
@@ -339,6 +458,9 @@ function AnalyzerSession({ owner, brand, initial, experiment }: {
         return;
       }
       let creditsUsed: number | undefined;
+      const checkpoint=analysisCheckpoint(readyAsset,platform,source.previous,crypto.randomUUID());
+      const request: PendingRead = { scope, id, source, submission: checkpoint.submission };
+      attempt = request;
       const analysis = await (
         await import("@/lib/analyze-media")
       ).analyzeMedia(
@@ -354,8 +476,23 @@ function AnalyzerSession({ owner, brand, initial, experiment }: {
         false,
         receipt => {
           if (receipt?.status === "settled") creditsUsed = receipt.credits;
-        }
-      );
+        },
+        undefined,
+        shortlist && initial?.id === readyAsset.id ? "shortlist" : "analyzer",
+        checkpoint
+      ).catch(async cause => {
+        // A connection can drop after the server filed the paid result.
+        // Recover only this submission, never the latest plausible review.
+        if (abort.signal.aborted || id !== generation.current) throw cause;
+        const saved = await savedSubmission(session, request).catch(readError => {
+          if (id === generation.current && !abort.signal.aborted && !(readError instanceof ChangedAnalysisSource))
+            setPendingRead(request);
+          throw readError;
+        });
+        if (!saved) throw cause;
+        creditsUsed=saved.creditsUsed;
+        return {...saved.result,filedAnalysis:checkpoint.submission};
+      });
       abort.signal.throwIfAborted();
       await verifyUploadRequestScope(scope);
       if (id !== generation.current) return;
@@ -378,41 +515,28 @@ function AnalyzerSession({ owner, brand, initial, experiment }: {
         proposed_changes_count: analysis.changes.length,
         retention_segments_count: analysis.retention.length,
       });
-      await updateWorkspace(current => {
-        if (
-          current.profile.email.toLowerCase() !== scope.ownerEmail ||
-          selectedBrand(scope.ownerEmail) !== scope.brandId
-        )
-          throw new Error(
-            ui("The analysis workspace changed before saving its activity.")
-          );
-        return {
-          ...current,
-          analyzerReports: checkpointAnalyzerReport(
-            current.analyzerReports,
-            {
-              assetId: readyAsset.id,
-              duration: readyAsset.duration!,
-              platform,
-              createdAt: new Date().toISOString(),
-              creditsUsed,
-              result: {
-                ...analysis,
-                insights: analysis.insights ?? [],
-                schemaVersion: VIDEO_ANALYSIS_SCHEMA_VERSION,
-              },
-            }
-          ),
-          activity: [
-            createEvent(
-              "generation",
-              "Video analysis completed",
-              readyAsset.name
-            ),
-            ...current.activity,
-          ].slice(0, 100),
-        };
-      });
+      const completed: CompletedAnalysis = {
+        serverFiled:analysis.filedAnalysis===checkpoint.submission,
+        source,
+        report: {
+          submission:checkpoint.submission,
+          assetId: readyAsset.id, duration: readyAsset.duration!, platform,
+          createdAt: new Date().toISOString(), creditsUsed,
+          result: {
+            ...analysis,
+            insights: analysis.insights ?? [],
+            schemaVersion: VIDEO_ANALYSIS_SCHEMA_VERSION,
+          },
+        },
+        activity: createEvent("generation", "Video analysis completed",readyAsset.name),
+      };
+      request.delivered = completed;
+      try {
+        await registerAnalysisReport(session, completed);
+      } catch (cause) {
+        if (id === generation.current && !abort.signal.aborted) setUnfiled(completed);
+        throw cause;
+      }
     } catch (cause) {
       if (id === generation.current && !abort.signal.aborted) {
         if (cause instanceof VideoImportCancelled) return;
@@ -424,16 +548,26 @@ function AnalyzerSession({ owner, brand, initial, experiment }: {
           );
       }
     } finally {
-      if (id === generation.current) {
-        setAnalyzing(false);
-        controller.current = null;
+      if (id === generation.current && controller.current === abort) {
+        const canceled = canceledByUser.current === abort;
+        canceledByUser.current = null;
+        if (canceled && attempt) {
+          await reconcileSubmission(attempt);
+        } else {
+          setCanceling(false);
+          setAnalyzing(false);
+          controller.current = null;
+        }
       }
     }
   };
 
+  const openingReport = useRef(0);
   const restoreReview = async (report: SavedAnalyzerReport) => {
+    if (controller.current || analyzing || retrying) return;
     setError(null);
     const id = generation.current;
+    const opening = ++openingReport.current;
     try {
       const scope = await captureUploadRequestScope();
       await verifyUploadRequestScope(scope);
@@ -443,8 +577,12 @@ function AnalyzerSession({ owner, brand, initial, experiment }: {
           item.duration &&
           Math.abs(item.duration - report.duration) <= 0.25
       );
-      if (id !== generation.current || !asset ||
+      if (id !== generation.current || opening !== openingReport.current ||
+          controller.current || !asset ||
           scope.ownerEmail !== owner || scope.brandId !== brand) return;
+      generation.current++;
+      setPendingRead(undefined);
+      setUnfiled(undefined);
       analyzedScope.current = scope;
       setAnalyzedAsset(asset);
       setSourceAsset(asset);
@@ -452,6 +590,7 @@ function AnalyzerSession({ owner, brand, initial, experiment }: {
       setResult(report.result);
       setNotice("saved");
     } catch (cause) {
+      if (id !== generation.current || opening !== openingReport.current || controller.current) return;
       setError(
         cause instanceof Error
           ? cause.message
@@ -570,8 +709,12 @@ function AnalyzerSession({ owner, brand, initial, experiment }: {
         )
       : undefined;
   const matchingReport = workspace.analyzerReports?.find(
-    report => report.assetId === reportAsset?.id && report.platform === platform
+    report => report.assetId === reportAsset?.id && report.platform === platform &&
+      report.result.provenance.recordId === result?.provenance.recordId
   );
+  const direction = !unfiled && result
+    ? shortlistReport(workspace.analyzerReports, reportAsset, result.provenance.recordId, platform)?.result.editorialDirection
+    : undefined;
   const comparisons = useMemo(() =>
     !experiment && reportAsset && result
       ? compareAnalyzerMoments(reportAsset, platform, result.provenance.recordId,
@@ -840,6 +983,7 @@ function AnalyzerSession({ owner, brand, initial, experiment }: {
                 }
               }}
               aria-pressed={sourceMode === "upload"}
+              disabled={analyzing || retrying}
               className={`flex items-center gap-2 rounded-md px-3 py-2 text-xs font-medium transition-colors ${
                 sourceMode === "upload"
                   ? "bg-primary/10 text-primary"
@@ -860,6 +1004,7 @@ function AnalyzerSession({ owner, brand, initial, experiment }: {
                 }
               }}
               aria-pressed={sourceMode === "url"}
+              disabled={analyzing || retrying}
               className={`flex items-center gap-2 rounded-md px-3 py-2 text-xs font-medium transition-colors ${
                 sourceMode === "url"
                   ? "bg-primary/10 text-primary"
@@ -880,6 +1025,7 @@ function AnalyzerSession({ owner, brand, initial, experiment }: {
             </label>
             <StudioSelect
               id="analysis-platform"
+              disabled={analyzing || retrying}
               value={platform}
               onChange={event => {
                 invalidateSourceAuthorization();
@@ -929,9 +1075,9 @@ function AnalyzerSession({ owner, brand, initial, experiment }: {
                   </span>
                   <span className="mt-1 block text-xs text-foreground/70">
                     {file
-                      ? ui("{{megabytes}} MB · uploads when analysis starts", {
-                          megabytes: (file.size / 1024 / 1024).toFixed(1),
-                        })
+                      ? <>{new Intl.NumberFormat(i18n.resolvedLanguage, {
+                          style: "unit", unit: "megabyte", maximumFractionDigits: 1,
+                        }).format(file.size / 1_000_000)} · {ui("A free estimate uploads the video privately.")}</>
                       : capabilities.uploads
                         ? isDragging
                           ? ui("Drop it here")
@@ -964,6 +1110,7 @@ function AnalyzerSession({ owner, brand, initial, experiment }: {
               </label>
               <StudioSelect
                 id="existing-video"
+                disabled={analyzing || retrying}
                 value={sourceAsset?.id ?? ""}
                 onChange={event => {
                   const asset =
@@ -1000,6 +1147,7 @@ function AnalyzerSession({ owner, brand, initial, experiment }: {
               <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-foreground/70" />
               <input
                 id="public-video-url"
+                disabled={analyzing || retrying}
                 type="url"
                 inputMode="url"
                 value={publicUrl}
@@ -1023,6 +1171,11 @@ function AnalyzerSession({ owner, brand, initial, experiment }: {
             >
               {link.message || ui("Paste a video or social link")}
             </p>
+            {link.valid && !sourceAsset && (
+              <p className="mt-1 text-xs text-foreground/70">
+                {ui("A free estimate uploads the video privately.")}
+              </p>
+            )}
             {videoOnly.dialog}
             {recoverable && (
               <SocialOriginalUpload
@@ -1073,7 +1226,7 @@ function AnalyzerSession({ owner, brand, initial, experiment }: {
           type="button"
           data-tour="analysis-run"
           onClick={() => void handleAnalyze()}
-          disabled={!sourceReady || analyzing || !analysisReady}
+          disabled={!sourceReady || analyzing || !analysisReady || retrying || Boolean(unfiled || pendingRead)}
           className="ai-magic mt-3 flex w-full items-center justify-center gap-2 rounded-lg py-2.5 text-sm font-medium disabled:cursor-not-allowed disabled:opacity-45"
         >
           {analyzing ? (
@@ -1086,28 +1239,35 @@ function AnalyzerSession({ owner, brand, initial, experiment }: {
           ) : (
             <>
               <Sparkles className="h-4 w-4" />
-              {ui("Analyze video")}
+              {quotedCredits !== undefined
+                ? ui("Analyze video · {{credits}} credits", { credits: quotedCredits })
+                : ui("Estimate credits")}
             </>
           )}
         </button>
+        {quotedCredits !== undefined && (
         <div className="mt-2 flex items-center justify-end gap-3">
           <button
             type="button"
             onClick={() => void handleAnalyze(true)}
-            disabled={!sourceReady || analyzing || !analysisReady}
+            disabled={!sourceReady || analyzing || !analysisReady || retrying || Boolean(unfiled || pendingRead)}
             className="text-xs text-sky-500 hover:text-sky-400 disabled:opacity-40"
           >
             {ui("Estimate credits")}
           </button>
         </div>
+        )}
 
         {analyzing ? (
           <button
             type="button"
+            disabled={canceling}
             onClick={() => {
-              controller.current?.abort();
-              setAnalyzing(false);
-              setAnalysisStage("");
+              const active = controller.current;
+              if (!active || active.signal.aborted || canceling) return;
+              canceledByUser.current = active;
+              setCanceling(true);
+              active.abort();
             }}
             className="mt-2 w-full rounded-lg border border-border py-2 text-sm"
           >
@@ -1115,6 +1275,24 @@ function AnalyzerSession({ owner, brand, initial, experiment }: {
           </button>
         ) : null}
 
+        {pendingRead && !analyzing && (
+          <button type="button" className="mt-2 w-full rounded-lg border border-border py-2 text-sm"
+            onClick={() => { if (!controller.current) void reconcileSubmission(pendingRead); }}>
+            {ui("Refresh review")}
+          </button>
+        )}
+        {unfiled && (
+          <div className="mt-3 space-y-2 rounded-lg border p-3 text-sm">
+            {unfiled.report.creditsUsed !== undefined && (
+              <p>{ui("Credits used")} <span dir="ltr">{unfiled.report.creditsUsed}</span></p>
+            )}
+            {!unfiled.superseded && <p role="status">{ui("Download a backup or try saving again.")}</p>}
+            <div className="flex flex-wrap gap-4">
+              <button type="button" onClick={downloadReport} className="min-h-10 underline">{ui("Download")}</button>
+              {!unfiled.superseded && <button type="button" onClick={() => void retryRegistration()} className="min-h-10 underline" disabled={retrying}>{ui("Retry")}</button>}
+            </div>
+          </div>
+        )}
         {notice ? (
           <p
             className="mt-3 rounded-lg bg-emerald-500/5 px-3 py-2 text-sm text-emerald-600 dark:text-emerald-400"
@@ -1195,7 +1373,7 @@ function AnalyzerSession({ owner, brand, initial, experiment }: {
             className="space-y-4"
           >
             {comparisons && <AnalyzerMomentReview comparisons={comparisons} />}
-            {reportAsset && (
+            {reportAsset && !unfiled && (
               <AnalyzerWorkspace
                 key={JSON.stringify([owner, brand, reportAsset.id, platform, result.provenance.recordId])}
                 asset={reportAsset}
@@ -1224,8 +1402,27 @@ function AnalyzerSession({ owner, brand, initial, experiment }: {
                   <p className="mt-2 text-sm leading-relaxed text-foreground/65">
                     {result.summary}
                   </p>
+                  {direction && reportAsset && (
+                    <div className="mt-4 border-l-2 border-primary/60 pl-3 text-sm [overflow-wrap:anywhere]">
+                      <p dir="auto">{direction.takeaway}</p>
+                      <p dir="auto" className="mt-2 text-muted-foreground">{direction.caution}</p>
+                      <Link className="mt-2 inline-flex min-h-9 items-center text-primary underline"
+                        to={"/dashboard/edit?shortlist="+encodeURIComponent(reportAsset.id)+
+                          "&shortReport="+encodeURIComponent(result.provenance.recordId)+
+                          "&shortPlatform="+encodeURIComponent(platform)+
+                          "&preset="+(initial?.id===reportAsset.id && shortlist ? shortlist :
+                            direction.highlights[0]?.format ?? "interview")}>
+                        {ui("Create shorts")}
+                      </Link>
+                    </div>
+                  )}
                   <div className="mt-3">
                     <AiProvenanceBadge provenance={result.provenance} />
+                    {!unfiled && matchingReport?.creditsUsed !== undefined && (
+                      <p className="mt-1 text-xs text-muted-foreground">
+                        {ui("Credits used")} <span dir="ltr">{matchingReport.creditsUsed}</span>
+                      </p>
+                    )}
                   </div>
                 </div>
               </div>
@@ -1271,6 +1468,11 @@ function AnalyzerSession({ owner, brand, initial, experiment }: {
                       <p className="mt-2 text-xs leading-relaxed text-foreground/60">
                         {recommendation.reason}
                       </p>
+                      {direction?.assessments.filter(item => item.id===recommendation.id).map(item=>(
+                        <p key={item.id} dir="auto" className="mt-3 border-l-2 border-primary/60 pl-3 text-sm [overflow-wrap:anywhere]">
+                          {item.note}
+                        </p>
+                      ))}
                     </article>
                   ))}
                 </div>

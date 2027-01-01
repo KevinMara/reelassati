@@ -8,6 +8,8 @@ export type AiConnectionStatus =
 
 export type SoundEffectEnvironmentName =
   | "OPENROUTER_API_KEY"
+  | "AI_PROVENANCE_SIGNING_KEY"
+  | "BUCKET"
   | "ELEVENLABS_API_KEY"
   | "ELEVENLABS_COMMERCIAL_ENABLED"
   | "ELEVENLABS_SFX_USD_PER_SECOND";

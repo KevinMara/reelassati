@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import type { Asset, EditProject, TimelineClip } from "@contracts/workspace";
-import { insertChatAsset } from "./editor-chat-execution";
+import { insertChatAsset, recordChatEdit } from "./editor-chat-execution";
+import { restoreEditorRevision } from "./editor-history";
+import { applyEditOperation, rippleRemove } from "@contracts/edit-timeline";
+import type { EditOperation } from "@contracts/workspace";
 import { effectiveTimelineClips } from "@contracts/timeline-mixer";
 import { clipLaneKind } from "@contracts/timeline-layers";
 import { bindPlannedGraphicSounds } from "@contracts/graphic-sound-cues";
@@ -13,6 +16,7 @@ import {
   moveClipGroup,
   pasteClipGroup,
   replaceTimelineClip,
+  splitClipGroup,
   toggleTimelineLane,
 } from "./editor-manual";
 
@@ -206,4 +210,109 @@ describe("graphic-linked catalog sound editing", () => {
       )?.graphicCue
     ).toEqual(sound.graphicCue);
   });
+});
+
+describe("retaining the authored edge of a graphic", () => {
+  const title = { ...parent, start: 9.85, duration: 3.2, outPoint: 3.2 };
+  const exit = {
+    ...sound, id: "exit", start: 12.699833, duration: 0.636984, outPoint: 0.636984,
+    graphicCue: { graphicClipId: title.id, edge: "end" as const },
+  };
+  const entry = { ...sound, start: 9.89 };
+  const initial = () => fixture(title, exit, entry, unrelated);
+  const op = (type: EditOperation["type"]): EditOperation => ({
+    id: "action", type, label: "Edit title", status: "proposed", intensity: "balanced",
+    start: 11.125, end: 13.05, targetClipIds: [title.id], confidence: 1, reason: "Edit title",
+  });
+  const split = (p: EditProject) =>
+    splitClipGroup(p, [title.id], 11.125, () => "tail").project;
+
+  it("keeps end cues with the last piece through a split, move, reopen, undo, redo and deletion", () => {
+    const p = initial();
+    const cut = recordChatEdit(p, split(p), "cut", "Split");
+    const moved = recordChatEdit(cut, moveClipGroup(cut, ["tail"], "tail", 11.475, 1), "move", "Move");
+    const reopened = JSON.parse(JSON.stringify(moved)) as EditProject;
+    expect(at(cut, exit.id)).toEqual({ ...exit, graphicCue: { graphicClipId: "tail", edge: "end" } });
+    expect(at(reopened, exit.id).start).toBeCloseTo(13.049833, 6);
+    expect(at(reopened, entry.id)).toEqual(entry);
+    expect(at(reopened, unrelated.id)).toEqual(unrelated);
+    const undone = restoreEditorRevision(reopened, 0);
+    expect(at(undone, exit.id)).toEqual(exit);
+    expect(restoreEditorRevision(undone, 2).clips).toEqual(reopened.clips);
+    const firstRemoved = deleteClipGroup(reopened, [title.id]);
+    expect(at(firstRemoved, exit.id)).toEqual(at(reopened, exit.id));
+    expect(at(firstRemoved, entry.id)).toBeUndefined();
+    const lastRemoved = deleteClipGroup(reopened, ["tail"]);
+    expect(at(lastRemoved, exit.id)).toBeUndefined();
+    expect(at(lastRemoved, entry.id)).toEqual(entry);
+  });
+
+  it("updates operation and ripple splits without applying a second time shift", () => {
+    const cut = applyEditOperation(initial(), op("split"));
+    expect(at(cut, exit.id).graphicCue?.graphicClipId).toBe(title.id + "-action");
+    expect(at(cut, exit.id).start).toBe(exit.start);
+    const ripple = rippleRemove(initial(), 11, 11.25);
+    expect(at(ripple, exit.id).graphicCue?.graphicClipId).toBe(title.id + "-after-11.25");
+    expect(at(ripple, exit.id).start).toBeCloseTo(exit.start - 0.25, 6);
+    expect(at(ripple, entry.id)).toEqual(entry);
+    const shifted = rippleRemove(initial(), 9.7, 10.1);
+    expect(at(shifted, exit.id).graphicCue?.graphicClipId).toBe(title.id + "-after-10.1");
+    expect(at(shifted, exit.id).start).toBeCloseTo(exit.start - 0.4, 6);
+  });
+
+  it("does not retime a separately offset exit sound on split, even when both layers split", () => {
+    const offset = { ...exit, start: 10.9 };
+    let i = 0;
+    const cut = splitClipGroup(fixture(title, offset), [title.id, offset.id], 11.125, () => "split-" + ++i).project;
+    const parts = cut.clips.filter(c => c.track === "audio");
+    expect(parts.map(c => c.start)).toEqual([10.9, 11.125]);
+    expect(parts.map(c => c.graphicCue?.graphicClipId)).toEqual(["split-1", "split-1"]);
+    expect(parts[1].inPoint).toBeCloseTo(0.225, 6);
+  });
+
+  it("recovers only an unambiguous original accepted edge before splitting old projects", () => {
+    const old = fixture(title, { ...exit, graphicCue: undefined });
+    old.proposedChanges = [{ ...op("sound"), id: exit.id, status: "accepted",
+      parameters: { syncGraphicLabel: title.label, syncGraphicSourceTime: 0.350167 } }];
+    expect(at(split(old), exit.id).graphicCue).toEqual({ graphicClipId: "tail", edge: "end" });
+    const overlap = { ...old, clips: [...old.clips, { ...title, id: "other" }] };
+    expect(at(split(overlap), exit.id).graphicCue).toBeUndefined();
+    expect(at(old, exit.id).graphicCue).toBeUndefined();
+  });
+
+  it("retimes an end cue once on speed change and removes only dependent sounds on operation delete", () => {
+    const paced = applyEditOperation(initial(), { ...op("pacing"), parameters: { speed: 2 } });
+    expect(at(paced, exit.id).start).toBeCloseTo(exit.start - 1.6, 6);
+    expect(at(paced, entry.id)).toEqual(entry);
+    expect(at(paced, unrelated.id)).toEqual(unrelated);
+    expect(applyEditOperation(initial(), op("delete")).clips).toEqual([unrelated]);
+    const unrelatedRemoval = applyEditOperation(initial(), { ...op("delete"), targetClipIds: [unrelated.id] });
+    expect(at(unrelatedRemoval, exit.id)).toEqual(exit);
+  });
+
+  it("leaves a locked entrance alone and blocks changing ownership or timing of a locked exit", () => {
+    const frozen = fixture(title, { ...exit, locked: true });
+    expect(() => split(frozen)).toThrow(/Unlock/);
+    expect(() => applyEditOperation(frozen, op("delete"))).toThrow(/Unlock/);
+    expect(() => applyEditOperation(frozen, { ...op("pacing"), parameters: { speed: 2 } })).toThrow(/Unlock/);
+    const untouched = { ...entry, locked: true };
+    expect(at(split(fixture(title, untouched)), entry.id)).toEqual(untouched);
+  });
+});
+
+it("keeps an older accepted end offset when pacing moves the anchor outside its previous interval", () => {
+  const cue = { ...sound, graphicCue: undefined, start: 13.695937 };
+  const doc = fixture(parent, cue, unrelated);
+  const pace: EditOperation = {
+    id: "speed", type: "pacing", start: parent.start, end: parent.start + parent.duration,
+    label: "Faster", confidence: 1, status: "proposed", intensity: "balanced",
+    reason: "Shorten title", targetClipIds: [parent.id], parameters: { speed: 2 },
+  };
+  doc.proposedChanges = [{ ...pace, type: "sound", id: cue.id, status: "accepted",
+    parameters: { syncGraphicLabel: parent.label, syncGraphicSourceTime: 0.564063 } }];
+  const changed = applyEditOperation(doc, pace);
+  expect(at(changed, cue.id).start).toBeCloseTo(cue.start - 1.6, 6);
+  expect(at(changed, cue.id).graphicCue).toEqual({ edge: "end", graphicClipId: parent.id });
+  expect(at(changed, unrelated.id)).toEqual(unrelated);
+  expect(at(doc, cue.id)).toEqual(cue);
 });

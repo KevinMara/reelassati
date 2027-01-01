@@ -7,12 +7,16 @@ import {
   subscribeNativeGraphicActivity,
 } from "@/lib/native-graphic-activity";
 
+type CanvasSize = { width: number; height: number };
+
 export function NativeGraphicLayer({
   clip,
   time,
+  preparing = false,
 }: {
   clip: TimelineClip;
   time: number;
+  preparing?: boolean;
 }) {
   const ui = useUiText(),
     canvas = useRef<HTMLCanvasElement>(null),
@@ -25,9 +29,10 @@ export function NativeGraphicLayer({
   const [revision, retry] = useState(0),
     [error, setError] = useState(""),
     [ready, setReady] = useState(false);
-  const [size, setSize] = useState({ width: 480, height: 270 });
+  const [size, setSize] = useState<CanvasSize>();
+  const measured = useRef<CanvasSize | undefined>(undefined);
   const latest = useRef<
-      | { clip: TimelineClip; time: number; width: number; height: number }
+      | { clip: TimelineClip; time: number; size: CanvasSize }
       | undefined
     >(undefined),
     busy = useRef<NativeGraphicRenderer | undefined>(undefined);
@@ -36,12 +41,19 @@ export function NativeGraphicLayer({
     if (!node) return;
     const measure = () => {
       const box = node.getBoundingClientRect();
-      if (box.width < 1 || box.height < 1) return;
-      const scale = Math.min(1, 720 / box.width);
-      setSize({
+      const scale = Math.min(1, 720 / Math.max(1, box.width));
+      const next = box.width < 1 || box.height < 1 ? undefined : {
         width: Math.max(2, Math.round(box.width * scale)),
         height: Math.max(2, Math.round(box.height * scale)),
-      });
+      };
+      if (measured.current?.width === next?.width &&
+          measured.current?.height === next?.height) return;
+      // Never stretch the previous view (or an assumed landscape frame) into
+      // the new canvas while its first correctly sized draw is pending.
+      measured.current = next;
+      latest.current = undefined;
+      setReady(false);
+      setSize(next);
     };
     measure();
     const observer = new ResizeObserver(measure);
@@ -52,35 +64,34 @@ export function NativeGraphicLayer({
     if (exporting) return;
     const worker = new NativeGraphicRenderer();
     renderer.current = worker;
-    setError("");
-    setReady(false);
     return () => {
       worker.close();
       if (renderer.current === worker) renderer.current = undefined;
     };
   }, [revision, exporting]);
   useEffect(() => {
-    latest.current = { clip, time, ...size };
+    if (!size || measured.current !== size) return;
+    latest.current = { clip, time, size };
     const worker = renderer.current;
     if (!worker || busy.current === worker) return;
     busy.current = worker;
-    setError("");
     void (async () => {
       try {
         while (latest.current && renderer.current === worker) {
+          const request = latest.current;
+          latest.current = undefined;
           try {
-            const request = latest.current;
-            latest.current = undefined;
             const c = request.clip,
               elapsed = c.inPoint + (request.time - c.start) * (c.speed ?? 1);
             const frame = await worker.render(
               c.graphic!,
               elapsed,
               c.graphicDuration ?? c.outPoint ?? c.duration,
-              request.width,
-              request.height
+              request.size.width,
+              request.size.height
             );
             if (renderer.current !== worker) return;
+            if (measured.current !== request.size) continue;
             const node = canvas.current;
             if (!node) return;
             node.width = frame.width;
@@ -96,9 +107,10 @@ export function NativeGraphicLayer({
                 0,
                 0
               );
+            setError("");
             setReady(true);
           } catch (e) {
-            if (renderer.current === worker && !latest.current)
+            if (renderer.current === worker && measured.current === request.size && !latest.current)
               setError(e instanceof Error ? e.message : String(e));
           }
         }
@@ -110,14 +122,16 @@ export function NativeGraphicLayer({
   return (
     <div
       className="pointer-events-none absolute inset-0 z-10"
+      aria-hidden={preparing || undefined}
       aria-busy={!ready && !error}
     >
       <canvas
         ref={canvas}
         className="h-full w-full"
+        style={{ visibility: ready && !preparing ? "visible" : "hidden" }}
         aria-label={clip.graphic?.text || clip.label}
       />
-      {!ready && !error && (
+      {!preparing && !ready && !error && (
         <span
           role="status"
           className="absolute left-2 top-2 rounded bg-black/70 px-2 py-1 text-xs text-white"
@@ -125,7 +139,7 @@ export function NativeGraphicLayer({
           {ui("Loading animation…")}
         </span>
       )}
-      {error && (
+      {!preparing && error && (
         <div
           role="alert"
           className="pointer-events-auto absolute inset-x-2 top-2 rounded bg-background/95 p-2 text-xs"
@@ -134,7 +148,11 @@ export function NativeGraphicLayer({
           <button
             type="button"
             className="mt-1 underline"
-            onClick={() => retry(v => v + 1)}
+            onClick={() => {
+              setError("");
+              setReady(false);
+              retry(v => v + 1);
+            }}
           >
             {ui("Try again")}
           </button>

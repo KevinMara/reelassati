@@ -24,6 +24,8 @@ import type {
 } from "@contracts/workspace";
 import { platformApi, PlatformApiError } from "@/lib/platform-api";
 import { useWorkspace } from "@/providers/workspace";
+import { isEditorialNotice } from "@contracts/action-tariff";
+import { quoteWorkspace } from "@/lib/quote-workspace";
 import {
   extractTextProvenanceToken,
   withoutTextProvenanceMarker,
@@ -34,9 +36,11 @@ import { Link, useSearchParams } from "react-router-dom";
 import posthog from "@/lib/posthog";
 import {
   automaticPublicationReview,
+  publicationLabelLanguage,
   publicationSchedule,
 } from "@contracts/publication-options";
-import { AI_CREDIT_COSTS } from "@contracts/billing";
+import { WRITING_LANGUAGES, localizedLanguageLabel } from "@/lib/languages";
+import { aiCreditCosts } from "@contracts/billing";
 import { selectedBrand } from "@/lib/workspace-scope";
 
 const PLATFORM_META: Record<Platform, { label: string; badge: string }> = {
@@ -110,6 +114,8 @@ function PublisherComposer() {
     refresh,
     saving,
   } = useWorkspace();
+  const quotedFor = quoteWorkspace(workspace.profile.email);
+  const scriptCost = aiCreditCosts(capabilities.specialistModels).script;
   const [searchParams] = useSearchParams();
   const initialDraft = workspace.posts.find(
     p =>
@@ -150,7 +156,10 @@ function PublisherComposer() {
   const [scheduleDate, setScheduleDate] = useState(initialLocal.slice(0, 10));
   const [scheduleTime, setScheduleTime] = useState(initialLocal.slice(11, 16));
   const [disclosureLanguage, setDisclosureLanguage] =
-    useState<DisclosureLanguage>("en");
+    useState<DisclosureLanguage>(publicationLabelLanguage(initialDraft?.complianceReview));
+  const contentLanguage = workspace.profile.contentLanguage?.toLowerCase().split(/[-_]/)[0];
+  const defaultWritingLanguage = WRITING_LANGUAGES.find(item => item.code === contentLanguage)?.code;
+  const [copyLanguage, setCopyLanguage] = useState<string>();
   const [includeAiLabel, setIncludeAiLabel] = useState(false);
   const [aiTextUsed, setAiTextUsed] = useState(
     Boolean(initialDraft?.complianceReview?.containsAiGeneratedText)
@@ -292,6 +301,7 @@ function PublisherComposer() {
     setScheduleDate("");
     setScheduleTime("");
     setDisclosureLanguage("en");
+    setCopyLanguage(undefined);
     setIncludeAiLabel(false);
     setAiTextUsed(false);
     setBrief("");
@@ -326,27 +336,31 @@ function PublisherComposer() {
     try {
       const result = await platformApi.generatePublicationCopy(
         {
+          acceptedCredits: scriptCost,
           brief,
           caption: withoutTextProvenanceMarker(caption),
           hashtags: parseHashtags(hashtags),
           platforms: [targetPlatform],
-          language: disclosureLanguage,
+          language: copyLanguage ?? defaultWritingLanguage ?? disclosureLanguage,
           fields: Object.entries(aiFields)
             .filter(([, enabled]) => enabled)
             .map(([field]) => field as "caption" | "hashtags"),
         },
-        { signal: controller.signal }
+        { quotedFor, signal: controller.signal }
       );
       if (controller.signal.aborted || compositionRevision.current !== revision)
         return;
-      setCaption(result.caption);
-      setHashtags(result.hashtags.map(tag => "#" + tag).join(" "));
+      // Preserve the user's unselected field byte for byte, including
+      // deliberate spaces, line breaks and any existing provenance.
+      if (aiFields.caption) setCaption(result.caption);
+      if (aiFields.hashtags)
+        setHashtags(result.hashtags.map(tag => "#" + tag).join(" "));
       setAiTextUsed(true);
       submissionTimestamp.current = null;
       setNotice({
         tone: "success",
         message:
-          "Copy ready. Review or edit it in the preview before publishing.",
+          ui("Copy ready. Review or edit it in the preview before publishing."),
       });
       await refresh();
     } catch (cause) {
@@ -423,7 +437,7 @@ function PublisherComposer() {
         has_media: Boolean(mediaAssetId),
         destination_count: selectedAccounts.length,
       });
-      setNotice({ tone: "success", message: "Draft saved to your workspace." });
+      setNotice({ tone: "success", message: ui("Draft saved to your workspace.") });
       resetComposer();
     } catch (cause) {
       setNotice({ tone: "error", message: describeError(cause) });
@@ -438,7 +452,7 @@ function PublisherComposer() {
       setNotice({
         tone: "error",
         message:
-          "Publishing is temporarily unavailable. Try again after the managed connection is ready.",
+          ui("Publishing is temporarily unavailable. Try again after the managed connection is ready."),
       });
       return;
     }
@@ -525,9 +539,8 @@ function PublisherComposer() {
       setScheduleDate("");
       setScheduleTime("");
     }
-    setDisclosureLanguage(
-      post.complianceReview?.disclosureLanguage === "it" ? "it" : "en"
-    );
+    setCopyLanguage(undefined);
+    setDisclosureLanguage(publicationLabelLanguage(post.complianceReview));
     setIncludeAiLabel(
       post.complianceReview?.visibleDisclosure.required === true
     );
@@ -553,7 +566,7 @@ function PublisherComposer() {
         posts: current.posts.filter(post => post.id !== id),
       }));
       if (editingId === id) resetComposer();
-      setNotice({ tone: "success", message: "Draft deleted." });
+      setNotice({ tone: "success", message: ui("Draft deleted.") });
     } catch (cause) {
       setNotice({
         tone: "error",
@@ -612,7 +625,7 @@ function PublisherComposer() {
           ) : (
             <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
           )}
-          {notice.message}
+          {isEditorialNotice(notice.message) ? ui(notice.message) : notice.message}
         </motion.div>
       )}
 
@@ -782,7 +795,7 @@ function PublisherComposer() {
                   htmlFor="publisher-language"
                   className="mb-2 block text-sm font-medium"
                 >
-                  {ui("Audience language")}
+                  {ui("AI label language")}
                 </label>
                 <StudioSelect
                   className="w-full"
@@ -832,6 +845,24 @@ function PublisherComposer() {
                 </span>
               </summary>
               <div className="mt-4 space-y-3">
+                <label htmlFor="publisher-copy-language" className="block text-xs font-medium">
+                  {ui("Copy language")}
+                </label>
+                <StudioSelect
+                  id="publisher-copy-language"
+                  value={copyLanguage ?? defaultWritingLanguage ?? disclosureLanguage}
+                  onChange={event => {
+                    setCopyLanguage(event.target.value);
+                    invalidateReleaseReview();
+                  }}
+                  className="w-full"
+                >
+                  {WRITING_LANGUAGES.map(item => (
+                    <option key={item.code} value={item.code}>
+                      {localizedLanguageLabel(item.code, locale)}
+                    </option>
+                  ))}
+                </StudioSelect>
                 <label
                   htmlFor="publisher-brief"
                   className="block text-xs font-medium"
@@ -840,6 +871,7 @@ function PublisherComposer() {
                 </label>
                 <textarea
                   id="publisher-brief"
+                  maxLength={6000}
                   value={brief}
                   onChange={e => {
                     setBrief(e.target.value);
@@ -890,7 +922,7 @@ function PublisherComposer() {
                   ) : (
                     <Sparkles className="h-4 w-4" />
                   )}
-                  {ui("Generate selected copy ·")} {AI_CREDIT_COSTS.script}{" "}
+                  {ui("Generate selected copy ·")} {scriptCost}{" "}
                   {ui("credits")}
                 </button>
               </div>
@@ -903,7 +935,7 @@ function PublisherComposer() {
               <div className="mb-3 flex items-center justify-between">
                 <h3 className="text-sm font-medium">{ui("Post preview")}</h3>
                 <span className="text-xs text-foreground/60">
-                  {disclosureLanguage === "it" ? ui("Italian") : ui("English")}
+                  {ui("AI label language")} · {disclosureLanguage === "it" ? ui("Italian") : ui("English")}
                 </span>
               </div>
               {selectedAsset ? (

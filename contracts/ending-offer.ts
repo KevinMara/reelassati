@@ -1,3 +1,4 @@
+import { buttonWordingActions, type AnalyzerSelection } from "./analyzer-selection";
 import { delegatesEditChoices } from "./automatic-direction";
 import { buildEditorialSpeechEvidence } from "./editorial-evidence";
 import type { EditorialNote } from "./editorial-notes";
@@ -164,6 +165,31 @@ export function endingNote(check: EndingOffer): EditorialNote {
   };
 }
 
+/** Publish only for a verified button assignment covering the entire hold.
+ * Neither a report nor an example of revised copy proves a destination. */
+export function selectedEndingOffer(scope: AnalyzerSelection) {
+  const ids = new Set(buttonWordingActions(scope.project).map(a => a.id));
+  if (!ids.size) return;
+  const check = endingOfferCheck(scope.project);
+  if (!check || !scope.windows.some(w => ids.has(w.actionId) &&
+      w.clipId === check.clipId && w.start <= check.at && w.end >= check.until))
+    return;
+  return offerWording(check);
+}
+
+function offerWording(check: EndingOffer) {
+  const it = check.language === "it";
+  return {
+    note: {
+      kind: "limitation" as const,
+      text: it
+        ? "Il titolo parla di segnali e il pulsante propone un altro tipo di test. Verifica se esiste un collegamento, dove si trova e cosa apre."
+        : "The heading mentions warning signs and the button offers a different kind of test. Check whether there is a link, where it appears and what it opens.",
+    },
+    unchanged: it ? "Il testo del pulsante resta invariato." : "The original button wording stays in place.",
+  };
+}
+
 /** Recheck the source before retaining this factual note when the rest of
  * the model's draft is withheld. Never restore other draft claims. */
 export function confirmedEndingNotes(
@@ -171,10 +197,22 @@ export function confirmedEndingNotes(
   brief: string,
   notes: EditorialNote[] | undefined
 ): EditorialNote[] | undefined {
-  if (!notes?.length || !delegatesEditChoices(brief)) return;
+  if (!notes?.length) return;
+  const delegated = delegatesEditChoices(brief);
+  const saved = project.analyzerOptimization;
+  if (!delegated && (!saved?.selection?.recordId || saved.selection.platform !== project.platform ||
+      typeof saved.brief !== "string" || brief.trim() !== saved.brief.trim())) return;
   const check = endingOfferCheck(project);
   if (!check) return;
-  const note = endingNote(check);
+  // A partial frame-based receipt can hide draft prose. Retain only the exact
+  // factual note already returned, never a new instruction or edit authority.
+  if (!delegated) {
+    const clip = project.clips.find(c => c.id === check.clipId);
+    if (!saved || !clip || clip.assetId !== saved.assetId || clip.outPoint !== saved.sourceDuration) return;
+    const at = clip.inPoint + (check.at - clip.start) * (clip.speed ?? 1);
+    if (!buttonWordingActions(project).some(a => a.start <= at && a.end === clip.outPoint)) return;
+  }
+  const note = delegated ? endingNote(check) : offerWording(check).note;
   return notes.some(n => n.kind === note.kind && n.text === note.text)
     ? [note]
     : undefined;

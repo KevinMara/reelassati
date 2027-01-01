@@ -1,8 +1,5 @@
 /** Duration from a PCM WAV header, never a client-provided duration claim. */
-export function pcmWaveDuration(
-  header: ArrayBuffer,
-  totalBytes: number
-): number {
+function pcmWaveInfo(header: ArrayBuffer, totalBytes: number) {
   const view = new DataView(header);
   const text = (offset: number, count: number) =>
     new TextDecoder().decode(new Uint8Array(header, offset, count));
@@ -24,11 +21,21 @@ export function pcmWaveDuration(
       if (byteRate !== 32000) throw new Error("Invalid speech sample rate");
     }
     if (type === "data") {
-      if (!byteRate || length <= 0 || offset + 8 + length > totalBytes)
+      if (!byteRate || length <= 0 || length % 2 !== 0 || offset + 8 + length > totalBytes)
         throw new Error("Incomplete speech audio");
-      return length / byteRate;
+      return { duration: length / byteRate, offset: offset + 8, length };
     }
     offset += 8 + length + (length % 2);
   }
   throw new Error("Speech audio data is missing");
+}
+
+export function pcmWaveDuration(header: ArrayBuffer, totalBytes: number): number {
+  return pcmWaveInfo(header, totalBytes).duration;
+}
+
+/** Only exact digital silence. Preserve quiet speech and ignore metadata/padding. */
+export function pcmWaveHasSignal(wave: ArrayBuffer): boolean {
+  const { offset, length } = pcmWaveInfo(wave.slice(0, 4096), wave.byteLength);
+  return new Uint8Array(wave, offset, length).some(byte => byte !== 0);
 }

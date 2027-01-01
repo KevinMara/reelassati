@@ -1,6 +1,9 @@
-import { submitGradeCorrection } from "@/lib/grade-correction";
+import { reviewSpeech } from "@contracts/editor-voice-review";
+import { gradeCorrectionInBuild, submitGradeCorrection } from "@/lib/grade-correction";
 import { MUTE_SAVED, parseTimedMute } from "@contracts/timed-mute";
-import { localMuteEdit } from "@/lib/local-mute-edit";
+import { localEditorChange } from "@/lib/local-mute-edit";
+import { exactProblems } from "@contracts/literal-command";
+import { literalBinding, literalSummary, literalTarget } from "@/lib/local-literal-edit";
 import {
   resolveSharedCatalogAsset,
   applySharedCatalogAction,
@@ -8,7 +11,10 @@ import {
 import { preflightEditColorLuts } from "@/lib/catalog-color-lut-preflight";
 import { checkChatPause } from "@/lib/editor-pause-cuts";
 import { mergeCreditReceipt } from "@contracts/credit-receipt";
-import { EDITOR_CHAT_SAVE_LIMIT, editorChatRetryAt, manualEditorRetryRequest } from "@contracts/editor-errors";
+import {
+  EDITOR_CHAT_SAVE_LIMIT, ORIGINAL_CLIP_LOCKED, editorChatRetryAt,
+  manualEditorRetryRequest, unplannedReference,
+} from "@contracts/editor-errors";
 import { nextReelAddition, reelAdditionKey, unstartedReelAddition, type ReelAddition } from "@/lib/reel-additions";
 import { timelineFingerprint } from "@/lib/autonomous-live-publish";
 import { translateUi } from "@/lib/i18n/ui";
@@ -42,7 +48,9 @@ import type {
   EditorChatReference,
   EditorChatState,
 } from "@contracts/editor-chat";
-import { AI_CREDIT_COSTS } from "@contracts/billing";
+import { AI_CREDIT_COSTS, SMALL_REVISION_CREDITS, timedCreditCost } from "@contracts/billing";
+import { editPlanningCredits } from "@contracts/revision-tariff";
+import { CREDIT_QUOTE_CHANGED } from "@contracts/action-tariff";
 import {
   editorChatRunStatus,
   EDITOR_PLANNING_PLACEHOLDER,
@@ -67,6 +75,7 @@ import { selectedBrand } from "@/lib/workspace-scope";
 import { useWorkspace } from "@/providers/workspace";
 import {
   platformApi,
+  PlatformApiError,
   captureUploadRequestScope,
   verifyUploadRequestScope,
 } from "@/lib/platform-api";
@@ -109,10 +118,29 @@ function additionLimits(request: EditorChatRequest, settings: EditorChatState) {
   };
 }
 
+// An explicit preflight rejection can explain an absent receipt on this
+// submission only. Never infer that a lost earlier response was free.
+function referencePreflight(
+  error: unknown, current: EditorChatMessage, prior?: EditorChatMessage
+): Partial<EditorChatMessage> {
+  if (!(error instanceof PlatformApiError) || error.status !== 404 ||
+      error.reason !== "editor_reference_unavailable" || current.status !== "planning" ||
+      !current.request?.references?.some(ref => "assetId" in ref)) return {};
+  if (prior?.creditReceipts?.length && prior.creditReceiptsComplete &&
+      JSON.stringify(prior.creditReceipts) === JSON.stringify(current.creditReceipts))
+    return { creditReceiptsComplete: true, usedCredits: prior.usedCredits };
+  if (current.creditReceipts?.length || (prior && (!prior.pendingAddition ||
+      prior.planningAttempted !== false || prior.usedCredits !== 0 ||
+      !prior.creditReceiptsComplete || prior.creditReceipts?.length !== 0))) return {};
+  return { planningAttempted: false, usedCredits: 0, creditReceiptsComplete: true };
+}
+
 const continueAddition = "Your addition is saved. Resume it when you're ready.";
 const unfinishedOnEntry = (m: EditorChatMessage) =>
   m.status === "planning" || m.status === "running" ||
-  (m.pendingAddition && m.text !== continueAddition) ||
+  (m.pendingAddition && m.text !== continueAddition &&
+    !(m.request?.localEditBinding && m.planningAttempted === false &&
+      (m.text === ORIGINAL_CLIP_LOCKED || Object.values(exactProblems).some(reason => m.text === reason)))) ||
   m.plan?.actions.some(a => a.status === "running");
 
 const DEFAULT_CHAT: EditorChatState = {
@@ -130,7 +158,8 @@ export function useEditorChat(
     busyElsewhere = false,
   }: { onSeek: (time: number) => void; externalBusy?: boolean; busyElsewhere?: boolean }
 ) {
-  const { workspace, updateWorkspace, getWorkspaceSnapshot } = useWorkspace();
+  const { workspace, updateWorkspace, getWorkspaceSnapshot, capabilities } = useWorkspace();
+  const pricing = capabilities?.specialistModels === true;
   const owner = workspace.profile.email.toLowerCase();
   const brand = selectedBrand(owner);
   const runKey = editorRunKey(owner, brand, project.id);
@@ -283,7 +312,7 @@ export function useEditorChat(
       range: request.range,
       selectedClipIds: request.selectedClipIds,
       references: request.references,
-      usedCredits: Math.max(AI_CREDIT_COSTS.editPlan, item.usedCredits ?? AI_CREDIT_COSTS.editPlan),
+      usedCredits: Math.max(request.acceptedCredits ?? AI_CREDIT_COSTS.editPlan, item.usedCredits ?? 0),
     };
   }
   function requestHistory(
@@ -486,6 +515,7 @@ export function useEditorChat(
     signal = mediaController.current?.signal
   ) => ({
     signal,
+    quotedFor: { ownerEmail: owner, brandId: brand },
     onCreditReceipt: (
       receipt: import("@contracts/credit-receipt").CreditReceipt | undefined
     ) => {
@@ -613,6 +643,21 @@ export function useEditorChat(
     // Check again inside the canonical mutation: its save can be delayed after
     // the async pixel inspection and must never apply to a different timeline.
     await finishAction(messageId, action, checkedDraft, detail);
+  }
+
+  function transcriptionSources(action: Extract<EditorChatAction, { kind: "transcribe" }>) {
+    const snapshot = getWorkspaceSnapshot();
+    const sources = action.assetIds.map(id => {
+      const asset = snapshot.assets.find(a => a.id === id);
+      if (!asset) throw new Error("The source file is no longer available.");
+      if (!asset.duration || !Number.isFinite(asset.duration) || asset.duration < 0)
+        throw new Error(CREDIT_QUOTE_CHANGED);
+      return asset;
+    });
+    const cost = sources.reduce((sum, asset) => sum +
+      timedCreditCost(asset.duration, AI_CREDIT_COSTS.transcriptionPerMinute), 0);
+    if (!sources.length || cost !== action.credits) throw new Error(CREDIT_QUOTE_CHANGED);
+    return sources;
   }
 
   async function execute(
@@ -762,20 +807,26 @@ export function useEditorChat(
         segments: EditProject["transcript"];
         provenance?: EditProject["transcriptProvenance"];
       }> = [];
-      for (const assetId of action.assetIds) {
-        const asset = getWorkspaceSnapshot().assets.find(a => a.id === assetId);
-        if (!asset) throw new Error("The source file is no longer available.");
+      const scope = await captureUploadRequestScope();
+      if (scope.ownerEmail !== owner || scope.brandId !== brand)
+        throw new Error(CREDIT_QUOTE_CHANGED);
+      const language = action.language ?? getWorkspaceSnapshot().profile.contentLanguage;
+      for (const asset of transcriptionSources(action)) {
+        const assetId = asset.id;
         const result = await transcribeMedia(
           asset,
-          action.language ?? getWorkspaceSnapshot().profile.contentLanguage,
+          language,
           project.id,
           detail => {
             void progress(messageId, action.id, detail).catch(() => undefined);
           },
           signal,
-          undefined,
-          receiptOptions(messageId, signal).onCreditReceipt
+          scope,
+          receiptOptions(messageId, signal).onCreditReceipt,
+          { messageId, actionId: action.id }
         );
+        signal.throwIfAborted();
+        await verifyUploadRequestScope(scope);
         results.push({ assetId, ...result });
         await changeAction(messageId, action.id, a => ({
           ...a,
@@ -793,9 +844,11 @@ export function useEditorChat(
           const mapped = results.flatMap(r =>
             mapChatTranscript(p, r.assetId, r.segments)
           );
+          const transcript = mergeChatTargetTranscript(p, messageId, mapped, action.replace);
+          if (transcript === p.transcript) return p;
           const next = {
             ...p,
-            transcript: mergeChatTargetTranscript(p, messageId, mapped, action.replace),
+            transcript,
             transcriptProvenance:
               results.length === 1 ? results[0].provenance : undefined,
           };
@@ -1020,6 +1073,7 @@ export function useEditorChat(
           const created = await platformApi.createVideo(
             {
               requestId: id,
+              acceptedCredits: action.credits,
               assetName: record.outputName,
               prompt: action.prompt,
               duration: action.seconds ?? 5,
@@ -1053,6 +1107,7 @@ export function useEditorChat(
           asset = await platformApi.generateImage(
             {
               requestId: id,
+              acceptedCredits: action.credits,
               prompt: action.prompt,
               assetName: record.outputName,
               aspectRatio: getProject().aspectRatio,
@@ -1189,7 +1244,7 @@ export function useEditorChat(
           break;
         const m = getMessage(messageId);
         const actions = m.plan?.actions ?? [];
-        const remaining = (m.maxCredits ?? 200) - (m.usedCredits ?? 5);
+        const remaining = (m.maxCredits ?? 200) - (m.usedCredits ?? m.plan?.planCredits ?? AI_CREDIT_COSTS.editPlan);
         const action = actions.find(a =>
           canRunChatAction(a, actions, m.mode ?? "ask", remaining)
         );
@@ -1223,6 +1278,7 @@ export function useEditorChat(
         // reserving any action credits or starting asynchronous work.
         try {
           assertChatTarget(getProject(), action, savedChatTarget(m));
+          if (action.kind === "transcribe") transcriptionSources(action);
           if (action.kind === "replan" && action.runtime?.request)
             assertChatReplanTarget(m, action.runtime.request);
         } catch (cause) {
@@ -1242,14 +1298,14 @@ export function useEditorChat(
               currentAction,
               currentActions,
               item.mode ?? "ask",
-              (item.maxCredits ?? 200) - (item.usedCredits ?? 5)
+              (item.maxCredits ?? 200) - (item.usedCredits ?? item.plan?.planCredits ?? AI_CREDIT_COSTS.editPlan)
             )
           )
             return item;
           claimed = true;
           return {
             ...item,
-            usedCredits: (item.usedCredits ?? 5) + action.credits,
+            usedCredits: (item.usedCredits ?? item.plan?.planCredits ?? AI_CREDIT_COSTS.editPlan) + action.credits,
             plan: item.plan
               ? {
                   ...item.plan,
@@ -1280,7 +1336,7 @@ export function useEditorChat(
           // so restore the pending action and its budget reservation before pausing.
           await changeMessage(messageId, m => ({
             ...m,
-            usedCredits: Math.max(0, (m.usedCredits ?? 5) - action.credits),
+            usedCredits: Math.max(0, (m.usedCredits ?? m.plan?.planCredits ?? AI_CREDIT_COSTS.editPlan) - action.credits),
             plan: m.plan
               ? {
                   ...m.plan,
@@ -1394,7 +1450,8 @@ export function useEditorChat(
     options: Pick<
       EditorChatRequest,
       "executionMode" | "taskPreset" | "effort" | "ranges"
-    > | EditorChatRequest = {}
+    > | EditorChatRequest = {},
+    reviewedCost?: number
   ) {
     const queued = "requestId" in options ? options : undefined;
     const original = queued && reelAdditionKey(queued);
@@ -1421,11 +1478,43 @@ export function useEditorChat(
       setError(translateUi(missingClipSelection));
       return false;
     }
-    const mute = options.executionMode !== "plan" && !options.taskPreset
+    const brief = { ...options, prompt, references, range, selectedClipIds };
+    // Historical approvals retain their original price and execution mode.
+    // A queued local command never becomes a paid retry after a reload.
+    const exact = !queued || queued.acceptedCredits === 0
+      ? literalTarget(queued ? getProject() : project, getWorkspaceSnapshot().assets, brief) : undefined;
+    if (exact?.problem) {
+      if (queued) {
+        const reason = selectedClipIds.length === 1 &&
+          getProject().clips.find(clip => clip.id === selectedClipIds[0])?.locked
+          ? ORIGINAL_CLIP_LOCKED : exact.problem;
+        // Keep the rejection on the original, still-unstarted turn. A later
+        // unlock can resume it, but a reload must not erase the reason.
+        if (queued.localEditBinding) {
+          const replyId = queued.requestId + "-reel";
+          await changeChat(state => {
+            if (!unstartedReelAddition(state.messages, queued.requestId, project.id, original))
+              throw new Error(changedTimeline);
+            return {
+              ...state,
+              messages: state.messages.map(m => m.id === replyId && m.usedCredits === 0 &&
+                m.creditReceiptsComplete && !m.creditReceipts?.length
+                ? { ...m, text: reason } : m),
+            };
+          }, [replyId]);
+        }
+        throw new Error(reason);
+      }
+      setError(exact.problem);
+      return false;
+    }
+    const literal = exact?.edit;
+    if (queued?.localEditBinding && !literal) throw new Error(changedTimeline);
+    const mute = !literal && options.executionMode !== "plan" && !options.taskPreset
       ? !range && !options.ranges?.length && selectedClipIds.length && muteSelectionOnly(prompt)
         ? "selection" : parseTimedMute(prompt)
       : undefined;
-    if (!existingId) {
+    if (!existingId && !literal) {
       const correction = submitGradeCorrection(runKey, getProject(), prompt.trim(),
         !references.length && !range && !options.ranges?.length && !options.taskPreset &&
           options.executionMode !== "plan", selectedClipIds, async row => {
@@ -1439,6 +1528,20 @@ export function useEditorChat(
         return accepted;
       }
     }
+    const planPrice = literal ? 0 : editPlanningCredits(project, brief, pricing);
+    const reviewed = queued ? queued.acceptedCredits ?? AI_CREDIT_COSTS.editPlan : reviewedCost ?? planPrice;
+    const priceFields = literal ? { acceptedCredits: 0 } : !mute && (pricing || queued?.acceptedCredits !== undefined)
+      ? { acceptedCredits: reviewed, ...(pricing ? {voiceReview: true as const} : {}) } : {};
+    const verifyQuote = (limit: number) => {
+      if (mute) return;
+      if (literal && reviewed === 0) return;
+      if (literal || reviewed === 0) throw new Error(CREDIT_QUOTE_CHANGED);
+      if (reviewed !== editPlanningCredits(getProject(), brief, pricing))
+        throw new Error(CREDIT_QUOTE_CHANGED);
+      if (reviewed > limit)
+        throw new Error(translateUi("Credit limit per request") + " · " + limit);
+    };
+    verifyQuote((normalizeEditorChatState(getProject().editorChat) ?? DEFAULT_CHAT).maxCredits);
     // Resolve the labels once, before source measurements or a queued edit
     // can rename, split or remove the selected clips.
     const inputDetails = existingId
@@ -1457,8 +1560,13 @@ export function useEditorChat(
             ["running", "planning"].includes(message.status ?? "")
         );
       const parentId = pendingPlanner.current ?? parent?.id;
+      const scopeVersion = mountedScope.current;
+      const binding = literal ? await literalBinding(project, literal) : undefined;
+      if (mountedScope.current !== scopeVersion) return false;
       const request: EditorChatRequest = {
         ...options,
+        ...priceFields,
+        ...(binding ? { localEditBinding: binding } : {}),
         requestId: id,
         projectId: project.id,
         prompt: prompt.trim(),
@@ -1470,7 +1578,6 @@ export function useEditorChat(
       };
       // Save first: a failed save leaves the user's composer intact. The inbox is
       // scoped to this mounted editor and is consumed only after the active run.
-      const scopeVersion = mountedScope.current;
       const original = reelAdditionKey(request);
       const replyId = `${id}-reel`;
       await changeChat(s => {
@@ -1505,7 +1612,7 @@ export function useEditorChat(
         // A stopped addition can fit while its first plan, with conversation
         // history, cannot. Reject that draft while it is still editable.
         // Recheck at dispatch since both history and the timeline may change.
-        if (!mute) {
+        if (!mute && !literal) {
           const reply = planningReply(waiting[1], {
             ...request, history: requestHistory(s.messages, id, replyId),
           }, true);
@@ -1528,6 +1635,7 @@ export function useEditorChat(
     stopRequested.current = false;
     const id = existingId ?? uuid();
     const assistantId = `${id}-reel`;
+    let prior: EditorChatMessage | undefined;
     pendingPlanner.current = assistantId;
     let requestSaved = false;
     let planningAttempted = false;
@@ -1538,10 +1646,15 @@ export function useEditorChat(
       const history = requestHistory(settings.messages, id, assistantId);
       const signal = mediaController.current.signal;
       const currentWorkspace = getWorkspaceSnapshot();
-      if (mute) {
-        const edit = localMuteEdit({
-          original: existingId ? getProject() : project, id, prompt, interval: mute,
-          summary: mute === "selection" ? translateUi("Mute audio") : translateUi(MUTE_SAVED, mute),
+      if (mute || literal) {
+        const base = existingId ? getProject() : project;
+        if (literal && queued && (!queued.localEditBinding ||
+            queued.localEditBinding !== await literalBinding(base, literal))) throw new Error(changedTimeline);
+        const edit = localEditorChange({
+          original: base, id, prompt,
+          ...(literal ? { literal, summary: literalSummary(literal,translateUi) } : {
+            interval: mute!, summary: mute === "selection" ? translateUi("Mute audio") : translateUi(MUTE_SAVED, mute!),
+          }),
           chat: { range, ranges: options.ranges, selectedClipIds, inputDetails, references, priorKey: original },
         });
         await save(current => {
@@ -1565,6 +1678,7 @@ export function useEditorChat(
         return false;
       const request = {
         ...options,
+        ...priceFields,
         requestId: id,
         projectId: project.id,
         prompt: prompt.trim(),
@@ -1578,9 +1692,15 @@ export function useEditorChat(
       };
       await changeChat(s => {
         // Source measurements above can outlast a workspace refresh.
-        if (existingId && !unstartedReelAddition(s.messages, existingId, project.id, original))
-          throw new Error(translateUi("Your edit changed. Please try again with the current timeline."));
+        if (existingId) {
+          if (!unstartedReelAddition(s.messages, existingId, project.id, original))
+            throw new Error(changedTimeline);
+          prior = s.messages.find(m => m.id === assistantId);
+          if (!prior || prior.usedCredits || prior.creditReceipts?.length || prior.creditReceiptsComplete === false)
+            throw new Error(changedTimeline);
+        }
         if (queued) Object.assign(request, additionLimits(request, s));
+        verifyQuote(Math.min(s.maxCredits, request.maxCredits));
         const started: EditorChatMessage[] = [
           {
             id,
@@ -1602,7 +1722,7 @@ export function useEditorChat(
             planningAttempted: true,
             mode: request.mode,
             maxCredits: request.maxCredits,
-            usedCredits: AI_CREDIT_COSTS.editPlan,
+            usedCredits: reviewed,
             creditReceipts: [],
             creditReceiptsComplete: true,
             range,
@@ -1655,7 +1775,8 @@ export function useEditorChat(
         status: stopped ? "stopped" : "failed",
         rateLimitRetryAt: stopped ? undefined : editorChatRetryAt(cause),
         ...(planningAttempted
-          ? { creditReceiptsComplete: stopped ? false : m.creditReceiptsComplete }
+          ? { creditReceiptsComplete: stopped ? false : m.creditReceiptsComplete,
+              ...(!stopped && referencePreflight(cause, m, prior)) }
           : {
               planningAttempted: false,
               pendingAddition: existingId ? true : undefined,
@@ -1846,6 +1967,7 @@ export function useEditorChat(
   async function resume(messageId: string, newCap?: number, applyPlan = false) {
     if (busy || busyElsewhere || activeProjects.has(runKey)) return;
     const saved = getMessage(messageId);
+    if (unplannedReference(saved)) return;
     if (!ownsProject(getWorkspaceSnapshot()) ||
         (saved.request && saved.request.projectId !== project.id) ||
         (saved.plan && saved.plan.projectId !== project.id)) {
@@ -1857,7 +1979,8 @@ export function useEditorChat(
     if (newCap !== undefined)
       await changeMessage(messageId, m => ({
         ...m,
-        maxCredits: Math.max(5, Math.min(100000, Math.floor(newCap))),
+        maxCredits: Math.max(m.plan?.planCredits === SMALL_REVISION_CREDITS
+          ? SMALL_REVISION_CREDITS : AI_CREDIT_COSTS.editPlan, Math.min(100000, Math.floor(newCap))),
       }));
     if (
       mountedScope.current !== scopeVersion ||
@@ -1881,7 +2004,8 @@ export function useEditorChat(
       const queued = m.request;
       if (initial && !queued.task && !queued.taskPreset && queued.executionMode !== "plan") {
         try {
-          if (parseTimedMute(queued.prompt) || (!queued.range && !queued.ranges?.length &&
+          if (queued.acceptedCredits === 0 || queued.localEditBinding ||
+              parseTimedMute(queued.prompt) || (!queued.range && !queued.ranges?.length &&
               queued.selectedClipIds?.length && muteSelectionOnly(queued.prompt))) {
             if (messageId !== queued.requestId + "-reel" || queued.projectId !== project.id ||
                 !saved.request || reelAdditionKey(saved.request) !== reelAdditionKey(queued))
@@ -1916,6 +2040,11 @@ export function useEditorChat(
         // An addition can be resumed after Stop or a reload before it has ever
         // planned. Rehydrate the same scope as send(), and count that first plan
         // against its cap without changing the idempotent saved request body.
+        if (initial) {
+          const price = editPlanningCredits(getProject(), request, pricing);
+          if ((request.acceptedCredits ?? AI_CREDIT_COSTS.editPlan) !== price || request.maxCredits < price)
+            throw new Error(CREDIT_QUOTE_CHANGED);
+        }
         await changeMessage(messageId, item => planningReply(item, request, initial), [messageId]);
         if (!stillPlanning(messageId, request.requestId))
           throw new Error("The chat workspace changed. Reopen the intended project before continuing.");
@@ -1955,6 +2084,7 @@ export function useEditorChat(
           status: stopped ? "stopped" : "failed",
           text: stopped ? "Edit stopped. Your instructions are saved." : detail,
           rateLimitRetryAt: stopped ? undefined : editorChatRetryAt(cause),
+          ...(!stopped && referencePreflight(cause, item, m)),
         })).catch(() => undefined);
         return;
       } finally {
@@ -1973,6 +2103,22 @@ export function useEditorChat(
     }
     if (mountedScope.current !== scopeVersion || stopRequested.current) return;
     await run(messageId);
+  }
+  async function chooseVoice(
+    messageId: string, ...choice: [Parameters<typeof reviewSpeech>[1], Parameters<typeof reviewSpeech>[2]]
+  ) {
+    const scopeVersion = mountedScope.current;
+    if (activeProjects.has(runKey) || busy || busyElsewhere) return;
+    stopRequested.current = false;
+    await changeMessage(messageId, item => {
+      if (item.plan?.projectId !== project.id ||
+          (item.request && (item.request.projectId !== project.id || item.request.requestId !== item.plan.requestId)))
+        throw new Error(CREDIT_QUOTE_CHANGED);
+      return reviewSpeech(item, ...choice);
+    }, [messageId]);
+    if (mountedScope.current !== scopeVersion || stopRequested.current) return;
+    queuedMessages.current.add(messageId);
+    drainDecisions();
   }
   async function approve(messageId: string, actionId: string) {
     await decide(messageId, { [actionId]: "approve" });
@@ -2115,9 +2261,12 @@ export function useEditorChat(
   }
   return {
     state,
+    pricing,
+    gradeCorrectionInBuild: (text: string) => gradeCorrectionInBuild(runKey, text),
     busy,
     error,
     send,
+    chooseVoice,
     approve,
     decide,
     skip,

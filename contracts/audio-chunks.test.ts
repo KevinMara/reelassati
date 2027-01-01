@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { pcmWaveDuration } from "./audio-chunks";
+import { pcmWaveDuration, pcmWaveHasSignal } from "./audio-chunks";
 
 it("bills prepared speech from PCM bytes and rejects a false or incomplete WAV header", () => {
   const header = new ArrayBuffer(44);
@@ -20,6 +20,15 @@ it("bills prepared speech from PCM bytes and rejects a false or incomplete WAV h
   view.setUint32(40, 600 * 32000, true);
   expect(pcmWaveDuration(header, 44 + 600 * 32000)).toBe(600);
   expect(() => pcmWaveDuration(header, 500)).toThrow("Incomplete");
+  const tiny = new Uint8Array(50);
+  tiny.set(bytes);
+  new DataView(tiny.buffer).setUint32(40, 4, true);
+  tiny[49] = 123; // metadata after the samples
+  expect(pcmWaveHasSignal(tiny.buffer)).toBe(false);
+  tiny[44] = 1; // even the quietest nonzero sample is not digital silence
+  expect(pcmWaveHasSignal(tiny.buffer)).toBe(true);
+  new DataView(tiny.buffer).setUint32(40, 3, true);
+  expect(() => pcmWaveHasSignal(tiny.buffer)).toThrow("Incomplete");
   view.setUint32(28, 1, true);
   expect(() => pcmWaveDuration(header, 44 + 600 * 32000)).toThrow(
     "sample rate"

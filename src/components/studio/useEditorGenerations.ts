@@ -12,16 +12,17 @@ import {
   nextEditorGeneration,
   recoverSavedEditorResults,
 } from "@/lib/editor-generations";
-import { platformApi } from "@/lib/platform-api";
+import { platformApi, type UploadRequestScope } from "@/lib/platform-api";
 import { useWorkspace } from "@/providers/workspace";
 
 const running = new Set<string>();
 type Executor = (
-  record: EditorGeneration
+  record: EditorGeneration,
+  scope: UploadRequestScope
 ) => Promise<Asset | { job: GenerationJob }>;
 
 export function useEditorGenerations(projectId: string) {
-  const { workspace, updateWorkspace } = useWorkspace();
+  const { workspace, updateWorkspace, captureForWorkspace } = useWorkspace();
   const current = useRef(workspace);
   current.current = workspace;
   const [checking, setChecking] = useState<string[]>([]);
@@ -167,11 +168,14 @@ export function useEditorGenerations(projectId: string) {
       }
       return next;
     });
+    // The pending rows were signed and saved in this workspace. Check the
+    // session again before announcing a start and bind every request to it.
+    const scope = await captureForWorkspace();
     for (const record of records) {
       running.add(record.id);
       void (async () => {
         try {
-          const result = await executor(record);
+          const result = await executor(record, scope);
           await updateWorkspace(w =>
             "job" in result
               ? applyVideoGenerationResult(w, record.id, result)

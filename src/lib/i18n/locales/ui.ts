@@ -6,6 +6,11 @@ import { nativeGraphicsTranslations } from "./ui-native-graphics";
 import { nativeMotionUi } from "./ui-native-motion";
 import { nativeZoomUi } from "./ui-native-zoom";
 import { nativePushUi } from "./ui-native-push";
+import { voicePriceUi } from "./ui-voice-price";
+import { cloudSpeechUi } from "./ui-cloud-speech";
+import { editorialTextUi } from "./ui-editorial-text";
+import { editOutcomesUi } from "./ui-edit-outcomes";
+import { actionTariffUi } from "./ui-action-tariff";
 import { editorFontUi } from "./ui-editor-fonts";
 import { studioPolishUi } from "./ui-studio-polish";
 import { nativeTransitionUi } from "./ui-native-transitions";
@@ -195,6 +200,21 @@ for (const [code, entries] of Object.entries(workspaceLoadUi))
   Object.assign(uiLocales[code], entries);
 for (const [code, entries] of Object.entries(nativeTransitionUi))
   Object.assign(uiLocales[code], entries);
+
+for (const [code, entries] of Object.entries(voicePriceUi))
+  if (code !== "en") Object.assign(uiLocales[code], entries);
+
+for (const [code, entries] of Object.entries(cloudSpeechUi))
+  if (code !== "en") Object.assign(uiLocales[code], entries);
+
+for (const [code, entries] of Object.entries(editorialTextUi))
+  if (code !== "en") Object.assign(uiLocales[code], entries);
+
+for (const [code, entries] of Object.entries(editOutcomesUi))
+  if (code !== "en") Object.assign(uiLocales[code], entries);
+
+for (const [code, entries] of Object.entries(actionTariffUi))
+  if (code !== "en") Object.assign(uiLocales[code], entries);
 
 for (const [code, entries] of Object.entries(editorFontUi))
   Object.assign(uiLocales[code], entries);

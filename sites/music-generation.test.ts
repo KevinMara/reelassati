@@ -77,6 +77,23 @@ it("reads audio SSE split across network chunks and rejects incomplete/provider-
     readMusicAudio(new Response('data: {"error":{"message":"failed"}}\n'))
   ).rejects.toThrow("provider");
 });
+it.each(["error", "length", "content_filter", "tool_calls", null])(
+  "rejects a complete-looking JSON audio response with finish_reason %s", async reason => {
+    const envelope = { choices: [{ index: 0, finish_reason: reason,
+      message: { role: "assistant", audio: { data: btoa("RIFFdata") } } }] };
+    await expect(readMusicAudio(Response.json(envelope))).rejects.toThrow(MusicGenerationError);
+  }
+);
+
+it("accepts a complete first choice only and rejects audio appended after stop", async () => {
+  const first = { index: 0, finish_reason: "stop", delta: { audio: { data: btoa("RIFFdata") } } };
+  const last = { ...first, index: 1, finish_reason: "error" };
+  const part = "data: " + JSON.stringify({ choices: [first, last] }) + "\n\n";
+  const end = "data: [DONE]\n\n";
+  expect(new TextDecoder().decode(await readMusicAudio(new Response(part + end)))).toBe("RIFFdata");
+  await expect(readMusicAudio(new Response(part + part + end))).rejects.toThrow(MusicGenerationError);
+});
+
 it("keeps native sample rate and channels, trims precisely, fades the ending, and round-trips provenance", () => {
   const before = wave();
   const after = finishMusicWave(before, 3);

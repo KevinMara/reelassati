@@ -3,6 +3,7 @@ import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { TimelineClip } from "@contracts/workspace";
+import { probeRenderSource } from "./render-source-probe";
 import { visualLayerSourceFilter } from "./visual-layer-rendering";
 
 describe("contained video edges in the browser renderer", () => {
@@ -26,6 +27,67 @@ describe("contained video edges in the browser renderer", () => {
     core.setLogger(() => {});
   }, 20000);
   afterAll(() => vi.unstubAllGlobals());
+
+  async function probe(sample_aspect_ratio?: string) {
+    const stream = { codec_type: "video", sample_aspect_ratio, width: 72, height: 64 };
+    return probeRenderSource({
+      async ffprobe() { return -1; },
+      async readFile() { return JSON.stringify({ streams: [stream] }); },
+      async deleteFile() { return true; },
+    }, "source");
+  }
+
+  it("declines missing, square or invalid aspect metadata", async () => {
+    for (const ratio of [undefined, "0:1", "1:0", "1:1", "4:4", "4:3x", "-1:2", "N/A"]) {
+      expect((await probe(ratio)).nonSquarePixels).toBeUndefined();
+    }
+  });
+
+  it.each([
+    [72, 64, 96, 64, "4/3"],
+    // The source header stays 4:3 when autorotation inverts the frame SAR.
+    [64, 72, 64, 96, "3/4"],
+  ] as const)("fits a %i×%i anamorphic frame without clipping or squeezing", async (w, h, width, height, sar) => {
+    const metadata = await probe("4:3");
+    expect(metadata.nonSquarePixels).toBe(true);
+    expect(metadata.opaquePicture).toBeUndefined();
+    const input = new Uint8Array(w * h * 3);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const i = (y * w + x) * 3;
+        if (x < 4 || x >= w - 4 || y < 4 || y >= h - 4) input.fill(255, i, i + 3);
+      }
+    }
+    core.FS.writeFile("anamorphic.rgb", input);
+    for (const fit of ["contain", "cover"] as const) {
+      const clip: TimelineClip = {
+        id: "clip", track: "video", assetId: "source", label: "Edge",
+        duration: 1, start: 0, inPoint: 0, outPoint: 1, fit, locked: false, color: "blue",
+      };
+      for (const frameWindow of [undefined, { start: 0, count: 1 }]) {
+        const filter = visualLayerSourceFilter(clip, { width, height, frameRate: 30 }, {
+          scope: 0, still: false, metadata, frameWindow,
+        });
+        core.exec(
+          "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgb24",
+          "-s", `${w}x${h}`, "-framerate", "30", "-i", "anamorphic.rgb",
+          "-vf", `setsar=${sar},${filter}`, "-frames:v", "1", "-f", "rawvideo",
+          "-pix_fmt", "rgba", "anamorphic.rgba"
+        );
+        const code = core.ret;
+        core.reset();
+        expect(code).toBe(0);
+        const data = core.FS.readFile("anamorphic.rgba");
+        expect(data.length).toBe(width * height * 4);
+        const pixel = (x: number, y: number) => data[(y * width + x) * 4];
+        expect(pixel(width / 2, 0)).toBeGreaterThan(220);
+        expect(pixel(width / 2, height - 1)).toBeGreaterThan(220);
+        expect(pixel(0, height / 2)).toBeGreaterThan(220);
+        expect(pixel(width - 1, height / 2)).toBeGreaterThan(220);
+        expect(pixel(width / 2, height / 2)).toBeLessThan(30);
+      }
+    }
+  });
 
   it("grades a measured short border with the picture and otherwise leaves the padding transparent", () => {
     const clip: TimelineClip = {

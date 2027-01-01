@@ -111,18 +111,45 @@ export function analyzerSelection(project: EditProject, direction: string, sourc
 
 export type AnalyzerSelection = NonNullable<ReturnType<typeof analyzerSelection>>;
 
+// Recognize only standalone wording assignments in the verified action field.
+// A label, observation, quoted example or unrelated context grants no authority.
+// Leave mixed requests and unknown languages to the ordinary interval checks.
+function buttonWordingOnly(action: string) {
+  const text = action.normalize("NFKC").toLowerCase().replace(/\s+/gu, " ").trim()
+    .replace(/ \((?:es\.|e\.g\.|for example) ["'“‘«][^()]{1,90}["'”’»]\)/u, "")
+    .replace(/[.!]$/u, "");
+  const it = /^(?:riformula(?:re)?|riscrivi|riscrivere) (?:solo )?(?:(?:il testo|la dicitura|l['’]etichetta) del |il )(?:pulsante|bottone)(?: cta| finale)?/u;
+  const en = /^(?:rewrite|reword|rephrase) (?:only )?(?:the )?(?:(?:text|wording|label) (?:of|on) the )?(?:cta |final )?button(?: label| text| wording| copy)?/u;
+  if (it.test(text))
+    return /^(?: o (?:riprendere|usare) (?:la dicitura|le parole) del video)?(?: per (?:chiarezza|coerenza(?: semantica)?))?$/u.test(text.replace(it, ""));
+  return en.test(text) &&
+    /^(?: or (?:reuse|use) the (?:original |video )?wording)?(?: for (?:clarity|consistency))?$/u.test(text.replace(en, ""));
+}
+
+export function buttonWordingActions(project: EditProject) {
+  const actions = project.analyzerOptimization?.selection?.actions;
+  return Array.isArray(actions) ? actions.filter(a =>
+    a?.id && typeof a.action === "string" && buttonWordingOnly(a.action)) : [];
+}
+
 export function assertAnalyzerOperations(scope: AnalyzerSelection, changes: readonly EditOperation[], treatment?: unknown) {
   if (treatment) conflict();
+  const wording = new Set(buttonWordingActions(scope.project).map(a => a.id));
   changes.forEach((op, index) => {
     if (!Number.isFinite(op.start) || !Number.isFinite(op.end) || !Array.isArray(op.targetClipIds))
       conflict(index, op.type);
     const edit = op.type === "style" || op.type === "audio";
     const p = op.parameters;
+    // A numeric adjustment or a blank shape cannot rewrite a button. Copy,
+    // support, visibility and overlap still need their own independent checks.
+    const graphic = p?.graphic;
+    const label = op.type === "graphic" && graphic && !graphic.native &&
+      (graphic.kind === "text" || graphic.kind === "callout") && graphic.text?.trim() && !graphic.secondaryText?.trim();
     // Each change must fit one exact action. An overlap is no authority to
     // bridge across two actions. A ripple, transition or existing-layer edit
     // can affect unselected content even if the operation's times fit.
     const window = scope.windows.find(w => w.start <= op.start && op.start < op.end && op.end <= w.end &&
-      op.targetClipIds.every(id => id === w.clipId) && (!p?.sourceClipId || p.sourceClipId === w.clipId));
+      (!wording.has(w.actionId) || label) && op.targetClipIds.every(id => id === w.clipId) && (!p?.sourceClipId || p.sourceClipId === w.clipId));
     if (!window || (edit && op.targetClipIds.length !== 1) ||
         (!edit && !["caption", "graphic", "sound", "broll"].includes(op.type)) ||
         p?.graphicMode === "update" || p?.replacementCue || p?.answerCue ||

@@ -4,6 +4,14 @@ import {
   type PublicationComplianceReview,
 } from "./compliance";
 
+/** New posts start in English. A saved audience choice is independent
+ * of the interface locale and the language used to draft the copy. */
+export function publicationLabelLanguage(
+  review?: Pick<PublicationComplianceReview, "disclosureLanguage"> | null
+): DisclosureLanguage {
+  return review?.disclosureLanguage === "it" ? "it" : "en";
+}
+
 /** Called on submission, in the user's browser timezone. */
 export function publicationSchedule(
   date: string,

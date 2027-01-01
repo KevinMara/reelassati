@@ -14,9 +14,11 @@ import {
 export function MotionGraphicLayer({
   clip,
   time,
+  preparing,
 }: {
   clip: TimelineClip;
   time: number;
+  preparing?: boolean;
 }) {
   const ui = useUiText();
   const g = normalizeGraphic(clip.graphic);
@@ -57,7 +59,7 @@ export function MotionGraphicLayer({
     return () => observer.disconnect();
   }, [clip.graphic?.kind]);
   if (!g) return null;
-  if (g.native) return <NativeGraphicLayer clip={clip} time={time} />;
+  if (g.native) return <NativeGraphicLayer clip={clip} time={time} preparing={preparing} />;
   const elapsed = clip.inPoint + (time - clip.start) * (clip.speed ?? 1);
   const graphicDuration =
     clip.graphicDuration ?? clip.outPoint ?? clip.duration;

@@ -8,6 +8,7 @@ import {
 } from "@contracts/title-surface";
 import { timelineThumbnails, TIMELINE_MEDIA_LIMITS } from "./timeline-media";
 import { readingPanel } from "./reading-panel";
+import { possiblePillarbox } from "./pillarbox-fit";
 
 type Sample = {
   time: number;
@@ -217,7 +218,8 @@ export async function measureShotLight(
   assets: Asset[],
   signal: AbortSignal,
   read = sample,
-  onSurfaces?: (evidence: TitleSurfaces) => void
+  onSurfaces?: (evidence: TitleSurfaces) => void,
+  onPillarbox?: () => void
 ) {
   signal.throwIfAborted();
   if (
@@ -280,6 +282,7 @@ export async function measureShotLight(
     // Don't infer exposure from an expanding page changing the distribution
     // of bright pixels. No extra decode or audience assumption is needed.
     if (project.aspectRatio === "9:16" && !project.transcript?.length) {
+      if (onPillarbox && c.inPoint === 0 && possiblePillarbox(coarse, c.duration)) onPillarbox();
       const panel = readingPanel(coarse, c.inPoint, c.duration);
       if (panel) return panel;
     }

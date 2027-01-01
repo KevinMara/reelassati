@@ -1,3 +1,4 @@
+import { INCOMPLETE_EDITORIAL_TEXT } from "@contracts/action-tariff";
 import { useUiText } from "@/lib/i18n/ui";
 import { useMemo, useRef, useState, type FormEvent } from "react";
 import {
@@ -65,12 +66,14 @@ export default function Support() {
   const [name, setName] = useState(user?.name || "");
   const [ticketBusy, setTicketBusy] = useState(false);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const sending = useRef(false);
 
   const visibleMessages = useMemo(() => messages.slice(-12), [messages]);
 
   const sendMessage = async (text = input) => {
     const clean = text.trim();
-    if (!clean || busy) return;
+    if (!clean || busy || sending.current) return;
+    sending.current = true;
     const nextMessages = [
       ...messages,
       { role: "user", content: clean } satisfies SupportMessage,
@@ -106,6 +109,7 @@ export default function Support() {
             })
       );
     } finally {
+      sending.current = false;
       setBusy(false);
       window.setTimeout(() => inputRef.current?.focus(), 0);
     }
@@ -229,7 +233,7 @@ export default function Support() {
 
               {error ? (
                 <div className="mx-3 mb-2 rounded-xl border border-destructive/20 bg-destructive/5 px-3 py-2.5 text-xs text-destructive sm:mx-5">
-                  {error} {ui("You can always email")}{" "}
+                  {error === INCOMPLETE_EDITORIAL_TEXT ? ui(INCOMPLETE_EDITORIAL_TEXT) : error} {ui("You can always email")}{" "}
                   <a
                     className="font-semibold underline"
                     href={`mailto:${SUPPORT_EMAIL}`}

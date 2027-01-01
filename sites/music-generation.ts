@@ -1,22 +1,38 @@
 import { DELIVERY_COST_USD_PER_CREDIT } from "../contracts/billing";
+import { musicSecondsLimit } from "../contracts/audio-generation";
+import { ROUTE_MODELS } from "../contracts/model-plan";
+import { failureReceipt } from "./provider-diagnostics";
 
 export class MusicGenerationError extends Error {}
 
-export const MUSIC_MODEL = "google/lyria-3-clip-preview";
-export function musicQuote(seconds: number): number {
-  if (!Number.isFinite(seconds) || seconds < 3 || seconds > 30)
+export const MUSIC_MODEL = ROUTE_MODELS.shortMusic;
+export function musicQuote(seconds: number, specialist = false): number {
+  const maximum = musicSecondsLimit(specialist);
+  if (!Number.isFinite(seconds) || seconds < 3 || seconds > maximum)
     throw new MusicGenerationError(
-      "Choose a music duration between 3 and 30 seconds."
+      `Choose a music duration between 3 and ${maximum} seconds.`
     );
+  // Extended generations are full songs even if the client keeps an excerpt.
+  // Published $0.10/take plus the funding, validation and delivery allowance.
+  if (seconds > 30) return Math.ceil(0.12 / DELIVERY_COST_USD_PER_CREDIT);
   // Published $0.04/clip plus funding/delivery allowance; the full generation is billed even when trimmed.
   return Math.ceil(0.045 / DELIVERY_COST_USD_PER_CREDIT);
 }
 
 /** Read both documented OpenRouter completion audio and streamed audio deltas. */
-export async function readMusicAudio(response: Response): Promise<ArrayBuffer> {
+export async function readMusicAudio(
+  response: Response,
+  observe?: (payload: unknown) => void
+): Promise<ArrayBuffer> {
   if (!response.body)
     throw new MusicGenerationError("Music generation returned no audio.");
   const reader = response.body.getReader();
+  const receipt = failureReceipt(reader, observe);
+  let reasonSeen = false;
+  let stopped = false;
+  const failed = () => new MusicGenerationError(
+    "The music provider could not complete this generation. Your credits will be returned."
+  );
   const decoder = new TextDecoder();
   const parts: Uint8Array[] = [];
   const jsonResponse = /application\/(?:[\w.+-]+\+)?json/i.test(
@@ -50,19 +66,25 @@ export async function readMusicAudio(response: Response): Promise<ArrayBuffer> {
     }
     if (!row || (row.choices !== undefined && !Array.isArray(row.choices)))
       throw unreadable();
-    if (row.error)
-      throw new MusicGenerationError(
-        "The music provider could not complete this generation. Your credits will be returned."
-      );
+    if (!receipt.record(row)) return;
+    if (row.error) return receipt.reject(failed());
     for (const rawChoice of (row.choices ?? []) as unknown[]) {
       const choice = object(rawChoice);
       if (!choice) throw unreadable();
       // Different completion choices are different songs, never adjacent chunks.
       if (choice.index !== undefined && choice.index !== 0) continue;
+      // Some legacy streams omit finish_reason. If supplied, null is
+      // intermediate and only a final stop can authorize the audio.
+      if (choice.finish_reason !== undefined) reasonSeen = true;
+      if (choice.finish_reason != null && choice.finish_reason !== "stop")
+        return receipt.reject(failed());
+      const afterStop = stopped;
+      if (choice.finish_reason === "stop") stopped = true;
       const delta = object(choice.delta) ?? object(choice.message);
       const audio = object(delta?.audio);
       const value = audio?.data;
       if (value === undefined || value === "") continue;
+      if (afterStop) return receipt.reject(failed());
       if (typeof value !== "string") throw unreadable();
       let decoded: string;
       try {
@@ -93,6 +115,7 @@ export async function readMusicAudio(response: Response): Promise<ArrayBuffer> {
     while (!done) {
       const chunk = await reader.read();
       if (chunk.done) break;
+      receipt.check(chunk.value.byteLength);
       received += chunk.value.byteLength;
       if (received > 24 * 1024 * 1024)
         throw new MusicGenerationError(
@@ -116,6 +139,8 @@ export async function readMusicAudio(response: Response): Promise<ArrayBuffer> {
         line("");
       }
     }
+    if (receipt.error) throw receipt.error;
+    if (reasonSeen && !stopped) throw failed();
     if (!total && done)
       throw new MusicGenerationError(
         "The music provider completed the request without audio. Please retry."
@@ -132,12 +157,15 @@ export async function readMusicAudio(response: Response): Promise<ArrayBuffer> {
     }
     return bytes.buffer;
   } catch (cause) {
+    if (receipt.error) throw receipt.error;
     if (cause instanceof MusicGenerationError) throw cause;
     throw new MusicGenerationError(
       "The music stream was interrupted. Please retry."
     );
   } finally {
-    await reader.cancel().catch(() => {});
+    receipt.clear();
+    const closing = reader.cancel().catch(() => undefined);
+    if (!receipt.error) await closing;
     reader.releaseLock();
   }
 }
@@ -145,9 +173,10 @@ export async function readMusicAudio(response: Response): Promise<ArrayBuffer> {
 /** Keep native PCM quality and finish the requested interval with a short, click-free fade. */
 export function finishMusicWave(
   buffer: ArrayBuffer,
-  seconds: number
+  seconds: number,
+  specialist = false
 ): ArrayBuffer {
-  musicQuote(seconds);
+  musicQuote(seconds, specialist);
   const input = new Uint8Array(buffer),
     view = new DataView(buffer);
   const text = (offset: number) =>
@@ -286,7 +315,7 @@ function mp3Frame(bytes: Uint8Array, start: number): Mp3Frame {
 /** Lossless tail trim. Retain every leading frame so Layer III bit reservoirs remain intact. */
 function finishMusicMp3(
   buffer: ArrayBuffer,
-  seconds: number,
+  seconds: number | null,
   soundEffect = false
 ): FinishedMusicAudio & { providerDuration?: number } {
   const input = new Uint8Array(buffer);
@@ -386,6 +415,13 @@ function finishMusicMp3(
   // Untagged MP3 can contain one frame of encoder padding at the 120s cap.
   if (providerDuration <= 0 || (soundEffect && providerDuration > 120.1))
     throw invalidMp3();
+  // Narration has no requested duration. Validate the entire stream and
+  // preserve the final word, including its original encoder padding.
+  if (seconds === null) {
+    if (countAt && view.getUint32(countAt) > availableFrames) throw invalidMp3();
+    if (sizeAt && view.getUint32(sizeAt) > audioEnd - first.start) throw invalidMp3();
+    return {bytes:buffer,contentType:"audio/mpeg",extension:"mp3",duration:providerDuration};
+  }
   const requestedSamples = Math.round(
     (soundEffect ? Math.min(seconds, providerDuration) : seconds) * first.rate
   );
@@ -516,9 +552,9 @@ export function finishSoundEffectAudio(buffer: ArrayBuffer, seconds: number) {
 
 /** Bound raw provider output before allocating storage or parsing MPEG frames. */
 export async function readSoundEffectAudio(
-  response: Response
+  response: Response,
+  limit = 16 * 1024 * 1024
 ): Promise<ArrayBuffer> {
-  const limit = 16 * 1024 * 1024;
   const contentType = response.headers
     .get("content-type")
     ?.split(";")[0]
@@ -564,16 +600,29 @@ export async function readSoundEffectAudio(
   return bytes.buffer;
 }
 
+/** A successful HTTP status alone can also carry a text error or a partial
+ * MPEG frame. Do not mark, save or settle for an incomplete voice take. */
+export async function readNarrationAudio(response: Response, limit?: number) {
+  try {
+    return finishMusicMp3(await readSoundEffectAudio(response, limit), null);
+  } catch (cause) {
+    if (cause instanceof MusicGenerationError)
+      throw new MusicGenerationError("The narration could not be verified. Please retry.");
+    throw cause;
+  }
+}
+
 /** Preserve the provider's native codec; Lyria Clip currently returns MP3. */
 export function finishMusicAudio(
   buffer: ArrayBuffer,
-  seconds: number
+  seconds: number,
+  specialist = false
 ): FinishedMusicAudio {
-  musicQuote(seconds);
+  musicQuote(seconds, specialist);
   const input = new Uint8Array(buffer);
   if (ascii(input, 0, 4) === "RIFF" && ascii(input, 8, 4) === "WAVE")
     return {
-      bytes: finishMusicWave(buffer, seconds),
+      bytes: finishMusicWave(buffer, seconds, specialist),
       contentType: "audio/wav",
       extension: "wav",
       duration: seconds,

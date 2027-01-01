@@ -12,6 +12,20 @@ const previous = (id: string, value: SourceSpeech = speech) =>
   ({ id, sourceSpeech: [value] }) as EditProject;
 
 describe("same short with explicit dialogue changes", () => {
+  it("preserves the reviewed destination and only reuses matching cuts", async () => {
+    const request = (platform: EditProject["platform"], projects: EditProject[] = []) =>
+      shortProjectId("source", 4, 10, { projects }, speech, false, platform);
+    const names = ["tiktok", "instagram", "youtube"] as const;
+    const saved = await Promise.all(names.map(async platform =>
+      ({...previous(await request(platform)),platform})));
+    expect(new Set(saved.map(p => p.id)).size).toBe(3);
+    expect(saved[0].id).toBe(await key([], speech));
+    for(const project of saved) {
+      expect(await request(project.platform,saved)).toBe(project.id);
+      const alternate = project.platform === "youtube" ? "instagram" : "youtube";
+      expect(await request(project.platform,[{...project,platform:alternate}])).not.toBe(project.id);
+    }
+  });
   it("keeps equal wording with different speech warnings in separate variants", async () => {
     const base = await key([], speech);
     const warned = { ...speech, multilingualReview: true as const };

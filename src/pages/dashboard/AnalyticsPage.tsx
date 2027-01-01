@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { CartesianGrid, Line, LineChart, XAxis, YAxis } from "recharts";
 import type { Platform } from "@contracts/workspace";
+import { PLATFORM_LABELS } from "@/lib/platform-labels";
 import {
   ChartContainer,
   ChartTooltip,
@@ -30,17 +31,6 @@ import {
 } from "@/lib/analytics";
 import { useWorkspace } from "@/providers/workspace";
 import { selectedBrand } from "@/lib/workspace-scope";
-
-const PLATFORM_LABELS: Record<Platform, string> = {
-  tiktok: "TikTok",
-  instagram: "Instagram",
-  youtube: "YouTube",
-  twitter: "X / Twitter",
-  facebook: "Facebook",
-  linkedin: "LinkedIn",
-  pinterest: "Pinterest",
-  threads: "Threads",
-};
 
 const ANALYTICS_METRICS: Array<{
   key: AnalyticsMetricKey;

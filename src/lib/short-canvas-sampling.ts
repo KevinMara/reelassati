@@ -283,3 +283,5 @@ export async function sampleOwnedCanvas(
     if (temporary) URL.revokeObjectURL(temporary);
   }
 }
+
+export { previewShortMargin, applyShortMargin, type ShortMargin } from "./short-caption-clearance";

@@ -1,3 +1,4 @@
+import type { PillarboxFit } from "./pillarbox-fit";
 import type { ContentProvenance } from "@contracts/compliance";
 import type { StockMedia } from "@contracts/stock-media";
 import type { AutonomousCaptionTreatment } from "@contracts/editorial-captions";
@@ -71,6 +72,7 @@ export function createAutonomousPlanCache() {
         verifiedRepeat?: boolean | "takes";
         /** Frozen client decisions. Neither the server nor a later decode can change a quote. */
         recordingHolds?: string[];
+        pillarboxFit?: PillarboxFit;
       }
     | undefined;
   return {
@@ -85,14 +87,30 @@ export function createAutonomousPlanCache() {
       return structuredClone(entry);
     },
     write(key: string, working: EditProject, result: AutonomousPlanResult,
-      verifiedRepeat: boolean | "takes" = false, recordingHolds: string[] = []) {
+      verifiedRepeat: boolean | "takes" = false, recordingHolds: string[] = [],
+      pillarboxFit?: PillarboxFit) {
       entry = structuredClone({
         key, working, result, ...(verifiedRepeat && { verifiedRepeat }),
         ...(recordingHolds.length ? { recordingHolds } : {}),
+        ...(pillarboxFit ? { pillarboxFit } : {}),
       });
     },
     clear() {
       entry = undefined;
     },
   };
+}
+
+/** Disabling optional purchases can narrow an existing quote. Never do the
+ * reverse, carry over a job recovery, or change any other planning input. */
+export function optionalMediaQuote(
+  saved: { key: string; minimum: number; recovered?: boolean } | undefined,
+  currentKey: string
+): boolean {
+  if (!saved || saved.minimum !== 0 || saved.recovered || saved.key === currentKey) return false;
+  const current = JSON.parse(currentKey) as AutonomousPlanCacheInput;
+  return current.options.generateMedia === false &&
+    saved.key === autonomousPlanCacheKey({
+      ...current, options: { ...current.options, generateMedia: true },
+    });
 }

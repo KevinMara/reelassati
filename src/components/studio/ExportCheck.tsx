@@ -1,0 +1,337 @@
+import { useEffect, useRef, useState } from "react";
+import {
+  EXPORT_REVIEW_VERSION,
+  acceptsExportReview,
+  exportRevision,
+  packExportReview,
+  matchingReview,
+  type CheckArea,
+  type ExportReviewHeader,
+  type MovieReview,
+} from "@contracts/export-review";
+import type { EditProject } from "@contracts/workspace";
+import { MAX_AI_MEDIA_BYTES } from "@contracts/uploads";
+import { getUiLocale, useUiText } from "@/lib/i18n/ui";
+import { exportFileDigest } from "@/lib/analyzer-media";
+import {
+  platformApi,
+  verifyUploadRequestScope,
+  type UploadRequestScope,
+} from "@/lib/platform-api";
+
+export async function inspectExport(
+  input: {
+    file: File;
+    scope: UploadRequestScope;
+    revision: string;
+    projectId: string;
+    planId: string;
+    signal: AbortSignal;
+    language: string;
+  },
+  checkCurrent: () => boolean
+) {
+  const { file, scope, signal } = input;
+  const verify = async () => {
+    signal.throwIfAborted();
+    if (!checkCurrent()) throw new Error("Export changed");
+    await verifyUploadRequestScope(scope);
+    signal.throwIfAborted();
+    if (!checkCurrent()) throw new Error("Export changed");
+  };
+  await verify();
+  const deliveredSha256 = await exportFileDigest(file, signal);
+  if (!deliveredSha256 || file.type !== "video/mp4")
+    throw new Error("Unverified export");
+  await verify();
+  const offer = await platformApi.exportCheckAvailable(
+    input.projectId,
+    input.revision,
+    signal,
+    scope
+  );
+  await verify();
+  if (!offer.eligible || offer.planId !== input.planId || offer.credits !== 0)
+    throw new Error("Quote no longer applies");
+  const existing = matchingReview(offer, deliveredSha256);
+  if (existing) return existing;
+  if (offer.closed || offer.superseded?.includes(deliveredSha256))
+    throw new Error("Review is no longer available");
+  const direct = file.size <= MAX_AI_MEDIA_BYTES;
+  const sample = direct
+    ? file
+    : (
+        await (
+          await import("@/lib/analyze-media")
+        ).makeFullReviewCopy(file, async () => file, signal)
+      ).file;
+  const reviewedSha256 = direct
+    ? deliveredSha256
+    : await exportFileDigest(sample, signal);
+  if (!reviewedSha256 || sample.size > MAX_AI_MEDIA_BYTES)
+    throw new Error("Incomplete review copy");
+  const header: ExportReviewHeader = {
+    version: EXPORT_REVIEW_VERSION,
+    projectId: input.projectId,
+    revision: input.revision,
+    planId: input.planId,
+    deliveredSha256,
+    reviewedSha256,
+    mode: direct ? "direct" : "copy",
+    language: input.language.split("-")[0].toLowerCase(),
+    consent: true,
+  };
+  await verify();
+  const report = await platformApi.reviewExport(
+    packExportReview(header, sample),
+    signal,
+    scope
+  );
+  await verify();
+  if (!acceptsExportReview(report, header))
+    throw new Error("Review does not belong to this file");
+  return report;
+}
+
+type Props = {
+  file: File;
+  revision: string;
+  scope: UploadRequestScope;
+  projectId: string;
+  current: () => EditProject | undefined;
+};
+
+export function ExportCheck({
+  file,
+  revision,
+  scope,
+  projectId,
+  current,
+}: Props) {
+  const ui = useUiText();
+  const [offer, setOffer] = useState<{
+    planId: string;
+    file: File;
+    revision: string;
+  }>();
+  const [report, setReport] = useState<{ result: MovieReview; file: File }>();
+  const [failed, fail] = useState(false);
+  const [checking, setChecking] = useState(false);
+  const job = useRef<AbortController | null>(null);
+  useEffect(() => {
+    const request = new AbortController();
+    if (file.type === "video/mp4" && revision)
+      void platformApi
+        .exportCheckAvailable(projectId, revision, request.signal, scope)
+        .then(async r => {
+          if (request.signal.aborted || !r.eligible || r.credits !== 0) return;
+          if (r.closed || r.previous?.length || r.superseded?.length) {
+            const digest = await exportFileDigest(file, request.signal);
+            if (
+              request.signal.aborted ||
+              !digest ||
+              r.superseded?.includes(digest)
+            )
+              return;
+            const existing = matchingReview(r, digest);
+            if (existing) setReport({ result: existing, file });
+            else if (r.closed) return;
+          }
+          setOffer({ planId: r.planId, file, revision });
+        })
+        .catch(() => {
+          /* Never block a download on a separate check. */
+        });
+    return () => {
+      request.abort();
+      job.current?.abort();
+    };
+  }, [scope, file, projectId, revision]);
+  if (!offer || offer.file !== file || offer.revision !== revision) return null;
+  const copy = file.size > MAX_AI_MEDIA_BYTES;
+  const start = async () => {
+    if (job.current || !offer) return;
+    const run = new AbortController();
+    job.current = run;
+    fail(false);
+    setChecking(true);
+    try {
+      const result = await inspectExport(
+        {
+          file,
+          projectId,
+          scope,
+          revision,
+          planId: offer.planId,
+          signal: run.signal,
+          language: getUiLocale(),
+        },
+        () => {
+          const project = current();
+          return (
+            !!project &&
+            project.id === projectId &&
+            exportRevision(project) === revision
+          );
+        }
+      );
+      if (!run.signal.aborted) setReport({ result, file });
+    } catch {
+      if (!run.signal.aborted) fail(true);
+    } finally {
+      if (job.current === run) {
+        job.current = null;
+        setChecking(false);
+      }
+    }
+  };
+  if (report?.file === file)
+    return <MovieFindings report={report.result} file={file} />;
+  return (
+    <section className="space-y-2 rounded-xl border border-border p-3 text-sm">
+      <p className="text-xs text-muted-foreground">
+        {copy
+          ? ui(
+              "Send a full-length viewing copy and timeline notes for AI review. The original stays unchanged."
+            )
+          : ui(
+              "Send this MP4 and timeline notes for AI review. Your file stays unchanged."
+            )}
+      </p>
+      {checking ? (
+        <div className="flex items-center justify-between gap-2">
+          <span role="status">{ui("Checking the exported file…")}</span>
+          <button
+            type="button"
+            className="min-h-9 underline"
+            onClick={() => job.current?.abort()}
+          >
+            {ui("Cancel")}
+          </button>
+        </div>
+      ) : (
+        <button
+          type="button"
+          className="min-h-9 text-primary underline"
+          onClick={() => void start()}
+        >
+          {ui("Check export · included")}
+        </button>
+      )}
+      {failed && (
+        <p role="alert" className="text-xs">
+          {ui("Review unavailable. You can still download the MP4.")}
+        </p>
+      )}
+    </section>
+  );
+}
+
+function MovieFindings({ report, file }: { report: MovieReview; file: File }) {
+  const ui = useUiText(),
+    player = useRef<HTMLVideoElement>(null);
+  const names: Record<CheckArea, string> = {
+    speech: ui("Spoken words"),
+    captions: ui("Captions"),
+    framing: ui("Framing"),
+    continuity: ui("Cut continuity"),
+    graphics: ui("Graphics"),
+    mix: ui("Audio"),
+    opening: ui("Hook"),
+    ending: ui("Final beat"),
+    instructions: ui("Your instructions"),
+    playback: ui("Playback"),
+  };
+  useEffect(() => {
+    const video = player.current;
+    if (!video) return;
+    const url = URL.createObjectURL(file);
+    video.src = url;
+    return () => {
+      video.pause();
+      video.removeAttribute("src");
+      URL.revokeObjectURL(url);
+    };
+  }, [file]);
+  const seek = (at: number) => {
+    const video = player.current;
+    if (!video) return;
+    const panel = video.closest("[data-export-panel]");
+    if (panel) {
+      for (const media of panel.querySelectorAll<HTMLMediaElement>(
+        "video,audio"
+      )) {
+        if (!media.paused) media.pause();
+      }
+    } else video.pause();
+    video.currentTime = Math.max(0, at - 0.45);
+    video.focus();
+  };
+  return (
+    <section className="space-y-2 rounded-xl border border-border p-3 text-sm [overflow-wrap:anywhere]">
+      <h3 className="font-medium">{ui("AI edit review")}</h3>
+      <p className="text-xs text-muted-foreground">
+        {report.mode === "copy"
+          ? ui("Full-length viewing copy")
+          : ui("Exported MP4")}{" "}
+        · {ui("AI can miss details. Check the original.")}
+      </p>
+      <p
+        role="status"
+        dir="auto"
+        className={
+          report.issues.some(i => i.observation === report.summary)
+            ? "sr-only"
+            : undefined
+        }
+      >
+        {report.summary}
+      </p>
+      <video
+        ref={player}
+        aria-label={ui("Exported MP4")}
+        className="max-h-44 w-full rounded-lg bg-black"
+        controls
+        playsInline
+        preload="metadata"
+      />
+      {report.issues.map((issue, i) => (
+        <div key={i} className="space-y-1">
+          <button
+            type="button"
+            className="min-h-9 text-primary underline"
+            onClick={() => seek(issue.start)}
+          >
+            {names[issue.area]} ·{" "}
+            <span dir="ltr">
+              {issue.start.toFixed(2)}–{issue.end.toFixed(2)} s
+            </span>
+          </button>
+          <p dir="auto">{issue.observation}</p>
+          <p dir="auto" className="text-muted-foreground">
+            {issue.next}
+          </p>
+        </div>
+      ))}
+      {report.unresolved.length > 0 && (
+        <p className="text-xs">
+          {ui("Still to check")} ·{" "}
+          {report.unresolved.map(area => names[area]).join(" · ")}
+        </p>
+      )}
+      {report.manualMixChecks?.map(([start, end]) => (
+        <button
+          key={start}
+          type="button"
+          className="block min-h-9 text-primary underline"
+          onClick={() => seek(start)}
+        >
+          {names.mix} ·{" "}
+          <span dir="ltr">
+            {start.toFixed(3)}–{end.toFixed(3)} s
+          </span>
+        </button>
+      ))}
+    </section>
+  );
+}

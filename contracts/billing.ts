@@ -1,5 +1,6 @@
 import {
   DEFAULT_VOICE_ID,
+  isVoxtralVoice,
   speechModelForVoice,
   ELEVENLABS_SPEECH_MODEL,
 } from "./voices";
@@ -57,6 +58,25 @@ export const AI_CREDIT_COSTS = {
   continuation1080p15Seconds: 1_500,
 } as const;
 
+// Only action tariffs vary during rollout. Catalog packs and entitlements
+// above and below remain identical. Keep the saved voice price separate.
+export const SMALL_REVISION_CREDITS = 2;
+const STANDARD_CREDIT_COSTS = {
+  ...AI_CREDIT_COSTS,
+  script: 3,
+  speechPerThousandCharacters: 5,
+  image1K: 5,
+  image2K: 10,
+  video720pPerSecond: 34,
+  video720pWithAudioPerSecond: 34,
+  video1080pPerSecond: 80,
+  video1080pWithAudioPerSecond: 80,
+} as const;
+
+export function aiCreditCosts(specialist = false) {
+  return specialist === true ? STANDARD_CREDIT_COSTS : AI_CREDIT_COSTS;
+}
+
 export function planEntitlements(planId: PlanId) {
   return PUBLIC_PLAN_PRICING[PLAN_NAME_BY_ID[planId]];
 }
@@ -73,10 +93,18 @@ export function isCreditTopUpId(value: string): value is CreditTopUpId {
   return Object.prototype.hasOwnProperty.call(CREDIT_TOP_UPS, value);
 }
 
-export function imageCreditCost(resolution: string): number {
+export function imageCreditCost(resolution: string, specialist = false): number {
+  const rates = aiCreditCosts(specialist);
   return resolution === "2K"
-    ? AI_CREDIT_COSTS.image2K
-    : AI_CREDIT_COSTS.image1K;
+    ? rates.image2K
+    : rates.image1K;
+}
+
+/** An explicitly confirmed reference edit has its own server-gated route.
+ * Refuse unknown sizes instead of silently buying a different output. */
+export function imageEditCreditCost(resolution: string): number | undefined {
+  if (resolution === "1K") return AI_CREDIT_COSTS.image1K;
+  if (resolution === "2K") return AI_CREDIT_COSTS.image2K;
 }
 
 /** OpenRouter bills Unicode code points, including inline delivery tags. */
@@ -89,8 +117,11 @@ export const ELEVENLABS_LAUNCH_START_MS = Date.parse("2026-10-07T00:00:00Z");
 export const ELEVENLABS_LAUNCH_END_MS = Date.parse("2026-10-19T15:00:00Z");
 export function speechCreditRate(
   voice = DEFAULT_VOICE_ID,
-  at = Date.now()
+  at = Date.now(),
+  specialist = false
 ): number {
+  if (specialist === true && isVoxtralVoice(voice))
+    return STANDARD_CREDIT_COSTS.speechPerThousandCharacters;
   if (speechModelForVoice(voice) !== ELEVENLABS_SPEECH_MODEL)
     return AI_CREDIT_COSTS.legacySpeechPerThousandCharacters;
   return (
@@ -104,14 +135,15 @@ export function speechCreditRate(
 export function speechCreditCost(
   characterCount: number,
   voice = DEFAULT_VOICE_ID,
-  at = Date.now()
+  at = Date.now(),
+  specialist = false
 ): number {
   if (!Number.isFinite(characterCount))
     throw new Error("A valid voice character count is required.");
   return Math.max(
     1,
     Math.ceil(
-      (Math.max(0, characterCount) * speechCreditRate(voice, at)) / 1_000
+      (Math.max(0, characterCount) * speechCreditRate(voice, at, specialist)) / 1_000
     )
   );
 }
@@ -131,7 +163,8 @@ export function videoCreditCost(input: {
   resolution: string;
   generateAudio: boolean;
   continuation: boolean;
-}): number {
+}, specialist = false): number {
+  const rates = aiCreditCosts(specialist);
   const duration = Math.max(3, Math.min(15, Math.round(input.duration)));
   if (input.continuation) {
     return Math.ceil(
@@ -146,15 +179,15 @@ export function videoCreditCost(input: {
     return (
       duration *
       (input.generateAudio
-        ? AI_CREDIT_COSTS.video1080pWithAudioPerSecond
-        : AI_CREDIT_COSTS.video1080pPerSecond)
+        ? rates.video1080pWithAudioPerSecond
+        : rates.video1080pPerSecond)
     );
   }
   return (
     duration *
     (input.generateAudio
-      ? AI_CREDIT_COSTS.video720pWithAudioPerSecond
-      : AI_CREDIT_COSTS.video720pPerSecond)
+      ? rates.video720pWithAudioPerSecond
+      : rates.video720pPerSecond)
   );
 }
 

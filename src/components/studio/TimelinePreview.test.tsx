@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
+import { normalizeGraphic } from "@contracts/motion-graphics";
+import { NATIVE_GRAPHIC_TEMPLATES } from "@contracts/native-graphics";
 import type { Asset, EditProject, TimelineClip } from "@contracts/workspace";
 import { resolveTranscriptPreview } from "@/lib/adjustment-drafts";
 import { TimelinePreview } from "./TimelinePreview";
@@ -145,6 +147,23 @@ describe("manual caption preview", () => {
 });
 
 describe("timeline media composition", () => {
+  it("keeps upcoming native artwork and loading messages out of the picture and poster", () => {
+    const title = clip("label", { track: "overlay", start: 2, assetId: undefined,
+      graphic: normalizeGraphic({ kind: "text", text: "Chapter",
+        native: { id: NATIVE_GRAPHIC_TEMPLATES[0].id } }) });
+    const early = render([title], 1.5);
+    expect(early).toContain('aria-hidden="true" aria-busy="true"');
+    expect(early).toContain('visibility:hidden');
+    expect(early).not.toContain("Loading animation");
+    expect(render([title], 2)).toContain("Loading animation");
+    expect(render([{ ...title, hidden: true }], 2)).not.toContain("<canvas");
+    const project = { id: "poster", aspectRatio: "9:16", duration: 7,
+      clips: [title], transcript: [] } as unknown as EditProject;
+    const board = renderToStaticMarkup(
+      <TimelinePreview project={project} assets={[]} time={1.5} playing={false} poster />
+    );
+    expect(board).not.toContain("<canvas");
+  });
   it("holds the final project picture at exact and frame-rounded endpoints", () => {
     const clips = [clip("final", { start: 10, inPoint: 10, outPoint: 15 })];
     for (const time of [15, 15.03]) {

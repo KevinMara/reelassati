@@ -32,6 +32,17 @@ export function beginGradeRun(key: string, id: string, range: GradeOnlyRange, si
   };
 }
 
+/** A narrowing submitted to the active build shares its existing hold.
+ * If the build stops after display, the caller must not buy a new plan. */
+export function gradeCorrectionInBuild(key: string, text: string) {
+  if (!active.has(key)) return false;
+  try {
+    return gradeCorrectionPrefix.test(text.trim()) || Boolean(parseGradeOnlyRequest(text));
+  } catch {
+    return false;
+  }
+}
+
 /** undefined leaves an unrelated message on the normal chat path. false keeps
  * the draft visible. Reserve before the save can yield to the planner. */
 export function submitGradeCorrection(

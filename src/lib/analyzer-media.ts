@@ -6,6 +6,13 @@ import { ANALYSIS_DIRECT_BYTES } from "./analysis-proxy";
  * loading another movie, making a request or blocking export on failure. */
 export async function analyzerMediaDigest(file: Blob, signal: AbortSignal) {
   if (!file.size || file.size > ANALYSIS_DIRECT_BYTES) return;
+  return exportFileDigest(file, signal);
+}
+
+/** The renderer already has this file. Keep its exact identity even when a
+ * full-length preview is needed for review. */
+export async function exportFileDigest(file: Blob, signal: AbortSignal) {
+  if (!file.size) return;
   const chunk = 512 * 1024;
   try {
     const hash = sha256.create();

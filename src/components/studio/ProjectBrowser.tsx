@@ -3,6 +3,7 @@ import { Copy, Folder, FolderPlus, Film, Plus, Search } from "lucide-react";
 import type { Asset, EditProject } from "@contracts/workspace";
 import { useWorkspace } from "@/providers/workspace";
 import { getUiLocale, useUiText } from "@/lib/i18n/ui";
+import { editorClipCount } from "@/lib/i18n/editor-clips";
 import { TwoViewCopy } from "./TwoViewCopy";
 import { twoViewReviews, twoViewSource, type TwoViewRequest } from "@/lib/two-view-copy";
 import { TimelinePreview } from "./TimelinePreview";
@@ -283,7 +284,7 @@ export function ProjectBrowser({
               >
                 <h3 className="truncate text-sm font-semibold">{p.title}</h3>
                 <p className="mt-2 text-xs text-muted-foreground">
-                  {p.aspectRatio} · {p.clips.length} {ui("clips")} ·{" "}
+                  {p.aspectRatio} · {editorClipCount(ui,p.clips.length)} ·{" "}
                   {Math.round(p.duration)}s
                 </p>
                 <p className="mt-1 text-[11px] text-muted-foreground">

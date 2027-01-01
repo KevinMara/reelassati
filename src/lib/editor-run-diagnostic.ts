@@ -9,6 +9,7 @@ export type EditorRunStage =
   | "speech"
   | "style-review"
   | "planning"
+  | "supporting-media"
   | "apply";
 
 /** Debugging breadcrumbs must never contain source URLs, transcript, prompts,

@@ -5,6 +5,7 @@ import {
 import type { EditorChatMessage } from "@contracts/editor-chat";
 import type { EditProject } from "@contracts/workspace";
 import { uiLocales } from "@/lib/i18n/locales/ui";
+import { GENERATION_LABEL } from "@contracts/auto-media-choice";
 
 type Detail = NonNullable<EditorChatMessage["inputDetails"]>[number];
 
@@ -54,6 +55,7 @@ const keys = ["ending", "captions", "stock"] as const;
 type Options = Record<(typeof keys)[number], boolean> & {
   duration: EditDurationTarget;
   reviewedDialogue?: boolean;
+  generateMedia?: boolean;
 };
 
 export function autoEditOptionInputs(options: Options): Detail[] {
@@ -68,6 +70,9 @@ export function autoEditOptionInputs(options: Options): Detail[] {
       label: `Auto-edit ${key}`,
       value: options[key] ? "On" : "Off",
     })),
+    ...(options.generateMedia === undefined ? [] : [
+      {label: GENERATION_LABEL, value: options.generateMedia ? "On" : "Off"},
+    ]),
     // Keep only the presence of a reference. Never persist its words or filename.
     ...(options.reviewedDialogue
       ? [{ label: dialogueLabel, value: "On" }]
@@ -89,6 +94,11 @@ export function autoEditRetryOptions(
   if (active && saved.length === 1 && saved[0].value === active.value)
     result.useStyleCanvas = true;
   for (const { label, value } of details.slice(1)) {
+    if (label === GENERATION_LABEL) {
+      // Restoring an old activity must never broaden a newer permission.
+      if (value === "Off") result.generateMedia = false;
+      continue;
+    }
     if (label === dialogueLabel && value === "On") {
       result.reviewedDialogue = true;
       continue;
@@ -161,6 +171,8 @@ export function displayAutoEditInput(
     };
   if (detail.label === dialogueLabel && detail.value === "On")
     return { label: ui(dialogueLabel), value: ui("On") };
+  if (detail.label === GENERATION_LABEL && (detail.value === "On" || detail.value === "Off"))
+    return { label: ui(GENERATION_LABEL), value: ui(detail.value) };
   if (detail.label === "Captions from the same recording")
     return { label: ui(detail.label), value: detail.value };
   if (detail.label === "Auto-edit duration") {

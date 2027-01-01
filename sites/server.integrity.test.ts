@@ -1870,6 +1870,10 @@ describe("provenance integrity boundaries", () => {
     wav.setUint16(34, 16, true);
     label(36, "data");
     wav.setUint32(40, sourceWave.length - 44, true);
+    // The provider double returns timed speech. A PCM stream of digital
+    // silence is intentionally rejected before any external request.
+    for (let i = 0; i < 32000; i++)
+      wav.setInt16(44 + 2 * i, Math.round(2200 * Math.sin((i * Math.PI) / 40)), true);
     const r2Key = "users/creator/assets/source.wav";
     DB.state.assets.push({
       id: "source-audio",
@@ -2369,7 +2373,7 @@ describe("provenance integrity boundaries", () => {
       reasoning: { effort: "high" },
       provider: {
         data_collection: "deny",
-        max_price: { prompt: 3, completion: 15 },
+        max_price: { prompt: "3", completion: "15" },
         allow_fallbacks: false,
         require_parameters: true,
       },

@@ -135,6 +135,7 @@ export function strikeOption(p: EditProject, measurements: unknown, request: unk
   const { before, after, clip, fps, offset, first } = pair;
   if (first.quietUntil == null) return;
   const frame = graphicFrameBoundary(first.sourceTime + offset, fps);
+  const replacementFrame = graphicFrameBoundary(pair.second.sourceTime + offset, fps);
   const start = round(frame / fps);
   const quietUntil = p.transcript.reduce((limit,t) =>
     t.end > start-.05 ? Math.min(limit,t.start) : limit, first.quietUntil + offset);
@@ -152,6 +153,10 @@ export function strikeOption(p: EditProject, measurements: unknown, request: unk
     eventId: [clip.id,before.text.id,after.text.id,frame,fps].join("/"), clipId: clip.id,
     rejected: before.text.text, replacement: after.text.text, sourceTime: first.sourceTime,
     frame, start, quietUntil: round(quietUntil), options,
+    replacementVisible: {
+      sourceTime: pair.second.sourceTime, frame: replacementFrame,
+      start: round(replacementFrame/fps),
+    },
   };
 }
 

@@ -1,8 +1,13 @@
+import { VOICE_UNAVAILABLE } from "./editor-voice-review";
 import { v5 as uuidv5 } from "uuid";
 import { MUTE_RANGE_ERROR, MUTE_REOPEN } from "./timed-mute";
+import { exactProblems } from "./literal-command";
+import { CREDIT_QUOTE_CHANGED } from "./action-tariff";
+import { PICTURE_SIZE_MISMATCH } from "./image-container";
+import { REVISION_CONFLICT } from "./revision-tariff";
 import { missingClipSelection } from "./editor-chat-targets";
 import { editDeliveryIssue } from "./analyzer-transport";
-import type { EditorChatRequest } from "./editor-chat";
+import type { EditorChatMessage, EditorChatRequest } from "./editor-chat";
 import {
   isVideoReviewFailureMessage,
   videoReviewFailureMessage,
@@ -58,8 +63,25 @@ export function manualEditorRetryRequest(
   };
 }
 
+export const REFERENCE_UNAVAILABLE =
+  "A reference file is unavailable.";
+export const ORIGINAL_CLIP_LOCKED =
+  "Unlock the original clip to continue this edit.";
+
+// Only a first attempt rejected before planning has no plan to recover.
+// A previous attempt might still have a paid result under its original ID.
+export function unplannedReference(message: EditorChatMessage) {
+  return message.status === "failed" && !message.plan && !message.pendingAddition &&
+    message.planningAttempted === false && message.text === REFERENCE_UNAVAILABLE &&
+    message.usedCredits === 0 && message.creditReceiptsComplete === true &&
+    message.creditReceipts?.length === 0 &&
+    message.request?.references?.some(reference => "assetId" in reference);
+}
+
 export const EDITOR_CHAT_SAVE_LIMIT =
   "You reached the saved chat limit. Shorten your text or references, or finish pending edits.";
+export const SAVED_SHOT_UNAVAILABLE =
+  "The saved video couldn’t be used for this shot. To use existing footage, turn off new images and videos in Specs. A new plan may cost credits.";
 export const VISUAL_PAUSE_HELD =
   "Kept the shot to preserve on-screen text or a demonstration.";
 export const PAUSE_HELD =
@@ -68,6 +90,9 @@ export const SPEECH_TRIM_HELD =
   "Skipped a trim that could cut off speech. Select words in the transcript or specify an exact time range.";
 export const EDIT_PLAN_CUT_SHORT =
   "The edit plan was cut short. No changes were applied. Try one change at a time.";
+
+export const EDIT_WORKSPACE_CHANGED =
+  "Your account or brand changed before the edit started. Reopen the intended workspace.";
 
 /** Public copy is deliberately separate from provider diagnostics and receipts.
  * Also accepts persisted errors, so older conversations no longer expose internals. */
@@ -92,11 +117,15 @@ export function editorFailureMessage(error: unknown): string {
   // Keep that projection idempotent; an edit failure is not a service outage.
   const publicMessages = [
     MUTE_RANGE_ERROR, MUTE_REOPEN, missingClipSelection, EDITOR_CHAT_SAVE_LIMIT,
-    EDIT_PLAN_CUT_SHORT,
+    CREDIT_QUOTE_CHANGED, REVISION_CONFLICT, VOICE_UNAVAILABLE, EDIT_WORKSPACE_CHANGED,
+    PICTURE_SIZE_MISMATCH,
+    EDIT_PLAN_CUT_SHORT, REFERENCE_UNAVAILABLE, ORIGINAL_CLIP_LOCKED,
+    ...Object.values(exactProblems),
     "This change needs an explicit timeline decision.",
     "The sampled frames did not cover this timeline. Retry with full video.",
     PAUSE_HELD,
     VISUAL_PAUSE_HELD,
+    SAVED_SHOT_UNAVAILABLE,
     SPEECH_TRIM_HELD,
     "Please sign in again to continue.",
     "You need more credits to continue.",
@@ -111,6 +140,8 @@ export function editorFailureMessage(error: unknown): string {
   if (row?.reason === "edit_plan_output_limit" &&
       (row.status === 422 || row.status === undefined))
     return EDIT_PLAN_CUT_SHORT;
+  if (text === "A reference file is not available in this workspace.")
+    return REFERENCE_UNAVAILABLE;
   if (publicMessages.includes(text) || isVideoReviewFailureMessage(text))
     return text;
   const delivery = editDeliveryIssue(row?.deliveryIssue);

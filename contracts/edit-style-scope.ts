@@ -33,27 +33,36 @@ function requestedTrait(request: string) {
 
 /** A framing or motion link can carry the donor's full grade. Match a
  * whole-picture instruction, leaving caption, logo and brand colors alone.
- * A later explicit request for the donor grade can reverse a previous hold. */
-function preservePictureGrade(direction: string) {
+ * A later request for the saved colors can reverse a whole-grade hold.
+ * Only an explicit exposure request can reverse a separate exposure hold. */
+function pictureGradeScope(direction: string) {
   // Split coordinated instructions, never a shared object such as
   // "the color and font of the captions".
   const clauses = direction.toLowerCase().replace(/’/gu, "'").replace(/\n/gu, ". ").replace(/\s+/gu, " ")
     .split(/[.!?;,:]+| (?:but|ma|però) | (?:and|e) (?=(?:keep|preserve|leave|do|don't|use|apply|copy|match|mantieni|conserva|lascia|non|usa|applica|copia) )| (?=without changing |senza modificare |senza cambiare )/u);
-  let preserve = false;
+  let preserveGrade = false, preserveExposure = false;
   for (const raw of clauses) {
     const clause = raw.trim().replace(/^(?:please|actually|instead|per favore|anzi|invece) /u, "");
     const english = /^(?:keep|preserve|leave|(?:do not|don't) (?:change|touch|alter|adjust)|without changing) (.+)$/u.exec(clause);
     const italian = /^(?:mantieni|conserva|lascia|(?:non|senza) (?:cambiare|modificare|toccare|alterare)) (.+)$/u.exec(clause);
     if ((english && /^(?:the |my |existing |current |original )*(?:(?:colou?r )?(?:grade|grading)|colou?r correction|colou?rs?)(?: unchanged| alone| (?:exactly )?as (?:is|it is|they are)| intact| untouched)?$/u.test(english[1])) ||
         (italian && /^(?:i |il |la |miei |mio |mia |invariat[iao] )*(?:color[ei]|correzione (?:del )?colore|color grading)(?: (?:original[ei]|attual[ei]|esistent[ei]|invariat[iao]|intatt[iao]|così come (?:sono|è)))*$/u.test(italian[1]))) {
-      preserve = true;
+      preserveGrade = true;
       continue;
     }
+    if ((english && /^(?:the |my |existing |current |original )*exposure(?: unchanged| alone| (?:exactly )?as (?:is|it is)| intact| untouched)?$/u.test(english[1])) ||
+        (italian && /^(?:la |mia |invariata )*(?:l')?esposizione(?: (?:originale|attuale|esistente|invariata|intatta|così come è))*$/u.test(italian[1]))) {
+      preserveExposure = true;
+      continue;
+    }
+    const exposure = /^(do not |don't )?(?:use|copy|match|apply|keep) (?:only )?(?:the )?(?:(?:saved|reference|style's) exposure|exposure (?:from|of) (?:the )?(?:saved style|reference))$/u.exec(clause)
+      ?? /^(non )?(?:usa|usare|applica|applicare|copia|copiare|mantieni) (?:solo )?(?:l')?esposizione (?:dello stile(?: salvato)?|del riferimento)$/u.exec(clause);
+    if (exposure) preserveExposure = !!exposure[1];
     const transfer = /^(do not |don't )?(?:use|copy|match|apply|keep) (?:only )?(?:the )?(?:saved |reference |style's )(?:(?:colou?r )?(?:grade|grading)|colou?rs?)$/u.exec(clause)
       ?? /^(non )?(?:usa|usare|applica|applicare|copia|copiare|mantieni) (?:solo )?(?:i |il |la )?(?:color[ei]|correzione (?:del )?colore) (?:dello stile(?: salvato)?|del riferimento)$/u.exec(clause);
-    if (transfer) preserve = !!transfer[1];
+    if (transfer) preserveGrade = !!transfer[1];
   }
-  return preserve;
+  return { preserveGrade, preserveExposure };
 }
 
 function namedCaptionExample(template: EditStyleTemplate, request: string) {
@@ -78,6 +87,7 @@ export function editStyleScope(template: EditStyleTemplate, direction = "", capt
   const selected = profile.traits;
   const request = direction.trim().toLocaleLowerCase().replace(/\s+/gu, " ");
   const only = requestedTrait(request);
+  const { preserveGrade, preserveExposure } = pictureGradeScope(direction);
   const allowed = (key: keyof EditStyleTraits) => !only || only === key;
   const native = !!template.blueprint && selected.pacing !== "unknown" &&
     selected.motion !== "unknown" && selected.transitions !== "unknown";
@@ -94,7 +104,8 @@ export function editStyleScope(template: EditStyleTemplate, direction = "", capt
     : undefined;
   return {
     captions, captionSizeOnly, captionTreatment,
-    color: allowed("color") && !profile.disabledTreatments?.includes("color") && !preservePictureGrade(direction) &&
+    preserveExposure,
+    color: allowed("color") && !profile.disabledTreatments?.includes("color") && !preserveGrade &&
       (!!profile.grade || selected.color !== "unknown"),
     graphics: allowed("graphics") && !profile.disabledTreatments?.includes("graphics") &&
       (!!profile.graphicTreatment || selected.graphics !== "unknown"),
@@ -133,6 +144,8 @@ export function savedStyleCaptionTreatment(
 /** A reusable profile for a planner is a view, never an archive replacement. */
 export function styleProfileForPlan(profile: EditStyleProfile, scope: EditStyleScope, example = false): EditStyleProfile {
   const traits = { ...profile.traits };
+  const grade = scope.color && profile.grade ? { ...profile.grade } : undefined;
+  if (grade && scope.preserveExposure) delete grade.exposure;
   for (const key of Object.keys(traits) as (keyof EditStyleTraits)[])
     if (!scope[key] || (scope.captionSizeOnly && key === "captions")) traits[key] = "unknown";
   if (!example && scope.captionTreatment && !scope.captionSizeOnly) {
@@ -144,7 +157,7 @@ export function styleProfileForPlan(profile: EditStyleProfile, scope: EditStyleS
     traits,
     shotSeconds: scope.shotSeconds ? profile.shotSeconds : null,
     graphicsPerMinute: scope.graphics && scope.graphicsPerMinute ? profile.graphicsPerMinute : null,
-    ...(scope.color && profile.grade ? { grade: profile.grade } : {}),
+    ...(grade ? { grade } : {}),
     ...(scope.graphics && profile.graphicTreatment ? { graphicTreatment: profile.graphicTreatment } : {}),
     ...(!example && scope.captionTreatment && !scope.captionSizeOnly
       ? { captionTreatment: scope.captionTreatment } : {}),

@@ -1,8 +1,12 @@
+import { commitImmediateText, expiredTextReply } from "./immediate-credit";
+import type { CreditReservation } from "./billing";
+import { CREDIT_QUOTE_CHANGED } from "../contracts/action-tariff";
 import type { BillingEnvironment } from "./billing";
 
 export interface PaidMediaRequestControl {
   operationKey: string;
   prepareResponse(response: Response): Promise<void>;
+  fileAndSettle?(response: Response, reservation: CreditReservation): Promise<Response>;
 }
 type CachedMediaRequest = {
   fingerprint: string;
@@ -51,7 +55,9 @@ export async function runPaidMediaRequest(input: {
   db: BillingEnvironment["DB"];
   ownerKey: string;
   ownerEmail: string;
-  route: "image" | "speech";
+  route: "image" | "image-edit" | "speech" | "audio" | "transcribe" | "script" | "publication-copy" | "trend-research";
+  /** A price change may recover an existing attempt, never start a purchase. */
+  recoverOnly?: boolean;
   requestId: unknown;
   payload: unknown;
   settle(reservation: {
@@ -59,6 +65,8 @@ export async function runPaidMediaRequest(input: {
     operationKey: string;
     cost: number;
   }): Promise<void>;
+  /** Recover the same ledger receipt if the last response write was lost. */
+  receipt?(response: Response, reservationId: string): Promise<Response>;
   execute(control: PaidMediaRequestControl): Promise<Response>;
 }): Promise<Response> {
   const { db, ownerKey, ownerEmail, route } = input;
@@ -80,7 +88,7 @@ export async function runPaidMediaRequest(input: {
     )
     .run();
   const now = new Date().toISOString();
-  const claimed = await db
+  const claimed = input.recoverOnly ? undefined : await db
     .prepare(
       `INSERT INTO paid_media_requests
     (owner_key,route,request_id,fingerprint,status,created_at,updated_at) VALUES (?,?,?,?,'running',?,?) ON CONFLICT DO NOTHING`
@@ -104,13 +112,14 @@ export async function runPaidMediaRequest(input: {
       )
       .run();
   };
-  if (!claimed.meta?.changes) {
+  if (!claimed?.meta?.changes) {
     const row = await db
       .prepare(
         "SELECT fingerprint,status,body,http_status FROM paid_media_requests WHERE owner_key=? AND route=? AND request_id=?"
       )
       .bind(ownerKey, route, requestId)
       .first<CachedMediaRequest>();
+    if (!row && input.recoverOnly) return json({ error: CREDIT_QUOTE_CHANGED }, 409);
     if (!row || row.fingerprint !== fingerprint)
       return json(
         {
@@ -120,6 +129,14 @@ export async function runPaidMediaRequest(input: {
         409
       );
     if (row.status === "completed" && row.body) return cachedResponse(row);
+    if (!row.body && row.status === "running" && (route === "script" || route === "publication-copy")) {
+      const closed = await expiredTextReply(db, ownerEmail, operationKey);
+      if (closed) {
+        const response = input.receipt ? await input.receipt(closed.response, closed.id) : closed.response;
+        await complete(await response.clone().text(), response.status);
+        return response;
+      }
+    }
     // The output is persisted before settlement. A lost final response can finalize the same debit without regenerating.
     if (row.body) {
       const reservation = await db
@@ -140,8 +157,12 @@ export async function runPaidMediaRequest(input: {
             operationKey,
             cost: -reservation.amount,
           });
-        await complete(row.body, row.http_status || 201);
-        return cachedResponse(row);
+        const response = cachedResponse(row);
+        const recovered = input.receipt
+          ? await input.receipt(response, reservation.id)
+          : response;
+        await complete(await recovered.clone().text(), recovered.status);
+        return recovered;
       }
     }
     return row.status === "running"
@@ -165,6 +186,12 @@ export async function runPaidMediaRequest(input: {
   try {
     const response = await input.execute({
       operationKey,
+      ...(route === "script" || route === "publication-copy" ? {
+        fileAndSettle: (response: Response, reservation: CreditReservation) =>
+          commitImmediateText(db, ownerEmail, reservation, response, {
+            ownerKey, route, requestId, fingerprint,
+          }),
+      } : {}),
       prepareResponse: async response => {
         if (!response.ok) return;
         await db

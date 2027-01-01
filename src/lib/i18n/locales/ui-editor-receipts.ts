@@ -17,12 +17,46 @@ import {
   STYLE_CALLOUT_NOTE,
 } from "@contracts/editorial-repair-notes";
 import { editorStepLabels } from "../editor-steps";
+import { editorClipLabels } from "../editor-clips";
 import { editorCoverageUi } from "./ui-editor-coverage";
 import { canvasColorUi } from "./ui-canvas-color";
 import { frameRetryUi } from "./ui-frame-retry";
+import { supportingShotsUi } from "./ui-supporting-shots";
+import { ownerCostsUi } from "./ui-owner-costs";
 import { colorRangeUi } from "./ui-color-range";
 import { editorialStockUi } from "./ui-editorial-stock";
 import { PAUSE_HELD, SPEECH_TRIM_HELD, VISUAL_PAUSE_HELD } from "@contracts/editor-errors";
+
+const estimateUpload: Record<InterfaceLanguage, string> = {
+  en: "A free estimate uploads the video privately.",
+  it: "Il preventivo gratuito carica il video in privato.",
+  es: "Al pedir el cálculo gratuito, el vídeo se sube de forma privada.",
+  fr: "L’estimation gratuite importe la vidéo en privé.",
+  de: "Für die kostenlose Schätzung wird das Video privat hochgeladen.",
+  pt: "A estimativa gratuita envia o vídeo de forma privada.",
+  nl: "Voor de gratis schatting wordt de video privé geüpload.",
+  pl: "Bezpłatna wycena wymaga przesłania filmu w trybie prywatnym.",
+  ro: "Pentru estimarea gratuită, videoclipul se încarcă în privat.",
+  tr: "Ücretsiz tahmin için video gizli olarak yüklenir.",
+  uk: "Для безкоштовної оцінки відео буде завантажено приватно.",
+  ru: "Для бесплатной оценки видео загружается в приватном режиме.",
+  ar: "عند طلب تقدير مجاني، يُرفع الفيديو بشكل خاص.",
+  hi: "मुफ़्त अनुमान के लिए वीडियो निजी तौर पर अपलोड होता है।",
+  ja: "無料見積もりを依頼すると、動画は非公開でアップロードされます。",
+  ko: "무료 견적을 요청하면 동영상이 비공개로 업로드됩니다.",
+  zh: "免费估算时，视频将以私密方式上传。",
+  vi: "Video sẽ được tải lên ở chế độ riêng tư khi bạn yêu cầu ước tính miễn phí.",
+  da: "Videoen uploades privat, når du beder om et gratis estimat.",
+  sv: "Videon laddas upp privat när du begär en kostnadsfri uppskattning.",
+  no: "Videoen lastes opp privat når du ber om et gratis estimat.",
+  fi: "Maksuton arvio lataa videon palveluun yksityisesti.",
+  cs: "Při bezplatném odhadu se video nahraje soukromě.",
+  hu: "Az ingyenes becsléshez a videót privát módon töltjük fel.",
+  el: "Για τη δωρεάν εκτίμηση, το βίντεο μεταφορτώνεται ιδιωτικά.",
+  he: "בקשת אומדן חינם מעלה את הסרטון באופן פרטי.",
+  id: "Video diunggah secara privat saat Anda meminta estimasi gratis.",
+  th: "เมื่อขอประเมินฟรี ระบบจะอัปโหลดวิดีโอแบบส่วนตัว",
+};
 
 const savedChatLimit: Record<InterfaceLanguage, string> = {
   en: EDITOR_CHAT_SAVE_LIMIT,
@@ -661,6 +695,37 @@ const speechCutCopy: Record<string, [string, string, string]> = {
     "คำอยู่ใกล้กันมาก การตัดนี้อาจทำให้เสียงขาดกลางพยางค์",
     "ฟังตัวอย่างรอยตัดจากเสียงต้นฉบับ",
   ],
+};
+
+const fittedPicture: Record<string, string> = {
+  en: "Enlarged the picture by trimming only the black side borders.",
+  it: "Ho ingrandito l’immagine ritagliando solo le bande nere laterali.",
+  es: "Amplié la imagen recortando solo las franjas negras laterales.",
+  fr: "J’ai agrandi l’image en rognant uniquement les bandes noires latérales.",
+  de: "Ich habe das Bild vergrößert und nur die schwarzen Seitenränder beschnitten.",
+  pt: "Ampliei a imagem cortando apenas as faixas pretas laterais.",
+  nl: "Ik heb het beeld vergroot door alleen de zwarte zijranden bij te snijden.",
+  pl: "Powiększono obraz, przycinając tylko czarne pasy po bokach.",
+  ro: "Am mărit imaginea decupând doar din benzile negre laterale.",
+  tr: "Yalnızca yanlardaki siyah şeritleri kırparak görüntüyü büyüttüm.",
+  uk: "Зображення збільшено завдяки обрізанню лише чорних смуг з боків.",
+  ru: "Изображение увеличено за счёт обрезки только чёрных полос по бокам.",
+  ar: "كبّرت الصورة بقصّ الأشرطة السوداء الجانبية فقط.",
+  hi: "सिर्फ़ किनारों की काली पट्टियाँ काटकर तस्वीर बड़ी की।",
+  ja: "左右の黒帯だけをトリミングして映像を拡大しました。",
+  ko: "양옆의 검은 여백만 잘라 화면을 확대했습니다.",
+  zh: "仅裁剪两侧的黑边来放大画面。",
+  vi: "Đã phóng to hình ảnh bằng cách chỉ cắt phần viền đen hai bên.",
+  da: "Jeg forstørrede billedet ved kun at beskære de sorte kanter i siderne.",
+  sv: "Jag förstorade bilden genom att bara beskära de svarta kanterna på sidorna.",
+  no: "Jeg forstørret bildet ved å beskjære bare de svarte kantene på sidene.",
+  fi: "Suurensin kuvaa rajaamalla vain sivuilla olevia mustia reunoja.",
+  cs: "Obraz se zvětšil oříznutím pouze černých pruhů po stranách.",
+  hu: "A képet csak az oldalsó fekete sávok levágásával nagyítottam fel.",
+  el: "Μεγάλωσα την εικόνα περικόπτοντας μόνο τις μαύρες λωρίδες στα πλάγια.",
+  he: "הגדלתי את התמונה על ידי חיתוך השוליים השחורים בצדדים בלבד.",
+  id: "Saya memperbesar gambar dengan memangkas hanya bilah hitam di kedua sisi.",
+  th: "ขยายภาพโดยตัดเฉพาะแถบสีดำด้านข้าง",
 };
 
 const keptRecording: Record<string, string> = {
@@ -1880,6 +1945,8 @@ export const editorReceiptUi = Object.fromEntries(
       [TRAVEL_AND_QUIET_NOTE]: travelNote[language] + " " + quietRoom[language],
       [TRAVEL_AND_SCORE_NOTE]: travelNote[language] + " " + scoreRoom[language],
       ...frameRetryUi[language],
+      ...supportingShotsUi[language],
+      ...ownerCostsUi[language],
       [edgeNote.en]: edgeNote[language],
       [closingTextNote.en]: closingTextNote[language],
       [preparedChanges.en]: preparedChanges[language],
@@ -1899,6 +1966,7 @@ export const editorReceiptUi = Object.fromEntries(
       [PAUSE_HELD]: keptPause[language],
       [VISUAL_PAUSE_HELD]: keptPicture[language],
       [keptRecording.en]: keptRecording[language],
+      [fittedPicture.en]: fittedPicture[language],
       [SPEECH_TRIM_HELD]: speechCutCopy[language][0],
       [cutPreview.en]: cutPreview[language],
       [speechCutCopy.en[1]]: speechCutCopy[language][1],
@@ -1916,6 +1984,8 @@ export const editorReceiptUi = Object.fromEntries(
       "Show less": detailCopy[language][1],
       steps: detailCopy[language][2],
       ...editorStepLabels(language, detailCopy[language][2]),
+      ...editorClipLabels(language as InterfaceLanguage),
+      [estimateUpload.en]: estimateUpload[language as InterfaceLanguage],
       "Analyze the source video again to refresh its observations before finding sections.":
         refreshSourceObservations[language],
       ...Object.fromEntries(

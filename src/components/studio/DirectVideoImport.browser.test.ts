@@ -62,9 +62,11 @@ describe.skipIf(!chrome)("Library and Analyzer video links", () => {
       export const translateUi = useUiText();
       export const useTranslation = () => ({i18n:{language:getUiLocale()}});
       export const useWorkspace = () => ({
+        refreshProjectList:async()=>ws,
         workspace:ws,updateWorkspace:async update=>{
           Object.assign(ws,update(ws));
           window.probe.saved.push(ws.assets[0]);
+          return ws;
         },
         capabilities:{analysis:true,uploads:true,analysisTransportVersion:"foreground-v1",
           analysisSchemaVersion:VIDEO_ANALYSIS_SCHEMA_VERSION}

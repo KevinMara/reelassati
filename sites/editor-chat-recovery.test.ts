@@ -302,6 +302,19 @@ describe("durable chat follow-up recovery", () => {
 });
 
 describe("saved paid captions recovery", () => {
+  it("preserves captions, provenance and history for a saved silent response", () => {
+    const action = transcription(["asset-a"]);
+    action.runtime = { result: JSON.stringify([{ assetId: "asset-a", segments: [] }]) };
+    const source = project(parent([action]));
+    source.transcript = [{ id: "original", text: "My correction", start: 2, end: 4 }];
+    source.transcriptProvenance = { recordId: "original-proof" } as EditProject["transcriptProvenance"];
+    const recovered = recoverChatTranscripts(source, "message", "captions");
+    expect(recovered.transcript).toBe(source.transcript);
+    expect(recovered.transcriptProvenance).toBe(source.transcriptProvenance);
+    expect(recovered.updatedAt).toBe(source.updatedAt);
+    expect(recovered.revisions).toBe(source.revisions);
+  });
+
   it("recovers a partial result without erasing missing sources or repeating history", () => {
     const message = { ...parent([transcription()]), range: undefined };
     const before = project(message);

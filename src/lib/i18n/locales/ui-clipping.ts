@@ -1037,6 +1037,37 @@ const partialChange: Record<InterfaceLanguage, string> = {
   th: "คลิปนี้ตัดบางส่วนของการเปรียบเทียบระหว่างอดีตกับปัจจุบันออกไป",
 };
 
+const ending: Record<InterfaceLanguage, [string, string]> = {
+  en: ["Preview past the cut", "Include the extra time"],
+  it: ["Ascolta oltre il taglio", "Includi il tempo in più"],
+  es: ["Escuchar más allá del corte", "Incluir el tiempo adicional"],
+  fr: ["Écouter après la coupe", "Inclure le temps supplémentaire"],
+  de: ["Über den Schnitt hinaus anhören", "Zusätzliche Zeit übernehmen"],
+  pt: ["Ouvir além do corte", "Incluir o tempo extra"],
+  nl: ["Voorbij de knip luisteren", "Extra tijd opnemen"],
+  pl: ["Odsłuchaj po cięciu", "Uwzględnij dodatkowy czas"],
+  ro: ["Ascultă după tăietură", "Include timpul suplimentar"],
+  tr: ["Kesim sonrasını dinle", "Ek süreyi dahil et"],
+  uk: ["Прослухати після обрізання", "Додати цей час"],
+  ru: ["Прослушать после точки обрезки", "Включить дополнительное время"],
+  ar: ["استمع إلى ما بعد القص", "تضمين الوقت الإضافي"],
+  hi: ["कट के बाद का हिस्सा सुनें", "अतिरिक्त समय शामिल करें"],
+  ja: ["カット位置の先までプレビュー", "延長部分を含める"],
+  ko: ["컷 지점 이후까지 미리 듣기", "추가 구간 포함"],
+  zh: ["预听剪切点之后的内容", "保留延长的部分"],
+  vi: ["Nghe thử sau điểm cắt", "Giữ thêm đoạn này"],
+  da: ["Lyt forbi klippet", "Medtag den ekstra tid"],
+  sv: ["Lyssna förbi klippunkten", "Ta med den extra tiden"],
+  no: ["Lytt forbi klippepunktet", "Ta med den ekstra tiden"],
+  fi: ["Kuuntele leikkauskohdan yli", "Sisällytä lisäaika"],
+  cs: ["Poslechnout i část po střihu", "Zahrnout čas navíc"],
+  hu: ["Meghallgatás a vágáson túl", "A további rész megtartása"],
+  el: ["Ακρόαση και μετά την περικοπή", "Συμπερίληψη επιπλέον χρόνου"],
+  he: ["האזנה מעבר לנקודת החיתוך", "כלול את הזמן הנוסף"],
+  id: ["Dengarkan setelah titik potong", "Sertakan waktu tambahan"],
+  th: ["ฟังต่อหลังจุดตัด", "รวมช่วงเวลาที่เพิ่ม"],
+};
+
 export const clippingUi = Object.fromEntries(
   Object.entries(rows).map(([locale, values]) => [
     locale,
@@ -1044,6 +1075,8 @@ export const clippingUi = Object.fromEntries(
       ...Object.fromEntries(keys.map((key, index) => [key, values[index]])),
       [opening.en[0]]: opening[locale as InterfaceLanguage][0],
       [opening.en[1]]: opening[locale as InterfaceLanguage][1],
+      [ending.en[0]]: ending[locale as InterfaceLanguage][0],
+      [ending.en[1]]: ending[locale as InterfaceLanguage][1],
       [closingCard.en]: closingCard[locale as InterfaceLanguage],
       [languageNote.en]: languageNote[locale as InterfaceLanguage],
       [contextNote.en]: contextNote[locale as InterfaceLanguage],

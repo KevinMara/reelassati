@@ -1,3 +1,4 @@
+import { aiCreditCosts } from "@contracts/billing";
 import { useUiText } from "@/lib/i18n/ui";
 import { StudioSelect } from "@/components/ui/studio-select";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -14,8 +15,11 @@ import {
 } from "lucide-react";
 import { AnimatePresence, motion } from "framer-motion";
 import type { Platform, ScriptDraft } from "@contracts/workspace";
+import { useScriptDelivery, useScriptOwner } from "@/lib/script-delivery";
 import { platformApi, PlatformApiError } from "@/lib/platform-api";
 import { useWorkspace } from "@/providers/workspace";
+import { isEditorialNotice } from "@contracts/action-tariff";
+import { quoteWorkspace } from "@/lib/quote-workspace";
 import { AiProvenanceBadge } from "@/components/compliance/AiProvenanceBadge";
 import { copyTextWithProvenance } from "@/lib/provenance";
 
@@ -34,14 +38,6 @@ const PLATFORM_OPTIONS: Array<{ value: Platform; label: string }> = [
   { value: "twitter", label: "X / Twitter" },
 ];
 
-function createId(prefix: string) {
-  const randomPart =
-    typeof crypto !== "undefined" && "randomUUID" in crypto
-      ? crypto.randomUUID()
-      : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-  return `${prefix}_${randomPart}`;
-}
-
 function describeError(cause: unknown) {
   if (cause instanceof PlatformApiError && cause.missing.length > 0) {
     return `${cause.message} Missing: ${cause.missing.join(", ")}.`;
@@ -55,7 +51,18 @@ export default function InterviewMe({
   embedded?: boolean;
 }) {
   const ui = useUiText();
-  const { workspace, capabilities, updateWorkspace } = useWorkspace();
+  const owner = useScriptOwner();
+  return owner ? <InterviewSession key={owner} embedded={embedded} /> :
+    <p role="status">{ui("Opening your script workspace…")}</p>;
+}
+
+function InterviewSession({ embedded }: { embedded: boolean }) {
+  const ui = useUiText();
+  const { workspace, capabilities, captureForWorkspace } = useWorkspace();
+  const delivery = useScriptDelivery("Interview script generated");
+  const generating = useRef(false);
+  const quotedFor = quoteWorkspace(workspace.profile.email);
+  const scriptCost = aiCreditCosts(capabilities.specialistModels).script;
   const [topic, setTopic] = useState("");
   const [niche, setNiche] = useState("");
   const [platform, setPlatform] = useState<Platform>("instagram");
@@ -148,6 +155,8 @@ export default function InterviewMe({
       return;
     }
 
+    if (generating.current) return;
+    generating.current = true;
     setStep("generating");
     setError("");
     const interviewContext = questions
@@ -157,7 +166,9 @@ export default function InterviewMe({
       )
       .join("\n\n");
     try {
+      const scope = await captureForWorkspace();
       const result = await platformApi.generateScript({
+        acceptedCredits: scriptCost,
         topic: [
           `Create one short-form script about: ${topic.trim()}.`,
           niche.trim() ? `Creator niche: ${niche.trim()}.` : "",
@@ -171,30 +182,15 @@ export default function InterviewMe({
         duration: 45,
         language: workspace.profile.contentLanguage,
         brandVoice: workspace.brandKit.voice || undefined,
-      });
-
-      await updateWorkspace(current => ({
-        ...current,
-        scripts: [
-          result.script,
-          ...current.scripts.filter(item => item.id !== result.script.id),
-        ],
-        activity: [
-          {
-            id: createId("event"),
-            type: "script" as const,
-            label: "Interview script generated",
-            detail: result.script.title || topic.trim(),
-            createdAt: new Date().toISOString(),
-          },
-          ...current.activity,
-        ].slice(0, 100),
-      }));
+      }, { scope, quotedFor });
       setScript(result.script);
       setStep("done");
+      await delivery.save(result.script, scope);
     } catch (cause) {
       setError(describeError(cause));
       setStep("interview");
+    } finally {
+      generating.current = false;
     }
   };
 
@@ -265,7 +261,7 @@ export default function InterviewMe({
 
       {error && (
         <div className="mb-6 rounded-xl border border-red-500/20 bg-red-500/5 p-4 text-sm text-red-500">
-          {error}
+          {isEditorialNotice(error) ? ui(error) : error}
         </div>
       )}
 
@@ -429,7 +425,7 @@ export default function InterviewMe({
                   {questionIndex === questions.length - 1 ? (
                     <>
                       <Sparkles className="h-4 w-4" />
-                      {ui("Generate script")}
+                      {ui("Generate script")} · {scriptCost} {ui("credits")}
                     </>
                   ) : (
                     <>
@@ -466,10 +462,19 @@ export default function InterviewMe({
             initial={{ opacity: 0, y: 16 }}
             animate={{ opacity: 1, y: 0 }}
           >
-            <div className="mb-4 flex items-center gap-2 rounded-lg border border-emerald-500/20 bg-emerald-500/5 p-3 text-sm text-emerald-600">
-              <CheckCircle2 className="h-4 w-4" />
-              {ui("Script saved to your workspace")}
-            </div>
+            {delivery.state(script) === "saved" ? (
+              <div role="status" className="mb-4 flex items-center gap-2 rounded-lg border border-emerald-500/20 bg-emerald-500/5 p-3 text-sm text-emerald-600">
+                <CheckCircle2 className="h-4 w-4" />
+                {ui("Script saved to your workspace")}
+              </div>
+            ) : delivery.state(script) === "failed" ? (
+              <div role="alert" className="mb-4 rounded-lg border border-amber-500/30 p-3 text-sm">
+                {ui("Save failed")}{" "}
+                <button type="button" className="font-medium underline" onClick={() => void delivery.retry(script)}>
+                  {ui("Retry saving without generating again")}
+                </button>
+              </div>
+            ) : <p role="status">{ui("Saving…")}</p>}
             <article className="rounded-xl border border-border bg-surface p-6">
               <div className="mb-5 flex items-start justify-between gap-4">
                 <div>

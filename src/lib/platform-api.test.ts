@@ -7,6 +7,7 @@ import {
 } from "./platform-api";
 import { supabase } from "@/lib/supabase/client";
 import { ANALYZER_STREAM_TYPE } from "@contracts/analyzer-transport";
+import { PLAN_REVIEW, readPlanReview, REVIEW_REQUEST_TYPE } from "@contracts/planning-review";
 import { normalizeEditorChatState } from "@contracts/editor-chat-state";
 import { editorChatRetryAt, editorFailureMessage, manualEditorRetryRequest } from "@contracts/editor-errors";
 import { publicProviderFailure } from "../../sites/provider-failure";
@@ -72,6 +73,28 @@ describe("platform API transport", () => {
     expect(failure.releasedPlanTimeoutReceiptId).toBeUndefined();
     expect(onCreditReceipt).toHaveBeenCalledExactlyOnceWith(creditReceipt);
     expect(fetchMock).toHaveBeenCalledTimes(kind === "auto" ? 2 : 1);
+  });
+
+  it.each([
+    [404, {}, true], [503, {}, false], [404, { creditReceipt: {} }, false],
+    [404, { creditReceipt: { id: "prior", credits: 5, status: "settled" } }, false],
+    [404, { requestInProgress: true }, false], [404, { reason: undefined }, false],
+  ] as const)("limits reference preflight to an unbilled chat rejection · %s %j", async (status, extra, valid) => {
+    const body = JSON.stringify({ error: "private details", reason: "editor_reference_unavailable", ...extra });
+    const reply = async () => new Response(JSON.stringify({ type: "result", status, body }) + "\n",
+      { headers: { "Content-Type": ANALYZER_STREAM_TYPE } });
+    vi.stubGlobal("fetch", vi.fn().mockImplementation(reply));
+    const error = await platformApi.editorChat({
+      projectId: "project", requestId: "request", prompt: "Change title",
+      mode: "ask", executionMode: "execute", maxCredits: 5, references: [{ assetId: "file" }],
+    }).catch(error => error);
+    expect(error).toBeInstanceOf(PlatformApiError);
+    expect(error.status).toBe(status);
+    expect(error.reason).toBe(valid ? "editor_reference_unavailable" : undefined);
+    if (valid) expect(error.message).toBe("A reference file is unavailable.");
+    const unrelated = await platformApi.session().catch(error => error);
+    expect(unrelated).toBeInstanceOf(PlatformApiError);
+    expect(unrelated.reason).toBeUndefined();
   });
 
   it("only accepts the typed plan limit on a 422 from planning", async () => {
@@ -439,6 +462,27 @@ describe("platform API transport", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(String(fetchMock.mock.calls[0][0])).toContain("/api/capabilities");
   });
+  it.each([undefined,"older",PLAN_REVIEW])("gates the verified review copy on the signed-in feature version (%s)", async version=>{
+    const fetchMock=vi.fn().mockResolvedValueOnce(Response.json({capabilities:{
+      editPlanTransportVersion:"foreground-v1", editingModel:"moonshotai/kimi-k3.2-flash", specialistModels:true,
+      planningReviewVersion:version,
+    }})).mockResolvedValueOnce(Response.json({error:"Deliberate fixture end"},{status:422}));
+    vi.stubGlobal("fetch",fetchMock);
+    const data=new Uint8Array(53).fill(42);
+    const request=platformApi.generateEditPlan({
+      project:{id:"project"} as never,command:"Auto-edit",selectedClipIds:[],contentReview:true,acceptedCredits:5,
+    },undefined,{file:new Blob([data],{type:"video/mp4"}),assetId:"a",recordId:"receipt-1"});
+    await expect(request).rejects.toMatchObject({status:version===PLAN_REVIEW?422:409});
+    expect(fetchMock).toHaveBeenCalledTimes(version===PLAN_REVIEW?2:1);
+    if(version!==PLAN_REVIEW) return;
+    const [url,init]=fetchMock.mock.calls[1];
+    // The full plan still costs five credits. Only discounted actions need the price alias.
+    expect(String(url)).toContain("/api/ai/edit-plan");
+    expect(new Headers(init.headers).get("Content-Type")).toBe(REVIEW_REQUEST_TYPE);
+    const packet=readPlanReview(new Uint8Array(await init.body.arrayBuffer()));
+    expect(packet?.copy).toEqual({assetId:"a",recordId:"receipt-1",bytes:data});
+    expect(packet?.input).toMatchObject({project:{id:"project"},acceptedCredits:5,requestId:expect.any(String)});
+  });
   it.each([
     {},
     {
@@ -535,6 +579,45 @@ describe("platform API transport", () => {
       );
     }
   );
+  it("replays exact cloud speech after new temporary uploads, never a changed order or language", async () => {
+    const scope = await captureUploadRequestScope();
+    const send = vi.fn()
+      .mockRejectedValueOnce(new TypeError("Lost"))
+      .mockImplementation(async () => Response.json({ transcript: "OK", segments: [] }));
+    vi.stubGlobal("fetch", send);
+    const hashes = ["a".repeat(64), "b".repeat(64)];
+    const run = (language: string, ids: string[], partHashes = hashes, acceptedCredits = 2) =>
+      platformApi.transcribe("source", language, "project", ids, { scope, partHashes, acceptedCredits });
+    await expect(run("en", ["a", "b"])).rejects.toThrow("Delivery is uncertain");
+    expect(send).toHaveBeenCalledTimes(1);
+    await run("it", ["c", "d"]);
+    await run("en", ["e", "f"], [...hashes].reverse());
+    await run("en", ["g", "h"], hashes, 4);
+    await run("en", ["i", "j"]);
+    const bodies = send.mock.calls.map(([url, init]) => {
+      expect(url).toContain("/api/quoted/ai/transcribe");
+      return JSON.parse(init.body);
+    });
+    expect(bodies[3]).toEqual({
+      ...bodies[0], audioAssetIds: ["g", "h"], recoverOnly: true, acceptedCredits: 2,
+    });
+    expect(new Set(bodies.map(b => b.requestId)).size).toBe(4);
+  });
+
+  it("always guards a recovery-only narration from earlier workers", async () => {
+    const scope = await captureUploadRequestScope();
+    const send = vi.fn().mockResolvedValue(Response.json({ asset: { id: "previous" } }));
+    vi.stubGlobal("fetch", send);
+    const input = {
+      text: "Saved text", voice: "sarah", rightsConfirmed: true as const,
+      requestId: "recover-old-price-12345", acceptedCredits: 10, recoverOnly: true,
+    };
+    await platformApi.synthesizeSpeech(input, { scope });
+    expect(send.mock.calls[0][0]).toContain("/api/quoted/ai/speech");
+    expect(JSON.parse(send.mock.calls[0][1].body)).toEqual(input);
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
   it("pins speech retries to the reviewed request and workspace after a lost response", async () => {
     const scope = await captureUploadRequestScope();
     const input = {

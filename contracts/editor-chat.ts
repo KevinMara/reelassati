@@ -1,3 +1,4 @@
+import { pendingVoice, type VoicePrice } from "./editor-voice-review";
 import type { ContentProvenance } from "./compliance";
 import type { EditOperation } from "./workspace";
 import type { StoryBeat } from "./story-beats";
@@ -9,6 +10,16 @@ export const EDITOR_CHAT_CLIP_LIMIT = 20;
 export const EDITOR_CHAT_CLIP_HINT =
   "Select up to {{limit}} clips or choose a time range.";
 export const AUTO_EDIT_DETAIL_LIMIT = 12000;
+export function isSupportingVideoJob(id: unknown): id is string {
+  return typeof id === "string" && /^aev1-[a-f0-9]{64}-[a-f0-9]{24}$/.test(id);
+}
+export function isSupportingImageRequest(id: unknown): id is string {
+  // Paid image request identifiers occupy at most 80 characters on the Worker.
+  return typeof id === "string" && /^aei1-[a-f0-9]{48}-[a-f0-9]{24}$/.test(id);
+}
+export function isSupportingMediaRequest(id: unknown): id is string {
+  return isSupportingVideoJob(id) || isSupportingImageRequest(id);
+}
 export const EDITOR_INPUT_LIMIT_HINT =
   "Shorten “{{field}}” to {{limit}} characters or fewer.";
 
@@ -43,6 +54,12 @@ export interface EditorChatRequest {
   taskPreset?: EditorTaskPresetId;
   /** Marker-only workflow; never executes timeline edits. */
   task?: "story-sections";
+  /** The reviewed price of this planning call. Server authorization is independent. */
+  acceptedCredits?: number;
+  /** Scope of an unstarted, zero-credit local command. Never an AI authorization. */
+  localEditBinding?: string;
+  /** Supports explicit, priced voice selection. This is never proof of consent. */
+  voiceReview?: true;
   /** Whole-run ceiling, including this planning invocation. Never an automatic debit. */
   maxCredits: number;
   selectedClipIds?: string[];
@@ -115,6 +132,8 @@ export type EditorChatAction = EditorChatActionBase &
         name: string;
         seconds?: number;
         voice?: string;
+        /** Unresolved choices cannot execute, even in automatic mode. */
+        voiceChoices?: VoicePrice[];
         language?: string;
         /** Absent means save to Library only. */
         insert?: { start: number; duration?: number };
@@ -213,6 +232,10 @@ export interface EditorChatMessage {
   activity?: {
     kind: "auto-edit";
     steps: string[];
+    /** Opaque issued media request IDs for an interrupted Auto-edit. No signed URLs or prompts. */
+    supportingMediaRequests?: string[];
+    /** A lost media response was the only unresolved receipt for this attempt. */
+    missingMediaReceipt?: string;
     /** Completed execution categories, including saved preparation; never proposals. */
     appliedTypes?: EditOperation["type"][];
     /** Original planning rationale, shown only in expandable details. */
@@ -276,5 +299,5 @@ export function editorChatNeedsApproval(
   action: EditorChatAction,
   mode: EditorChatMode
 ) {
-  return action.scope === "extra" && mode === "ask";
+  return pendingVoice(action) || (action.scope === "extra" && mode === "ask");
 }

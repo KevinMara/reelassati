@@ -6,6 +6,13 @@ export class LibraryExportConflict extends Error {
   }
 }
 
+/** Only a definitively rejected, isolated Analyzer write can be retried. */
+export class AnalyzerSaveConflict extends Error {
+  constructor() {
+    super("A newer workspace copy exists.");
+  }
+}
+
 export function workspaceSaveError(cause: unknown): string {
   const status =
     typeof cause === "object" && cause !== null && "status" in cause

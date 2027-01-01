@@ -1,6 +1,6 @@
 import { mapTranscriptTime } from "./transcript-timing";
 import { followReplacementCues } from "./replacement-cues";
-import { bindPlannedGraphicSounds, followGraphicSoundEdges } from "./graphic-sound-cues";
+import { bindPlannedGraphicSounds, followGraphicSoundEdges, projectGraphicSoundEdges } from "./graphic-sound-cues";
 import { captionOwner, projectSplitCaptions } from "./caption-projection";
 import {
   allocateTimelineLane,
@@ -150,9 +150,10 @@ export function rippleRemove(
     project.duration - length,
     contentDuration(clips, 0.2)
   );
+  const projectedSounds = projectGraphicSoundEdges(project, grouped, splits);
   return followReplacementCues(project, {
     ...project,
-    clips: grouped.clips,
+    clips: projectedSounds.clips,
     transcript,
     duration,
     playhead: Math.min(
@@ -233,6 +234,10 @@ export function applyEditOperation(
   op: EditOperation
 ): EditProject {
   const p = op.parameters ?? {};
+  // On older projects the accepted source marker may be outside the new
+  // interval after the edit. Resolve it while the original edge still exists.
+  const changesClock = op.type === "move" || op.type === "trim" || op.type === "pacing";
+  if (changesClock) project = bindPlannedGraphicSounds(project);
   if (op.type === "transition")
     throw new Error(
       "A shot transition requires the complete plan executor and measured source handles."
@@ -478,7 +483,9 @@ export function applyEditOperation(
   } else if (op.type === "silence") {
     next = rippleRemove(next, op.start, op.end);
   } else if (op.type === "delete") {
+    const removed = project.clips.filter(c => targeted(c) && c.graphic);
     next.clips = next.clips.filter(c => !targeted(c));
+    next = projectGraphicSoundEdges(project, next, removed.map(original => ({ original, pieces: [] })));
   } else if (op.type === "split") {
     next.clips = next.clips.flatMap(c => {
       const offset = op.start - c.start;
@@ -661,6 +668,7 @@ export function applyEditOperation(
         ? { ...clip, groupId: metadata.groupId, linkId: metadata.linkId }
         : clip;
     });
+    next = projectGraphicSoundEdges(project, next, captionSplits);
     next.transcript = projectSplitCaptions(project, captionSplits);
   }
   // A valid original link must survive every retained structural piece. This
@@ -741,8 +749,8 @@ export function applyEditOperation(
       ? { ...c, status: "accepted", reviewedAt: new Date().toISOString() }
       : c
   );
-  const attached = bindPlannedGraphicSounds(next);
-  return op.type === "move" || op.type === "trim"
-    ? followGraphicSoundEdges(project, attached) : attached;
+  return changesClock
+    ? followGraphicSoundEdges(project, next)
+    : bindPlannedGraphicSounds(next);
 }
 import { normalizeVisual } from "./clip-visual";

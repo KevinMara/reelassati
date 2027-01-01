@@ -220,7 +220,9 @@ function selectedLook(clip: TimelineClip, scope?: EditStyleScope) {
     .filter(k => clip[k] !== undefined && (!scope ||
       (k === "fit" ? scope.framing : k === "fadeIn" || k === "fadeOut" ? scope.transitions : scope.color && !grade)))
     .map(k => [k, clip[k]]));
-  return grade ? { ...values, ...grade } : values;
+  if (grade) Object.assign(values, grade);
+  if (scope?.preserveExposure) delete values.exposure;
+  return values;
 }
 
 /** Only design data enters the model. Source dialogue, facts, names and asset identifiers stay in the archive. */
@@ -312,6 +314,7 @@ export function resolveBlueprintOperations(
       if (scope) {
         // A layer link cannot bring a second preset or disabled categories with it.
         delete controls.presetId;
+        if (scope.preserveExposure) delete controls.exposure;
         if (!scope.motion) delete controls.scaleMove;
         if (!scope.framing) delete controls.fit;
         if (!scope.transitions) {

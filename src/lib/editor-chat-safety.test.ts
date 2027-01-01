@@ -6,6 +6,7 @@ import {
   chooseChatActions,
   changeChatScopeDecision,
   mergeChatTranscript,
+  mergeChatTargetTranscript,
 } from "./editor-chat-safety";
 
 function fixture(status: EditorChatAction["status"] = "running"): EditProject {
@@ -165,6 +166,27 @@ describe("inline approval transitions", () => {
 });
 
 describe("time-range caption edits", () => {
+  it("preserves captions when no actual speech crosses a requested boundary", () => {
+    const project = fixture();
+    project.transcript = [{ id: "kept", start: 4, end: 8, text: "My correction" }];
+    expect(mergeChatTargetTranscript(project, "message", [], true)).toBe(project.transcript);
+    project.editorChat!.messages[0].range = { start: 4, end: 8 };
+    for (const cue of [
+      { start: 1, end: 4, text: "Before" },
+      { start: 8, end: 9, text: "After" },
+      { start: 3, end: 5, text: "Before", words: [{ text: "Before", start: 3, end: 4 }] },
+    ]) expect(mergeChatTargetTranscript(project, "message", [
+      { id: "new", ...cue },
+    ], true)).toBe(project.transcript);
+    expect(mergeChatTargetTranscript(project, "message", [
+      { id: "new", start: 3, end: 6, text: "First next", words: [
+        { text: "First", start: 3, end: 4 }, { text: "next", start: 4, end: 6 },
+      ] },
+    ], true)).toMatchObject([{ start: 4, end: 6, text: "next" }]);
+    // A separate deliberate clear command retains its previous semantics.
+    expect(mergeChatTranscript(project, [], true, { start: 4, end: 8 })).toEqual([]);
+  });
+
   it("replaces only the selected range, preserving captions on both sides", () => {
     const project = fixture();
     project.transcript = [

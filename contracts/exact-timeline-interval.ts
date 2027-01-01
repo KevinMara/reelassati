@@ -1,5 +1,5 @@
 // Shared recognition of an exact time range for a single stand-alone edit.
-const preserve = /(?:change nothing else|(?:keep|leave) (?:(?:everything|all) else|the rest) (?:as is|unchanged|the same|alone|untouched|intact)|preserve (?:(?:everything|all) else|the rest)|(?:don't|do not) (?:change|touch) anything else|no other (?:changes|edits)|nothing else|(?:lascia|mantieni) (?:invariato |intatto )?(?:tutto )?il resto(?: invariato| intatto| com'è)?|non (?:toccare|cambiare|modificare) (?:altro|nient'altro|null'altro|il resto)|nient'altro|senza (?:altre modifiche|cambiare altro|modificare altro))/;
+const preserve = /(?:change nothing else|(?:keep|leave) (?:(?:everything|all) else|the rest) (?:as is|unchanged|the same|alone|untouched|intact)|preserve (?:(?:everything|all) else|the rest)|(?:don't|do not) (?:change|touch) anything else|no other (?:changes|edits)|nothing else|(?:lascia|mantieni|conserva) (?:invariato |intatto )?(?:tutto )?il resto(?: invariato| intatto| com'è)?|non (?:toccare|cambiare|modificare) (?:altro|nient'altro|null'altro|il resto)|nient'altro|senza (?:altre modifiche|cambiare altro|modificare altro))/;
 export function isolateDirection(normalized: string) {
   return normalized
     .replace(new RegExp("^" + preserve.source + "[,.;: ]+(?:(?:and|e) )?"), "")

@@ -5,6 +5,8 @@ import {
 } from "@contracts/billing-ui";
 import { useTranslation } from "react-i18next";
 import { StudioSelect } from "@/components/ui/studio-select";
+import { useWorkspace } from "@/providers/workspace";
+import { REVISION_LABEL } from "@contracts/revision-tariff";
 import { CreditPlanner } from "@/components/studio/CreditPlanner";
 import posthog from "@/lib/posthog";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -21,6 +23,8 @@ import {
 } from "lucide-react";
 import {
   AI_CREDIT_COSTS,
+  aiCreditCosts,
+  SMALL_REVISION_CREDITS,
   speechCreditRate,
   CREDIT_TOP_UPS,
   PLAN_NAME_BY_ID,
@@ -61,6 +65,9 @@ function actionLabel(category: string): string {
 }
 
 export default function BillingPage() {
+  const { capabilities } = useWorkspace();
+  const specialist = capabilities.specialistModels === true;
+  const rates = aiCreditCosts(specialist);
   const ui = useUiText();
   const { i18n } = useTranslation("ui");
   const locale = i18n.resolvedLanguage || i18n.language || "en";
@@ -323,6 +330,7 @@ export default function BillingPage() {
         </div>
       ) : null}
       <PlanChooser
+        imageCost={rates.image1K}
         billingCycle={billingCycle}
         setBillingCycle={setBillingCycle}
         selectedPlan={isPlanId(selectedPlan) ? selectedPlan : null}
@@ -516,7 +524,7 @@ export default function BillingPage() {
         <UsageChart summary={summary} loading={loading} />
       </div>
 
-      <CreditPlanner />
+      <CreditPlanner specialist={specialist} />
 
       <div className="mt-4 grid gap-4 lg:grid-cols-[.85fr_1.15fr]">
         <section className="rounded-lg border border-border bg-surface p-5">
@@ -525,21 +533,30 @@ export default function BillingPage() {
             <h2 className="text-sm font-medium">{ui("Credit guide")}</h2>
           </div>
           <p className="mt-2 text-xs text-foreground/60">
-            {ui(
-              "Voice rates: multilingual voices / existing language-specific voices. Voice is charged for the actual text length, rounded up to whole credits (minimum 1). Transcription is charged per started minute."
-            )}
+            {specialist
+              ? ui("Voice costs depend on text length and round up to whole credits, with a minimum of 1. Transcription counts each started minute.")
+              : ui("Voice rates: multilingual voices / existing language-specific voices. Voice is charged for the actual text length, rounded up to whole credits (minimum 1). Transcription is charged per started minute.")
+            }
           </p>
           <div className="mt-4 space-y-2 text-sm">
             {[
-              [ui("Script"), `${AI_CREDIT_COSTS.script}`],
+              [ui("Script"), `${rates.script}`],
               [ui("Trend research · one / both platforms"), "8 / 15"],
               [ui("AI edit plan"), `${AI_CREDIT_COSTS.editPlan}`],
-              [ui("1K image"), `${AI_CREDIT_COSTS.image1K}`],
-              [ui("2K image"), `${AI_CREDIT_COSTS.image2K}`],
-              [
+              ...(specialist ? [
+                [ui(REVISION_LABEL), String(SMALL_REVISION_CREDITS)],
+                ["Voxtral · " + ui("Standard narration · 1,000 characters"), String(rates.speechPerThousandCharacters)],
+                ["ElevenLabs · " + ui("Voice · each 1,000 characters"), String(speechCreditRate())],
+                ["MiniMax · " + ui("Voice · each 1,000 characters"), String(speechCreditRate("English_Graceful_Lady"))],
+                [ui("15s video · 720p, no audio").replace("720p", "1080p"), String(rates.video1080pPerSecond * 15)],
+                [ui("15s video · 720p with audio").replace("720p", "1080p"), String(rates.video1080pWithAudioPerSecond * 15)],
+              ] : []),
+              [ui("1K image"), `${rates.image1K}`],
+              [ui("2K image"), `${rates.image2K}`],
+              ...(specialist ? [] : [[
                 ui("Voice · each 1,000 characters"),
                 `${speechCreditRate()} / ${speechCreditRate("English_Graceful_Lady")}`,
-              ],
+              ]]),
               [
                 ui("Video analysis · minute"),
                 `${AI_CREDIT_COSTS.videoAnalysisPerMinute}`,
@@ -550,11 +567,11 @@ export default function BillingPage() {
               ],
               [
                 ui("15s video · 720p, no audio"),
-                `${AI_CREDIT_COSTS.video720pPerSecond * 15}`,
+                `${rates.video720pPerSecond * 15}`,
               ],
               [
                 ui("15s video · 720p with audio"),
-                `${AI_CREDIT_COSTS.video720pWithAudioPerSecond * 15}`,
+                `${rates.video720pWithAudioPerSecond * 15}`,
               ],
               [
                 ui("Continue 15s · 720p / 1080p"),
@@ -566,7 +583,7 @@ export default function BillingPage() {
                 className="flex items-center justify-between gap-4 rounded-lg bg-background px-3 py-2.5"
               >
                 <span className="text-foreground/60">{label}</span>
-                <span className="font-mono text-xs font-medium text-primary">
+                <span className="shrink-0 whitespace-nowrap font-mono text-xs font-medium text-primary">
                   {value} cr
                 </span>
               </div>
@@ -590,12 +607,12 @@ export default function BillingPage() {
           </p>
           <div className="my-4 grid grid-cols-2 gap-3">
             {[
-              [ui("scripts"), AI_CREDIT_COSTS.script],
-              [ui("1K images"), AI_CREDIT_COSTS.image1K],
-              [ui("1,000-character voice clips"), speechCreditRate()],
+              [ui("scripts"), rates.script],
+              [ui("1K images"), rates.image1K],
+              [specialist ? ui("Standard narration · 1,000 characters") : ui("1,000-character voice clips"), specialist ? rates.speechPerThousandCharacters : speechCreditRate()],
               [
                 ui("15s 720p videos without audio"),
-                AI_CREDIT_COSTS.video720pPerSecond * 15,
+                rates.video720pPerSecond * 15,
               ],
             ].map(([label, cost]) => (
               <div
@@ -670,6 +687,7 @@ export default function BillingPage() {
 }
 
 function PlanChooser({
+  imageCost,
   billingCycle,
   setBillingCycle,
   selectedPlan,
@@ -679,6 +697,7 @@ function PlanChooser({
   summary,
   onManage,
 }: {
+  imageCost: number;
   billingCycle: BillingCycle;
   setBillingCycle: (cycle: BillingCycle) => void;
   selectedPlan: PlanId | null;
@@ -798,7 +817,7 @@ function PlanChooser({
               <p className="mb-4 mt-3 text-xs leading-relaxed text-muted-foreground">
                 {ui("For example: up to")}{" "}
                 {Math.floor(
-                  plan.monthlyCredits / AI_CREDIT_COSTS.image1K
+                  plan.monthlyCredits / imageCost
                 ).toLocaleString(locale)}{" "}
                 {ui("1K images if used only for images.")}
               </p>

@@ -16,6 +16,7 @@ import { projectDisplayCaptions } from "@contracts/speech-cut-boundaries";
 import { compareTimelineLayers } from "@/lib/timeline-lanes";
 import type { Asset, EditProject, TimelineClip } from "@contracts/workspace";
 import { normalizeGraphic } from "@contracts/motion-graphics";
+import { nativeGraphicClock } from "./native-graphic-clock";
 import { graphicAssEvents } from "./graphic-ass";
 import { audioMixFilter } from "@contracts/audio-mix";
 import { gradeAudioSpans } from "./render-grade-audio";
@@ -169,12 +170,14 @@ export function buildRenderPlan(
     pictures.length > 0 &&
     pictures.every(c => {
       const asset = sources.get(c.assetId!)!;
+      const metadata = sourceMetadata.get(asset.id);
+      // Verified HLG layers become SDR RGB before entering this pass.
       return (
         c.track === "video" &&
         asset.kind === "video" &&
         !asset.catalog?.alpha &&
         normalizeVisual(c.visual).blendMode === "normal" &&
-        sourceMetadata.get(asset.id)?.bt709Sdr === true
+        (metadata?.bt709Sdr === true || metadata?.hlgBt2020 === true)
       );
     });
   const baseColor = swatch ? "0x" + swatch.slice(1) : "black";
@@ -219,6 +222,7 @@ export function buildRenderPlan(
   let visual = "base";
   const audio = ["silence"];
   const sound = gradeAudioSpans(project, mediaClips);
+  const browserPictures: string[] = [];
   mediaClips.forEach((clip, index) => {
     const asset = sources.get(clip.assetId!)!;
     const speed = clip.speed ?? 1;
@@ -254,8 +258,15 @@ export function buildRenderPlan(
     args.push(...sourceClockArguments(metadata));
     args.push("-i", `input-${inputs.indexOf(asset)}`);
     if (!clip.hidden && clip.track !== "audio" && asset.kind !== "audio") {
+      // Each visible AV1 cut needs its own cursor. Keep the original input
+      // index and its own clock for the sound mix, including the AAC trial.
+      let stream = seekVideo ? index + mediaClips.length : index;
+      if (metadata?.av1Picture) {
+        stream = mediaClips.length + browserPictures.length;
+        browserPictures.push(metadata.av1Picture);
+      }
       filters.push(
-        `[${seekVideo ? index + mediaClips.length : index}:v]${visualLayerSourceFilter(clip, { width, height, frameRate }, { scope: index, still: asset.kind === "image", metadata, bt709, colorLuts, registerMatrix, canvasColor: swatch })}[v${index}]`
+        `[${stream}:v]${visualLayerSourceFilter(clip, { width, height, frameRate }, { scope: index, still: asset.kind === "image", metadata, bt709, colorLuts, registerMatrix, canvasColor: swatch })}[v${index}]`
       );
       filters.push(
         ...visualCompositeFilters(
@@ -313,6 +324,7 @@ export function buildRenderPlan(
   // Preserve the original media indexes without adding picture-only seeks
   // or rendered title inputs to the audio pass.
   const audioInputs = !prepareOnly && format === "mp4" && audio.length > 1 ? args.slice() : undefined;
+  for (const path of browserPictures) args.push("-an", "-i", path);
   // Leave the original Opus inputs and their sample clocks intact.
   // Seek video alone. Undo FFmpeg's seek rebasing and the verified 7 ms
   // container shift before the existing 12 MHz sampling filter.
@@ -385,16 +397,19 @@ export function buildRenderPlan(
         }
         if (!inputs.includes(asset)) inputs.push(asset);
         args.push("-i", `input-${inputs.indexOf(asset)}`);
-        const stream = mediaClips.length + nativeIndex++;
+        const stream = mediaClips.length + browserPictures.length + nativeIndex++;
         const graphicDuration = asset.joinedClipIds?.length
           ? asset.duration ?? clip.duration
           : clip.duration;
         asset.joinedClipIds?.forEach(id => joined.add(id));
+        // Each lossless frame was sampled at its absolute canvas timestamp.
+        // Recreate that integer clock after concatenating the MOV batches.
+        const { first, end, frames } = nativeGraphicClock(clip.start, graphicDuration, frameRate);
         filters.push(
-          `[${stream}:v]trim=duration=${number(graphicDuration)},setpts=PTS-STARTPTS+${number(clip.start)}/TB,format=rgba[nativegraphic${index}]`
+          `[${stream}:v]trim=end_frame=${frames},settb=1/${frameRate},setpts=N+${first},format=rgba[nativegraphic${index}]`
         );
         filters.push(
-          `[${visual}][nativegraphic${index}]overlay=eof_action=pass:shortest=0:enable='gte(t,${number(clip.start)})*lt(t,${number(clip.start + graphicDuration)})'[${label}]`
+          `[${visual}][nativegraphic${index}]overlay=eof_action=pass:repeatlast=0:enable='gte(round(t*${frameRate}),${first})*lt(round(t*${frameRate}),${end})'[${label}]`
         );
       } else {
         const events = graphicAssEvents([clip], width, height, duration, frameRate);
@@ -474,7 +489,9 @@ export function buildRenderPlan(
           "-deadline",
           "realtime",
           "-cpu-used",
-          "8",
+          // A negative VP8 speed fixes the search effort. With adaptive
+          // realtime effort a retry could change pictures under CPU load.
+          "-6",
           "-b:v",
           String(videoRate),
         ]),

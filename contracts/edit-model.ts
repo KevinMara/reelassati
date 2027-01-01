@@ -1,15 +1,19 @@
 import { editReference } from "./reference-brief";
+import { PREVIOUS_EDIT_MODEL, ROUTE_MODELS, executionModel } from "./model-plan";
 
 export const EDIT_MODELS = [
-  "moonshotai/kimi-k3",
+  PREVIOUS_EDIT_MODEL,
   "moonshotai/kimi-k3.1-pro",
+  ROUTE_MODELS.execution,
 ] as const;
 export type EditModel = (typeof EDIT_MODELS)[number];
 export type EditEffort = "balanced" | "max";
-export function editModel(value: unknown): EditModel {
-  if (value === undefined || value === EDIT_MODELS[0]) return EDIT_MODELS[0];
-  // Old saved requests may mention Pro. Current product editing always uses K3.
-  if (value === EDIT_MODELS[1]) return EDIT_MODELS[0];
+export function editModel(value: unknown, specialist = false): EditModel {
+  // Old saved requests can refer to either original model. The authenticated
+  // rollout selects the execution contract, never a setting inside an edit.
+  if (value === undefined || value === PREVIOUS_EDIT_MODEL || value === EDIT_MODELS[1])
+    return executionModel(specialist);
+  if (specialist && value === ROUTE_MODELS.execution) return ROUTE_MODELS.execution;
   throw new Error("Choose a supported editing model.");
 }
 export const editReasoningEffort = (value: unknown) =>

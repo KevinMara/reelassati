@@ -1,3 +1,4 @@
+import { UNCONFIRMED_VOICE } from "./editor-voice-review";
 import { readSelectionRanges } from "./editor-selection-ranges";
 import { normalizeStyleExampleUse } from "./edit-style-template";
 import { readDecisionEvidence } from "./edit-decision-evidence";
@@ -29,7 +30,7 @@ import type {
 } from "./editor-chat";
 import type { EditOperation } from "./workspace";
 import { normalizeEditorialNotes } from "./editorial-notes";
-import { AUTO_EDIT_DETAIL_LIMIT, EDITOR_CHAT_CLIP_LIMIT, EDITOR_CHAT_PROMPT_LIMIT } from "./editor-chat";
+import { AUTO_EDIT_DETAIL_LIMIT, EDITOR_CHAT_CLIP_LIMIT, EDITOR_CHAT_PROMPT_LIMIT, isSupportingMediaRequest } from "./editor-chat";
 import { normalizeEditorialCoverage } from "./editorial-coverage";
 import {
   findCatalogEffect,
@@ -294,6 +295,16 @@ function actionValue(
       return undefined;
     }
   } else if (kind === "generate") {
+    if (original.voiceChoices !== undefined || original.voice === UNCONFIRMED_VOICE) {
+      if (value.media !== "speech" || value.voice !== UNCONFIRMED_VOICE ||
+          !Array.isArray(value.voiceChoices) || value.voiceChoices.length < 1 ||
+          value.voiceChoices.length > 12 || !["pending", "awaiting-approval", "skipped", "blocked"].includes(String(value.status)) ||
+          !value.voiceChoices.every(option => {
+            const row = record(option);
+            return row && string(row.id,160) === row.id && row.id &&
+              finite(row.credits) && Number.isSafeInteger(row.credits) && row.credits > 0;
+          })) return;
+    }
     if (
       !["image", "video", "speech", "music", "sfx"].includes(
         String(value.media)
@@ -510,6 +521,13 @@ export function normalizeEditorChatState(
           .filter((receipt): receipt is NonNullable<typeof receipt> => Boolean(receipt))
       : undefined;
     const latestReceipt = receipts?.at(-1);
+    const missingMediaReceipt = record(row.activity)?.missingMediaReceipt;
+    const issuedRequests = record(row.activity)?.supportingMediaRequests;
+    const supportingMediaRequests = row.role === "assistant" &&
+      (row.status === "failed" || row.status === "stopped" || row.status === "running") &&
+      Array.isArray(issuedRequests)
+      ? [...new Set(issuedRequests.filter(isSupportingMediaRequest))]
+      : [];
     const message: EditorChatMessage = {
       id: string(row.id),
       role: row.role,
@@ -570,6 +588,10 @@ export function normalizeEditorChatState(
         ? {
             activity: {
               kind: "auto-edit" as const,
+              ...(supportingMediaRequests.length ? { supportingMediaRequests } : {}),
+              ...(isSupportingMediaRequest(missingMediaReceipt) && supportingMediaRequests.includes(missingMediaReceipt) &&
+                row.creditReceiptsComplete === false && Array.isArray(row.creditReceipts) &&
+                receipts?.length === row.creditReceipts.length ? { missingMediaReceipt } : {}),
               ...(record(row.activity)?.decisionEvidence ? {decisionEvidence: readDecisionEvidence(record(row.activity)?.decisionEvidence)} : {}),
               styleExampleUse: normalizeStyleExampleUse(record(row.activity)?.styleExampleUse),
               ...(normalizeEditorialCoverage(
@@ -649,7 +671,7 @@ export function normalizeEditorChatState(
       ...(finite(row.maxCredits)
         ? {
             maxCredits: Math.max(
-              5,
+              2,
               Math.min(100000, Math.floor(row.maxCredits))
             ),
           }
@@ -739,7 +761,7 @@ export function normalizeEditorChatState(
       value.maxCredits === 100 && value.preferencesVersion !== 2
         ? 200
         : finite(value.maxCredits)
-          ? Math.max(5, Math.min(100000, Math.floor(value.maxCredits)))
+          ? Math.max(2, Math.min(100000, Math.floor(value.maxCredits)))
           : 200,
     messages: retainEditorChatMessages(messages),
   };

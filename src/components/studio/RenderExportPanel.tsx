@@ -1,4 +1,7 @@
 import { selectedAnalyzerMoments } from "@contracts/analyzer-return";
+import { exportRevision } from "@contracts/export-review";
+import { LocalEditComparison } from "./LocalEditComparison";
+import { ExportCheck } from "./ExportCheck";
 import { analyzerMediaDigest } from "@/lib/analyzer-media";
 import { checkLibrarySource, libraryExportSource, registerLibraryExport } from "@/lib/register-library-export";
 import { editAttribution, editSourceAssetIds } from "@contracts/media-attribution";
@@ -7,7 +10,7 @@ import { useAuth } from "@/hooks/useAuth";
 import { getUiLocale, useUiText } from "@/lib/i18n/ui";
 import { exportAudioNotice } from "@/lib/export-audio-check";
 import posthog from "@/lib/posthog";
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { Download, Loader2, CheckCircle2 } from "lucide-react";
 import { ExportDownload } from "./ExportDownload";
@@ -57,7 +60,12 @@ export function RenderExportPanel({
 }) {
   const ui = useUiText();
   const { user } = useAuth();
-  const { workspace, updateWorkspace, refreshProjectList, getWorkspaceSnapshot, saving, error: workspaceError } = useWorkspace();
+  const { workspace, capabilities, updateWorkspace, refreshProjectList, getWorkspaceSnapshot, saving, error: workspaceError } = useWorkspace();
+  const [reviewRevision,setReviewRevision]=useState("");
+  const canReviewRevision=useMemo(
+    () => Boolean(reviewRevision && reviewRevision===exportRevision(project)),
+    [reviewRevision,project]
+  );
   const attribution = editAttribution(project, workspace.assets);
   const sourceIds = editSourceAssetIds(project);
   const requiresMarking = Boolean(
@@ -79,7 +87,9 @@ export function RenderExportPanel({
   const [format, setFormat] = useState<ExportFormat>("mp4");
   const [progress, setProgress] = useState(0);
   const [stage, setStage] = useState("");
-  const stageLabel = stage.startsWith("Checking ")
+  const stageLabel = stage.startsWith("Rebuilding export")
+    ? ui("Retry") + " · " + ui("Exporting…")
+    : stage.startsWith("Checking ")
     ? ui("Checking the exported file…")
     : stage.startsWith("Saving ")
       ? ui("Saving…")
@@ -193,6 +203,14 @@ export function RenderExportPanel({
             format,
             signal: abort.current.signal,
             ...(selected ? { analyzerSourceId: selected.sourceId } : {}),
+            beforeRebuild: async () => {
+              assertTarget();
+              await verifyUploadRequestScope(scope);
+              assertTarget();
+              const latest = getWorkspaceSnapshot().projects.find(p=>p.id===snapshot.id);
+              if (!latest || exportRevision(latest) !== exportRevision(snapshot))
+                throw new Error(ui("Your edit changed while saving. Try again."));
+            },
             onProgress: (n, label) => {
               setProgress(n);
               setStage(label);
@@ -200,6 +218,8 @@ export function RenderExportPanel({
           }
         );
         pending.current = result;
+        if (capabilities?.specialistModels && result.format==="mp4")
+          setReviewRevision(exportRevision(snapshot));
         setHasRender(true);
         setAudioPeakDbfs(result.audioPeakDbfs);
         assertTarget();
@@ -322,6 +342,13 @@ export function RenderExportPanel({
       }}
     >
       <DialogContent
+        data-export-panel=""
+        onPlayCapture={event => {
+          if (!(event.target instanceof HTMLMediaElement) || event.target.paused) return;
+          for (const media of event.currentTarget.querySelectorAll<HTMLMediaElement>("video,audio")) {
+            if (media !== event.target && !media.paused) media.pause();
+          }
+        }}
         className="sm:max-w-lg"
         onEscapeKeyDown={e => {
           if (busy) e.preventDefault();
@@ -549,6 +576,23 @@ export function RenderExportPanel({
             completed={Boolean(localDone || saved)}
             captionCount={captionCount}
           />
+        )}
+        {capabilities?.specialistModels && download && !workspaceChanged && !busy &&
+          canReviewRevision && exportScope && (localDone || saved) && (
+            <ExportCheck file={download} revision={reviewRevision} scope={exportScope}
+              projectId={project.id} current={()=>getWorkspaceSnapshot().projects.find(p=>p.id===project.id)} />
+          )}
+        {!workspaceChanged && !busy && !readingBrief && (
+          <LocalEditComparison key={project.id} project={project} delivery={() => {
+            if (!download || !(localDone || saved)) return;
+            const source = renderedFor.current;
+            if (!exportScope || !source) throw new Error();
+            return {
+              scope: exportScope, source, file: download, revision: reviewRevision,
+              // Only downloaded Library bytes can connect to a later post.
+              asset: saved && download !== pending.current?.file ? saved : undefined,
+            };
+          }} />
         )}
         {briefError && <p role="alert" className="text-sm text-destructive">{ui(briefError)}</p>}
         {waitingForEdit && (

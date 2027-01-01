@@ -72,6 +72,8 @@ export function prepareChatReplanRequest(
       ? { speechCutBoundaries: parent.request.speechCutBoundaries }
       : {}),
     executionMode: parent.request.executionMode,
+    acceptedCredits: action.credits,
+    ...(parent.request.voiceReview ? { voiceReview: true as const } : {}),
     maxCredits: Math.max(
       5,
       (parent.maxCredits ?? 200) - (parent.usedCredits ?? 0) + action.credits
@@ -130,7 +132,7 @@ export function mergeChatReplan(
     ...newActions,
   ];
   const totalCredits =
-    (parent.usedCredits ?? 5) +
+    (parent.usedCredits ?? parent.plan.planCredits ?? 5) +
     actions
       .filter(step => ["pending", "awaiting-approval"].includes(step.status))
       .reduce((sum, step) => sum + step.credits, 0);
@@ -241,7 +243,7 @@ export function recoverChatTranscripts(
   );
   // An incomplete result must never clear captions for the sources that failed to return.
   const transcript = mergeChatTargetTranscript(project, messageId, mapped, complete && action.replace);
-  const edited = recordChatEdit(
+  const edited = transcript === project.transcript ? project : recordChatEdit(
     project,
     {
       ...project,

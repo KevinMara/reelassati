@@ -1,9 +1,12 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, writeFileSync, copyFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import { adjacentNativeGraphicRuns, buildRenderPlan } from "./render-plan";
+import { NativeGraphicRenderer } from "./native-graphic-renderer";
+import { renderNativeGraphic } from "./render-native-graphic";
+import { exportFrameRates } from "@contracts/export-settings";
 import { normalizeGraphic } from "@contracts/motion-graphics";
 import { NATIVE_GRAPHIC_TEMPLATES } from "@contracts/native-graphics";
 import type { EditProject, Asset, TimelineClip } from "@contracts/workspace";
@@ -70,6 +73,12 @@ const project: EditProject = {
     ),
   ],
 };
+function removeRenderFixture(dir: string, prefix: string) {
+  if (!resolve(dir).startsWith(resolve(tmpdir()) + sep + prefix))
+    throw Error("Unexpected test directory");
+  rmSync(dir, { recursive: true, force: true });
+}
+
 let ffmpeg = false;
 try {
   execFileSync("ffmpeg", ["-version"], { stdio: "ignore", windowsHide: true });
@@ -109,8 +118,8 @@ describe("native graphic export integration", () => {
       ]));
     const graph = plan.args[plan.args.indexOf("-filter_complex") + 1];
     expect(plan.inputs.map(input => input.id)).toEqual(["packed", "gap-input"]);
-    expect(graph).toContain("gte(t,0)*lt(t,2)");
-    expect(graph).toContain("gte(t,3)*lt(t,4)");
+    expect(graph).toContain("gte(round(t*30),0)*lt(round(t*30),60)");
+    expect(graph).toContain("gte(round(t*30),90)*lt(round(t*30),120)");
   });
 
   it("never silently drops an unrendered animation", () => {
@@ -223,14 +232,68 @@ describe("native graphic export integration", () => {
         expect(green[1]).toBeGreaterThan(230);
         expect(green[0]).toBeLessThan(20);
       } finally {
-        if (
-          !resolve(dir).startsWith(resolve(tmpdir()) + sep) ||
-          !dir.includes("reel-native-order-")
-        )
-          throw Error("Unexpected test directory");
-        rmSync(dir, { recursive: true, force: true });
+        removeRenderFixture(dir, "reel-native-order-");
       }
     },
     65000
   );
+});
+
+describe("native graphic samples on the exported canvas clock", () => {
+  it.each(exportFrameRates)("samples visible times after a sub-frame trim and a speed change at %i fps", async rate => {
+    const start = 9.85 + 0.015 / rate;
+    const c = { ...native, start, duration: 0.601, inPoint: 0.2, speed: 1.5, graphicDuration: 1.8 };
+    const first = Math.ceil(start * rate);
+    const end = Math.ceil((start + c.duration) * rate);
+    const engine = { exec: vi.fn(async () => 0), writeFile: vi.fn(async () => true),
+      deleteFile: vi.fn(async () => true) };
+    const render = vi.spyOn(NativeGraphicRenderer.prototype, "render").mockResolvedValue({
+      width: 2, height: 2, pixels: new Uint8ClampedArray(16),
+    });
+    vi.stubGlobal("Worker", class { terminate() {} });
+    try {
+      const result = await renderNativeGraphic(engine, c, {
+        width: 2, height: 2, frameRate: rate, prefix: "title",
+        signal: new AbortController().signal, onProgress: () => {},
+      });
+      expect(render.mock.calls).toHaveLength(end - first);
+      render.mock.calls.forEach(([, elapsed, duration], i) => {
+        expect(elapsed).toBeCloseTo(c.inPoint + ((first + i) / rate - c.start) * c.speed, 10);
+        expect(duration).toBe(c.graphicDuration);
+      });
+      expect(result.duration).toBeCloseTo((end - first) / rate, 10);
+      const media = { id: "native-file", kind: "video", status: "ready", duration: result.duration } as Asset;
+      const plan = buildRenderPlan({ ...project, duration: 11, clips: [c], frameRate: rate },
+        [], new Set(), 720, new Map(), new Map(), new Map([[c.id, media]]));
+      const graph = plan.args[plan.args.indexOf("-filter_complex") + 1];
+      expect(graph).toContain(`trim=end_frame=${end - first},settb=1/${rate},setpts=N+${first}`);
+      expect(graph).toContain(`gte(round(t*${rate}),${first})*lt(round(t*${rate}),${end})`);
+    } finally {
+      render.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.skipIf(!ffmpeg)("keeps both exact frame boundaries on an edited title", () => {
+    const dir = mkdtempSync(join(tmpdir(), "reel-title-clock-"));
+    try {
+      const c = { ...native, start: 2 / 30, duration: 3 / 30 };
+      const asset = { id: "title", kind: "video", status: "ready", duration: c.duration } as Asset;
+      const plan = buildRenderPlan({ ...project, duration: .3, clips: [c], frameRate: 30 },
+        [], new Set(), 720, new Map(), new Map(), new Map([[c.id, asset]]));
+      const run = (args: string[]) => execFileSync("ffmpeg", ["-v", "error", ...args],
+        { cwd: dir, windowsHide: true, timeout: 30000 });
+      run(["-f", "lavfi", "-i", "color=red:s=64x64:r=30:d=0.1", "-c:v", "qtrle",
+        "-pix_fmt", "argb", "-f", "mov", "input-0"]);
+      writeFileSync(join(dir, "captions.ass"), plan.ass);
+      for (const f of plan.assFiles) writeFileSync(join(dir, f.filename), f.data);
+      run(plan.args);
+      const rgb = run(["-i", "output.mp4", "-vf", "crop=2:2:16:16,format=rgb24", "-f", "rawvideo", "pipe:1"]);
+      const red = Array.from({ length: rgb.length / 12 }, (_, frame) =>
+        rgb[frame * 12] > 200 && rgb[frame * 12 + 1] < 40 ? frame : -1).filter(f => f >= 0);
+      expect(red).toEqual([2, 3, 4]);
+    } finally {
+      removeRenderFixture(dir, "reel-title-clock-");
+    }
+  }, 65000);
 });

@@ -1,47 +1,49 @@
 import { getUiLocale, useUiText } from "@/lib/i18n/ui";
 import { useState } from "react";
 import {
-  AI_CREDIT_COSTS,
+  aiCreditCosts,
   PLAN_IDS,
   PLAN_NAME_BY_ID,
   planEntitlements,
   speechCreditRate,
 } from "@contracts/billing";
 
-const ACTIVITIES = [
-  {
-    key: "scripts",
-    label: "Scripts",
-    cost: AI_CREDIT_COSTS.script,
-    initial: 10,
-  },
-  {
-    key: "images",
-    label: "Images · 1K",
-    cost: AI_CREDIT_COSTS.image1K,
-    initial: 10,
-  },
-  {
-    key: "voice",
-    label: "Voice · 1,000 characters",
-    cost: AI_CREDIT_COSTS.speechPerThousandCharacters,
-    initial: 2,
-  },
-  {
-    key: "video",
-    label: "Video · 5s, 720p, no audio",
-    cost: AI_CREDIT_COSTS.video720pPerSecond * 5,
-    initial: 2,
-  },
-  { key: "research", label: "Research · one platform", cost: 8, initial: 4 },
-];
-export function CreditPlanner() {
+function monthlyActivities(specialist: boolean) {
+  const rates = aiCreditCosts(specialist);
+  return [
+    {
+      key: "scripts",
+      label: "Scripts",
+      cost: rates.script,
+      initial: 10,
+    },
+    {
+      key: "images",
+      label: "Images · 1K",
+      cost: rates.image1K,
+      initial: 10,
+    },
+    {
+      key: "voice",
+      label: specialist ? "Standard narration · 1,000 characters" : "Voice · 1,000 characters",
+      cost: specialist ? rates.speechPerThousandCharacters : speechCreditRate(),
+      initial: 2,
+    },
+    {
+      key: "video",
+      label: "Video · 5s, 720p, no audio",
+      cost: rates.video720pPerSecond * 5,
+      initial: 2,
+    },
+    { key: "research", label: "Research · one platform", cost: 8, initial: 4 },
+  ];
+}
+
+export function CreditPlanner({ specialist = false }: { specialist?: boolean }) {
   const ui = useUiText();
+  const activities = monthlyActivities(specialist);
   const [counts, setCounts] = useState<Record<string, number>>(
-    Object.fromEntries(ACTIVITIES.map(a => [a.key, a.initial]))
-  );
-  const activities = ACTIVITIES.map(a =>
-    a.key === "voice" ? { ...a, cost: speechCreditRate() } : a
+    Object.fromEntries(activities.map(a => [a.key, a.initial]))
   );
   const total = activities.reduce(
     (sum, a) => sum + (counts[a.key] || 0) * a.cost,
@@ -135,9 +137,9 @@ export function CreditPlanner() {
         })}
       </div>
       <p className="mt-4 text-xs text-foreground/70">
-        {ui(
-          "An estimate using the settings above. Duration, resolution, audio, and continuation change video costs. Manual editing and MP4 export use no AI credits."
-        )}
+        {specialist
+          ? ui("Standard video costs the same with or without sound. Manual editing and MP4 export use no AI credits.")
+          : ui("An estimate using the settings above. Duration, resolution, audio, and continuation change video costs. Manual editing and MP4 export use no AI credits.")}
       </p>
     </section>
   );

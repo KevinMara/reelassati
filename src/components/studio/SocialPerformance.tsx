@@ -1,3 +1,4 @@
+import { PublishedEditComparison } from "./LocalEditComparison";
 import { getUiLocale, useUiText } from "@/lib/i18n/ui";
 import { StudioSelect } from "@/components/ui/studio-select";
 import { useEffect, useMemo, useState } from "react";
@@ -142,6 +143,7 @@ export function SocialPerformance() {
           </button>
         </div>
       </div>
+      {result && !busy && !error && <PublishedEditComparison result={result} />}
       <div className="mt-5 flex flex-wrap gap-2">
         {SOCIAL_METRICS.map((metric, i) => (
           <button

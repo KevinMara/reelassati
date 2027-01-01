@@ -350,7 +350,8 @@ export async function planningStills(
   mode?: "timed-frames",
   gradeRange?: GradeOnlyRange,
   copy?: PlanningCopy,
-  inspectClosing = true
+  inspectClosing = true,
+  reviewStrip?: import("./review-strip").ReviewStrip
 ): Promise<PlannerStill[]> {
   signal.throwIfAborted();
   if (
@@ -365,7 +366,8 @@ export async function planningStills(
     if (asset.kind !== "video" || asset.size <= TIMELINE_MEDIA_LIMITS.videoBytes)
       return read(asset, times, abort, mode, refine);
     const blob = copy?.(asset);
-    if (!blob) return [];
+    if (!blob) return !mode && !gradeRange && times.length === 3 && reviewStrip
+      ? reviewStrip(asset, times, abort) : [];
     abort.throwIfAborted();
     const url = URL.createObjectURL(blob);
     try {

@@ -52,6 +52,15 @@ const review: EditorialCoverageReview = {
   ],
 };
 describe("chat content decisions", () => {
+  it("labels the actual planning copy without suggesting that it was original footage", () => {
+    const render = (audio:boolean) => renderToStaticMarkup(
+      <EditorialCoverage review={review} sources={[{assetId:"a",input:"indirect",reviewCopy:{clocks:"browser",fps:29.97,audio}}]}
+        ui={(text,args) => text.replace("{{fps}}",String(args?.fps))}/>
+    );
+    expect(render(false)).toContain("Full-duration video copy · 29.97 fps · No audio track");
+    expect(render(true)).toContain("The provider controls internal frame sampling.");
+    expect(render(true)).not.toMatch(/Original media supplied|No audio track|No pictures supplied/);
+  });
   it.each(INTERFACE_LANGUAGE_CODES)("translates only exact scene repair notes in %s", language => {
     const catalog: Record<string, string> = editorReceiptUi[language];
     for (const reason of [

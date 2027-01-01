@@ -1,6 +1,11 @@
 import { twoViewUi } from "./locales/ui-two-view";
 import { numberHoldUi } from "./locales/ui-number-hold";
 import { styleCaptionUi } from "./locales/ui-style-captions";
+import { voicePriceUi } from "./locales/ui-voice-price";
+import { cloudSpeechUi } from "./locales/ui-cloud-speech";
+import { editorialTextUi } from "./locales/ui-editorial-text";
+import { editOutcomesUi } from "./locales/ui-edit-outcomes";
+import { actionTariffUi } from "./locales/ui-action-tariff";
 import { timedMuteUi } from "./locales/ui-timed-mute";
 import { brandSettingsUi } from "./locales/ui-brand-settings";
 import { serviceSettingsUi } from "./locales/ui-service-settings";
@@ -204,6 +209,11 @@ export function loadUiLocale(
       ...nativeRevealUi[code],
       ...nativeMotionUi[code],
       ...editorFontUi[code],
+      ...actionTariffUi[code],
+      ...editorialTextUi[code],
+      ...cloudSpeechUi[code],
+      ...voicePriceUi[code],
+      ...editOutcomesUi[code],
     }));
   if (code !== "en")
     pending = pending.then(catalog => ({

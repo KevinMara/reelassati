@@ -1,16 +1,29 @@
+import { MAX_AI_MEDIA_BYTES } from "@contracts/uploads";
+import { acceptsEditingProfile, executionModel } from "@contracts/model-plan";
 import { delegatesEditChoices } from "@contracts/automatic-direction";
 import { MUTE_PREVIEW, MUTE_RANGE_ERROR, MUTE_SAVED, timedMuteIntent } from "@contracts/timed-mute";
-import { localMuteEdit } from "@/lib/local-mute-edit";
+import { localEditorChange } from "@/lib/local-mute-edit";
+import { literalSummary, literalTarget } from "@/lib/local-literal-edit";
+import { literalCommand } from "@contracts/literal-command";
+import { PLAN_REVIEW } from "@contracts/planning-review";
+import { excludesNewMedia, GENERATION_CHOICE, GENERATION_LABEL, needsSupportingGeneration, NO_GENERATION, STOCK_OFF } from "@contracts/auto-media-choice";
+import { planningFootage } from "@contracts/planning-footage";
+import { activePlanningReview } from "@/lib/planning-review";
+import { planningReviewNote } from "@/lib/planning-review-note";
 import { missingClipSelection, muteSelectionOnly, needsClipSelection } from "@contracts/editor-chat-targets";
 import { editorChatClipLabels } from "@/lib/editor-chat-target";
 import { beginGradeRun } from "@/lib/grade-correction";
+import {
+  recoverableMediaRequests, supportingShotRequests, measuredSupportingVideo,
+  reconcileMediaReceipts, verifiedVideoReceipt,
+} from "@/lib/autonomous-supporting-video";
 import { savedGradeCorrection } from "@contracts/grade-correction";
 import { measureRecordedRhythm, measureRecordedDetails } from "@contracts/source-rhythm";
 import { recordedAudioHolds } from "@/lib/recorded-audio-protection";
 import { measureSourceContacts } from "@contracts/source-contact";
 import { cachedTimelineWaveform, TIMELINE_MEDIA_LIMITS, type TimelineWaveform } from "@/lib/timeline-media";
 import { confirmedEndingNotes } from "@contracts/ending-offer";
-import { appliedEvidence, readDecisionEvidence } from "@contracts/edit-decision-evidence";
+import { appliedEvidence, readDecisionEvidence, type SourceEvidence } from "@contracts/edit-decision-evidence";
 import { sharedCatalogPlanningAssets } from "@contracts/shared-media-catalog";
 import {
   autoEditDirectionInput,
@@ -27,6 +40,7 @@ import {
 } from "@/lib/editor-run-diagnostic";
 import { resolveSharedCatalogAsset } from "@/lib/shared-media-catalog";
 import {
+  creditReceiptSummary,
   mergeCreditReceipt,
   type CreditReceipt,
 } from "@contracts/credit-receipt";
@@ -44,6 +58,7 @@ import { automaticCaptionProtection } from "@contracts/automatic-caption-protect
 import { measureLabelChanges } from "@/lib/measure-label-changes";
 import { ReviewedDialogueFile, useReviewedDialogue } from "./ReviewedDialogueFile";
 import { measureShotLight } from "@/lib/shot-light";
+import { fitPillarbox, measurePillarbox, pillarboxRequestCurrent, type PillarboxFit } from "@/lib/pillarbox-fit";
 import { canSampleTimeline, planningStills } from "@/lib/planning-stills";
 import { copyInputsCurrent, createPlanningCopies } from "@/lib/planning-copies";
 import { captionChoiceCurrent, sameRecordingCaptions, withSelectedCaptions, type ReusableLines } from "@/lib/reuse-source-captions";
@@ -72,9 +87,13 @@ import {
   captionReceiptCoverage,
 } from "@/lib/autonomous-result-receipt";
 import {
-  autonomousCreditEstimate,
+  priceSupportingShots,
+  coverageAfterMediaChoice,
+  supportingShotTotals,
+  supportingShotSelection,
   autonomousSourceReviewCost,
 } from "@/lib/autonomous-credit-estimate";
+import { useSupportingMediaChoice } from "./SupportingMediaChoice";
 import { activeEditorProjects, editorRunKey } from "@/lib/editor-run-lock";
 import { ConciseResponse } from "./ConciseResponse";
 import { useEditorRetryClock } from "./useEditorRetryClock";
@@ -94,6 +113,7 @@ import { publishAutonomousSteps } from "@/lib/autonomous-live-publish";
 import {
   autonomousPlanCacheKey,
   autonomousQuoteKey,
+  optionalMediaQuote,
   createAutonomousPlanCache,
   type AutonomousPlanResult,
 } from "@/lib/autonomous-plan-cache";
@@ -106,8 +126,10 @@ import {
 } from "@/components/ui/dialog";
 import {
   createAutonomousPreparationCache,
+  findSavedAutonomousReview,
   prepareAutonomousSources,
 } from "@/lib/autonomous-preparation";
+import { assertReviewRevision } from "@/lib/review-revision";
 import {
   EDIT_RECIPES,
   auditAutomatedEdit,
@@ -123,7 +145,7 @@ import {
   saveStyleExampleReview,
 } from "@/lib/style-example-preparation";
 import { VIDEO_ANALYSIS_SCHEMA_VERSION } from "@contracts/video-analysis";
-import { editorFailureMessage, editorRateLimitRetryAt } from "@contracts/editor-errors";
+import { editorFailureMessage, editorRateLimitRetryAt, EDIT_WORKSPACE_CHANGED, REFERENCE_UNAVAILABLE } from "@contracts/editor-errors";
 import {
   AUTONOMOUS_SOURCE_REVIEW_FOCUS,
   eligibleAnalyzerOptimization,
@@ -143,7 +165,9 @@ import type {
   EditProject,
   WorkspaceDocument,
 } from "@contracts/workspace";
-import { AI_CREDIT_COSTS, timedCreditCost } from "@contracts/billing";
+import { AI_CREDIT_COSTS, imageCreditCost, timedCreditCost, videoCreditCost } from "@contracts/billing";
+import { editPlanningCredits, REVISION_LABEL } from "@contracts/revision-tariff";
+import { CREDIT_QUOTE_CHANGED } from "@contracts/action-tariff";
 import {
   AUTO_EDIT_DETAIL_LIMIT,
   EDITOR_ASSISTANT_NAME,
@@ -198,24 +222,31 @@ function claimBuild(runKey: string, retryAt: number) {
 }
 
 async function waitForSupportingVideo(
-  jobId: string,
+  jobId: string, projectId: string, op: EditOperation, resume: boolean,
   options: UploadRequestOptions,
   checkpoint: () => void,
-  ui: ReturnType<typeof useUiText>
+  ui: ReturnType<typeof useUiText>,
+  recover?: (receipt: CreditReceipt) => void
 ) {
   const deadline = Date.now() + 20 * 60_000;
   while (Date.now() < deadline) {
-    await new Promise(resolve => setTimeout(resolve, 5000));
+    if (!resume) await new Promise(resolve => setTimeout(resolve, 5000));
+    resume = false;
     checkpoint();
     const polled = await platformApi.videoJob(jobId, options);
     checkpoint();
+    if (recover) {
+      const confirmed = verifiedVideoReceipt(polled, jobId, projectId, op);
+      if (confirmed) recover(confirmed);
+    }
     if (polled.job.status === "failed")
       throw new Error(
         ui(
           "A supporting video failed. Completed assets are saved; retry from your Library."
         )
       );
-    if (polled.asset) return polled.asset;
+    const video = await measuredSupportingVideo(polled, jobId, projectId, op, options.signal);
+    if (video) return video;
   }
   throw new Error(
     ui(
@@ -288,13 +319,13 @@ export function AutonomousEditor({
 }) {
   const ui = useUiText();
   const project = projectWithActiveStyle(savedProject);
-  const { workspace, getWorkspaceSnapshot, updateWorkspace, capabilities } =
+  const { workspace, getWorkspaceSnapshot, updateWorkspace, capabilities, canSubmitForWorkspace } =
     useWorkspace();
   const referenceOwner = workspace.profile.email.toLowerCase();
   const referenceBrand = selectedBrand(referenceOwner);
   const [completedSteps, setCompletedSteps] = useState<string[]>([]);
   const runKey = editorRunKey(referenceOwner, referenceBrand, project.id);
-  const model = "moonshotai/kimi-k3" as const;
+  const model = executionModel(capabilities.specialistModels === true);
   const [style, setStyle] = useState(
     () =>
       eligibleAnalyzerOptimization(
@@ -309,11 +340,14 @@ export function AutonomousEditor({
   const selectedActions = selectedAnalyzerDirection(project, style);
   const grade = gradeScope(project, style);
   const gradeOnly = grade?.range;
-  const clipMute = muteSelectionOnly(style) && selectedClipIds.length > 0;
-  // The full-project review range does not select clips. Only the local
-  // mute control can take a live selection from the timeline in this dialog.
-  const requiresSelection = !clipMute && needsClipSelection({ prompt: style, selectedClipIds: [] });
-  const mute = requiresSelection ? null : clipMute ? "selection" : timedMuteIntent(style, savedProject.duration);
+  const exact = literalTarget(savedProject, workspace.assets, {prompt:style, selectedClipIds});
+  const literal = exact?.edit;
+  const clipMute = !exact && muteSelectionOnly(style) && selectedClipIds.length > 0;
+  // The full-project review range never acts as a clip selection.
+  // Only an explicit local change takes the selected timeline IDs here.
+  const requiresSelection = !exact && !clipMute && needsClipSelection({ prompt: style, selectedClipIds: [] });
+  const mute = exact ? undefined : requiresSelection ? null : clipMute ? "selection" : timedMuteIntent(style, savedProject.duration);
+  const localCommand = !!exact || mute !== undefined;
   const muteLabels = clipMute ? editorChatClipLabels(savedProject.clips, ui) : undefined;
   const muteTitle = muteLabels && selectedClipIds.map(id => muteLabels.get(id)).join(" · ");
   const retryInput = retryActivityId
@@ -435,6 +469,9 @@ export function AutonomousEditor({
   const [savedQuote, setQuote] = useState<{
     key: string;
     cacheKey: string;
+    preparationPaid?: number;
+    recovered?: boolean;
+    sources?: SourceEvidence[];
     minimum: number;
     maximum: number;
     images: number;
@@ -457,6 +494,7 @@ export function AutonomousEditor({
   const captionSources = open && captions && !selectedActions ? sameRecordingCaptions(project, workspace.projects) : [];
   const chosenCaptions = open && captions && !selectedActions ? captionChoice : undefined;
   const [stockOverride, setStockOverride] = useState<boolean>();
+  const [allowNewMedia, setAllowNewMedia] = useState(true);
   // Restore once when opening a specific failed request. Workspace refreshes
   // while the form is open must not overwrite edits made before resubmission.
   const retryKey = open && retryBrief !== undefined ? retryActivityId : undefined;
@@ -482,6 +520,7 @@ export function AutonomousEditor({
       if (retry.ending !== undefined) setAutomaticDuration(retry.ending);
       if (retry.captions !== undefined) setCaptions(retry.captions);
       if (retry.stock !== undefined) setStockOverride(retry.stock);
+      if (retry.generateMedia === false) setAllowNewMedia(false);
       if (retry.duration) setDurationMode(retry.duration.mode);
       if (retry.duration?.mode === "range") {
         setMinimumDuration(String(retry.duration.minimumSeconds));
@@ -490,6 +529,9 @@ export function AutonomousEditor({
     }
   }
   const stockMedia = !gradeOnly && (stockOverride ?? !excludesStockMedia(style));
+  const noMediaInBrief = excludesNewMedia(style);
+  const canChooseGeneration = capabilities.generationChoiceVersion === GENERATION_CHOICE;
+  const generateMedia = allowNewMedia && !noMediaInBrief;
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState("");
   const [finished, setFinished] = useState(false);
@@ -509,6 +551,7 @@ export function AutonomousEditor({
   const [stage, setStage] = useState("");
   const preparationCache = useRef(createAutonomousPreparationCache());
   const [planCache] = useState(createAutonomousPlanCache);
+  const mediaChoice = useSupportingMediaChoice();
   const [planningCopies] = useState(createPlanningCopies);
   const stopped = useRef(false);
   const runController = useRef<AbortController | null>(null);
@@ -536,11 +579,15 @@ export function AutonomousEditor({
       project.clips.some(c => c.assetId === a.id) &&
       (a.kind === "video" || a.kind === "audio")
   );
+  const largeVideos = gradeOnly ? [] : sources.filter(
+    source => source.kind === "video" && source.size > MAX_AI_MEDIA_BYTES
+  );
   const analysisCost = gradeOnly ? 0 : autonomousSourceReviewCost(
     sources,
     project.platform,
     workspace.analyzerReports,
-    getUiLocale()
+    getUiLocale(),
+    { ownerEmail: referenceOwner, brandId: referenceBrand }
   );
   const transcriptCost = 0;
   const unreviewedExamples = gradeOnly ? [] :
@@ -559,13 +606,20 @@ export function AutonomousEditor({
       ),
     0
   );
+  const pricing = capabilities.specialistModels === true;
+  const planningCost = gradeOnly
+    ? editPlanningCredits(project, { prompt: style }, pricing)
+    : AI_CREDIT_COSTS.editPlan;
   const preparationCost =
-    AI_CREDIT_COSTS.editPlan + analysisCost + transcriptCost + styleExampleCost;
+    planningCost + analysisCost + transcriptCost + styleExampleCost;
   // Saves and playhead changes must not invalidate an estimate. Editing inputs do.
-  const cacheOptions = {
+  const recoveryJobs = recoverableMediaRequests(retryActivity);
+  const mediaOptions = {
     model,
+    pricing,
     effort: "max",
     stock: stockMedia,
+    generateMedia,
     style,
     referenceBrief,
     durationMode,
@@ -578,6 +632,11 @@ export function AutonomousEditor({
     useStyleCanvas,
     media: "plan-directed",
   };
+  // A retry can have no more media to buy. A new edit without those same
+  // saved jobs must never inherit its free estimate or its cached proposal.
+  const cacheOptions = recoveryJobs.size
+    ? { ...mediaOptions, mediaRecovery: [...recoveryJobs].sort().join(",") }
+    : mediaOptions;
   const quoteKey = autonomousPlanCacheKey({
     scope: {
       ownerId: referenceOwner,
@@ -592,14 +651,20 @@ export function AutonomousEditor({
     uiLocale: getUiLocale(),
     options: cacheOptions,
   });
-  const quote = savedQuote?.key === quoteKey ? savedQuote : undefined;
-  const estimatePreparationCost =
-    quote && planCache.has(quote.cacheKey) ? 0 : preparationCost;
+  const liveQuote = savedQuote && planCache.has(savedQuote.cacheKey) ? savedQuote : undefined;
+  const omitAllOptional = !generateMedia && !recoveryJobs.size && optionalMediaQuote(liveQuote, quoteKey);
+  const currentQuote = liveQuote?.key === quoteKey ? liveQuote :
+    omitAllOptional && liveQuote ? { ...liveQuote, maximum: 0, images: 0, videos: 0 } : undefined;
+  const estimatePreparationCost = currentQuote ? 0 : preparationCost;
+  const buildPrice = currentQuote && (currentQuote.minimum === currentQuote.maximum
+    ? String(currentQuote.maximum)
+    : `${currentQuote.minimum}–${currentQuote.maximum}`);
   const ready =
     capabilities.ai &&
+    (generateMedia || canChooseGeneration) &&
     capabilities.editPlanTransportVersion === "foreground-v1" &&
     (!reviewedDialogue || capabilities.reviewedDialogueVersion === "text-v1") &&
-    capabilities.editingModel === "moonshotai/kimi-k3" &&
+    acceptsEditingProfile(capabilities) &&
     ((!sources.some(a => a.kind === "video") && !unreviewedExamples.length) ||
       (capabilities.analysis &&
         capabilities.analysisTransportVersion === "foreground-v1" &&
@@ -629,8 +694,8 @@ export function AutonomousEditor({
   // Discard the choice on dismissal, account/brand switch or another retry.
   if (frameChoice && frameChoice !== frameRetryKey) setFrameChoice(undefined);
 
-  async function runLocalMute() {
-    if (!mute || busy || matching || referenceBusy || writing || runController.current ||
+  async function runLocalChange() {
+    if ((!mute && !literal) || busy || matching || referenceBusy || writing || runController.current ||
         !claimBuild(runKey, 0)) return;
     const controller = new AbortController();
     runController.current = controller;
@@ -641,11 +706,12 @@ export function AutonomousEditor({
     setFailure("");
     setStatus(ui("Saving"));
     try {
-      const summary = mute === "selection"
-        ? [ui("Mute audio"), muteTitle?.slice(0, 360)].join(" · ") : ui(MUTE_SAVED, mute);
-      const edit = localMuteEdit({
-        original: savedProject, id: createUuid(), prompt: style, summary, interval: mute,
-        selectedClipIds: clipMute ? selectedClipIds : undefined,
+      const summary = literal ? literalSummary(literal,ui) : mute === "selection"
+        ? [ui("Mute audio"), muteTitle?.slice(0, 360)].join(" · ") : ui(MUTE_SAVED, mute!);
+      const edit = localEditorChange({
+        original: savedProject, id: createUuid(), prompt: style, summary,
+        ...(literal ? {literal} : {interval:mute!}),
+        selectedClipIds: clipMute || literal ? selectedClipIds : undefined,
       });
       await updateWorkspace(current => {
         const ownerEmail = current.profile.email.toLowerCase();
@@ -682,7 +748,7 @@ export function AutonomousEditor({
   }
 
   async function run(quoteOnly = false) {
-    if (mute !== undefined) return;
+    if (localCommand) return;
     if (sampled && (quoteOnly || !canReadFrames)) return;
     if (oversizedField || dialogueBlocked || grade === null) return;
     if (matching || referenceBusy || writing || runController.current) return;
@@ -737,6 +803,7 @@ export function AutonomousEditor({
     setStage(ui("Review"));
     setStatus(ui("Examining your footage…"));
     let takeScope: ReturnType<typeof createVerifiedTakeScope> | undefined;
+    let pendingFit: PillarboxFit | undefined;
     const checkpoint = (
       current: WorkspaceDocument = getWorkspaceSnapshot()
     ) => {
@@ -755,6 +822,8 @@ export function AutonomousEditor({
         assertAnalyzerPreparation(project, latest);
         analyzerSelection(project, style, current);
       }
+      if (pendingFit && !pillarboxRequestCurrent(pendingFit, current, messageId, style))
+        throw new Error(ui("Your edit changed. Please try again with the current timeline."));
       if (takeScope && !takeScope.current(current))
         throw new Error(ui("Your edit changed. Please try again with the current timeline."));
       if (chosenCaptions && !captionChoiceCurrent(project, current.projects, chosenCaptions))
@@ -766,6 +835,9 @@ export function AutonomousEditor({
     let working: EditProject = structuredClone(project);
     const generatedAssets: Asset[] = [];
     const resolvedMedia = new Map<string, string>();
+    const issuedRequests = new Set(recoveryJobs);
+    const recoveredReceipts = new Map<string, CreditReceipt>();
+    let missingMediaReceipt: string | undefined;
     let timelineSaveStarted = false;
     let diagnosticStage: EditorRunStage = "activity-save";
     const messageId = createUuid();
@@ -794,6 +866,7 @@ export function AutonomousEditor({
           captions,
           reviewedDialogue: Boolean(reviewedDialogue),
           stock: stockMedia,
+          ...(canChooseGeneration && !gradeOnly ? { generateMedia } : {}),
         }),
         ...(useFrames ? [{
           label: ui("Edit plan"),
@@ -843,6 +916,7 @@ export function AutonomousEditor({
               preferencesVersion: 2,
               messages: [],
             };
+            chat.messages = reconcileMediaReceipts(chat.messages, recoveredReceipts);
             const previous = chat.messages.find(
               message => message.id === messageId
             );
@@ -863,6 +937,11 @@ export function AutonomousEditor({
               activity: {
                 kind: "auto-edit" as const,
                 ...(decisionEvidence ? {decisionEvidence} : {}),
+                ...((state === "failed" || state === "stopped" || state === "running") && issuedRequests.size
+                  ? { supportingMediaRequests: [...issuedRequests],
+                      ...(missingMediaReceipt && issuedRequests.has(missingMediaReceipt)
+                        ? { missingMediaReceipt } : {}) }
+                  : {}),
                 steps: [...savedSteps],
                 ...(appliedTypes
                   ? { appliedTypes: [...new Set(appliedTypes)] }
@@ -904,9 +983,13 @@ export function AutonomousEditor({
         };
       });
     };
-    const onCreditReceipt = (receipt: CreditReceipt | undefined) => {
+    const onCreditReceipt = (receipt: CreditReceipt | undefined, shotRequest?: string) => {
       if (receipt) receipts = mergeCreditReceipt(receipts, receipt);
-      else receiptsComplete = false;
+      else {
+        // Never mark an earlier, unrelated transport gap as resolved.
+        missingMediaReceipt = receiptsComplete || missingMediaReceipt === shotRequest ? shotRequest : undefined;
+        receiptsComplete = false;
+      }
     };
     try {
       await saveActivity(ui("Building your edit"), "running");
@@ -922,17 +1005,22 @@ export function AutonomousEditor({
       const scope = await captureUploadRequestScope();
       checkpoint();
       if (
+        !canSubmitForWorkspace(scope) ||
         scope.ownerEmail !== destination.ownerEmail ||
         scope.brandId !== destination.brandId
       )
-        throw new Error(
-          ui(
-            "Your account or brand changed before the edit started. Reopen the intended workspace."
-          )
-        );
-      const requestOptions = { scope, signal, onCreditReceipt };
+        throw new Error(EDIT_WORKSPACE_CHANGED);
+      const requestOptions = {
+        scope, signal, onCreditReceipt,
+        quotedFor: { ownerEmail: referenceOwner, brandId: referenceBrand },
+      };
       const copyScope = { ...scope, projectId: project.id };
       const copy = planningCopies.reader(copyScope, useFrames);
+      // The short-lived filmstrip cache has a different size threshold.
+      // Keep at most one smaller, already-verified derivative during this run.
+      const attachReview = capabilities.specialistModels && capabilities.planningReviewVersion===PLAN_REVIEW &&
+        !useFrames && !gradeOnly && !selection && !reviewedDialogue && !project.analyzerOptimization;
+      let freshCopy:{id:string;file:Blob}|undefined;
       if (useFrames && !canSampleTimeline(project, getWorkspaceSnapshot().assets, a => Boolean(copy(a))))
         throw localFrameFailure;
       diagnosticStage = "source-metadata";
@@ -977,6 +1065,21 @@ export function AutonomousEditor({
         project.editStyleTemplate,
         runWorkspace.assets
       );
+      // Unknown duration can resolve to several started minutes. Persist
+      // that measurement, but never start a review above the displayed price.
+      if (measuredSources.length && !gradeOnly) {
+        const measuredReview = useFrames ? 0 : autonomousSourceReviewCost(
+          sources.map(source => runWorkspace.assets.find(asset => asset.id === source.id)!),
+          project.platform, workspace.analyzerReports, getUiLocale(), scope
+        );
+        const measuredExamples = pendingStyleExamples.reduce((sum, { asset }) =>
+          sum + timedCreditCost(asset.duration, AI_CREDIT_COSTS.videoAnalysisPerMinute), 0);
+        if (measuredReview > (useFrames ? 0 : analysisCost) || measuredExamples > styleExampleCost) {
+          setQuote(undefined);
+          planCache.clear();
+          throw new Error(CREDIT_QUOTE_CHANGED);
+        }
+      }
       const keyFor = (current: WorkspaceDocument, base: EditProject) =>
         autonomousPlanCacheKey({
           scope,
@@ -986,7 +1089,8 @@ export function AutonomousEditor({
           savedReports: current.analyzerReports,
           contentLanguage: current.profile.contentLanguage,
           uiLocale: getUiLocale(),
-          options: useFrames ? { ...cacheOptions, sourceMode: "timed-frames" } : cacheOptions,
+          options: useFrames ? { ...cacheOptions, sourceMode: "timed-frames" } :
+            omitAllOptional ? { ...cacheOptions, generateMedia: true } : cacheOptions,
         });
       let expectedReports = workspace.analyzerReports;
       let expectedProject = project;
@@ -996,15 +1100,42 @@ export function AutonomousEditor({
         const base = current.projects.find(p => p.id === project.id);
         return Boolean(base && keyFor(current, base) === cacheKey);
       };
+      // Before any new paid work or cached-plan use, confirm the stored
+      // revision behind each zero-cost review. Never silently re-purchase it.
+      const reviewedWebm: { id: string; version: string }[] = [];
+      if (!gradeOnly) for (const asset of sources) {
+        const saved = findSavedAutonomousReview(
+          asset, project.platform, expectedReports, true, getUiLocale(), scope
+        );
+        if (!saved?.sourceAnalysis) continue;
+        await assertReviewRevision(asset, saved.sourceAnalysis, scope, signal, checkpoint);
+        if (!useFrames && !selection && asset.size > TIMELINE_MEDIA_LIMITS.videoBytes &&
+            asset.contentType === "video/webm" && !copy(asset))
+          reviewedWebm.push({ id: asset.id, version: saved.sourceAnalysis.sourceVersion });
+        if (!inputsStillCurrent())
+          throw new Error(ui("Your edit changed. Please try again with the current timeline."));
+      }
       const cached = useFrames ? undefined : planCache.read(cacheKey);
+      // Reusing a completed plan must never turn into a second purchase if
+      // the source, project or account changed during the preflight.
+      if (!useFrames && currentQuote && (!cached || !inputsStillCurrent())) {
+        planCache.clear();
+        setQuote(undefined);
+        throw new Error(ui("Your edit changed. Please try again with the current timeline."));
+      }
       let verifiedRepeat = cached?.verifiedRepeat ?? false;
       let unverifiedPictures: string[] = [];
       let result: AutonomousPlanResult;
       let recordingHolds: string[] = [];
+      const allowFit = !retryActivityId && !useFrames && !gradeOnly && !selection &&
+        !reviewedDialogue && !chosenCaptions && !referenceBrief && !project.editStyleTemplate &&
+        automaticDuration && durationMode === "none" && delegatesEditChoices(style);
+      let pillarboxFit: PillarboxFit | undefined;
       if (cached && inputsStillCurrent()) {
         working = cached.working;
         result = cached.result;
         recordingHolds = cached.recordingHolds ?? [];
+        if (allowFit) pillarboxFit = cached.pillarboxFit;
         if (verifiedRepeat === "takes")
           takeScope = createVerifiedTakeScope(expectedProject, working, runWorkspace.assets, expectedReports);
       } else {
@@ -1032,6 +1163,7 @@ export function AutonomousEditor({
               }
             : undefined,
           reviewLanguage: getUiLocale(),
+          reviewScope: scope,
           context: JSON.stringify([
             destination,
             workspace.profile.contentLanguage,
@@ -1095,8 +1227,11 @@ export function AutonomousEditor({
               false,
               onCreditReceipt,
               (file, duration) => {
-                if (!signal.aborted && mounted.current)
+                if (!signal.aborted && mounted.current) {
                   planningCopies.remember(asset, copyScope, file, duration);
+                  if (attachReview && asset.size>MAX_AI_MEDIA_BYTES && asset.duration &&
+                      Math.abs(asset.duration-duration)<=.15) freshCopy={id:asset.id,file};
+                }
               }
             );
             activeSourceRequest = undefined;
@@ -1243,7 +1378,14 @@ export function AutonomousEditor({
         // A broad direction still needs picture evidence. Keep the original
         // text for planner instructions, budget rules, activity and retries.
         const automaticChoices = !gradeOnly && delegatesEditChoices(style);
+        let checkPillarbox = false;
         let titleSurfaces: import("@contracts/title-surface").TitleSurfaces | undefined;
+        const reviewStrip = reviewedWebm.length === 1
+          ? await import("@/lib/review-strip").then(
+              module => module.createReviewStrip(reviewedWebm[0], scope, checkpoint),
+              () => undefined
+            )
+          : undefined;
         const [measuredLabelChanges, shotLight, sourceStills, answerHold] = await Promise.all([
           automaticChoices ? measureLabelChanges(working, runWorkspace.assets, signal,
             automaticDuration && durationMode === "none" &&
@@ -1251,11 +1393,13 @@ export function AutonomousEditor({
             referenceBrief === (working.referenceStyleBrief ?? ""),
             (id, wave) => { readyWaves.set(id, wave); }) : [],
           automaticChoices && !referenceBrief
-            ? measureShotLight(working, runWorkspace.assets, signal, undefined, value => { titleSurfaces = value; })
+            ? measureShotLight(working, runWorkspace.assets, signal, undefined,
+                value => { titleSurfaces = value; },
+                allowFit ? () => { checkPillarbox = true; } : undefined)
             : "",
           useFrames
             ? planningStills(working, runWorkspace.assets, signal, undefined, "timed-frames", gradeOnly, copy)
-            : planningStills(working, runWorkspace.assets, signal, undefined, undefined, undefined, copy, automaticChoices && !selection),
+            : planningStills(working, runWorkspace.assets, signal, undefined, undefined, undefined, copy, automaticChoices && !selection, reviewStrip?.read),
           automaticChoices && automaticDuration && durationMode === "none" && !reviewedDialogue &&
               !referenceBrief && !chosenCaptions && !project.transcript.length && project.clips.length === 1
             ? measureAnswerHold(working, runWorkspace.assets, signal, a =>
@@ -1263,6 +1407,7 @@ export function AutonomousEditor({
             : [],
         ]);
         checkpoint();
+        reviewStrip?.assertCurrent();
         if (useFrames && !sourceStills.length) throw localFrameFailure;
         const stationaryHold = useFrames && automaticChoices && automaticDuration &&
           durationMode === "none" && !reviewedDialogue && !referenceBrief &&
@@ -1309,8 +1454,15 @@ export function AutonomousEditor({
         const planningProject = captions && !selection && !gradeOnly
           ? prepareStyleCaptions(working, style, unverifiedPictures).project
           : working;
+        const planningReview=attachReview?await activePlanningReview(
+          planningProject,runWorkspace.assets,expectedReports,scope,getUiLocale(),
+          a=>freshCopy?.id===a.id?freshCopy.file:copy(a),signal
+        ):undefined;
+        checkpoint();
+        checkCopyInputs();
         result = await platformApi.generateEditPlan(
           {
+            acceptedCredits: planningCost,
             project: planningProject,
             ...(useFrames ? { sourceMode: "timed-frames" as const } : {}),
             ...(measuredLabelChanges.length ? { measuredLabelChanges } : {}),
@@ -1335,10 +1487,11 @@ export function AutonomousEditor({
                     captions ? "Caption only when selected and verified against speech." : "Do not add captions.",
                     referenceBrief ? "Reference style evidence: " + referenceBrief + ". " + REFERENCE_REVIEW_LIMITS : "",
                   ].filter(Boolean).join("\n")
-              : `AUTONOMOUS COMPLETE EDIT. Style: ${style.trim() || AUTOMATIC_EDIT_DIRECTION}. Reference style evidence: ${referenceBrief || "No reference supplied"}. ${durationDirection} ${referenceBrief ? REFERENCE_REVIEW_LIMITS + " " : ""}Brand: ${workspace.brandKit.name}; voice: ${workspace.brandKit.voice}; audience: ${workspace.brandKit.audience}. Review observations in project.sourceReviews use SOURCE timestamps; map them through each clip inPoint/start/speed before editing. Use project.sourceReviews for the recorded footage evidence and project.libraryMedia for eligible Library sources. Build the story form that fits this footage and brief; deliver its opening promise and meaningful ending without forcing an advertising structure. Remove only verified dead space or a demonstrably redundant take. Preserve complete speech, intentional repetition, meaningful pauses and every locked clip. Never call speech silence. Evaluate each retained occurrence on the supplied current timeline and do not cut an already removed passage again. ${captions ? "Use existing/transcribed words for captions; never fabricate spoken dialogue." : "Do not add captions."} Use editable graphic operations for motivated text, callouts, counters, arrows and highlights. Keep them clear of faces and existing source captions. Do not duplicate burned-in captions. Reuse appropriate library media. Choose supporting images and video shots from the story and actual coverage gaps, subject to every explicit user restriction. Use broll operations with parameters.prompt and parameters.mediaKind. Each generated image is 1K and each generated video is 5 seconds; fit the requested insert to its usable length. Prefer relevant licensed stock or owned footage when it achieves the intended picture. The user brief controls generation permission. If it excludes paid or generated media, use existing media and editable graphics only. Never treat these general editing instructions as overriding that restriction. Mark a generated shot parameters.optional=true only if the core story remains complete without it; required coverage is optional=false. This distinction informs the estimate, never a media quota. Do not add decorative filler just to spend credits. No new voiceover or unpriced generation. For audio, duck existing music under speech. Include executable parameters for every operation.${shotLight}`,
+              : `AUTONOMOUS COMPLETE EDIT. Style: ${style.trim() || AUTOMATIC_EDIT_DIRECTION}. Reference style evidence: ${referenceBrief || "No reference supplied"}. ${durationDirection} ${referenceBrief ? REFERENCE_REVIEW_LIMITS + " " : ""}Brand: ${workspace.brandKit.name}; voice: ${workspace.brandKit.voice}; audience: ${workspace.brandKit.audience}. Review observations in project.sourceReviews use SOURCE timestamps; map them through each clip inPoint/start/speed before editing. Use project.sourceReviews for the recorded footage evidence and project.libraryMedia for eligible Library sources. Build the story form that fits this footage and brief; deliver its opening promise and meaningful ending without forcing an advertising structure. Remove only verified dead space or a demonstrably redundant take. Preserve complete speech, intentional repetition, meaningful pauses and every locked clip. Never call speech silence. Evaluate each retained occurrence on the supplied current timeline and do not cut an already removed passage again. ${captions ? "Use existing/transcribed words for captions; never fabricate spoken dialogue." : "Do not add captions."} Use editable graphic operations for motivated text, callouts, counters, arrows and highlights. Keep them clear of faces and existing source captions. Do not duplicate burned-in captions. ${stockMedia ? "" : STOCK_OFF + " "}${generateMedia ? "Reuse appropriate library media. Choose supporting images and video shots from the story and actual coverage gaps, subject to every explicit user restriction. Use broll operations with parameters.prompt and parameters.mediaKind. Each generated image is 1K and each generated video is 5 seconds; fit the requested insert to its usable length. Prefer existing eligible footage when it achieves the intended picture. The user brief controls generation permission. If it excludes paid or generated media, use existing media and editable graphics only. Never treat these general editing instructions as overriding that restriction. Mark a generated shot parameters.optional=true only if the core story remains complete without it; required coverage is optional=false. This distinction informs the estimate, never a media quota. Do not add decorative filler just to spend credits." : NO_GENERATION} No new voiceover or unpriced generation. For audio, duck existing music under speech. Include executable parameters for every operation.${shotLight}`,
             model,
             stock: stockMedia,
             catalogMedia: stockMedia,
+            ...(!generateMedia ? { generateMedia: false } : {}),
             captionStyling: captions && !selection,
             contentReview: true,
             transitionPlanning: !gradeOnly && !selection,
@@ -1347,7 +1500,7 @@ export function AutonomousEditor({
             selectedClipIds: [],
             range: gradeOnly ?? { start: 0, end: working.duration },
           },
-          requestOptions
+          requestOptions,planningReview
         );
         activeSourceRequest = undefined;
         checkpoint();
@@ -1365,8 +1518,13 @@ export function AutonomousEditor({
             !selection && !chosenCaptions && !verifiedRepeat && !result.stockMedia?.length)
           recordingHolds = recordedAudioHolds(working, runWorkspace.assets, style, result.changes,
             a => readyWaves.get(a.id) ?? cachedTimelineWaveform(a));
-        if (useFrames) savedSteps.push(ui("K3 planned from sampled frames."));
-        else if (inputsStillCurrent()) planCache.write(cacheKey, working, result, verifiedRepeat, recordingHolds);
+        if (checkPillarbox && allowFit && !verifiedRepeat && !result.stockMedia?.length &&
+            !result.captionTreatment && !result.qualityReview?.withdrawn?.length && inputsStillCurrent()) {
+          pillarboxFit = await measurePillarbox(working, runWorkspace.assets, style, result.changes, messageId, signal);
+          checkpoint();
+        }
+        if (useFrames) savedSteps.push(ui("Reel planned from sampled frames."));
+        else if (inputsStillCurrent()) planCache.write(cacheKey, working, result, verifiedRepeat, recordingHolds, pillarboxFit);
       }
       checkpoint();
       if (selection) {
@@ -1506,14 +1664,32 @@ export function AutonomousEditor({
         planCache.clear();
       // Price the validated execution plan. An invalid draft must never be
       // presented as ready, and omitted operations must not buy unused media.
-      const estimate = autonomousCreditEstimate(
-        changesToApply,
-        preparationCost
+      // Preparation has already run. Quote only work still ahead of Build.
+      diagnosticStage = "supporting-media";
+      const videoRequests = supportingShotRequests(
+        changesToApply, scope, project, mediaOptions, issuedRequests
       );
-      const { images, videos } = estimate;
-      if (!useFrames) setQuote({
+      const imageRequests = supportingShotRequests(
+        changesToApply, scope, project, mediaOptions, issuedRequests, "image"
+      );
+      const prospective = changesToApply.filter(op =>
+        !videoRequests.reused.has(op.id) && !imageRequests.reused.has(op.id)
+      );
+      const offered = priceSupportingShots(prospective, pricing);
+      const estimate = supportingShotTotals(offered);
+      const excludeOptional = omitAllOptional && !useFrames && Boolean(cached);
+      if (!generateMedia && offered.length && (!excludeOptional || estimate.minimum !== 0))
+        throw new Error(ui("Your edit changed. Please try again with the current timeline."));
+      // Use the returned ledger receipts, never a forecast, for past spend.
+      const paid = creditReceiptSummary(receipts);
+      const preparationPaid = cached ? currentQuote?.preparationPaid :
+        receiptsComplete && receipts.length && !paid.reserved ? paid.credits : undefined;
+      if (!useFrames && !excludeOptional) setQuote({
         cacheKey,
         key: autonomousQuoteKey(cacheKey),
+        preparationPaid,
+        recovered: videoRequests.reused.size > 0 || imageRequests.reused.size > 0,
+        sources: decisionEvidence?.sources,
         ...estimate,
       });
       if (quoteOnly) {
@@ -1544,10 +1720,54 @@ export function AutonomousEditor({
         setStatus(previewStatus);
         return;
       }
+      // Pricing a plan does not authorize an additional media purchase. Keep
+      // the prepared plan until the decision, including for a direct Build.
+      let skipped = new Set<string>();
+      let chosenCoverage = result.editorialCoverage;
+      if (offered.length) {
+        checkpoint();
+        if (!inputsStillCurrent())
+          throw new Error(ui("Your edit changed. Please try again with the current timeline."));
+        const choice = excludeOptional
+          ? { selected: new Set<string>(), acceptedCredits: 0 }
+          : await mediaChoice.choose(offered, preparationPaid, signal);
+        checkpoint();
+        if (!choice) {
+          const cancelled = ui("No new media requested. The timeline is unchanged.");
+          await saveActivity(cancelled, "stopped");
+          checkpoint();
+          setStatus(cancelled);
+          onOpenChange(true);
+          return;
+        }
+        await verifyUploadRequestScope(scope);
+        checkpoint();
+        if (!inputsStillCurrent())
+          throw new Error(ui("Your edit changed. Please try again with the current timeline."));
+        skipped = supportingShotSelection(
+          prospective, offered, choice.selected, choice.acceptedCredits, pricing
+        );
+        if (skipped.size) {
+          chosenCoverage = coverageAfterMediaChoice(
+            result.editorialCoverage, changesToApply, skipped, ui("Optional shots skipped")
+          );
+          changesToApply = changesToApply.filter(op => !skipped.has(op.id));
+          if (selection) assertAnalyzerOperations(selection, changesToApply);
+          editorialCoverage = reviewAppliedEditorialCoverage(
+            chosenCoverage, working, currentPlanningContext, changesToApply,
+            [...runWorkspace.assets, ...sharedCatalogPlanningAssets(result.sharedCatalog ?? [])],
+            decisionEvidence?.sources
+          );
+        }
+      }
+      const { images, videos } = supportingShotTotals(offered.filter(shot => !skipped.has(shot.id)));
+      const skippedLabel = skipped.size
+        ? ui("Optional shots skipped") + " · " + skipped.size : undefined;
       // Recovery covers local validation only, not already-started media jobs
       // or partially published timelines that need their own execution ledger.
       planCache.clear();
       const withheld = new Set([
+        ...skipped,
         ...(receiptReview.omittedSounds ?? []).filter(c => c.missingGraphic).map(c => c.operationId),
         ...(receiptReview.omittedPauses ?? []),
         ...(receiptReview.omittedPictureCuts ?? []),
@@ -1558,6 +1778,10 @@ export function AutonomousEditor({
         working.frameRate === project.frameRate)) && !changesToApply.length && !preparationCategories.length) {
         editorialCoverage = captionReceiptCoverage(editorialCoverage, blockedText, rejectedCaptions);
         const receipt = autonomousResultReceipt("", [], receiptReview, ui, editorialCoverage, result.stockReview, adjustment);
+        if (skippedLabel) {
+          receipt.details.unshift(skippedLabel);
+          receipt.summary = ui("No changes made");
+        }
         decisionEvidence = appliedEvidence(decisionEvidence, working.clips, [], []);
         await saveActivity(receipt.summary, receipt.status, [], undefined, receipt.details, endingNotes, editorialCoverage);
         setFinished(true);
@@ -1664,42 +1888,112 @@ export function AutonomousEditor({
       }
       let imagesUsed = 0;
       let videosUsed = 0;
+      // The page can disappear between a successful provider call and its
+      // receipt. Persist the opaque request key before permitting the debit.
+      // A reopened running activity becomes stopped. Only an explicit Retry
+      // can read its result, and it cannot create a job for this key.
+      const rememberPurchase = async (id: string) => {
+        const currentKey = () => {
+          const current = getWorkspaceSnapshot();
+          const base = current.projects.find(p => p.id === project.id);
+          if (!base) throw new Error(ui("Your edit changed. Please try again with the current timeline."));
+          return keyFor(current, base);
+        };
+        const before = currentKey();
+        const priorGap = missingMediaReceipt;
+        if (receiptsComplete) missingMediaReceipt = id;
+        try {
+          await saveActivity(ui("Building your edit"), "running");
+          checkpoint();
+          await verifyUploadRequestScope(scope);
+          checkpoint();
+          const saved = getWorkspaceSnapshot().projects.find(p => p.id === project.id)
+            ?.editorChat?.messages.find(m => m.id === messageId);
+          if (!canSubmitForWorkspace(scope) || currentKey() !== before || saved?.status !== "running" ||
+              !saved.activity?.supportingMediaRequests?.includes(id))
+            throw new Error(ui("Your edit changed. Please try again with the current timeline."));
+        } catch (error) {
+          // This caller has not submitted a provider request.
+          issuedRequests.delete(id);
+          throw error;
+        } finally {
+          missingMediaReceipt = priorGap;
+        }
+      };
       for (const op of changesToApply) {
         checkpoint();
         if (
-          op.type !== "broll" ||
-          op.parameters?.assetId ||
+          !generateMedia ||
+          !needsSupportingGeneration(op) ||
           !op.parameters?.prompt
         )
           continue;
         let asset: Asset | undefined;
-        if (op.parameters.mediaKind === "video" && videosUsed < videos) {
-          videosUsed++;
-          setStatus(ui("Generating supporting video {{current}}/{{total}}…", { current: videosUsed, total: videos }));
-          const created = await platformApi.createVideo(
-            {
-              requestId: createUuid(),
-              assetName: op.label,
-              prompt: op.parameters.prompt,
-              duration: 5,
-              aspectRatio: working.aspectRatio,
-              resolution: "720p",
-              generateAudio: false,
-              projectId: project.id,
-              rightsConfirmed: true,
-              referenceContainsRealPerson: false,
-              realPersonConsentConfirmed: false,
+        const reuse = videoRequests.reused.get(op.id);
+        if (op.parameters.mediaKind === "video" && (reuse || videosUsed < videos)) {
+          const requestId = reuse ?? videoRequests.fresh(op.id);
+          // Keep the handle even if a submitted response is lost. A recovered
+          // charge belongs to its original activity, never the retry total.
+          issuedRequests.add(requestId);
+          const videoOptions = {
+            ...requestOptions,
+            onCreditReceipt(receipt: CreditReceipt | undefined) {
+              if (receipt?.status === "released") issuedRequests.delete(requestId);
+              if (!reuse) onCreditReceipt(receipt, requestId);
             },
-            requestOptions
+          };
+          if (!reuse) {
+            await rememberPurchase(requestId);
+            videosUsed++;
+            setStatus(ui("Generating supporting video {{current}}/{{total}}…", { current: videosUsed, total: videos }));
+            const created = await platformApi.createVideo(
+              {
+                requestId,
+                acceptedCredits: videoCreditCost({
+                  duration: 5, resolution: "720p", generateAudio: false, continuation: false,
+                }, pricing),
+                assetName: op.label,
+                prompt: op.parameters.prompt,
+                duration: 5,
+                aspectRatio: working.aspectRatio,
+                resolution: "720p",
+                generateAudio: false,
+                projectId: project.id,
+                rightsConfirmed: true,
+                referenceContainsRealPerson: false,
+                realPersonConsentConfirmed: false,
+              },
+              videoOptions
+            ).catch(error => {
+              // No accepted job exists after an explicit rejection. A lost
+              // response, in contrast, must keep its recovery handle.
+              if (error instanceof PlatformApiError && error.generationRejected)
+                issuedRequests.delete(requestId);
+              throw error;
+            });
+            checkpoint();
+            if (created.job.id !== requestId) throw new Error("Supporting job changed.");
+          }
+          asset = await waitForSupportingVideo(
+            requestId, project.id, op, !!reuse, videoOptions, checkpoint, ui,
+            reuse ? receipt => recoveredReceipts.set(requestId, receipt) : undefined
           );
-          checkpoint();
-          asset = await waitForSupportingVideo(created.job.id, requestOptions, checkpoint, ui);
-        } else if (op.parameters.mediaKind !== "video" && imagesUsed < images) {
-          imagesUsed++;
-          setStatus(ui("Generating supporting image {{current}}/{{total}}…", { current: imagesUsed, total: images }));
+        } else if (op.parameters.mediaKind === "image" &&
+                   (imageRequests.reused.has(op.id) || imagesUsed < images)) {
+          const recover = imageRequests.reused.get(op.id);
+          const requestId = recover ?? imageRequests.fresh(op.id);
+          issuedRequests.add(requestId);
+          if (!recover) {
+            await rememberPurchase(requestId);
+            imagesUsed++;
+            setStatus(ui("Generating supporting image {{current}}/{{total}}…", { current: imagesUsed, total: images }));
+          } else setStatus(ui("Supporting shots"));
+          let recovered: CreditReceipt | undefined;
           asset = await platformApi.generateImage(
             {
-              requestId: createUuid(),
+              requestId,
+              ...(recover ? { recoverOnly: true as const } : {}),
+              acceptedCredits: imageCreditCost("1K", pricing),
               prompt: op.parameters.prompt,
               assetName: op.label,
               aspectRatio: working.aspectRatio,
@@ -1708,9 +2002,48 @@ export function AutonomousEditor({
               referenceContainsRealPerson: false,
               realPersonConsentConfirmed: false,
             },
-            requestOptions
-          );
+            {
+              ...requestOptions,
+              onCreditReceipt(receipt) {
+                if (receipt?.status === "released") issuedRequests.delete(requestId);
+                if (!recover) onCreditReceipt(receipt,requestId);
+                else recovered = receipt;
+              }
+            }
+          ).catch(error => {
+            if (error instanceof PlatformApiError && error.generationRejected)
+              issuedRequests.delete(requestId);
+            throw error;
+          });
           checkpoint();
+          if (recover) {
+            if (recovered?.status !== "settled" || recovered.credits !== imageCreditCost("1K", pricing) ||
+                asset.kind !== "image" || asset.status !== "ready" ||
+                asset.provenance?.origin !== "ai-generated" || !asset.id)
+              throw new Error(CREDIT_QUOTE_CHANGED);
+            recoveredReceipts.set(requestId,recovered);
+            // A charge receipt may outlive the file. Do not silently restore a
+            // stale Library row or place a missing picture into the timeline.
+            const file = await platformApi.downloadAssetBlob(asset.id, signal, {
+              scope, maxBytes: asset.size, onVersion: () => undefined,
+            }).catch(async cause => {
+              checkpoint();
+              await verifyUploadRequestScope(scope);
+              if (cause?.status === 401 || cause?.status === 403) throw cause;
+              throw new Error(REFERENCE_UNAVAILABLE);
+            });
+            checkpoint();
+            const {imageDescription} = await import("@contracts/image-container");
+            const actual = imageDescription(new Uint8Array(await file.arrayBuffer()));
+            checkpoint();
+            if (!actual || actual.type !== asset.contentType || file.size !== asset.size ||
+                actual.width !== asset.width || actual.height !== asset.height)
+              throw new Error(REFERENCE_UNAVAILABLE);
+            // Keep any Library rename or move, but retain the dimensions
+            // verified above even if the original response never arrived.
+            const saved = getWorkspaceSnapshot().assets.find(a => a.id === asset!.id);
+            asset = { ...(saved ?? asset), width: actual.width, height: actual.height };
+          }
         }
         if (asset) {
           generatedAssets.push(asset);
@@ -1732,7 +2065,10 @@ export function AutonomousEditor({
       diagnosticStage = "apply";
       setStatus(ui("Applying the edit to your timeline…"));
       setStage(ui("Timeline"));
-      const allAssets = [...runWorkspace.assets, ...generatedAssets];
+      // After a reload the unmeasured Library row can precede this freshly
+      // measured version of the same paid asset. Keep the latest metadata.
+      const allAssets = [...new Map([...runWorkspace.assets, ...generatedAssets]
+        .map(asset => [asset.id, asset])).values()];
       let executable = changesToApply.map(op =>
         resolvedMedia.has(op.id)
           ? {
@@ -1762,7 +2098,7 @@ export function AutonomousEditor({
           catalogReview.omitted
         );
         editorialCoverage = gradeOnly ? undefined : reviewAppliedEditorialCoverage(
-          result.editorialCoverage,
+          chosenCoverage,
           working,
           buildEditPlanningContext(working, allAssets),
           executable,
@@ -1808,6 +2144,17 @@ export function AutonomousEditor({
           appliedOperations.push({ type: operation.type });
         }
       );
+      // This is a local presentation change. Do not edit the signed proposal
+      // or attach a provider approval to the border measurement.
+      if (pillarboxFit && inputsStillCurrent() &&
+          pillarboxRequestCurrent(pillarboxFit, getWorkspaceSnapshot(), messageId, style)) {
+        const fitted = fitPillarbox(working, allAssets, pillarboxFit, executable);
+        if (fitted !== working) {
+          working = fitted;
+          pendingFit = pillarboxFit;
+          appliedOperations.push({ type: "style" });
+        }
+      }
       if (!selection && captions && !chosenCaptions) {
         const placed = placeFreshAutomaticCaptions(project, working, allAssets, style, checkpoint);
         if (placed !== working) {
@@ -1843,7 +2190,7 @@ export function AutonomousEditor({
       // When the saved scene evidence is incomplete a generated description
       // may attribute a sampled decision to an unavailable video review.
       // Keep the factual steps, applied categories and coverage warning.
-      const withholdDraft = adjustment || recordingHolds.length || omittedCaption ||
+      const withholdDraft = skipped.size || pendingFit || adjustment || recordingHolds.length || omittedCaption ||
         (useFrames && editorialCoverage?.status === "partial");
       const receipt = autonomousResultReceipt(
         correction || withholdDraft ? "" : result.summary,
@@ -1854,6 +2201,8 @@ export function AutonomousEditor({
         result.stockReview,
         adjustment
       );
+      if (skippedLabel) receipt.details.unshift(skippedLabel);
+      if (pendingFit) receipt.details.push(ui("Enlarged the picture by trimming only the black side borders."));
       steps.push({
         label:
           receipt.status === "partial"
@@ -1869,6 +2218,7 @@ export function AutonomousEditor({
         update: updateWorkspace,
         checkpoint,
         onStep: (label, index) => {
+          if (index === steps.length - 1) pendingFit = undefined;
           takeScope?.advance(steps[index].project);
           savedSteps.push(label);
           setCompletedSteps([...savedSteps]);
@@ -1922,11 +2272,15 @@ export function AutonomousEditor({
       const retryFrames = !signal.aborted && e === localFrameFailure &&
         receiptsComplete && !receipts.length && frameOrigin &&
         retryActivity?.id === frameOrigin.id;
+      const reason = editorFailureMessage(e);
+      const missingShotResult = diagnosticStage === "supporting-media" && missingMediaReceipt &&
+        issuedRequests.has(missingMediaReceipt) && reason === "Reel is unavailable right now. Please try again.";
       const failureText = stopReceipt?.text ??
         (retryFrames ? "Could not read all the frames on this device. You can try sampled frames again." :
           lostStatement ? "This cut leaves out part of the comparison between then and now." :
           coverageFailure ? frameCoverageError :
-          e instanceof Error && e.message === gradeScopeError ? gradeScopeError : editorFailureMessage(e));
+          missingShotResult ? "The edit result didn't arrive. Check your connection and reopen the project before trying again." :
+          e instanceof Error && e.message === gradeScopeError ? gradeScopeError : reason);
       rateLimitRetryAt = signal.aborted ? undefined : editorRateLimitRetryAt(e);
       if (retryFrames || (!signal.aborted && localSpeechFailure && e === localSpeechFailure))
         sampledRetryOf = frameOrigin?.id;
@@ -1953,7 +2307,7 @@ export function AutonomousEditor({
       }
     }
   }
-  const activity = mute === undefined && busy && !finished && !failure && (
+  const activity = !localCommand && busy && !finished && !failure && (
     <section
       aria-label={ui("Auto-edit activity")}
       className="reel-activity space-y-3 py-3"
@@ -2005,6 +2359,7 @@ export function AutonomousEditor({
   return (
     <>
       {activityHost && activity && createPortal(activity, activityHost)}
+      {mediaChoice.dialog}
       <Dialog open={open} onOpenChange={onOpenChange}>
         <DialogContent className="auto-edit-dialog max-h-[88dvh] overflow-y-auto sm:max-w-2xl">
           <DialogTitle>{ui("Auto-edit")}</DialogTitle>
@@ -2117,7 +2472,7 @@ export function AutonomousEditor({
                         value={style}
                         onChange={e => {
                           setStyle(e.target.value);
-                          if (mute !== undefined || timedMuteIntent(e.target.value, savedProject.duration) !== undefined) {
+                          if (localCommand || literalCommand(e.target.value) || timedMuteIntent(e.target.value, savedProject.duration) !== undefined) {
                             setFailure("");
                             setStatus("");
                             setFinished(false);
@@ -2129,7 +2484,7 @@ export function AutonomousEditor({
                         className="mt-2 w-full rounded-lg border border-border bg-background p-2.5 text-xs leading-relaxed"
                       />
                     </label>
-                    {mute === undefined && <>
+                    {!localCommand && <>
                     <div className="mt-2 flex gap-2">
                       {(["presets", "options"] as const).map(panel => (
                         <button
@@ -2315,6 +2670,28 @@ export function AutonomousEditor({
                           />
                           {ui("Stock media")}
                         </label>
+                        {canChooseGeneration && !gradeOnly && (
+                          <label className="mt-3 flex items-start gap-2 text-sm">
+                            <input
+                              className="mt-1 shrink-0"
+                              disabled={busy || noMediaInBrief}
+                              type="checkbox"
+                              checked={generateMedia}
+                              onChange={event => setAllowNewMedia(event.target.checked)}
+                            />
+                            <span>
+                              {ui(GENERATION_LABEL)}
+                              {generateMedia && (
+                                <span className="mt-0.5 block text-xs text-muted-foreground">
+                                  {ui("Image")} 1K · {imageCreditCost("1K", pricing)} {ui("credits")}
+                                  {" · "}{ui("Video")} 720p · 5 s · {videoCreditCost({
+                                    duration: 5, resolution: "720p", generateAudio: false, continuation: false,
+                                  }, pricing)} {ui("credits")}
+                                </span>
+                              )}
+                            </span>
+                          </label>
+                        )}
                       </div>
                     )}
                     </>}
@@ -2322,21 +2699,25 @@ export function AutonomousEditor({
                 </div>
               </div>
               <div className="space-y-2">
-                {mute === null ? (
+                {exact?.problem ? (
+                  <p role="alert" className="text-sm text-destructive">{ui(exact.problem)}</p>
+                ) : mute === null ? (
                   <p role="alert" className="text-sm text-destructive">
                     {requiresSelection
                       ? ui("{{name}} editing chat", { name: EDITOR_ASSISTANT_NAME }) + " · " + ui(missingClipSelection)
                       : ui(MUTE_RANGE_ERROR)}
                   </p>
-                ) : mute ? (
+                ) : mute || literal ? (
                   <button type="button" disabled={busy || matching || referenceBusy || Boolean(writing)}
-                    onClick={() => void runLocalMute()}
+                    onClick={() => void runLocalChange()}
                     className="ai-magic flex w-full items-center justify-center gap-2 rounded-lg px-3 py-2.5 text-sm font-medium disabled:opacity-40">
                     {busy && <Loader2 className="h-4 w-4 animate-spin" />}
-                    {mute === "selection" ? <>
-                      <span className="min-w-0 truncate" title={muteTitle}>{ui("Mute audio")} · {muteTitle}</span>
+                    {literal || mute === "selection" ? <>
+                      <span className="min-w-0 truncate" title={muteTitle}>
+                        {literal ? literalSummary(literal,ui) : ui("Mute audio")+" · "+muteTitle}
+                      </span>
                       <span className="shrink-0">0 {ui("credits")}</span>
-                    </> : ui(MUTE_PREVIEW, mute)}
+                    </> : ui(MUTE_PREVIEW, mute!)}
                   </button>
                 ) : <>
                 {missingDialogue && (
@@ -2363,6 +2744,27 @@ export function AutonomousEditor({
                     })}
                   </p>
                 )}
+                {largeVideos.length > 0 && !sampled && (
+                  <p className="text-xs leading-relaxed text-muted-foreground">
+                    {capabilities.specialistModels && capabilities.planningReviewVersion === PLAN_REVIEW &&
+                      !reviewedDialogue && !project.analyzerOptimization && largeVideos.length === 1 &&
+                      planningFootage(project).ordered.length === 1
+                      ? ui("Planning can reuse the full-length review copy, including any audio. Stills alone have no sound.")
+                      : ui("Large videos are reviewed with any audio. Planning uses the review and any available stills. Stills have no sound.")}
+                    {!busy && !failure && currentQuote && largeVideos.map(asset => {
+                      const source = currentQuote.sources?.find(item => item.assetId === asset.id);
+                      const input = source?.input;
+                      if (input !== "stills" && input !== "indirect") return null;
+                      const details = [
+                        ...(source?.reviewCopy ? [planningReviewNote(source.reviewCopy, ui)] : []),
+                        ...(input === "stills" ? [ui("Sampled frames supplied")] : []),
+                      ];
+                      return <span key={asset.id} className="block break-words">
+                        {asset.name} · {details.length ? details.join(" · ") : ui("No pictures supplied for planning")}
+                      </span>;
+                    })}
+                  </p>
+                )}
                 {frameRetryKey && (
                   <label className="flex items-start gap-2 rounded-lg border border-border p-3 text-sm">
                     <input
@@ -2375,7 +2777,9 @@ export function AutonomousEditor({
                     <span>
                       {ui("Sampled frames for this retry")}
                       <span className="mt-1 block text-xs leading-relaxed text-muted-foreground">
-                        {ui("For this build, K3 uses frames and any available transcript or review. It cannot hear the original audio from frames. Planning costs the same. Leave off for full video.")}
+                        {largeVideos.length > 0
+                          ? ui("This retry uses stills and any saved notes. It skips a new audio review. Planning costs the same.")
+                          : ui("For this build, Reel uses frames and any available transcript or review. It cannot hear the original audio from frames. Planning costs the same. Leave off for full video.")}
                         {sampled && !canReadFrames && <span role="alert" className="block">{ui(frameCoverageError)}</span>}
                         {captions && !chosenCaptions && ` ${ui("Automatic captions are skipped where existing text cannot be checked.")}`}
                       </span>
@@ -2396,19 +2800,30 @@ export function AutonomousEditor({
                     <Sparkles className="h-4 w-4" />
                   )}
                   {retryTime ? ui("Retry") + " · " + retryTime : failure ? ui("Continue edit") : ui("Build my edit")}
+                  {!busy && !sampled && !retryTime && buildPrice !== undefined && (
+                    <span className="shrink-0">· {buildPrice} {ui("credits")}</span>
+                  )}
                 </button>
-                <div className="flex items-center justify-end gap-3">
-                  {quote && !sampled && (
+                {!busy && !sampled && !currentQuote && (
+                  <p className="text-xs text-muted-foreground">
+                    {ui("Review and planning cost up to {{credits}} credits.", { credits: preparationCost })}
+                    {generateMedia && !gradeOnly && " " + ui("You confirm the cost before media is generated.")}
+                  </p>
+                )}
+                <div className="flex flex-wrap items-center justify-end gap-x-3 gap-y-1">
+                  {currentQuote && !sampled && (
                     <span
                       className="text-xs text-muted-foreground"
                       role="status"
                     >
-                      {quote.minimum}–{quote.maximum} {ui("credits")}
+                      {currentQuote.preparationPaid === undefined
+                        ? ui("Credit total unavailable")
+                        : `${ui("Credits used")} · ${currentQuote.preparationPaid}`}
                     </span>
                   )}
                   {sampled ? (
                     <span role="status" className="text-xs text-muted-foreground">
-                      {ui("Edit plan")} · {AI_CREDIT_COSTS.editPlan} {ui("credits")}
+                      {ui(planningCost < AI_CREDIT_COSTS.editPlan ? REVISION_LABEL : "Edit plan")} · {planningCost} {ui("credits")}
                       {styleExampleCost > 0 && ` · ${ui("Style example review: {{credits}} credits.", { credits: styleExampleCost })}`}
                     </span>
                   ) : <button
@@ -2418,7 +2833,7 @@ export function AutonomousEditor({
                     }
                     onClick={() => void run(true)}
                     title={`${ui("Estimating runs paid review and planning: up to {{credits}} credits. Completed preparation is reused.", { credits: estimatePreparationCost })}${unreviewedExamples.length ? ` ${ui("Style example review: {{credits}} credits.", { credits: styleExampleCost })}` : ""}`}
-                    className="text-xs text-sky-400 hover:text-sky-300 disabled:opacity-40"
+                    className="min-h-7 text-xs font-medium text-sky-800 hover:underline dark:text-sky-300 disabled:opacity-50"
                   >
                     {ui("Estimate credits")} · {estimatePreparationCost}{" "}
                     {ui("credits")}
@@ -2455,7 +2870,7 @@ export function AutonomousEditor({
                 </p>
               </div>
             )}
-            {status && (
+            {status && (busy || finished || !savedQuote || currentQuote || failure) && (
               <p
                 role="status"
                 className={`mt-4 text-sm leading-6 ${busy ? "ai-status-text" : ""}`}

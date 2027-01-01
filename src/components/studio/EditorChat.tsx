@@ -1,3 +1,8 @@
+import { pendingVoice, type VoicePrice } from "@contracts/editor-voice-review";
+import { findVoice } from "@contracts/voices";
+import { AI_CREDIT_COSTS, SMALL_REVISION_CREDITS } from "@contracts/billing";
+import { editPlanningCredits, REVISION_LABEL } from "@contracts/revision-tariff";
+import { literalSummary, literalTarget } from "@/lib/local-literal-edit";
 import { composerToken, rankComposerCommands } from "@/lib/composer-commands";
 import { MUTE_PREVIEW, MUTE_RANGE_ERROR, timedMuteIntent } from "@contracts/timed-mute";
 import { missingClipSelection, muteSelectionOnly, needsClipSelection } from "@contracts/editor-chat-targets";
@@ -6,7 +11,7 @@ import { EditorialNotes } from "./EditorialNotes";
 import { useEditorRetryClock } from "./useEditorRetryClock";
 import { EditorialCoverage, StyleExampleSources } from "./EditorialCoverage";
 import { editorMessageSelection } from "@contracts/editor-chat-state";
-import { editorFailureMessage } from "@contracts/editor-errors";
+import { editorFailureMessage, REFERENCE_UNAVAILABLE, unplannedReference } from "@contracts/editor-errors";
 import { editorChatReceipt, editorCreditReceipt } from "@/lib/editor-chat-receipt";
 import { displayAutoEditInput } from "@/lib/auto-edit-direction";
 import { ReferenceGuidance } from "./ReferenceGuidance";
@@ -390,7 +395,9 @@ export function EditorChat({
   const referenceItems = (targetContext.sectionReference
     ? [...references, targetContext.sectionReference]
     : references).map(editorReferenceLabel);
-  const referenceProblem = editorReferenceProblem(referenceItems);
+  const referenceProblem = editorReferenceProblem(referenceItems) ||
+    (referenceItems.some(ref => "assetId" in ref && !workspace.assets.some(asset => asset.id === ref.assetId))
+      ? REFERENCE_UNAVAILABLE : undefined);
   const targetProblem = lostSelection || (range && range.end > project.duration + 1e-10);
   const [dragging, setDragging] = useState(false);
   const [referenceUrl, setReferenceUrl] = useState("");
@@ -469,7 +476,7 @@ export function EditorChat({
     if ("assetId" in ref)
       return (
         workspace.assets.find(asset => asset.id === ref.assetId)?.name ??
-        "Library file"
+        ui("Unavailable")
       );
     if ("name" in ref)
       return /\.pdf$/i.test(ref.name) ? `${ref.name} · text only` : ref.name;
@@ -544,12 +551,7 @@ export function EditorChat({
       refs.set(referenceKey(ref), ref);
     for (const ref of refs.values()) {
       if ("url" in ref) add("Reference", ref.url);
-      else if ("assetId" in ref)
-        add(
-          "Reference",
-          workspace.assets.find(asset => asset.id === ref.assetId)?.name ??
-            ref.assetId
-        );
+      else if ("assetId" in ref) add("Reference", refLabel(ref));
       else add("Reference", [ref.name, ref.text].filter(Boolean).join("\n"));
     }
 
@@ -700,7 +702,8 @@ export function EditorChat({
           executionMode,
           effort,
           ranges: targetContext.ranges,
-        }
+        },
+        planningCost
       );
       if (!submitted) updateComposer(current => recoverDraft(current, sent));
     } catch (error) {
@@ -782,16 +785,27 @@ export function EditorChat({
     attachBusy ||
     findingSections ||
     !!workingChoice;
-  const requiresSelection = needsClipSelection({ prompt, ...targetContext });
+  const exact = literalTarget(project, workspace.assets, {
+    prompt, range, ranges:targetContext.ranges, selectedClipIds:targetContext.selectedClipIds,
+    taskPreset,references:referenceItems,executionMode,
+  });
+  const requiresSelection = !exact && needsClipSelection({ prompt, ...targetContext });
   const hint = targetProblem ? changedTimeline : requiresSelection ? missingClipSelection : referenceProblem || composer.hint;
   const error = hint || localError || chat.error;
-  const mute = executionMode !== "plan" && !taskPreset
+  const mute = !exact && executionMode !== "plan" && !taskPreset
     ? !range && !targetContext.ranges?.length && targetContext.selectedClipIds?.length && muteSelectionOnly(prompt)
       ? "selection" : timedMuteIntent(prompt, project.duration)
     : undefined;
+  const planningCost = exact || mute || chat.gradeCorrectionInBuild?.(prompt) ? 0
+    : editPlanningCredits(project, {
+        prompt, range, ranges: targetContext.ranges, selectedClipIds: targetContext.selectedClipIds,
+        taskPreset, references: referenceItems,
+      }, chat.pricing);
+  const minimumCap = chat.pricing ? SMALL_REVISION_CREDITS : AI_CREDIT_COSTS.editPlan;
+  const overBudget = planningCost > chat.state.maxCredits;
   const promptTooLong = prompt.trim().length > EDITOR_CHAT_PROMPT_LIMIT;
-  const cannotSend = !prompt.trim() || promptTooLong || tooManyClips || !!targetProblem ||
-    !!referenceProblem || requiresSelection || mute === null || attachBusy || !!workingChoice || !!findingSections;
+  const cannotSend = !prompt.trim() || overBudget || promptTooLong || tooManyClips || !!targetProblem ||
+    !!referenceProblem || requiresSelection || !!exact?.problem || mute === null || attachBusy || !!workingChoice || !!findingSections;
 
   return (
     <section
@@ -1199,6 +1213,10 @@ export function EditorChat({
                                   })
                                 }
                                 working={workingChoice === action.id}
+                                onVoice={choice => {
+                                  if (pendingVoice(action))
+                                    void runChoice(action.id, () => chat.chooseVoice(message.id, action, choice));
+                                }}
                                 onApprove={() =>
                                   void runChoice(action.id, () =>
                                     chat.approve(message.id, action.id)
@@ -1356,6 +1374,15 @@ export function EditorChat({
             ))}
           </div>
         )}
+        {exact?.problem && !error && <p role="alert" className="mb-2 text-xs text-destructive">
+          {ui(exact.problem)}
+        </p>}
+        {prompt.trim() && !exact?.problem && mute === undefined && !promptTooLong && !requiresSelection && !targetProblem && !referenceProblem &&
+          <p role="status" className={overBudget
+            ? "mb-2 text-xs text-destructive" : "mb-2 text-xs text-muted-foreground"}>
+            {exact?.edit ? literalSummary(exact.edit,ui) : ui(planningCost === SMALL_REVISION_CREDITS ? REVISION_LABEL : "Edit plan")} · {planningCost} {ui("credits")}
+            {overBudget && <> · {ui("Credit limit per request")} {chat.state.maxCredits}</>}
+          </p>}
         {mute && <p role="status" className="mb-2 text-xs text-muted-foreground">
           {mute === "selection" ? ui("Mute audio") + " · 0 " + ui("credits") : ui(MUTE_PREVIEW, mute)}
         </p>}
@@ -1868,7 +1895,7 @@ export function EditorChat({
                   <input
                     id="reel-credit-limit"
                     type="number"
-                    min={5}
+                    min={minimumCap}
                     max={10000}
                     step={1}
                     value={budgetInput}
@@ -1881,7 +1908,7 @@ export function EditorChat({
                     disabled={
                       busyChoice ||
                       !Number.isInteger(Number(budgetInput)) ||
-                      Number(budgetInput) < 5 ||
+                      Number(budgetInput) < minimumCap ||
                       Number(budgetInput) > 10000
                     }
                     onClick={() =>
@@ -1899,7 +1926,9 @@ export function EditorChat({
                 </div>
                 <p className="mt-2 text-[11px] leading-relaxed text-foreground/45">
                   {ui(
-                    "Includes the 5-credit planning step and any paid actions. Approval mode never raises this limit."
+                    chat.pricing
+                      ? "This limit includes planning and paid actions. Approval mode never raises it."
+                      : "Includes the 5-credit planning step and any paid actions. Approval mode never raises this limit."
                   )}
                 </p>
               </PopoverContent>
@@ -1964,6 +1993,7 @@ function ActionCard({
   action,
   busy,
   working,
+  onVoice,
   onApprove,
   onSkip,
   onRecover,
@@ -1974,6 +2004,7 @@ function ActionCard({
   action: EditorChatAction;
   busy: boolean;
   working: boolean;
+  onVoice: (choice?: VoicePrice) => void;
   onApprove: () => void;
   onSkip: () => void;
   onRecover: () => void;
@@ -1983,6 +2014,7 @@ function ActionCard({
 }) {
   const ui = useUiText();
   const needsChoice = canChooseChatAction(action);
+  const chooseVoice = pendingVoice(action) && ["pending", "awaiting-approval"].includes(action.status);
   const recoverable =
     ["interrupted", "failed"].includes(action.status) &&
     (action.kind === "catalog-audio" ||
@@ -2006,7 +2038,7 @@ function ActionCard({
     <div
       className={cn(
         "rounded-xl border px-3 py-2.5",
-        needsChoice
+        needsChoice || chooseVoice
           ? "border-primary/35 bg-primary/5"
           : "border-border bg-background/35"
       )}
@@ -2044,7 +2076,7 @@ function ActionCard({
           <div className="mt-0.5 flex flex-wrap gap-x-2 text-[10px] text-foreground/45">
             <span>{actionStateLabel(action, ui)}</span>
             <span>
-              {action.credits
+              {chooseVoice ? ui("Voiceover") : action.credits
                 ? ui("{{credits}} credits", { credits: action.credits })
                 : ui("No AI credits")}
             </span>
@@ -2065,7 +2097,23 @@ function ActionCard({
           {ui(editorFailureMessage(action.error))}
         </p>
       )}
-      {needsChoice ? (
+      {chooseVoice ? (
+        <div className="mt-2.5 space-y-2">
+          <p className="max-h-28 overflow-auto whitespace-pre-wrap break-words text-xs">{action.prompt}</p>
+          {action.voiceChoices.map(option => {
+            const voice = findVoice(option.id);
+            return (
+              <button type="button" key={option.id} disabled={choiceBusy || !voice}
+                onClick={() => onVoice(option)}
+                className="w-full break-words rounded-lg border border-primary/40 px-3 py-2 text-start text-xs text-primary disabled:opacity-40">
+                {voice?.name} · {option.id} · {ui("Include it · {{credits}} cr", {credits: option.credits})}
+              </button>
+            );
+          })}
+          <button type="button" disabled={choiceBusy} onClick={() => onVoice()}
+            className="rounded-lg border border-border px-3 py-1.5 text-xs">{ui("Skip")}</button>
+        </div>
+      ) : needsChoice ? (
         <div className="mt-2.5">
           <p className="text-xs leading-relaxed text-foreground/65">
             {action.reason ||
@@ -2155,8 +2203,11 @@ function RunControls({
   const retryAt = message.rateLimitRetryAt;
   const retryTime = useEditorRetryClock(retryAt);
   const plan = message.plan;
-  if (!plan && message.status === "failed" &&
-      (retryAt !== undefined || message.activity?.kind === "auto-edit")) {
+  if (unplannedReference(message)) return null;
+  const interruptedMedia = message.status === "stopped" &&
+    message.activity?.kind === "auto-edit" && !!message.activity.supportingMediaRequests?.length;
+  if (!plan && (interruptedMedia || (message.status === "failed" &&
+      (retryAt !== undefined || message.activity?.kind === "auto-edit")))) {
     return <button type="button" disabled={busy || Boolean(retryTime)} onClick={() => message.activity?.kind === "auto-edit" ? onAutoEdit(message.id) : onResume()}
       className="mt-3 rounded-lg border border-border px-3 py-2 text-sm text-primary disabled:opacity-50">
       {ui("Retry")}{retryTime && " · " + retryTime}
@@ -2174,8 +2225,12 @@ function RunControls({
         {ui(
           message.pendingAddition ? "Continue addition" : "Recover saved plan"
         )}
+        {message.pendingAddition && message.request.acceptedCredits !== undefined &&
+          <> · {message.request.acceptedCredits} {ui("credits")}</>}
       </button>
     ) : null;
+  if (plan.actions.some(a => pendingVoice(a) && ["pending","awaiting-approval"].includes(a.status)))
+    return null;
   const budget = message.maxCredits ?? plan.maxCredits;
   const quotedTotal =
     (message.usedCredits ?? plan.planCredits) +

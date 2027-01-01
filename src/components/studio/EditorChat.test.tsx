@@ -30,7 +30,7 @@ const clips = Array.from({ length: 21 }, (_, i) => ({
 const range = { start: 7, end: 7.04 };
 function render(count: number, message?: EditorChatMessage, manual = false, overlapping = false) {
   const project = {
-    id: "test", duration: 147, proposedChanges: [], clips: overlapping
+    id: "test", duration: 147, proposedChanges: [], revisions: [], clips: overlapping
       ? [clips[0], { ...clips[0], id: "lower", lane: 2, muted: true }]
       : clips.slice(0, count),
     editorChat: normalizeEditorChatState({
@@ -48,6 +48,16 @@ function render(count: number, message?: EditorChatMessage, manual = false, over
 }
 
 describe("chat context and submitted instructions", () => {
+  it("offers a media recovery only for an interrupted Build with a persisted handle", () => {
+    const id = "aei1-" + "7".repeat(48) + "-" + "8".repeat(24);
+    const message = (status: EditorChatMessage["status"], key = id): EditorChatMessage => ({
+      role: "assistant", id: "interrupted", status, createdAt: "2026-01-01T00:00:00Z",
+      text: "Edit paused", activity: { kind: "auto-edit", steps: [], supportingMediaRequests: [key] },
+    });
+    expect(render(1, message("stopped"))).toContain(">Retry<");
+    for (const record of [message("running"), message("completed"), message("stopped", "wrong")])
+      expect(render(1, record)).not.toContain(">Retry<");
+  });
   it("keeps the first remove control separate from composer expansion and identifies both video lanes", () => {
     const html = render(2, undefined, false, true);
     for (const lane of [1, 2])

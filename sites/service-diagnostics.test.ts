@@ -298,6 +298,27 @@ describe("owner service diagnostics route", () => {
     expect(fetcher).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["invalid marking", { AI_PROVENANCE_SIGNING_KEY: " ".repeat(32) }, ["AI_PROVENANCE_SIGNING_KEY"]],
+    ["missing storage", { BUCKET: undefined }, ["BUCKET"]],
+    ["both missing", { AI_PROVENANCE_SIGNING_KEY: undefined, BUCKET: undefined }, ["AI_PROVENANCE_SIGNING_KEY", "BUCKET"]],
+  ] as const)("separates key authentication from %s", async (_, changes, missing) => {
+    const fixture = routeFixture();
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(keyResponse(10));
+    vi.stubGlobal("fetch", fetcher);
+    const response = await worker.fetch(
+      fixture.request("creator@example.com"),
+      { ...fixture.env, ...changes } as never
+    );
+    expect(await response.json()).toMatchObject({
+      ai: { status: "authenticated" },
+      soundEffects: { configured: false, missing },
+      generationTested: false,
+    });
+    expect(fetcher).toHaveBeenCalledOnce();
+    expect(fetcher.mock.calls[0][0]).toBe("https://openrouter.ai/api/v1/key");
+  });
+
   it("returns a no-store owner check without generation or credit-ledger writes", async () => {
     const fixture = routeFixture(),
       fetcher = vi.fn<typeof fetch>().mockResolvedValue(keyResponse(10));

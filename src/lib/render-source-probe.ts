@@ -8,15 +8,28 @@ type ProbeEngine = {
 
 export interface RenderSourceMetadata {
   hasAudio: boolean;
+  /** False means an AV1 stream outside the verified browser decoder path. */
+  av1?: false | {
+    width: number; height: number; level: number; ticks: number;
+    videoEnd: number; sourceEnd: number; webm: boolean; count?: number;
+  };
+  /** Local silent picture prepared and re-probed for this export only. */
+  av1Picture?: string;
   /** 312 samples of confirmed Opus preroll on a millisecond WebM clock. */
   webmOpusPreroll?: true;
+  /** A verified empty Vorbis lead packet before zero-based picture and audio. */
+  webmVorbisPreroll?: true;
   /** Latest checked packet end in source seconds, for cuts starting at zero. */
   webmOpusClockThrough?: number;
   /** Only the two input seeks confirmed on the current mounted source. */
   webmVideoSeeks?: { times: readonly number[]; end: number };
   opaquePicture?: { width: number; height: number };
+  /** Only the mounted video stream can identify non-square source pixels. */
+  nonSquarePixels?: true;
   /** Current render's single, opaque, limited-range 8-bit BT.709 video stream. */
   bt709Sdr?: true;
+  /** Verified mounted VP9 Profile 2 limited HLG video, converted per layer. */
+  hlgBt2020?: true;
   /** Only present after decoding the terminal video frames in this render. */
   terminalVideo?: {
     lastFrameStart: number;
@@ -65,12 +78,15 @@ async function report(engine: ProbeEngine, filename: string, args: string[]) {
   }
 }
 
+export { report as probeSourceReport };
+
 // The shipped Matroska demuxer reports -7 ms for 312 samples at 48 kHz on a
 // millisecond clock. By default FFmpeg shifts both streams forward, so even
 // a 0 ms picture misses its first tick under fps:round=up. Undo only that
 // proven input shift. Preserve the source timestamps, including VFR and cuts.
 export function sourceClockArguments(metadata?: RenderSourceMetadata): string[] {
-  return metadata?.webmOpusPreroll ? ["-itsoffset", "-0.007"] : [];
+  if (metadata?.webmOpusPreroll) return ["-itsoffset", "-0.007"];
+  return metadata?.webmVorbisPreroll ? ["-itsoffset", "-0.002"] : [];
 }
 
 // A 312-sample pre-skip leaves a half-millisecond phase. Do not extrapolate
@@ -117,6 +133,24 @@ async function confirmedOpusHead(engine: ProbeEngine, filename: string) {
     /^\s*00000000:\s+4f70 7573 4865 6164 010[12] 3801\s/i.test(opus.extradata);
 }
 
+// A negative packet timestamp alone may be intentional. The first Vorbis
+// packet here decodes no samples. Require the next packet and the first
+// decoded audio to coincide with the picture at zero before undoing the
+// demuxer's 2 ms shift, which can move a cut onto the following video tick.
+async function confirmedVorbisLead(engine: ProbeEngine, filename: string) {
+  const { packets_and_frames: rows } = await report(engine, filename, [
+    "-select_streams", "a:0", "-read_intervals", "%+#2", "-show_entries",
+    "packet=pts,duration,flags:packet_side_data=discard_padding,skip_samples:frame=pts,nb_samples",
+  ]);
+  if (!Array.isArray(rows) || rows.length !== 3) return false;
+  const [lead, next, decoded] = rows.map(object);
+  return lead.type === "packet" && lead.pts === -2 && lead.duration === 2 &&
+    lead.flags === "K_" && !lead.side_data_list &&
+    next.type === "packet" && next.pts === 0 && next.duration === 13 &&
+    next.flags === "K_" && !next.side_data_list &&
+    decoded.type === "frame" && decoded.pts === 0 && decoded.nb_samples === 576;
+}
+
 type TailRequest = {
   clips: readonly Pick<TimelineClip, "inPoint" | "duration" | "start" | "speed">[];
   frameRate: number;
@@ -128,6 +162,25 @@ function taggedEnd(stream: Record<string, unknown>) {
   const tag = object(stream.tags).DURATION;
   const time = typeof tag === "string" && /^(\d\d):([0-5]\d):([0-5]\d)\.(\d{3})000000$/.exec(tag);
   return time ? (+time[1] * 3600 + +time[2] * 60 + +time[3]) * 1000 + +time[4] : NaN;
+}
+
+// A fractional WebM frame can have a floored packet duration and a
+// rounded DURATION tag one millisecond later. Require the whole bounded
+// VP8 group to corroborate that rounding, including the final frame.
+function vp8RoundedEnd(
+  stream: Record<string, unknown>, packets: Record<string, unknown>[], end: number
+) {
+  if (stream.codec_name !== "vp8" || stream.r_frame_rate !== stream.avg_frame_rate || packets.length < 3)
+    return false;
+  const rate = /^(\d{1,8})\/(\d{1,8})$/.exec(String(stream.r_frame_rate));
+  if (!rate) return false;
+  const period = 1000 * Number(rate[2]) / Number(rate[1]);
+  const first = numeric(packets[0].pts), last = numeric(packets.at(-1)?.pts);
+  return period >= 1000 / 120 && period <= 250 && !Number.isInteger(period) &&
+    last + Math.floor(period) + 1 === end && Math.round(last + period) === end &&
+    Math.round(first + packets.length * period) === end &&
+    packets.every((p, i) => Number.isSafeInteger(p.pts) && p.duration === Math.floor(period) &&
+      Math.abs(numeric(p.pts) - first - i * period) < 1);
 }
 
 async function verifiedWebmTail(
@@ -143,7 +196,7 @@ async function verifiedWebmTail(
   const origin = metadata.webmOpusPreroll ? -7 : 0;
   if (!picture || Number(object(video.disposition).attached_pic) || format.format_name !== "matroska,webm" ||
       !(numeric(format.size) > 0 && numeric(format.size) <= 64 * 1024 * 1024) ||
-      video.codec_name !== "vp9" || audio.codec_name !== "opus" ||
+      (video.codec_name !== "vp9" && video.codec_name !== "vp8") || audio.codec_name !== "opus" ||
       numeric(audio.sample_rate) !== 48000 || numeric(audio.extradata_size) !== 19 || video.extradata_size ||
       video.time_base !== "1/1000" || audio.time_base !== "1/1000" ||
       ![0, 7].includes(numeric(video.start_pts)) || numeric(video.start_time) !== numeric(video.start_pts) / 1000 ||
@@ -172,8 +225,12 @@ async function verifiedWebmTail(
   if (!Array.isArray(packets) || packets.length >= limit) return;
   const rows = packets.map(object);
   const v = rows.filter(p => p.codec_type === "video"), a = rows.filter(p => p.codec_type === "audio");
+  // The decoder streams the group. Budget the pixel work of a two-second
+  // 30 fps Full HD GOP plus four lead-in frames. A safe 44-frame seek
+  // previously got no verification and finished on a black canvas.
+  const maxGroupPixels = 64 * 1920 * 1080;
   if (!v.length || a.length < 2 || !/^K_{1,2}$/.test(String(v[0].flags)) ||
-      v.length * picture.width * picture.height > 64 * 1024 * 1024) return;
+      v.length * picture.width * picture.height > maxGroupPixels) return;
   const final = v[v.length - 1], last = a[a.length - 1], prior = a[a.length - 2];
   const step = numeric(prior.duration), start = numeric(last.pts);
   const padding = Array.isArray(last.side_data_list) && last.side_data_list.length === 1
@@ -181,7 +238,7 @@ async function verifiedWebmTail(
   const samples = step * 48 - numeric(padding.discard_padding);
   // Check discard padding against the preceding packet and decoded samples.
   // Some demuxers shorten the final packet duration, others leave it intact.
-  if (numeric(final.pts) + numeric(final.duration) !== videoMs ||
+  if ((numeric(final.pts) + numeric(final.duration) !== videoMs && !vp8RoundedEnd(video, v, videoMs)) ||
       ![10, 20, 40, 60].includes(step) || start - numeric(prior.pts) !== step ||
       padding.skip_samples !== 0 || !Number.isInteger(samples) || samples < 1 || samples >= step * 48 ||
       start + Math.round(samples / 48) + 7 !== sourceMs) return;
@@ -199,6 +256,51 @@ async function verifiedWebmTail(
       numeric(image.duration_time ?? image.pkt_duration_time) !== numeric(final.duration) / 1000 ||
       numeric(sound.best_effort_timestamp_time) !== start / 1000 || sound.nb_samples !== samples) return;
   return { lastFrameStart, videoEnd, sourceEnd };
+}
+
+// The bundled core recognizes AV1 headers but has no software AV1 decoder.
+// Its probe may omit pix_fmt, so also check the browser's actual decoded planes.
+function av1Header(
+  video: Record<string, unknown>, audio: Record<string, unknown> | undefined,
+  format: Record<string, unknown>, streams: number
+): NonNullable<RenderSourceMetadata["av1"]> {
+  const width = numeric(video.width), height = numeric(video.height);
+  const level = numeric(video.level);
+  const ticks = Number(/^1\/(\d+)$/.exec(String(video.time_base))?.[1]);
+  const webm = format.format_name === "matroska,webm";
+  const videoEnd = webm ? taggedEnd(video) : numeric(video.duration_ts);
+  const sourceEnd = numeric(format.duration);
+  if (streams !== (audio ? 2 : 1) || video.profile !== "Main" ||
+      !Number.isInteger(level) || level < 0 || level > 23 ||
+      !Number.isInteger(width) || !Number.isInteger(height) ||
+      width < 2 || height < 2 || width % 2 || height % 2 ||
+      width > 4096 || height > 4096 || width * height > 2048 * 1152 ||
+      video.coded_width !== width || video.coded_height !== height ||
+      video.sample_aspect_ratio !== "1:1" || video.field_order !== "progressive" ||
+      video.color_range !== "tv" || video.color_space !== "bt709" ||
+      video.color_transfer !== "bt709" || video.color_primaries !== "bt709" ||
+      (video.pix_fmt !== undefined && video.pix_fmt !== "yuv420p") ||
+      video.side_data_list || Number(object(video.disposition).attached_pic) ||
+      Number(object(video.tags).rotate) || Number(object(video.tags).alpha_mode) ||
+      video.start_pts !== 0 || numeric(video.start_time) !== 0 ||
+      !(numeric(format.size) > 0 && numeric(format.size) <= 64 * 1024 * 1024) ||
+      !(ticks >= 100 && ticks <= 1_000_000) ||
+      !(sourceEnd > 0 && sourceEnd <= 180) ||
+      !(Number.isSafeInteger(videoEnd) && videoEnd > 0 &&
+        videoEnd / ticks <= sourceEnd + .001 && sourceEnd - videoEnd / ticks <= MAX_TERMINAL_MISMATCH))
+    return false;
+  if (webm) {
+    if (ticks !== 1000 || numeric(format.start_time) !== (audio ? -.007 : 0) ||
+        (audio ? audio.codec_name !== "opus" || audio.start_pts !== -7 ||
+          taggedEnd(audio) / 1000 !== sourceEnd : videoEnd / ticks !== sourceEnd)) return false;
+  } else if (format.format_name !== "mov,mp4,m4a,3gp,3g2,mj2" ||
+      numeric(format.start_time) !== 0 || !Number.isSafeInteger(numeric(video.nb_frames)) ||
+      numeric(video.nb_frames) < 1 ||
+      (audio ? audio.codec_name !== "aac" || numeric(audio.start_time) !== 0 ||
+        !(Math.abs(Math.max(numeric(audio.duration), videoEnd / ticks) - sourceEnd) <= .002)
+        : Math.abs(videoEnd / ticks - sourceEnd) > .001)) return false;
+  return { width, height, level, ticks, videoEnd, sourceEnd, webm,
+    ...(!webm ? { count: numeric(video.nb_frames) } : {}) };
 }
 
 /** Header metadata never authorizes a hold by itself. Seek near the final second
@@ -225,6 +327,8 @@ export async function probeRenderSource(
   if (video) {
     const width = numeric(video.width),
       height = numeric(video.height);
+    const ratio = /^([1-9]\d{0,8}):([1-9]\d{0,8})$/.exec(String(video.sample_aspect_ratio));
+    if (ratio && ratio[1] !== ratio[2]) result.nonSquarePixels = true;
     const rotation =
       Array.isArray(video.side_data_list) &&
       video.side_data_list.some(side => Number(object(side).rotation));
@@ -255,10 +359,39 @@ export async function probeRenderSource(
         video.color_primaries === "bt709"
       )
         result.bt709Sdr = true;
+      if (
+        object(metadata.format).format_name === "matroska,webm" &&
+        streams.filter(s => s.codec_type === "video").length === 1 &&
+        object(video.disposition).attached_pic === 0 &&
+        !video.side_data_list && video.sample_aspect_ratio === "1:1" &&
+        !Object.keys(object(video.tags)).some(key => /^(alpha_mode|rotate)$/i.test(key)) &&
+        video.codec_name === "vp9" && video.profile === "Profile 2" &&
+        video.pix_fmt === "yuv420p10le" && video.field_order === "progressive" &&
+        video.chroma_location === "left" && width % 2 === 0 && height % 2 === 0 &&
+        video.color_range === "tv" && video.color_space === "bt2020nc" &&
+        video.color_transfer === "arib-std-b67" && video.color_primaries === "bt2020"
+      )
+        result.hlgBt2020 = true;
     }
   }
-  if (!video || !audio) return result;
   const format = object(metadata.format);
+  if (video?.codec_name === "av1")
+    result.av1 = av1Header(video, audio, format, streams.length);
+  if (!video || !audio) return result;
+  if (
+    streams.length === 2 && format.format_name === "matroska,webm" &&
+    numeric(format.start_time) === -0.002 &&
+    video.codec_name === "vp8" && !video.extradata_size && result.opaquePicture &&
+    video.time_base === "1/1000" && video.start_pts === 0 && numeric(video.start_time) === 0 &&
+    audio.codec_name === "vorbis" && numeric(audio.sample_rate) === 44100 &&
+    audio.time_base === "1/1000" && audio.start_pts === -2 && numeric(audio.start_time) === -0.002
+  ) {
+    try {
+      if (await confirmedVorbisLead(engine, filename)) result.webmVorbisPreroll = true;
+    } catch {
+      // Preserve the original input clock when the first samples are unknown.
+    }
+  }
   if (
     streams.length === 2 && format.format_name === "matroska,webm" &&
     numeric(format.start_time) === -0.007 &&
@@ -268,10 +401,14 @@ export async function probeRenderSource(
       (numeric(video.start_time) === 0.047 && video.start_pts === 47 &&
         audio.start_pts === -7 && video.r_frame_rate === "25/1" &&
         video.avg_frame_rate === "25/1")) &&
-    numeric(audio.start_time) === -0.007 && video.codec_name === "vp9" &&
+    numeric(audio.start_time) === -0.007 &&
+    ((video.codec_name === "vp9" && !video.extradata_size) ||
+      (video.codec_name === "vp8" && !video.extradata_size && result.opaquePicture &&
+        [0, 7].includes(numeric(video.start_pts)) && numeric(video.start_time) === numeric(video.start_pts) / 1000 &&
+        audio.start_pts === -7) || result.av1) &&
     audio.codec_name === "opus" && numeric(audio.sample_rate) === 48000 &&
     video.time_base === "1/1000" && audio.time_base === "1/1000" &&
-    numeric(audio.extradata_size) === 19 && !video.extradata_size
+    numeric(audio.extradata_size) === 19
   ) {
     // A negative timestamp alone may be an intentional offset. Confirm
     // OpusHead, version 1, mono/stereo and little-endian pre-skip 0x0138.
@@ -280,7 +417,7 @@ export async function probeRenderSource(
       result.webmOpusPreroll = true;
   }
   const duration = numeric(format.duration);
-  if (checkAudioFromZero && result.webmOpusPreroll && Number.isFinite(duration) && duration > 0 &&
+  if ((checkAudioFromZero || result.av1) && result.webmOpusPreroll && Number.isFinite(duration) && duration > 0 &&
       numeric(format.size) > 0 && numeric(format.size) <= 64 * 1024 * 1024) {
     try {
       const timing = await report(engine, filename, [
@@ -294,8 +431,10 @@ export async function probeRenderSource(
       // An unavailable or incomplete packet report keeps the original trim.
     }
   }
+  // AV1 tail evidence comes from the actual browser decode, never header duration alone.
+  if (result.av1 !== undefined) return result;
   if (
-    result.webmOpusPreroll && result.opaquePicture && seekRequest?.length === 2 &&
+    video.codec_name === "vp9" && result.webmOpusPreroll && result.opaquePicture && seekRequest?.length === 2 &&
     seekRequest.every(s => Number.isSafeInteger(s) && s >= 14 && s < 170) &&
     result.opaquePicture.width * result.opaquePicture.height <= 1280 * 720 &&
     video.pix_fmt === "yuv420p" && video.profile === "Profile 0" &&

@@ -1,4 +1,5 @@
 import { setShortCanvas, shortCanvas } from "@/lib/short-canvas";
+import { PLATFORM_LABELS } from "@/lib/platform-labels";
 import { transformPreviewClip } from "@/lib/preview-transform";
 import { styleSaveKey, styleSaveLabel, useStyleSaveProgress } from "@/lib/style-save-progress";
 import { PageGuideButton } from "@/components/help/PageGuide";
@@ -16,6 +17,7 @@ import { getUiLocale, useUiText } from "@/lib/i18n/ui";
 import { isPrimaryFootage } from "@contracts/timeline-layers";
 import { insertMotionKit } from "@/lib/motion-kits";
 import { findSavedAutonomousReview } from "@/lib/autonomous-preparation";
+import { assertReviewRevision } from "@/lib/review-revision";
 import { refreshBorrowedSpeech, sourceSpeechCache } from "@/lib/local-speech-cache";
 import {
   normalizeReview,
@@ -1137,8 +1139,13 @@ export default function EditorPage() {
           const saved = findSavedAutonomousReview(
             asset,
             project.platform,
-            getWorkspaceSnapshot().analyzerReports
+            getWorkspaceSnapshot().analyzerReports,
+            false,
+            getUiLocale(),
+            scope
           );
+          if (saved?.sourceAnalysis)
+            await assertReviewRevision(asset, saved.sourceAnalysis, scope, signal, checkpoint);
           if (
             (!saved ||
               !normalizeSourceObservations(saved.insights, asset.duration)
@@ -3367,7 +3374,7 @@ export default function EditorPage() {
             }}
           />
           <div className="mt-1 flex items-center gap-2 text-xs text-foreground/70">
-            <span className="capitalize">{project.platform}</span>
+            <span>{PLATFORM_LABELS[project.platform]}</span>
             <span>·</span>
             <span>{project.aspectRatio}</span>
             <span>·</span>

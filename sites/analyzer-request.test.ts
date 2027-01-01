@@ -347,6 +347,35 @@ describe("OpenRouter analysis stream", () => {
       ).rejects.toThrow();
     }
   );
+  it.each(["error", "length", "content_filter", "tool_calls"])(
+    "observes later billing without accepting a split %s finish", async reason => {
+      const observe = vi.fn();
+      const billing = { choices: [], usage: { cost: 0.012345 } };
+      const body = event({ ...chunk("réglage"), usage: { cost: 0 } }) + event(chunk("", reason)) +
+        event(chunk("ignored", "stop")) + event(billing) + "data: [DONE]\r\n\r\n";
+      await expect(readAnalysisCompletion(source(body, 1), new AbortController().signal, observe))
+        .rejects.toThrow(reason === "length" ? "output limit" : reason === "content_filter" ? "filtered" : "did not complete");
+      expect(observe).toHaveBeenLastCalledWith(billing);
+    }
+  );
+
+  it("limits the wait for missing error billing and keeps the original category", async () => {
+    vi.useFakeTimers();
+    const cancel = vi.fn();
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode(event(chunk("{}", "length"))));
+      },
+      cancel,
+    });
+    const check = expect(readAnalysisCompletion(new Response(body), new AbortController().signal, vi.fn()))
+      .rejects.toThrow("output limit");
+    await vi.advanceTimersByTimeAsync(2000);
+    await check;
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it("cancels an upstream reader on abort", async () => {
     const cancel = vi.fn();
     const response = new Response(new ReadableStream({ cancel }), {

@@ -18,8 +18,10 @@ import { analyzerSourceSpeech } from "./analyzer-speech";
 import { LOCAL_SILENCE_CHECK } from "./local-speech-model";
 import { AUTO_EDIT_DETAIL_LIMIT } from "./editor-chat";
 import type { ContentProvenance } from "./compliance";
+import { validSourceAnalysis, type SourceAnalysis } from "./source-analysis";
 import { normalizeReview } from "./source-review";
 import { AI_CREDIT_COSTS, timedCreditCost } from "./billing";
+import { savedEditorialDirection, type EditorialDirection } from "./editorial-direction";
 
 export const AUTONOMOUS_SOURCE_REVIEW_FOCUS =
   "Establish source-clock spatial evidence for the full retained footage: protect faces, existing captions/text and meaningful demonstrations with conservative time-bounded regions; transcribe exact readable labels into observedText. Return review.visualProtection with truthful reviewedRanges and coverage. This review prepares editable graphics; do not replace missing layout evidence with general editing advice, and keep unobserved areas unknown.";
@@ -56,6 +58,8 @@ export function requiresAnalysisQuoteReview(
 }
 
 export type SavedAnalyzerReport = {
+  /** Identifies a completed foreground Analyzer action after connection loss. */
+  submission?: string;
   assetId: string;
   duration: number;
   platform: string;
@@ -67,8 +71,10 @@ export type SavedAnalyzerReport = {
   result: {
     schemaVersion: typeof VIDEO_ANALYSIS_SCHEMA_VERSION;
     preparation?: AutonomousReviewOrigin;
+    sourceAnalysis?: SourceAnalysis | false;
     directInput?: import("./analyzer-return").AnalyzerInput;
     summary: string;
+    editorialDirection?: EditorialDirection;
     hook: { score: number | null; note: string };
     pacing: { score: number | null; note: string };
     insights: VideoInsight[];
@@ -124,6 +130,7 @@ export function normalizeSavedAnalyzerReports(
     if (scoreVideoInsights(insights, candidate.duration).status !== "complete")
       return [];
     const origin = candidate.result.preparation;
+    const recommendations=normalizeVideoRecommendations(candidate.result.recommendations,candidate.duration);
     const preparation =
       origin?.purpose === "automatic-source-layout-v1" &&
       candidate.result.provenance.operation === "video-analysis" &&
@@ -145,6 +152,9 @@ export function normalizeSavedAnalyzerReports(
     return [
       {
         ...candidate,
+        ...(candidate.submission !== undefined &&
+          (typeof candidate.submission !== "string" ||
+            !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(candidate.submission)) && {submission:undefined}),
         creditsUsed:
           typeof candidate.creditsUsed === "number" &&
           Number.isSafeInteger(candidate.creditsUsed) &&
@@ -161,6 +171,11 @@ export function normalizeSavedAnalyzerReports(
         result: {
           ...candidate.result,
           preparation,
+          // An invalidated origin must not resurface as a complete legacy review.
+          ...((origin !== undefined && !preparation) ||
+            (candidate.result.sourceAnalysis !== undefined && !validSourceAnalysis(candidate))
+            ? { sourceAnalysis: false as const }
+            : {}),
           ...(candidate.result.review
             ? {
                 review: normalizeReview(
@@ -170,10 +185,9 @@ export function normalizeSavedAnalyzerReports(
               }
             : {}),
           insights,
-          recommendations: normalizeVideoRecommendations(
-            candidate.result.recommendations,
-            candidate.duration
-          ),
+          recommendations,
+          editorialDirection:savedEditorialDirection(candidate.result.editorialDirection,candidate.assetId,
+            candidate.duration,insights,recommendations),
           overall: scoreVideoInsights(insights, candidate.duration),
         },
       },
@@ -210,6 +224,12 @@ export function checkpointAnalyzerReport(
       JSON.stringify(validated[0]).length > MAX_SAVED_ANALYZER_REPORT)) {
     validated = normalizeSavedAnalyzerReports([
       { ...candidate, result: { ...candidate.result, directInput: undefined } },
+    ]);
+  }
+  if (candidate.result?.sourceAnalysis && (!validated.length ||
+      JSON.stringify(validated[0]).length > MAX_SAVED_ANALYZER_REPORT)) {
+    validated = normalizeSavedAnalyzerReports([
+      { ...candidate, result: { ...candidate.result, sourceAnalysis: false } },
     ]);
   }
   if (

@@ -2,6 +2,7 @@ import type { Asset, EditOperation, EditProject } from "./workspace";
 import { getCaptionPreset } from "./editor-presets";
 import { normalizeSourceVisualEvidence } from "./source-visual-evidence";
 import type { pictureBeats } from "./picture-beats";
+import { recordedControlPlacement } from "./recorded-control-placement";
 
 /**
  * Keep the whole demonstration in view. Magnify one small changing field in
@@ -62,9 +63,28 @@ export function demonstrationInset(
     !asset.height ||
     !asset.duration ||
     asset.duration < clip.outPoint ||
-    asset.width < 1.5 * asset.height
+    asset.width < asset.height
   )
     return;
+  // A 5:4 or 4:3 capture leaves less room than a widescreen shot.
+  // Only retry a single proposed outline. Never add a running status
+  // detail or change an existing placement on this path.
+  const compact = asset.width < 1.5 * asset.height;
+  if (compact && (!focus || focus.status !== "proposed" || focus.provenance || focus.reviewedAt ||
+      ![focus.start, focus.end, clip.inPoint, clip.outPoint, clip.duration, asset.duration].every(Number.isFinite) ||
+      clip.inPoint < 0 || !Number.isFinite(focus.confidence) || focus.confidence < .8 ||
+      !focus.label?.trim() || project.revisions?.length ||
+      project.clips.length !== 1 || project.transcript.length || project.proposedChanges.length ||
+      project.editStyleTemplate || project.referenceStyleBrief?.trim() || project.lastCommand?.trim() ||
+      project.analyzerOptimization || project.trackSettings?.length || project.storyBeats?.length ||
+      clip.groupId || clip.linkId || clip.shotTransition || clip.visualStart != null || clip.visualDuration != null ||
+      !Number.isSafeInteger(asset.width) || !Number.isSafeInteger(asset.height) ||
+      asset.parentAssetId || asset.stock || asset.catalog || asset.timelineExport ||
+      assets.filter(a => a.id === clip.assetId).length !== 1 ||
+      project.sourceReviews?.filter(r => r.assetId === clip.assetId).length !== 1 ||
+      changes.some(c => c.status !== "proposed" || c.provenance || c.reviewedAt ||
+        c.parameters?.styleSource || c.parameters?.scaleMove || c.parameters?.speed != null ||
+        c.parameters?.transition))) return;
   const review = project.sourceReviews?.find(r => r.assetId === clip.assetId);
   if (review?.captions !== "absent") return;
   const view = normalizeSourceVisualEvidence(
@@ -72,7 +92,10 @@ export function demonstrationInset(
     asset.duration
   );
   if (
-    view.coverage !== "complete" ||
+    (compact
+      ? view.coverage === "unknown" || !view.reviewedRanges.some(t =>
+          t.start <= clip.inPoint && t.end >= clip.outPoint)
+      : view.coverage !== "complete") ||
     view.regions.some(r => r.kind === "face") ||
     !view.regions.some(
       r =>
@@ -159,6 +182,8 @@ export function demonstrationInset(
         })
       : candidates;
   if (focus && named.length !== 1) return;
+  if (compact && (!shape || ![shape.x, shape.y, shape.width, shape.height].every(Number.isFinite) ||
+      !shape.width || !shape.height || shape.width <= 0 || shape.height <= 0)) return;
   for (const region of named) {
     const labels = view.observedText
       .filter(
@@ -190,10 +215,14 @@ export function demonstrationInset(
     )
       continue;
     const r = region.rect;
-    const left = Math.max(0, r.x - 0.035);
-    const right = Math.min(1, r.x + r.width + 0.055);
-    let top = Math.max(0, r.y - 0.045);
-    let bottom = Math.min(1, r.y + r.height + 0.045);
+    const control = compact && focus
+      ? recordedControlPlacement(view, region, focus, sourceIn, sourceOut, asset.width, height, topCaptions)
+      : undefined;
+    if (compact && !control) continue;
+    const left = control?.left ?? Math.max(0, r.x - 0.035);
+    const right = control?.right ?? Math.min(1, r.x + r.width + 0.055);
+    let top = control?.top ?? Math.max(0, r.y - 0.045);
+    let bottom = control?.bottom ?? Math.min(1, r.y + r.height + 0.045);
     const occupied = (a: number, b: number, contextId?: string) =>
       view.regions.some(
         o =>
@@ -212,21 +241,21 @@ export function demonstrationInset(
       );
     if (occupied(top, bottom)) continue;
     const cx = (left + right) / 2;
-    const scale = Math.min(
+    const scale = control?.scale ?? Math.min(
       3,
       0.8 / (right - left),
       0.14 / ((bottom - top) * height),
       0.99 / Math.max(0.01, Math.abs(cx - 0.5))
     );
     if (scale < 2 || scale * r.height * height < 0.036) continue;
-    const x = (0.5 - cx) * scale;
+    const x = control?.x ?? (0.5 - cx) * scale;
     const offset = (a: number, b: number, center: number) =>
       (topCaptions ? center : -center) - ((a + b) / 2 - 0.5) * height * scale;
-    let y = offset(top, bottom, 0.28);
+    let y = control?.y ?? offset(top, bottom, 0.28);
     // A label along the edge of a control can leave the action just outside
     // a tight crop. Extend inward at the same magnification, only within a
     // single observed demonstration. Keep the whole picture and caption lane.
-    if (focus) {
+    if (focus && !compact) {
       const controls = view.regions.filter(
         o =>
           o.kind === "demonstration" &&

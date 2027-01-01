@@ -78,6 +78,60 @@ export function previewMediaAt(runs: PreviewMediaRun[], time: number) {
   });
 }
 
+// Starting the native compositor can cost several hundred milliseconds. Keep
+// its canvas across an unchanged split. A moved piece can reuse it during a
+// short gap, but never show the compositor before the piece actually starts.
+const GRAPHIC_PREROLL = 1;
+
+export function nativeGraphicRuns(clips: TimelineClip[]) {
+  const runs: PreviewMediaRun[] = [];
+  const latest = new Map<string, PreviewMediaRun>();
+  for (const clip of [...clips].sort((a, b) => a.start - b.start)) {
+    if (!clip.graphic?.native || clip.hidden || clip.track === "captions") continue;
+    const lane = laneKey(clip);
+    const run = latest.get(lane);
+    const last = run?.clips[run.clips.length - 1];
+    if (
+      run && last &&
+      clip.start >= last.start + last.duration &&
+      clip.start - last.start - last.duration <= GRAPHIC_PREROLL &&
+      last.graphicDuration !== undefined &&
+      last.graphicDuration === clip.graphicDuration &&
+      Math.abs(last.inPoint + last.duration * (last.speed ?? 1) - clip.inPoint) <= EPSILON &&
+      JSON.stringify(last.graphic) === JSON.stringify(clip.graphic)
+    ) {
+      run.clips.push(clip);
+    } else {
+      const next = { key: clip.id, lane, clips: [clip] };
+      runs.push(next);
+      latest.set(lane, next);
+    }
+  }
+  return runs;
+}
+
+/** Only one extra native compositor, with no speculative library downloads. */
+export function nativeGraphicsAt(runs: PreviewMediaRun[], time: number) {
+  type Layer = { key: string; clip: TimelineClip; active: boolean };
+  const layers: Layer[] = [];
+  let upcoming: Layer | undefined;
+  for (const run of runs) {
+    const clip = run.clips.find(c => c.start + c.duration > time);
+    if (!clip) continue;
+    if (clip.start <= time) {
+      layers.push({ key: run.key, clip, active: true });
+    } else if (
+      !clip.graphic?.native?.photoAssetId &&
+      clip.start - time <= GRAPHIC_PREROLL &&
+      (!upcoming || upcoming.clip.start > clip.start)
+    ) {
+      upcoming = { key: run.key, clip, active: false };
+    }
+  }
+  if (upcoming) layers.push(upcoming);
+  return layers;
+}
+
 export function previewSourceTime(clip: TimelineClip, time: number) {
   return (
     clip.inPoint +

@@ -2,6 +2,7 @@ import { EDITORIAL_REPAIR_NOTES } from "@contracts/editorial-repair-notes";
 import type { EditorialCoverageReview, EditorialSceneDecision, EditorialSourceFact } from "@contracts/editorial-coverage";
 import type { SourceEvidence } from "@contracts/edit-decision-evidence";
 import type { EditOperation } from "@contracts/workspace";
+import { planningReviewNote } from "@/lib/planning-review-note";
 
 /** Planning decisions remain in chat, separate from video copy and receipts. */
 export function EditorialCoverage({
@@ -13,7 +14,7 @@ export function EditorialCoverage({
   review?: EditorialCoverageReview;
   sources?: readonly SourceEvidence[];
   appliedChanges?: ReadonlyArray<Pick<EditOperation, "id" | "label" | "status">>;
-  ui: (text: string) => string;
+  ui: (text: string, values?: Record<string, string | number>) => string;
 }) {
   if (!review?.scenes.length) return null;
   const describe = (facts: readonly EditorialSourceFact[]) => facts.map(fact => {
@@ -49,6 +50,11 @@ export function EditorialCoverage({
         {ui("Content decisions")}
       </summary>
       {header && <p className="mt-2 text-foreground/65">{header}</p>}
+      {sources?.map(source => source.reviewCopy && source.input !== "original" && (
+        <p key={source.assetId} className="mt-2 text-foreground/65">
+          {planningReviewNote(source.reviewCopy, ui)}
+        </p>
+      ))}
       {common && <p className="mt-2 text-amber-600 dark:text-amber-300">{issue}</p>}
       {review.scenes.some(scene => scene.captionHold === "layout") && (
         <p className="mt-2 text-foreground/65">

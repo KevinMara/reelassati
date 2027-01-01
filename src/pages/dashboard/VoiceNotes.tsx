@@ -1,3 +1,6 @@
+import { useScriptDelivery, useScriptOwner } from "@/lib/script-delivery";
+import { newVoiceId } from "@contracts/voices";
+import { speechCreditsText } from "@/lib/i18n/locales/ui-voice-price";
 import { getUiLocale, useUiText } from "@/lib/i18n/ui";
 import { AudioPlayer } from "@/components/ui/audio-player";
 import { StudioSelect } from "@/components/ui/studio-select";
@@ -27,11 +30,15 @@ import type {
   WorkspaceEvent,
 } from "@contracts/workspace";
 import {
-  captureUploadRequestScope,
+  type UploadRequestScope,
+  verifyUploadRequestScope,
   platformApi,
   PlatformApiError,
 } from "@/lib/platform-api";
 import { useWorkspace } from "@/providers/workspace";
+import { quoteWorkspace } from "@/lib/quote-workspace";
+import { CREDIT_QUOTE_CHANGED, UNCONFIRMED_EDITORIAL_DELIVERY } from "@contracts/action-tariff";
+import { textAttempt } from "@/lib/text-attempt";
 import { CONTENT_LANGUAGES, localizedLanguageLabel } from "@/lib/languages";
 import { useTranslation } from "react-i18next";
 import { useFileDropZone } from "@/hooks/useFileDropZone";
@@ -46,6 +53,7 @@ import { validateFileSelection } from "@/lib/file-validation";
 import posthog from "@/lib/posthog";
 import {
   AI_CREDIT_COSTS,
+  aiCreditCosts,
   speechCreditCost,
   speechCharacterCount,
   timedCreditCost,
@@ -76,8 +84,19 @@ function createEvent(
 
 export default function VoiceNotes() {
   const ui = useUiText();
+  const owner = useScriptOwner();
+  return owner ? <VoiceSession key={owner} /> :
+    <p role="status">{ui("Opening your script workspace…")}</p>;
+}
+
+function VoiceSession() {
+  const delivery = useScriptDelivery("Voice note turned into script");
+  const generatingScript = useRef(false);
+  const ui = useUiText();
   const { i18n } = useTranslation();
-  const { workspace, capabilities, loading, updateWorkspace } = useWorkspace();
+  const { workspace, capabilities, loading, updateWorkspace, captureForWorkspace } = useWorkspace();
+  const quotedFor = quoteWorkspace(workspace.profile.email);
+  const scriptCost = aiCreditCosts(capabilities.specialistModels).script;
   const [searchParams] = useSearchParams();
   const requestedScriptId = searchParams.get("script") ?? "";
   const requestedScript = workspace.scripts.find(
@@ -112,7 +131,8 @@ export default function VoiceNotes() {
   const [speechText, setSpeechText] = useState(
     requestedScript?.fullScript ?? ""
   );
-  const [voiceId, setVoiceId] = useState("sarah");
+  const [selectedVoice, setVoiceId] = useState<string>();
+  const voiceId = selectedVoice ?? newVoiceId(capabilities.specialistModels);
   const [speechAssetName, setSpeechAssetName] = useState(
     requestedScript
       ? `${requestedScript.title} · voiceover`
@@ -122,12 +142,9 @@ export default function VoiceNotes() {
   const [voiceRightsConfirmed, setVoiceRightsConfirmed] = useState(false);
   const [busyAction, setBusyAction] = useState<BusyAction>(null);
   const [copied, setCopied] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const speechAttempt = useRef<{
-    fingerprint: string;
-    id: string;
-    input: Parameters<typeof platformApi.synthesizeSpeech>[0];
-  } | null>(null);
+  const [error, setError] = useState<
+    string | { action: "speech" | "transcribe"; message: string } | null
+  >(null);
   const speechPending = useRef(false);
   const speechMounted = useRef(false);
   useEffect(() => {
@@ -210,7 +227,7 @@ export default function VoiceNotes() {
     }));
   };
 
-  const uploadSelectedFile = async () => {
+  const uploadSelectedFile = async (scope?: UploadRequestScope) => {
     if (sourceAsset) return sourceAsset;
     if (!file) throw new Error(ui("Choose an audio file first."));
     if (!capabilities.uploads)
@@ -219,7 +236,9 @@ export default function VoiceNotes() {
     const uploaded = await platformApi.uploadAsset(
       file,
       "audio",
-      setUploadProgress
+      setUploadProgress,
+      undefined,
+      { scope }
     );
     const renamed = title.trim()
       ? (await platformApi.renameAsset(uploaded.id, title.trim())).asset
@@ -257,13 +276,20 @@ export default function VoiceNotes() {
       ? "existing_asset"
       : "uploaded_file";
     try {
-      const asset = await uploadSelectedFile();
+      const scope = await captureForWorkspace();
+      if (scope.ownerEmail !== quotedFor.ownerEmail || scope.brandId !== quotedFor.brandId)
+        throw new PlatformApiError(CREDIT_QUOTE_CHANGED, 409);
+      const asset = await uploadSelectedFile(scope);
+      if (!speechMounted.current) return;
+      await verifyUploadRequestScope(scope);
       const { transcribeMedia } = await import("@/lib/transcribe-media");
       const result = await transcribeMedia(
-        asset,
+        { ...asset, duration: sourceAsset?.duration ?? fileDuration },
         language === "auto" ? undefined : language,
-        undefined
+        undefined, undefined, undefined, scope
       );
+      await verifyUploadRequestScope(scope);
+      if (!speechMounted.current) return;
       if (!result.provenance)
         throw new Error(ui("No speech was found in this recording."));
       setTranscription(result.transcript);
@@ -288,22 +314,26 @@ export default function VoiceNotes() {
         ].slice(0, 100),
       }));
     } catch (cause) {
-      setError(
-        cause instanceof Error
+      setError({
+        action: "transcribe",
+        message: cause instanceof Error
           ? cause.message
-          : "The voice note could not be transcribed."
-      );
+          : "The voice note could not be transcribed.",
+      });
     } finally {
       setBusyAction(null);
     }
   };
 
   const handleGenerateScript = async () => {
-    if (!transcription.trim() || busyAction || !capabilities.ai) return;
+    if (!transcription.trim() || busyAction || !capabilities.ai || generatingScript.current) return;
+    generatingScript.current = true;
     setBusyAction("script");
     setError(null);
     try {
+      const scope = await captureForWorkspace();
       const result = await platformApi.generateScript({
+        acceptedCredits: scriptCost,
         topic: withoutTextProvenanceMarker(transcription).trim(),
         platform: scriptPlatform,
         tone: "conversational",
@@ -318,25 +348,9 @@ export default function VoiceNotes() {
         ]
           .filter(Boolean)
           .join("\n"),
-      });
+      }, { scope, quotedFor });
       setGeneratedScript(result.script);
-      await updateWorkspace(current => ({
-        ...current,
-        scripts: [
-          result.script,
-          ...current.scripts.filter(
-            candidate => candidate.id !== result.script.id
-          ),
-        ],
-        activity: [
-          createEvent(
-            "script",
-            "Voice note turned into script",
-            `${result.script.title} · ${result.script.platform}`
-          ),
-          ...current.activity,
-        ].slice(0, 100),
-      }));
+      await delivery.save(result.script, scope);
     } catch (cause) {
       setError(
         cause instanceof Error
@@ -344,13 +358,16 @@ export default function VoiceNotes() {
           : "The script could not be generated."
       );
     } finally {
+      generatingScript.current = false;
       setBusyAction(null);
     }
   };
 
   const speechCredits = speechCreditCost(
     speechCharacterCount(speechText.trim()),
-    voiceId
+    voiceId,
+    undefined,
+    capabilities.specialistModels
   );
   const handleSynthesize = async () => {
     if (
@@ -375,44 +392,38 @@ export default function VoiceNotes() {
     setBusyAction("speech");
     setError(null);
     setSpeechAsset(null);
+    let attempt: Awaited<ReturnType<typeof textAttempt>> | undefined;
+    let received = false;
     try {
-      const scope = await captureUploadRequestScope();
+      const scope = await captureForWorkspace();
       if (!speechMounted.current) return;
-      // Preserve the reviewed tariff and immutable payload when recovering an
-      // existing attempt across the launch discount's expiry.
-      const fingerprint = JSON.stringify({
-        scope,
-        ...input,
-        acceptedCredits: undefined,
-      });
-      if (speechAttempt.current?.fingerprint !== fingerprint)
-        speechAttempt.current = { fingerprint, id: crypto.randomUUID(), input };
+      if (scope.ownerEmail !== quotedFor.ownerEmail || scope.brandId !== quotedFor.brandId)
+        throw new PlatformApiError(CREDIT_QUOTE_CHANGED, 409);
+      // Remounting must not lose an uncertain purchase. Keep its opaque ID
+      // until the exact response has also reached this private workspace.
+      attempt = await textAttempt("/api/ai/speech", scope, input, speechCredits);
+      if (!speechMounted.current) return;
       const asset = await platformApi.synthesizeSpeech(
-        { ...speechAttempt.current.input, requestId: speechAttempt.current.id },
-        { scope }
+        { ...input, ...attempt.fields },
+        { scope, quotedFor }
       );
+      received = true;
       if (!speechMounted.current) return;
-      setSpeechAsset(asset);
       await saveAsset(asset, "Speech generated");
-      speechAttempt.current = null;
+      await attempt.finish();
+      if (speechMounted.current) setSpeechAsset(asset);
     } catch (cause) {
+      if (!received && cause instanceof PlatformApiError && cause.generationRejected)
+        await attempt?.finish();
       if (!speechMounted.current) return;
-      // An explicit rejected request can be corrected. A lost response or
-      // running request retains its identity so retrying cannot buy a second take.
-      if (
-        cause instanceof PlatformApiError &&
-        ((cause.status < 500 && cause.status !== 409) ||
-          (cause.status === 409 &&
-            cause.message.includes("credit quote changed")))
-      )
-        speechAttempt.current = null;
-      setError(
-        cause instanceof TypeError
-          ? "The response was interrupted. Check Library, or retry the same text and voice to recover this request without generating twice."
-          : cause instanceof Error
-            ? cause.message
-            : "Speech could not be generated."
-      );
+      setError({
+        action: "speech",
+        message: cause instanceof TypeError || received ||
+          (cause instanceof PlatformApiError && !cause.generationRejected &&
+            (cause.status >= 500 || cause.pendingGeneration || cause.status === 200))
+          ? UNCONFIRMED_EDITORIAL_DELIVERY
+          : cause instanceof Error ? cause.message : "Speech could not be generated.",
+      });
     } finally {
       speechPending.current = false;
       if (speechMounted.current) setBusyAction(null);
@@ -453,6 +464,13 @@ export default function VoiceNotes() {
     if (fileInputRef.current) fileInputRef.current.value = "";
   };
 
+  const notice = error ? (
+    <div className="my-3 flex items-start gap-2 rounded-xl border border-red-500/20 bg-red-500/5 p-3 text-sm text-red-500" role="alert">
+      <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+      <p>{ui(typeof error === "string" ? error : error.message)}</p>
+    </div>
+  ) : null;
+
   return (
     <div className="creation-workspace mx-auto max-w-6xl">
       <div className="mb-5">
@@ -486,15 +504,7 @@ export default function VoiceNotes() {
         </div>
       ) : null}
 
-      {error ? (
-        <div
-          className="flex items-start gap-2 rounded-xl border border-red-500/20 bg-red-500/5 p-4 mb-4 text-sm text-red-500"
-          role="alert"
-        >
-          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-          <p>{ui(error)}</p>
-        </div>
-      ) : null}
+      {typeof error === "string" && notice}
 
       <div className="grid items-start gap-4 lg:grid-cols-2">
         <div className="min-w-0 space-y-4">
@@ -634,6 +644,7 @@ export default function VoiceNotes() {
             </label>
             <StudioSelect
               id="saved-audio"
+              disabled={Boolean(busyAction)}
               value={sourceAsset?.id ?? ""}
               onChange={event => {
                 const asset =
@@ -664,9 +675,11 @@ export default function VoiceNotes() {
               <Sparkles className="h-3 w-3 text-primary" aria-hidden="true" />
               {ui("REELassati AI transcription")}
             </p>
+            {typeof error === "object" && error?.action === "transcribe" && notice}
             <div className="mt-2 flex gap-2">
               <StudioSelect
                 aria-label={ui("Transcription language")}
+                disabled={Boolean(busyAction)}
                 value={language}
                 onChange={event => setLanguage(event.target.value)}
                 className="rounded-lg border border-border bg-background px-3 py-2 text-sm"
@@ -778,6 +791,7 @@ export default function VoiceNotes() {
                     onClick={() => void handleGenerateScript()}
                     disabled={
                       !transcription.trim() ||
+                      (generatedScript !== null && delivery.state(generatedScript) === "saving") ||
                       Boolean(busyAction) ||
                       !capabilities.ai
                     }
@@ -791,7 +805,7 @@ export default function VoiceNotes() {
                     ) : (
                       <>
                         <FileText className="h-4 w-4" />
-                        {ui("Turn into short-form script")}
+                        {ui("Turn into short-form script")} · {scriptCost} {ui("credits")}
                       </>
                     )}
                   </button>
@@ -808,8 +822,8 @@ export default function VoiceNotes() {
                 <h2 className="mt-3 text-sm font-medium text-foreground/65">
                   {ui("Your transcript will stay editable")}
                 </h2>
-                <p className="mt-2 max-w-sm text-sm text-foreground/65">
-                  {ui("Choose an audio file")}
+                <p className="mt-2 max-w-sm break-words text-sm text-foreground/65">
+                  {sourceAsset?.name ?? file?.name ?? ui("Choose an audio file")}
                 </p>
               </motion.section>
             )}
@@ -823,9 +837,19 @@ export default function VoiceNotes() {
             >
               <div className="mb-4 flex items-start justify-between gap-3">
                 <div>
-                  <p className="mono-eyebrow mb-1 text-primary">
-                    {ui("Saved script")}
-                  </p>
+                  {delivery.state(generatedScript) === "failed" ? (
+                    <div role="alert" className="mb-2 text-sm text-amber-700 dark:text-amber-300">
+                      {ui("Save failed")}{" "}
+                      <button type="button" className="font-medium underline"
+                        onClick={() => void delivery.retry(generatedScript)}>
+                        {ui("Retry saving without generating again")}
+                      </button>
+                    </div>
+                  ) : (
+                    <p role="status" className="mono-eyebrow mb-1 text-primary">
+                      {delivery.state(generatedScript) === "saved" ? ui("Saved script") : ui("Saving…")}
+                    </p>
+                  )}
                   <h2 className="text-sm font-medium">
                     {generatedScript.title}
                   </h2>
@@ -945,6 +969,7 @@ export default function VoiceNotes() {
             </label>
             <VoiceSelector
               id="voice-id"
+              specialist={capabilities.specialistModels}
               value={voiceId}
               onChange={voice => {
                 setVoiceId(voice);
@@ -960,6 +985,7 @@ export default function VoiceNotes() {
               <Sparkles className="h-3 w-3 text-primary" aria-hidden="true" />
               {ui("REELassati AI-generated audio")}
             </p>
+            {typeof error === "object" && error?.action === "speech" && notice}
             <label className="mt-2 flex items-start gap-2 rounded-lg border border-border bg-background p-3 text-xs leading-relaxed text-foreground/60">
               <input
                 type="checkbox"
@@ -996,7 +1022,8 @@ export default function VoiceNotes() {
               ) : (
                 <>
                   <Sparkles className="h-4 w-4" />
-                  {ui("Generate speech ·")} {speechCredits} {ui("credits")}
+                  {ui("Generate speech")}
+                  {speechText.trim() && <> · {speechCreditsText(speechCredits, getUiLocale())}</>}
                 </>
               )}
             </button>

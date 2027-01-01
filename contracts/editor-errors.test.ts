@@ -1,7 +1,20 @@
 import { describe, expect, it } from "vitest";
-import { editorFailureMessage, editorRateLimitRetryAt } from "./editor-errors";
+import { editorFailureMessage, editorRateLimitRetryAt, REFERENCE_UNAVAILABLE } from "./editor-errors";
+import { exactProblems } from "./literal-command";
 
 describe("editor failure copy", () => {
+  it("localizes the reason on older reference errors without inferring any charge", () => {
+    const reason = editorFailureMessage("A reference file is not available in this workspace.");
+    expect(reason).toBe(REFERENCE_UNAVAILABLE);
+    expect(editorFailureMessage(reason)).toBe(reason);
+    expect(editorFailureMessage(reason + " private details")).not.toContain("private");
+  });
+  it.each(Object.values(exactProblems))("keeps a local rejection through save and reopen · %s", reason => {
+    expect(editorFailureMessage(new Error(reason))).toBe(reason);
+    expect(editorFailureMessage(reason)).toBe(reason);
+    expect(editorFailureMessage(reason + " private details")).not.toContain("private");
+  });
+
   it("keeps the Analyzer manual decision distinct from service outages across save and reopen", () => {
     const message = "This change needs an explicit timeline decision.";
     expect(editorFailureMessage({ status: 422, reason: "edit_plan_invalid", message })).toBe(message);

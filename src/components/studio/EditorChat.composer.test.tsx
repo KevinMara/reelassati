@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { isValidElement, type ReactNode } from "react";
-import { EDITOR_CHAT_SAVE_LIMIT } from "@contracts/editor-errors";
+import { EDITOR_CHAT_SAVE_LIMIT, REFERENCE_UNAVAILABLE } from "@contracts/editor-errors";
 import { normalizeEditorChatState } from "@contracts/editor-chat-state";
 import type { EditProject } from "@contracts/workspace";
 import { editorChatTargetContext } from "@/lib/editor-chat-target";
@@ -10,7 +10,7 @@ import { EditorChat } from "./EditorChat";
 // uploads, workspace writes, model requests or paid actions run in this suite.
 const state = vi.hoisted(() => ({
   slots: [] as unknown[], next: 0, dirty: false,
-  send: vi.fn(), attachFiles: vi.fn(), busy: false,
+  send: vi.fn(), attachFiles: vi.fn(), busy: false, pricing: false,
   assets: Array.from({ length: 8 }, (_, i) => ({ id: "a" + i, name: "File" + i })),
 }));
 vi.mock("react", async importOriginal => ({
@@ -40,7 +40,7 @@ vi.mock("@/providers/workspace", () => ({
 vi.mock("./useEditorChat", () => ({
   useEditorChat: (project: EditProject) => ({
     state: project.editorChat ?? { messages: [], mode: "ask", maxCredits: 5 }, busy: state.busy,
-    send: state.send, attachFiles: state.attachFiles,
+    send: state.send, attachFiles: state.attachFiles, pricing: state.pricing,
   }),
 }));
 
@@ -61,6 +61,7 @@ const context = editorChatTargetContext(seed);
 let props: Props;
 beforeEach(() => {
   state.slots = [];
+  state.pricing = false;
   state.busy = false;
   state.send.mockReset().mockResolvedValue(true);
   state.attachFiles.mockReset().mockResolvedValue([]);
@@ -141,6 +142,27 @@ function deferred() {
 }
 
 describe("composer selection and attachments", () => {
+  it("keeps the draft and blocks submission until a missing reference is removed", () => {
+    write("Use this file");
+    drop(0);
+    const original = state.assets;
+    try {
+      state.assets = original.slice(1);
+      expect(control("Send to Reel").disabled).toBe(true);
+      expect(warning()).toContain(REFERENCE_UNAVAILABLE);
+      byTag("textarea").onKeyDown({ key: "Enter", nativeEvent: {}, preventDefault: vi.fn() });
+      send();
+      expect(state.send).not.toHaveBeenCalled();
+      expect(byTag("textarea").value).toBe("Use this file");
+      control("Remove Unavailable").onClick();
+      expect(warning()).toBeUndefined();
+      send();
+      expect(state.send).toHaveBeenCalledExactlyOnceWith(
+        "Use this file", [], undefined, undefined, expect.anything(), 5
+      );
+    } finally { state.assets = original; }
+  });
+
   it.each([false, true])("counts sections before Enter or submit and keeps the full draft until corrected (busy=%s)", busy => {
     state.busy = busy;
     for (let i = 0; i < 8; i++) drop(i);
@@ -157,7 +179,7 @@ describe("composer selection and attachments", () => {
     send();
     expect(state.send).toHaveBeenCalledExactlyOnceWith(
       seed.text, [...state.assets.slice(0, 7).map(({ id }) => ({ assetId: id })), context.sectionReference],
-      seed.range, undefined, expect.objectContaining({ ranges: spans })
+      seed.range, undefined, expect.objectContaining({ ranges: spans }), 5
     );
   });
 
@@ -175,7 +197,7 @@ describe("composer selection and attachments", () => {
     send();
     expect(state.send).toHaveBeenCalledExactlyOnceWith(
       seed.text, state.assets.map(({ id }) => ({ assetId: id })), undefined, ["Y"],
-      expect.objectContaining({ ranges: undefined })
+      expect.objectContaining({ ranges: undefined }), 5
     );
   });
 
@@ -185,7 +207,7 @@ describe("composer selection and attachments", () => {
     for (let i = 0; i < 8; i++) drop(i);
     send();
     expect(state.send).toHaveBeenCalledExactlyOnceWith(
-      props.seed.text, state.assets.map(({ id }) => ({ assetId: id })), spans[1], undefined, expect.anything()
+      props.seed.text, state.assets.map(({ id }) => ({ assetId: id })), spans[1], undefined, expect.anything(), 5
     );
   });
 
@@ -203,7 +225,7 @@ describe("composer selection and attachments", () => {
     control("Remove 3.txt").onClick();
     send();
     expect(state.send).toHaveBeenCalledExactlyOnceWith(seed.text, [...refs.slice(0, 3), detail],
-      seed.range, undefined, expect.objectContaining({ ranges: spans }));
+      seed.range, undefined, expect.objectContaining({ ranges: spans }), 5);
   });
 });
 
@@ -248,7 +270,7 @@ describe("late save failures", () => {
     clickText("Open");
     send();
     expect(state.send.mock.calls[2]).toEqual(["Adjust only the close", [{ assetId: "a1" }], undefined, ["Y"],
-      expect.objectContaining({ executionMode: "execute", effort: "max", taskPreset: undefined })]);
+      expect.objectContaining({ executionMode: "execute", effort: "max", taskPreset: undefined }), 5]);
   });
 
   it("does not narrow a whole-project draft to a later selection or merge even identical instructions", async () => {
@@ -297,7 +319,7 @@ describe("late save failures", () => {
     send();
     expect(state.send.mock.calls[1]).toEqual([props.seed.text,
       [{ assetId: "a1" }, editorChatTargetContext({ range: spans[1], section: props.seed.section }).sectionReference],
-      spans[1], undefined, expect.objectContaining({ ranges: undefined })]);
+      spans[1], undefined, expect.objectContaining({ ranges: undefined }), 5]);
   });
 
   it("drops late completions and all held drafts after a project switch", async () => {
@@ -505,5 +527,61 @@ describe("recoverable reference errors", () => {
     expect(warning()).toBeUndefined();
     send();
     expect(state.send.mock.calls[0][1]).toEqual([{ url }]);
+  });
+});
+
+
+describe("displayed planning quote", () => {
+  function prepare() {
+    state.pricing = true;
+    props.selectedClipIds = ["X"];
+    props.project.clips[0].assetId = "source";
+    props.project.transcript = [];
+    props.project.editorChat = normalizeEditorChatState({ maxCredits: 2, messages: [] });
+  }
+  const status = () => elements().filter(row => row.attrs.role === "status")
+    .map(row => [row.attrs.children].flat().filter(t => typeof t !== "object").join("")).join(" ");
+  it("quotes the exact local action and blocks a conflicting target", () => {
+    prepare();
+    props.project.clips[0].assetId="a0";
+    const saved=state.assets[0];
+    state.assets[0]=Object.assign({...saved},{kind:"video",status:"ready"});
+    try {
+      write("Set the selected clip volume to 50%");
+      expect(status()).toContain("Gain · 50% · 0 credits");
+      expect(control("Send to Reel").disabled).toBeFalsy();
+      props.selectedClipIds=["X","Y"];
+      expect(control("Send to Reel").disabled).toBe(true);
+      expect(status()).not.toContain("credits");
+      props.selectedClipIds=["X"];
+      send();
+      expect(state.send.mock.calls.at(-1)?.[5]).toBe(0);
+    } finally {state.assets[0]=saved;}
+  });
+  it("switches between 2, 5 and local 0 before sending a changed command or scope", () => {
+    prepare();
+    write("Lower only the selected audio");
+    expect(status()).toContain("Small AI revision · 2 credits");
+    expect(control("Send to Reel").disabled).toBeFalsy();
+    props.selectedClipIds = ["X", "Y"];
+    expect(status()).toContain("Edit plan · 5 credits");
+    expect(control("Send to Reel").disabled).toBe(true);
+    send();
+    expect(state.send).not.toHaveBeenCalled();
+    props.selectedClipIds = ["X"];
+    write("Mute only the selected sound");
+    expect(status()).toContain("Mute audio · 0 credits");
+    send();
+    expect(state.send.mock.calls.at(-1)?.[5]).toBe(0);
+  });
+  it("passes the exact displayed narrow price and never silently increases a two-credit cap", () => {
+    prepare();
+    write("Lower only the selected audio");
+    send();
+    expect(state.send.mock.calls.at(-1)?.[5]).toBe(2);
+    state.pricing = false;
+    write("Lower only the selected audio");
+    expect(status()).toContain("Edit plan · 5 credits");
+    expect(control("Send to Reel").disabled).toBe(true);
   });
 });

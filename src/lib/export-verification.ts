@@ -7,6 +7,9 @@ export interface ExpectedExportMetadata {
   frameRate?: ExportFrameRate;
   format?: ExportFormat;
   filename?: string;
+  /** Full editor exports include a timed mix even for a silent project.
+   * Intermediate picture-only sections intentionally omit it. */
+  requireMix?: boolean;
 }
 const verificationError = () =>
   new Error(
@@ -51,6 +54,18 @@ export function verifyExportMetadata(
     typeof format.format_name === "string" ? format.format_name.split(",") : [];
   const codecs = expected.format === "webm" ? ["vp8"] : ["h264"];
   const audio = streams.filter(s => s && s.codec_type === "audio");
+  if (expected.requireMix) {
+    const sound = audio[0];
+    const start = Number(sound?.start_time ?? 0);
+    const end = sound?.duration === undefined
+      ? taggedDuration(sound?.tags?.DURATION)
+      : start + Number(sound.duration);
+    // Allow codec lead-in and terminal padding. A full-duration video
+    // stream cannot compensate for a missing or cut-off mix.
+    if (audio.length !== 1 || !Number.isFinite(start) || Math.abs(start) > 0.06 ||
+        !Number.isFinite(end) || end <= start || Math.abs(end - expected.duration) > 0.06)
+      throw verificationError();
+  }
   if (
     !video ||
     !codecs.includes(video.codec_name) ||

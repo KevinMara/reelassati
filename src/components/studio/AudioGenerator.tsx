@@ -4,6 +4,7 @@ import { CompactSelect } from "@/components/ui/compact-select";
 import { platformApi } from "@/lib/platform-api";
 import { useWorkspace } from "@/providers/workspace";
 import {
+  musicSecondsLimit,
   soundEffectCredits,
   SOUND_EFFECT_PROMPT_LIMIT,
 } from "../../../contracts/audio-generation";
@@ -20,6 +21,7 @@ export function AudioGenerator({
 }) {
   const ui = useUiText();
   const { capabilities } = useWorkspace();
+  const musicLimit = musicSecondsLimit(capabilities.specialistModels);
   const [kind, setKind] = useState<"music" | "sfx">("music");
   const [seconds, setSeconds] = useState(15);
   const [text, setText] = useState("");
@@ -65,7 +67,7 @@ export function AudioGenerator({
           onValueChange={value => {
             setKind(value as "music" | "sfx");
             setSeconds(s =>
-              Math.min(30, Math.max(value === "music" ? 3 : 0.5, s))
+              Math.min(value === "music" ? musicLimit : 30, Math.max(value === "music" ? 3 : 0.5, s))
             );
             setQuote(null);
           }}
@@ -97,7 +99,7 @@ export function AudioGenerator({
             aria-label={ui("AI audio duration")}
             disabled={busy}
             min={kind === "music" ? 3 : 0.5}
-            max={30}
+            max={kind === "music" ? musicLimit : 30}
             step={0.5}
             value={seconds}
             onChange={e => {

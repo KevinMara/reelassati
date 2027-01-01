@@ -16,6 +16,7 @@ import {
 } from "@contracts/workspace";
 import {
   captureUploadRequestScope,
+  type UploadRequestScope,
   platformApi,
   PlatformApiError,
 } from "@/lib/platform-api";
@@ -25,7 +26,7 @@ import { loadInitialWorkspace } from "@/lib/workspace-load";
 import { WorkspaceSaveLifecycle } from "@/lib/workspace-save-lifecycle";
 import { nextMediaLinkRefresh, renewDueWorkspaceMediaLinks } from "@/lib/workspace-media-links";
 import { reconcileAcknowledgedWorkspace, samePendingSnapshot } from "@/lib/workspace-save-reconcile";
-import { LibraryExportConflict, workspaceSaveError } from "@/lib/workspace-save-error";
+import { AnalyzerSaveConflict, LibraryExportConflict, workspaceSaveError } from "@/lib/workspace-save-error";
 import { translateUi, useUiText } from "@/lib/i18n/ui";
 import {
   workspaceLoadIssue,
@@ -53,6 +54,13 @@ export const WORKSPACE_SAVES_CHANNEL = "reelassati-workspace-saves";
 
 type WorkspaceReadPurpose = "library-import" | "analyzer-project" | "library-view" | "library-export";
 
+type DocumentScope = Pick<UploadRequestScope, "ownerEmail" | "brandId"> & { ownerId?: string };
+
+function sameDocumentScope(loaded: DocumentScope, next: DocumentScope) {
+  return loaded.ownerEmail === next.ownerEmail && loaded.brandId === next.brandId &&
+    (!loaded.ownerId || loaded.ownerId === next.ownerId);
+}
+
 interface WorkspaceContextValue {
   workspace: WorkspaceDocument;
   /** Read synchronously inside async tasks; rendered state may be one update behind. */
@@ -66,7 +74,7 @@ interface WorkspaceContextValue {
     updater:
       WorkspaceDocument | ((current: WorkspaceDocument) => WorkspaceDocument),
     undoRejected?: (current: WorkspaceDocument, cause?: unknown) => WorkspaceDocument,
-    isolatedWrite?: "library-export"
+    isolatedWrite?: "library-export" | "analysis"
   ) => Promise<WorkspaceDocument>;
   adoptWorkspace: (workspace: WorkspaceDocument) => void;
   refresh: () => Promise<boolean>;
@@ -75,6 +83,11 @@ interface WorkspaceContextValue {
   watchProjectList: (purpose?: "library-view") => () => void;
   retrySave: () => Promise<void>;
   canRetrySave: boolean;
+  saveConflict: boolean;
+  /** Check again just before starting a paid request from a loaded document. */
+  canSubmitForWorkspace: (scope: UploadRequestScope) => boolean;
+  /** Bind a paid action to this document before preparing or dispatching it. */
+  captureForWorkspace: () => Promise<UploadRequestScope>;
 }
 
 const WorkspaceContext = createContext<WorkspaceContextValue | null>(null);
@@ -106,6 +119,17 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const saveChannel = useRef<BroadcastChannel | null>(null);
   const projectList = useRef<{ pending?: symbol; check?: () => void }>({});
   const currentRef = useRef(workspace);
+  // A late callback can run after selection changes, before navigation. Never
+  // infer the old document's destination from the new session or its revision.
+  const loadedScope = useRef<DocumentScope | undefined>(undefined);
+  const [renderedScope, setRenderedScope] = useState<DocumentScope>();
+  const ownsDocument = useCallback((request?: UploadRequestScope) => {
+    const loaded = loadedScope.current;
+    return !!loaded && (!renderedScope || sameDocumentScope(renderedScope, loaded)) &&
+      loaded.ownerEmail === currentRef.current.profile.email.toLowerCase() &&
+      selectedBrand(loaded.ownerEmail) === loaded.brandId &&
+      (!request || sameDocumentScope(loaded, request));
+  }, [renderedScope]);
   const saveChainRef = useRef(Promise.resolve());
   const queuedSnapshots = useRef(new Set<{ workspace: WorkspaceDocument; epoch: number }>());
   const mutationRef = useRef(0);
@@ -130,9 +154,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   // The initial read increments the counter once. A later write increments
   // it synchronously, before React publishes saving or any optimistic data.
   const getUntouchedWorkspace = useCallback(() =>
-    initialRead.current && readyRef.current && mutationRef.current === 1 && saveLifecycle.current.isIdle() &&
+    initialRead.current && readyRef.current && ownsDocument() && mutationRef.current === 1 && saveLifecycle.current.isIdle() &&
     !unsavedRef.current && !saveConflictRef.current && !uncertainSave.current
-      ? currentRef.current : undefined, []);
+      ? currentRef.current : undefined, [ownsDocument]);
 
   useEffect(() => {
     if (authLoading || !user?.id || typeof BroadcastChannel === "undefined") return;
@@ -173,7 +197,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     const context = mediaRefreshContext.current;
     const clean = () =>
       !signal.aborted &&
-      readyRef.current &&
+      readyRef.current && ownsDocument() &&
       !unsavedRef.current &&
       !saveConflictRef.current &&
       !uncertainSave.current &&
@@ -184,12 +208,11 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     if (!clean()) return;
     try {
       const scope = await captureUploadRequestScope();
-      if (!clean()) return;
+      if (!clean() || !ownsDocument(scope)) return;
       const result = await platformApi.workspace(scope);
       if (
         !clean() ||
-        currentRef.current.profile.email.toLowerCase() !== scope.ownerEmail ||
-        selectedBrand(scope.ownerEmail) !== scope.brandId ||
+        !ownsDocument(scope) ||
         result.workspace.profile.email.toLowerCase() !== scope.ownerEmail ||
         !Number.isSafeInteger(result.workspace.revision) ||
         result.workspace.revision < serverRevisionRef.current
@@ -209,7 +232,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     } catch {
       // Keep the current list usable if a passive refresh fails.
     }
-  }, [acceptMediaLinks]);
+  }, [acceptMediaLinks, ownsDocument]);
 
   const watchProjectList = useCallback((purpose?: "library-view") => {
     const list = projectList.current;
@@ -267,6 +290,11 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       if (!result) return false;
       if (!saveLifecycle.current.current(epoch)) return false;
       if (pending === projectList.current.pending) projectList.current.pending = undefined;
+      if (scope.ownerEmail !== result.workspace.profile.email.toLowerCase() ||
+          scope.brandId !== selectedBrand(scope.ownerEmail))
+        throw new PlatformApiError(workspaceLoadMessages.scope, 409);
+      loadedScope.current = scope;
+      setRenderedScope(scope);
       initialRead.current = mutationRef.current === 0;
       mutationRef.current += 1;
       setWorkspace(result.workspace);
@@ -304,7 +332,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   }, [authLoading, user?.id, refresh]);
 
   const renewMediaLinks = useCallback(async () => {
-    if (!readyRef.current || document.visibilityState === "hidden" ||
+    if (!readyRef.current || !ownsDocument() || document.visibilityState === "hidden" ||
         mediaRefreshInFlight.current || Date.now() < mediaRefreshAfter.current ||
         nextMediaLinkRefresh(currentRef.current.assets) !== 0) return;
     mediaRefreshInFlight.current = true;
@@ -315,15 +343,15 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     mediaRefreshAfter.current = Date.now() + 60_000;
     try {
       const scope = await captureUploadRequestScope();
+      if (!ownsDocument(scope)) return;
       const result = await platformApi.workspace(scope);
-      if (context !== mediaRefreshContext.current || !readyRef.current ||
-          currentRef.current.profile.email.toLowerCase() !== scope.ownerEmail ||
-          selectedBrand(scope.ownerEmail) !== scope.brandId) return;
+      if (context !== mediaRefreshContext.current || !readyRef.current || !ownsDocument(scope) ||
+          result.workspace.profile.email.toLowerCase() !== scope.ownerEmail) return;
       acceptMediaLinks(result.workspace);
     } catch {
       // Do not turn a temporary preview refresh failure into a save failure.
     } finally { mediaRefreshInFlight.current = false; }
-  }, [acceptMediaLinks]);
+  }, [acceptMediaLinks, ownsDocument]);
 
   useEffect(() => {
     if (!ready) return;
@@ -347,7 +375,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       updater:
         WorkspaceDocument | ((current: WorkspaceDocument) => WorkspaceDocument),
       undoRejected?: (current: WorkspaceDocument, cause?: unknown) => WorkspaceDocument,
-      isolatedWrite?: "library-export"
+      isolatedWrite?: "library-export" | "analysis"
     ) => {
       if (!readyRef.current) {
         throw new Error(
@@ -361,22 +389,24 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
           )
         );
       }
-      const ownerEmail = currentRef.current.profile.email.toLowerCase();
-      const brandId = selectedBrand(ownerEmail);
+      if (!ownsDocument()) throw new Error(workspaceLoadMessages.scope);
+      const { ownerEmail, brandId } = loadedScope.current!;
       // Start authentication now, while keeping optimistic mutations ordered.
       // Resolve failures as values until this save reaches the queue head.
       const scopeResult = captureUploadRequestScope().then(
         scope => ({ scope, error: null }),
         error => ({ scope: null, error })
       );
-      // Only a confirmed rejection of an isolated export registration can
+      // Only a confirmed rejection of an isolated registration or report can
       // be discarded and retried. Never rebase user edits or a prior save
       // whose acknowledgement could have been lost.
-      const beforeExport = isolatedWrite === "library-export" && !undoRejected &&
+      const beforeWrite = (isolatedWrite === "library-export" || isolatedWrite === "analysis") && !undoRejected &&
         typeof updater === "function" && saveLifecycle.current.isIdle() &&
         !uncertainSave.current && !unsavedRef.current ? currentRef.current : undefined;
       const next =
         typeof updater === "function" ? updater(currentRef.current) : updater;
+      if (next.profile.email.toLowerCase() !== ownerEmail || !ownsDocument())
+        throw new Error(workspaceLoadMessages.scope);
       const stamped = {
         ...next,
         revision: serverRevisionRef.current,
@@ -387,9 +417,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       const snapshot = { workspace: stamped, epoch };
       queuedSnapshots.current.add(snapshot);
       const ownsContext = () =>
-        saveLifecycle.current.current(epoch) &&
-        currentRef.current.profile.email.toLowerCase() === ownerEmail &&
-        selectedBrand(ownerEmail) === brandId;
+        saveLifecycle.current.current(epoch) && ownsDocument();
       currentRef.current = stamped;
       setWorkspace(stamped);
       setSaving(true);
@@ -405,10 +433,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
               "The workspace changed before this save could run. No newer workspace was modified."
             );
           if (!captured.scope) throw captured.error;
-          if (
-            captured.scope.ownerEmail !== ownerEmail ||
-            captured.scope.brandId !== brandId
-          )
+          if (!ownsDocument(captured.scope))
             throw new Error(
               "Your account or brand changed before saving. Reload the intended workspace before editing."
             );
@@ -459,12 +484,12 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
           return result.workspace;
         } catch (cause) {
           if (!ownsContext()) throw cause;
-          if (beforeExport && pending && cause instanceof PlatformApiError &&
+          if (beforeWrite && pending && cause instanceof PlatformApiError &&
               cause.status === 409 && !cause.workspaceAcknowledgementPending &&
               mutationRef.current === mutation && currentRef.current === stamped) {
-            currentRef.current = beforeExport;
-            setWorkspace(beforeExport);
-            throw new LibraryExportConflict();
+            currentRef.current = beforeWrite;
+            setWorkspace(beforeWrite);
+            throw isolatedWrite === "analysis" ? new AnalyzerSaveConflict() : new LibraryExportConflict();
           }
           if (undoRejected) {
             // Later optimistic saves can already include the rejected request.
@@ -500,10 +525,17 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       );
       return queuedSave;
     },
-    [acknowledgeAdjustments, setWorkspaceUnsaved]
+    [acknowledgeAdjustments, ownsDocument, setWorkspaceUnsaved]
   );
 
   const adoptWorkspace = useCallback((next: WorkspaceDocument) => {
+    const ownerEmail = next.profile.email.toLowerCase();
+    if (loadedScope.current) {
+      if (!readyRef.current || !ownsDocument() || loadedScope.current.ownerEmail !== ownerEmail) return;
+    } else {
+      loadedScope.current = { ownerEmail, brandId: selectedBrand(ownerEmail) };
+      setRenderedScope(loadedScope.current);
+    }
     const isNewRevision = next.revision > serverRevisionRef.current;
     mediaRefreshContext.current += 1;
     saveLifecycle.current.reset();
@@ -520,12 +552,26 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     setWorkspaceUnsaved(false);
     setError(null);
     if (isNewRevision) saveChannel.current?.postMessage(null);
-  }, [setWorkspaceUnsaved]);
+  }, [ownsDocument, setWorkspaceUnsaved]);
 
   const retrySave = useCallback(async () => {
     if (saveConflictRef.current || !readyRef.current) return;
     await updateWorkspace(current => current).catch(() => undefined);
   }, [updateWorkspace]);
+
+  const canSubmitForWorkspace = useCallback((scope: UploadRequestScope) =>
+    readyRef.current && !saveConflictRef.current && ownsDocument(scope), [ownsDocument]);
+
+  const captureForWorkspace = useCallback(async () => {
+    const scope = await captureUploadRequestScope();
+    // Authentication can refresh while a different workspace is opening.
+    // Always use this exact scope through preparation, dispatch and recovery.
+    if (!canSubmitForWorkspace(scope))
+      throw new PlatformApiError(translateUi(saveConflictRef.current
+        ? "Editing is paused to prevent an overwrite. Download a backup of your changes, then reload the server copy."
+        : workspaceLoadMessages.scope), 409);
+    return scope;
+  }, [canSubmitForWorkspace]);
 
   const value = useMemo(
     () => ({
@@ -544,6 +590,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       watchProjectList,
       retrySave,
       canRetrySave: unsaved && !saveConflict && !saving,
+      saveConflict,
+      canSubmitForWorkspace,
+      captureForWorkspace,
     }),
     [
       workspace,
@@ -562,6 +611,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       retrySave,
       unsaved,
       saveConflict,
+      canSubmitForWorkspace,
+      captureForWorkspace,
     ]
   );
 

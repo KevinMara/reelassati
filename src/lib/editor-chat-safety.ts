@@ -1,3 +1,4 @@
+import { pendingVoice } from "@contracts/editor-voice-review";
 import { mapTranscriptTime } from "@contracts/transcript-timing";
 import type { EditProject } from "@contracts/workspace";
 import { assertChatTarget, chatTargetIntervals, savedChatTarget } from "@contracts/editor-chat-targets";
@@ -108,7 +109,7 @@ export function changeChatScopeDecision(
   action: EditorChatAction,
   decision: "approve" | "skip"
 ): EditorChatAction {
-  if (!(["pending", "awaiting-approval"] as string[]).includes(action.status))
+  if (pendingVoice(action) || !(["pending", "awaiting-approval"] as string[]).includes(action.status))
     return action;
   if (
     action.runtime?.startedAt ||
@@ -130,7 +131,7 @@ export function changeChatScopeDecision(
 
 export function canChooseChatAction(action: EditorChatAction): boolean {
   return (
-    action.scope === "extra" &&
+    !pendingVoice(action) && action.scope === "extra" &&
     ["pending", "awaiting-approval"].includes(action.status) &&
     !action.runtime?.startedAt &&
     !action.runtime?.generationId &&
@@ -161,7 +162,9 @@ export function mergeChatTargetTranscript(
   const owner = project.editorChat?.messages.find(m => m.id === messageId);
   if (!owner) throw new Error("The saved chat action no longer exists.");
   const areas = chatTargetIntervals(savedChatTarget(owner));
-  if (!areas) return mergeChatTranscript(project, incoming, replace);
+  // An empty transcription is not a request to delete existing captions.
+  // Check actual words inside each target. Manual clearing remains separate.
+  if (!areas) return mergeChatTranscript(project, incoming, replace, undefined, true);
   return areas.reduce((transcript, range, index) => {
     const previousEnd = areas[index - 1]?.end ?? 0;
     // One source caption can intersect two disjoint sections. Give each
@@ -171,7 +174,7 @@ export function mergeChatTargetTranscript(
       .map(cue => cue.start < previousEnd
         ? { ...cue, id: `${cue.id}-section-${range.start}` }
         : cue);
-    return mergeChatTranscript({ ...project, transcript }, cues, replace, range);
+    return mergeChatTranscript({ ...project, transcript }, cues, replace, range, true);
   }, project.transcript);
 }
 
@@ -180,13 +183,15 @@ export function mergeChatTranscript(
   project: EditProject,
   incoming: EditProject["transcript"],
   replace: boolean,
-  range?: EditorChatMessage["range"]
+  range?: EditorChatMessage["range"],
+  preserveIfEmpty = false
 ): EditProject["transcript"] {
   const start = range?.start ?? 0;
   const end = range?.end ?? project.duration;
   const mapped = incoming
     .map(segment => mapTranscriptTime(segment, t => t, { start, end }))
     .filter(segment => segment.end > segment.start && segment.text.trim());
+  if (preserveIfEmpty && !mapped.length) return project.transcript;
   const ids = new Set(mapped.map(segment => segment.id));
   const kept = project.transcript.flatMap(segment => {
     if (!replace && !ids.has(segment.id)) return [segment];

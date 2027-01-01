@@ -63,6 +63,41 @@ const object = (value: unknown): Record<string, unknown> =>
   value && typeof value === "object" && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : {};
+/** A failed finish can precede a separate usage-only SSE event. Keep only
+ * enough of the stream to account for it, without waiting on a stalled peer
+ * for the full generation deadline. A failed result can never turn valid. */
+export function failureReceipt(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  observe?: (payload: unknown) => void
+) {
+  let failure: Error | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let remaining = 64 * 1024;
+  return {
+    get error() { return failure; },
+    record(payload: unknown) {
+      observe?.(payload);
+      const cost = object(object(payload).usage).cost;
+      if (failure && typeof cost === "number" && Number.isFinite(cost) && cost >= 0)
+        throw failure;
+      return !failure;
+    },
+    reject(cause: Error) {
+      if (!observe) throw cause;
+      failure = cause;
+      timer = setTimeout(() => {
+        void reader.cancel().catch(() => undefined);
+      }, 2000);
+    },
+    check(bytes: number) {
+      if (failure && (remaining -= bytes) < 0) throw failure;
+    },
+    clear() {
+      if (timer !== undefined) clearTimeout(timer);
+    },
+  };
+}
+
 const boundedText = (value: unknown) =>
   typeof value === "string" ? value.slice(0, 8192) : "";
 const knownCodes = new Set([

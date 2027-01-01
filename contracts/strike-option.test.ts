@@ -52,6 +52,9 @@ it.each([[25, 2.12], [30, 2.133333], [60, 2.116667]] as const)(
     const event = option("Automatic")!;
     expect(event.start).toBe(expected);
     expect(event.replacement).toBe("125");
+    const displayed = Math.ceil(5.04 * fps);
+    expect(event.replacementVisible).toEqual({sourceTime:6.04, frame:displayed,
+      start:Number((displayed/fps).toFixed(6))});
     expect(event.options.map(o => o.assetId).sort()).toEqual(["catalog:zen-close","catalog:zen-collapse"]);
     expect(event.options.every(o => o.attackSeconds < .01 && o.end + .06 <= event.quietUntil)).toBe(true);
   });

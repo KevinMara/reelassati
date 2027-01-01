@@ -1,8 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
+import { normalizeGraphic } from "@contracts/motion-graphics";
+import { NATIVE_GRAPHIC_TEMPLATES } from "@contracts/native-graphics";
 import type { TimelineClip } from "@contracts/workspace";
 import {
   continuousPreviewMedia,
   createPreviewMediaTransport,
+  nativeGraphicRuns,
+  nativeGraphicsAt,
   previewMediaAt,
   previewMediaRuns,
   previewSourceTime,
@@ -20,6 +24,63 @@ const clip = (id: string, patch: Partial<TimelineClip> = {}): TimelineClip => ({
   locked: false,
   color: "#fff",
   ...patch,
+});
+
+describe("native graphic preview continuity", () => {
+  const graphic = normalizeGraphic({
+    kind: "text", text: "Chapter",
+    native: { id: NATIVE_GRAPHIC_TEMPLATES[0].id },
+  })!;
+  const left = clip("left", { track: "overlay", assetId: undefined, graphic,
+    start: 5.25, duration: 1.5, outPoint: 1.5, graphicDuration: 4 });
+  const right = { ...left, id: "right", start: 6.75, duration: 2.5,
+    inPoint: 1.5, outPoint: 4, graphic: structuredClone(graphic) };
+
+  it("uses one native canvas and the correct piece at an unchanged split", () => {
+    const runs = nativeGraphicRuns([right, left]);
+    expect(nativeGraphicsAt(runs, 6.749)).toEqual([
+      { key: left.id, clip: left, active: true },
+    ]);
+    expect(nativeGraphicsAt(runs, right.start)).toEqual([
+      { key: left.id, clip: right, active: true },
+    ]);
+    expect(nativeGraphicsAt(runs, 9.25)).toEqual([]);
+  });
+
+  it("prepares the moved piece without painting through a deliberate gap", () => {
+    const moved = { ...right, start: 7.2 };
+    const runs = nativeGraphicRuns([left, moved]);
+    expect(nativeGraphicsAt(runs, 6.75)).toEqual([
+      { key: left.id, clip: moved, active: false },
+    ]);
+    expect(nativeGraphicsAt(runs, 7.2)).toEqual([
+      { key: left.id, clip: moved, active: true },
+    ]);
+  });
+
+  it("separates changed artwork, clocks, lanes, overlaps and long gaps", () => {
+    for (const patch of [
+      { graphic: { ...graphic, text: "Next" } }, { lane: 2 },
+      { start: 6.74 }, { start: 10 }, { graphicDuration: 3 }, { inPoint: 1.2 },
+    ]) {
+      const runs = nativeGraphicRuns([left, { ...right, ...patch }]);
+      expect(runs.map(run => run.key)).toEqual([left.id, right.id]);
+    }
+  });
+
+  it("bounds preparation and never loads library photos or hidden titles early", () => {
+    const photo = { ...left, id: "photo", start: 5,
+      graphic: { ...graphic, native: { ...graphic.native!, photoAssetId: "private" } } };
+    const runs = nativeGraphicRuns([
+      { ...left, id: "hidden", hidden: true, start: 5 }, photo,
+      left, { ...right, start: 5.5 },
+    ]);
+    expect(nativeGraphicsAt(runs, 4)).toEqual([]);
+    expect(nativeGraphicsAt(runs, 4.9)).toEqual([
+      { key: left.id, clip: left, active: false },
+    ]);
+    expect(nativeGraphicsAt(runs, 5.5).map(v => v.key)).toEqual(["photo", "left", "right"]);
+  });
 });
 
 describe("preview decoder continuity", () => {

@@ -1,6 +1,7 @@
 import { SharedCatalogLibrary } from "./SharedCatalogLibrary";
 import type { ClipColorLut } from "@contracts/color-lut";
-import { useUiText } from "@/lib/i18n/ui";
+import { getUiLocale, useUiText } from "@/lib/i18n/ui";
+import { speechCreditsText } from "@/lib/i18n/locales/ui-voice-price";
 import {
   lazy,
   Suspense,
@@ -38,12 +39,14 @@ import {
 } from "@/lib/platform-api";
 import { selectedBrand } from "@/lib/workspace-scope";
 import { useWorkspace } from "@/providers/workspace";
+import { quoteWorkspace } from "@/lib/quote-workspace";
 import { CompactSelect } from "@/components/ui/compact-select";
 import { GraphicComposer } from "./GraphicComposer";
 import { AudioGenerator } from "./AudioGenerator";
 import { EditorMediaLibrary } from "./EditorMediaLibrary";
 import { EditorGenerationTray } from "./EditorGenerationTray";
 import { useEditorGenerations } from "./useEditorGenerations";
+import { newVoiceId } from "@contracts/voices";
 import { VoiceSelector } from "./VoiceSelector";
 import { EditorSoundLibrary } from "./EditorSoundLibrary";
 import { EditorEffectLibrary } from "./EditorEffectLibrary";
@@ -100,13 +103,15 @@ export function EditorCreationDock({
   const ui = useUiText();
   const { workspace, capabilities, updateWorkspace, getWorkspaceSnapshot } =
     useWorkspace();
+  const quotedFor = quoteWorkspace(workspace.profile.email);
   const generation = useEditorGenerations(project.id);
   const [audioMode, setAudioMode] = useState<"voice" | "sounds">("voice");
   const kind =
     activeTool === "audio" && audioMode === "voice" ? "voice" : activeTool;
   const [prompts, setPrompts] = useState({ video: "", image: "", voice: "" });
   const [seconds, setSeconds] = useState(5);
-  const [voice, setVoice] = useState("sarah");
+  const [selectedVoice, setVoice] = useState<string>();
+  const voice = selectedVoice ?? newVoiceId(capabilities.specialistModels);
   const [count, setCount] = useState(1);
   const [submitting, setSubmitting] = useState(false);
   const [message, setMessage] = useState("");
@@ -195,10 +200,10 @@ export function EditorCreationDock({
           resolution: "720p",
           generateAudio: false,
           continuation: false,
-        })
+        }, capabilities.specialistModels)
       : kind === "voice"
-        ? speechCreditCost(speechCharacterCount(prompt.trim()), voice)
-        : imageCreditCost("1K");
+        ? speechCreditCost(speechCharacterCount(prompt.trim()), voice, undefined, capabilities.specialistModels)
+        : imageCreditCost("1K", capabilities.specialistModels);
   const available =
     kind === "image"
       ? capabilities.imageGeneration
@@ -216,9 +221,10 @@ export function EditorCreationDock({
     try {
       await generation.start(
         selectedKind,
-        record =>
+        (record, scope) =>
           selectedKind === "video"
             ? platformApi.createVideo({
+                acceptedCredits: unitCost,
                 requestId: record.id,
                 assetName: record.outputName,
                 prompt: text,
@@ -230,7 +236,7 @@ export function EditorCreationDock({
                 rightsConfirmed: true,
                 referenceContainsRealPerson: false,
                 realPersonConsentConfirmed: false,
-              })
+              }, { scope, quotedFor })
             : selectedKind === "voice"
               ? platformApi.synthesizeSpeech({
                   requestId: record.id,
@@ -240,8 +246,10 @@ export function EditorCreationDock({
                   assetName: record.outputName,
                   projectId: project.id,
                   rightsConfirmed: true,
-                })
+                }, { scope, quotedFor })
               : platformApi.generateImage({
+                  requestId: record.id,
+                  acceptedCredits: unitCost,
                   prompt: text,
                   assetName: record.outputName,
                   aspectRatio: project.aspectRatio,
@@ -249,7 +257,7 @@ export function EditorCreationDock({
                   rightsConfirmed: true,
                   referenceContainsRealPerson: false,
                   realPersonConsentConfirmed: false,
-                }),
+                }, { scope, quotedFor }),
         count
       );
       setMessage(
@@ -514,14 +522,14 @@ export function EditorCreationDock({
           <>
             <AudioGenerator
               onGenerate={input =>
-                generation.start(input.kind, record =>
+                generation.start(input.kind, (record, scope) =>
                   platformApi.generateAudio({
                     ...input,
                     requestId: record.id,
                     assetName: record.outputName,
                     projectId: project.id,
                     rightsConfirmed: true,
-                  })
+                  }, { scope })
                 )
               }
             />
@@ -577,7 +585,7 @@ export function EditorCreationDock({
               </label>
             )}
             {kind === "voice" && (
-              <VoiceSelector value={voice} onChange={setVoice} />
+              <VoiceSelector value={voice} onChange={setVoice} specialist={capabilities.specialistModels} />
             )}
             <div className="flex items-center justify-between gap-3">
               <span className="text-xs text-foreground/65">
@@ -601,9 +609,15 @@ export function EditorCreationDock({
               className="flex w-full items-center justify-center gap-2 rounded-xl bg-primary px-4 py-2.5 text-sm font-medium text-primary-foreground disabled:opacity-40"
             >
               {submitting && <Loader2 className="h-4 w-4 animate-spin" />}
-              {ui("Generate")}{" "}
-              {count > 1 ? ui("{{count}} files · ", { count }) : "· "}
-              {unitCost * count} {ui("credits")}
+              {ui("Generate")}
+              {(kind !== "voice" || prompt.trim()) && (
+                <>
+                  {" "}{count > 1 ? ui("{{count}} files · ", { count }) : "· "}
+                  {kind === "voice"
+                    ? speechCreditsText(unitCost * count, getUiLocale())
+                    : <>{unitCost * count} {ui("credits")}</>}
+                </>
+              )}
             </button>
             {!available && (
               <p className="text-xs text-foreground/55">

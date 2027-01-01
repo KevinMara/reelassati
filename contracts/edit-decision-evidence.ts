@@ -11,6 +11,8 @@ export type SourceEvidence = {
   assetId: string;
   input: "original" | "stills" | "indirect";
   times?: number[];
+  /** Additional movie evidence. Never upgrades a derivative to original. */
+  reviewCopy?: import("./planning-review").PlanningReviewFact;
 };
 export type CatalogSelection = {
   considered: string[];
@@ -28,10 +30,28 @@ type Event = {
   sound?: "music" | "sfx";
   placed?: { clip: string; from: number; to: number }[];
 };
+/** Where a proposal pointed on the incoming cut. This does not claim
+ * that the moment survived editing or appears in the finished movie. */
+export type ProposalCue = {
+  sceneId: string;
+  clipId: string;
+  assetId: string;
+  at: number;
+  sourceTime: number;
+  basis: "original" | "copy" | "review" | "still";
+};
+type ProposalClocks = { opening: ProposalCue; payoff: ProposalCue };
+export type ProposalComparison = {
+  selected: "a" | "b";
+  a: ProposalClocks;
+  b: ProposalClocks;
+};
+
 export type EditDecisionEvidence = {
   version: 1;
   sources: SourceEvidence[];
   catalog: CatalogSelection;
+  comparison?: ProposalComparison;
   events: Event[];
 };
 
@@ -48,6 +68,33 @@ const object = (x: unknown) =>
 const list = (x: unknown, n = 256): unknown[] =>
   Array.isArray(x) ? x.slice(0, n) : [];
 const distinct = (a: string[]) => [...new Set(a)];
+// Only save the two pairs of clock references, never proposal prose, picture
+// URLs, reasoning, generated actions or alternative instructions. Read legacy
+// plans normally if the comparison is absent or only partly recoverable.
+function readComparison(value: unknown, sources: SourceEvidence[]): ProposalComparison | undefined {
+  const { selected, a, b } = object(value);
+  if (selected !== "a" && selected !== "b") return;
+  const cue = (input: unknown): ProposalCue | undefined => {
+    const { sceneId, clipId, assetId, at, sourceTime, basis } = object(input);
+    if (!key(sceneId) || !key(clipId) || !key(assetId) || !time(at) || !time(sourceTime)) return;
+    const source = sources.find(s => s.assetId === assetId);
+    if (!source || (basis !== "original" && basis !== "copy" && basis !== "review" && basis !== "still")) return;
+    if (basis === "original" && source.input !== "original") return;
+    if (basis === "copy" && !source.reviewCopy) return;
+    if (basis === "still" && !source.times?.includes(sourceTime)) return;
+    return {sceneId, clipId, assetId, at, sourceTime, basis};
+  };
+  const proposal = (input: unknown) => {
+    const pair = object(input);
+    const opening = cue(pair.opening);
+    const payoff = cue(pair.payoff);
+    if (opening && payoff) return {opening, payoff};
+  };
+  const first = proposal(a);
+  const second = proposal(b);
+  if (first && second) return {selected, a:first, b:second};
+}
+
 export function readDecisionEvidence(
   input: unknown
 ): EditDecisionEvidence | undefined {
@@ -56,13 +103,17 @@ export function readDecisionEvidence(
     return;
   const sources: SourceEvidence[] = [];
   for (const raw of list(v.sources, 500)) {
-    const { assetId, input, times } = object(raw);
+    const { assetId, input, times, reviewCopy } = object(raw);
     if (!key(assetId)) continue;
-    if (input === "original" || input === "indirect")
-      sources.push({ assetId, input });
+    const {clocks, fps,audio}=object(reviewCopy);
+    const fact:SourceEvidence["reviewCopy"]=(clocks==="browser"||clocks==="server") &&
+      typeof fps==="number"&&fps>0&&fps<=1000&&typeof audio==="boolean"?{clocks,fps,audio}:undefined;
+    const extra=fact?{reviewCopy:fact}:{};
+    if (input === "original") sources.push({assetId,input});
+    if (input === "indirect") sources.push({assetId,input,...extra});
     if (input === "stills") {
       const samples = list(times, 18).filter(time);
-      if (samples.length) sources.push({ assetId, input, times: samples });
+      if (samples.length) sources.push({ assetId, input, times: samples,...extra });
     }
   }
   const c = object(v.catalog);
@@ -127,9 +178,11 @@ export function readDecisionEvidence(
       ...(positions.length ? { placed: positions } : {}),
     });
   }
+  const comparison = readComparison(v.comparison, sources);
   return {
     version: 1,
     sources,
+    ...(comparison ? {comparison} : {}),
     catalog: { considered, unavailable, replacements, verified },
     events,
   };
@@ -139,7 +192,8 @@ export function planningEvidence(
   sources: SourceEvidence[],
   catalog: CatalogSelection,
   proposed: EditOperation[],
-  approved: EditOperation[]
+  approved: EditOperation[],
+  comparison?: ProposalComparison
 ) {
   const events: Event[] = [];
   const facts = (op: EditOperation) => {
@@ -164,7 +218,7 @@ export function planningEvidence(
     if (!approved.some(a => a.id === op.id && facts(a) === facts(op)))
       add(op, "withdrawn");
   for (const op of approved) add(op, "planned");
-  return readDecisionEvidence({ version: 1, sources, catalog, events });
+  return readDecisionEvidence({ version: 1, sources, catalog, events, comparison });
 }
 
 /** Compare each operation with the immediately preceding timeline snapshot.

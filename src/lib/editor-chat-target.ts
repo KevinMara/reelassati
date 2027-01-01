@@ -1,3 +1,4 @@
+import { VOICE_UNAVAILABLE } from "@contracts/editor-voice-review";
 import {
   mergeStoryRanges,
   storySectionShortName,
@@ -11,9 +12,9 @@ import { clipLaneKind, clipLaneNumber } from "@contracts/timeline-layers";
 /** Only the known server suffix is interface copy. Preserve the label,
  * punctuation and any quoted words exactly, even when they resemble a key. */
 export function editorChatBlockedReason(reason: string, ui: (key: string) => string) {
-  if (reason !== clipSelectionConflict && !reason.endsWith(`: ${clipSelectionConflict}`))
-    return reason;
-  return reason.slice(0, -clipSelectionConflict.length) + ui(clipSelectionConflict);
+  for (const key of [clipSelectionConflict, VOICE_UNAVAILABLE])
+    if (reason === key || reason.endsWith(`: ${key}`)) return reason.slice(0, -key.length) + ui(key);
+  return reason;
 }
 
 export function editorChatTime(value: number) {

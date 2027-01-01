@@ -1,3 +1,5 @@
+import { ROUTE_MODELS } from "./model-plan";
+
 /** Documented MiniMax system IDs, checked 2026-09-15. Keep IDs verbatim.
  * https://platform.minimax.io/docs/faq/system-voice-id
  * https://openrouter.ai/minimax/speech-2.8-turbo
@@ -10,6 +12,10 @@ export const ELEVENLABS_VOICE_CATALOG_SOURCE =
   "https://openrouter.ai/api/v1/models?output_modalities=speech";
 export const VOICE_CATALOG_CHECKED_AT = "2026-10-11";
 export const DEFAULT_VOICE_ID = "sarah";
+export const VOXTRAL_DEFAULT_VOICE_ID = "en_paul_neutral";
+export function newVoiceId(specialist = false) {
+  return specialist ? VOXTRAL_DEFAULT_VOICE_ID : DEFAULT_VOICE_ID;
+}
 export const ELEVENLABS_SPEECH_MODEL = "elevenlabs/eleven-v4-turbo";
 export const LEGACY_SPEECH_MODEL = "minimax/speech-2.8-turbo";
 export const TRANSCRIPTION_MODEL = "elevenlabs/scribe-v2";
@@ -38,6 +44,7 @@ export const ELEVENLABS_VOICE_IDS = [
   "will",
 ] as const;
 export function speechModelForVoice(voice: string): string {
+  if (isVoxtralVoice(voice)) return ROUTE_MODELS.narration;
   return (ELEVENLABS_VOICE_IDS as readonly string[]).includes(voice)
     ? ELEVENLABS_SPEECH_MODEL
     : LEGACY_SPEECH_MODEL;
@@ -501,6 +508,21 @@ export const VOICE_CATALOG: readonly VoiceDefinition[] = [
     tags: voiceTags(name),
   })),
 ];
+// Named neutral presets in the published Voxtral 3.1 catalog. The language
+// is the sample language, not a promise of quality for every locale.
+const standardVoices: readonly VoiceDefinition[] = [
+  {id:VOXTRAL_DEFAULT_VOICE_ID,name:"Paul",language:"English",tags:["multilingual","narration"]},
+  {id:"gb_jane_neutral",name:"Jane",language:"English",tags:["multilingual","narration"]},
+  {id:"gb_oliver_neutral",name:"Oliver",language:"English",tags:["multilingual","narration"]},
+  {id:"fr_marie_neutral",name:"Marie",language:"French",tags:["multilingual","narration"]},
+];
+const allVoices = [...standardVoices, ...VOICE_CATALOG];
+export function isVoxtralVoice(voice:string): boolean {
+  return standardVoices.some(v=>v.id===voice);
+}
+export function availableVoices(specialist=false): readonly VoiceDefinition[] {
+  return specialist ? allVoices : VOICE_CATALOG;
+}
 export const VOICE_LANGUAGES = [
   ...new Set(VOICE_CATALOG.map(voice => voice.language)),
 ].sort();
@@ -508,15 +530,16 @@ export const VOICE_TAGS = [
   ...new Set(VOICE_CATALOG.flatMap(voice => voice.tags)),
 ].sort();
 export function findVoice(id: string): VoiceDefinition | undefined {
-  return VOICE_CATALOG.find(voice => voice.id === id);
+  return allVoices.find(voice => voice.id === id);
 }
 export function filterVoices(
   query = "",
   language = "all",
-  tag = "all"
+  tag = "all",
+  specialist = false
 ): VoiceDefinition[] {
   const words = query.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
-  return VOICE_CATALOG.filter(
+  return availableVoices(specialist).filter(
     voice =>
       (language === "all" || voice.language === language) &&
       (tag === "all" || voice.tags.includes(tag)) &&
@@ -598,7 +621,7 @@ const legacyPreviews: Record<string, string> = {
 };
 
 export const VOICE_PREVIEWS: Record<string, string> = Object.fromEntries(
-  VOICE_CATALOG.map(voice => [
+  allVoices.map(voice => [
     voice.id,
     legacyPreviews[voice.id] ?? previewByLanguage[voice.language],
   ])

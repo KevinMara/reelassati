@@ -30,10 +30,13 @@ import {
   VIDEO_PROMPT_TEMPLATES,
 } from "@/lib/videoPromptTemplates";
 import { useWorkspace } from "@/providers/workspace";
+import { CREDIT_QUOTE_CHANGED } from "@contracts/action-tariff";
+import { quoteWorkspace } from "@/lib/quote-workspace";
 import { AiProvenanceBadge } from "@/components/compliance/AiProvenanceBadge";
 import { EditAssetLink } from "@/components/studio/EditAssetLink";
 import { writeClipboardText } from "@/lib/clipboard";
 import posthog from "@/lib/posthog";
+import { clipControls, frameUrlError } from "@contracts/video-controls";
 import { videoCreditCost } from "@contracts/billing";
 import { useAuth } from "@/hooks/useAuth";
 import { selectedBrand } from "@/lib/workspace-scope";
@@ -72,37 +75,6 @@ const EMPTY_DIRECTION: PromptDirection = {
   sound: "",
   avoid: "",
 };
-
-function validatePublicHttpsUrl(value: string): string | null {
-  if (!value.trim()) return null;
-  try {
-    const parsed = new URL(value.trim());
-    const hostname = parsed.hostname.toLowerCase();
-    const privateIpv4 =
-      /^10\./.test(hostname) ||
-      /^127\./.test(hostname) ||
-      /^192\.168\./.test(hostname) ||
-      /^169\.254\./.test(hostname) ||
-      /^172\.(1[6-9]|2\d|3[01])\./.test(hostname);
-    if (parsed.protocol !== "https:") {
-      return "Reference frames must use HTTPS.";
-    }
-    if (
-      privateIpv4 ||
-      hostname === "localhost" ||
-      hostname === "0.0.0.0" ||
-      hostname === "::1" ||
-      hostname.endsWith(".local") ||
-      parsed.username ||
-      parsed.password
-    ) {
-      return "Use a public HTTPS image URL, not a local or private address.";
-    }
-    return null;
-  } catch {
-    return "Enter a valid public HTTPS image URL.";
-  }
-}
 
 function buildScene(direction: PromptDirection) {
   return [
@@ -166,7 +138,8 @@ function ScriptVideo({ id }: { id: string }) {
 
 function VideoDirector({ requestedScript }: { requestedScript?: ScriptDraft }) {
   const ui = useUiText();
-  const { workspace, capabilities, loading, updateWorkspace } = useWorkspace();
+  const { workspace, capabilities, loading, updateWorkspace, captureForWorkspace } = useWorkspace();
+  const quotedFor = quoteWorkspace(workspace.profile.email);
   const [searchParams] = useSearchParams();
   const requestedTemplate = getTemplateById(
     searchParams.get("template")?.trim() ?? ""
@@ -200,18 +173,18 @@ function VideoDirector({ requestedScript }: { requestedScript?: ScriptDraft }) {
     initialTemplate?.defaultRatio ?? "9:16"
   );
   const aspectChosen = useRef(false);
-  const [duration, setDuration] = useState(
+  const [draftDuration, setDuration] = useState(
     initialTemplate?.defaultDuration ?? 5
   );
   const [resolution, setResolution] = useState<"720p" | "1080p">("720p");
   const [generateAudio, setGenerateAudio] = useState(true);
-  const [firstFrameUrl, setFirstFrameUrl] = useState("");
-  const [lastFrameUrl, setLastFrameUrl] = useState("");
+  const [draftFirst, setFirstFrameUrl] = useState("");
+  const [draftLast, setLastFrameUrl] = useState("");
   const [showReferences, setShowReferences] = useState(false);
   const [clipMode, setClipMode] = useState<"new" | "continue">("new");
   const [continuitySourceJobId, setContinuitySourceJobId] = useState("");
   const [rightsConfirmed, setRightsConfirmed] = useState(false);
-  const [referenceContainsRealPerson, setReferenceContainsRealPerson] =
+  const [declaredPerson, setReferenceContainsRealPerson] =
     useState(false);
   const [realPersonConsentConfirmed, setRealPersonConsentConfirmed] =
     useState(false);
@@ -242,12 +215,22 @@ function VideoDirector({ requestedScript }: { requestedScript?: ScriptDraft }) {
   const continuitySourceJob = completedVideoJobs.find(
     candidate => candidate.id === continuitySourceJobId
   );
+  const { duration, firstFrameUrl, lastFrameUrl, videoReady } = useMemo(
+    () => clipControls(clipMode, draftDuration, {
+      firstFrameUrl: draftFirst, lastFrameUrl: draftLast,
+    }, capabilities),
+    [clipMode, draftDuration, draftFirst, draftLast, capabilities]
+  );
+  const priorConsentRequired =
+    clipMode === "continue" && continuitySourceJob?.continuity?.requiresPersonConsent === true;
+  const referenceContainsRealPerson = declaredPerson || priorConsentRequired;
+  const canContinueInstead = clipMode === "new" && capabilities.videoContinuation && completedVideoJobs.length > 0;
   const generationCreditCost = videoCreditCost({
     duration,
     resolution,
     generateAudio,
     continuation: clipMode === "continue",
-  });
+  }, capabilities.specialistModels);
   const scene = useMemo(() => buildScene(direction), [direction]);
   const enhancedPrompt = useMemo(() => {
     if (!scene) return "";
@@ -284,9 +267,8 @@ function VideoDirector({ requestedScript }: { requestedScript?: ScriptDraft }) {
   const durationConflict = mentionedDurations.some(
     mentioned => mentioned !== duration
   );
-  const firstFrameError = validatePublicHttpsUrl(firstFrameUrl);
-  const lastFrameError = validatePublicHttpsUrl(lastFrameUrl);
-  const videoReady = capabilities.videoGeneration;
+  const firstFrameError = frameUrlError(firstFrameUrl);
+  const lastFrameError = frameUrlError(lastFrameUrl);
 
   useEffect(() => {
     if (loading || activeJobId || job) return;
@@ -310,7 +292,9 @@ function VideoDirector({ requestedScript }: { requestedScript?: ScriptDraft }) {
 
     const poll = async () => {
       try {
-        const result = await platformApi.videoJob(activeJobId);
+        const scope = await captureForWorkspace();
+        if (cancelled) return;
+        const result = await platformApi.videoJob(activeJobId, { scope });
         if (cancelled) return;
         setJob(result.job);
 
@@ -365,7 +349,7 @@ function VideoDirector({ requestedScript }: { requestedScript?: ScriptDraft }) {
       cancelled = true;
       if (timer !== undefined) window.clearTimeout(timer);
     };
-  }, [activeJobId, template?.name, updateWorkspace]);
+  }, [activeJobId, template?.name, updateWorkspace, captureForWorkspace]);
 
   const invalidateRightsAttestations = () => {
     setRightsConfirmed(false);
@@ -408,10 +392,12 @@ function VideoDirector({ requestedScript }: { requestedScript?: ScriptDraft }) {
     setResultAsset(null);
 
     try {
+      const scope = await captureForWorkspace();
       const requestId = requestIdRef.current || crypto.randomUUID();
       requestIdRef.current = requestId;
       const result = await platformApi.createVideo({
         requestId,
+        acceptedCredits: generationCreditCost,
         assetName: assetName.trim(),
         prompt: enhancedPrompt,
         duration,
@@ -426,7 +412,7 @@ function VideoDirector({ requestedScript }: { requestedScript?: ScriptDraft }) {
         rightsConfirmed,
         referenceContainsRealPerson,
         realPersonConsentConfirmed,
-      });
+      }, { scope, quotedFor });
       setJob(result.job);
       setActiveJobId(result.job.id);
       requestIdRef.current = null;
@@ -500,10 +486,10 @@ function VideoDirector({ requestedScript }: { requestedScript?: ScriptDraft }) {
           <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-amber-500" />
           <div>
             <p className="text-sm font-medium">
-              {ui("Video generation is not configured")}
+              {canContinueInstead ? ui("New scene") : ui("Video generation is not configured")}
             </p>
             <p className="mt-1 text-xs leading-relaxed text-foreground/70">
-              {ui(
+              {canContinueInstead ? ui("New scenes are temporarily unavailable. Choose Continue a clip to extend a saved video.") : ui(
                 "Video generation is temporarily unavailable. Prompt design remains available in the meantime."
               )}
             </p>
@@ -531,7 +517,6 @@ function VideoDirector({ requestedScript }: { requestedScript?: ScriptDraft }) {
                     else if (!continuitySourceJobId && completedVideoJobs[0]) {
                       setContinuitySourceJobId(completedVideoJobs[0].id);
                     }
-                    if (mode === "continue" && duration < 4) setDuration(4);
                     invalidateRightsAttestations();
                   }}
                   className={`rounded-lg border px-3 py-2 text-xs font-medium transition-colors ${
@@ -579,7 +564,7 @@ function VideoDirector({ requestedScript }: { requestedScript?: ScriptDraft }) {
                   </StudioSelect>
                   <p className="mt-2 text-xs leading-relaxed text-foreground/65">
                     {ui(
-                      "Continuity Lock reuses the selected clip, its scene direction, reference frames, and generation lineage. Write what happens next below. Consistency is strongly guided, not guaranteed pixel-for-pixel."
+                      "The saved clip and scene direction guide the next shot. Frame URLs apply only to new scenes."
                     )}
                   </p>
                 </div>
@@ -644,7 +629,7 @@ function VideoDirector({ requestedScript }: { requestedScript?: ScriptDraft }) {
                       <p className="text-foreground/65">
                         {ui("Estimate")} · {target}s · {ui("Generate video ·")} {videoCreditCost({
                           duration: target, resolution, generateAudio, continuation: false,
-                        })} {ui("credits")}
+                        }, capabilities.specialistModels)} {ui("credits")}
                       </p>
                       <button type="button" disabled={submitting}
                         className="rounded border border-border px-2 py-1 font-medium hover:border-primary"
@@ -709,7 +694,7 @@ function VideoDirector({ requestedScript }: { requestedScript?: ScriptDraft }) {
                           <p className="text-foreground/65">
                             {ui("Estimate")} · {target}s · {ui("Generate video ·")} {videoCreditCost({
                               duration: target, resolution, generateAudio, continuation: false,
-                            })} {ui("credits")}
+                            }, capabilities.specialistModels)} {ui("credits")}
                           </p>
                         )}
                         {fields ? (
@@ -910,7 +895,7 @@ function VideoDirector({ requestedScript }: { requestedScript?: ScriptDraft }) {
               </div>
             ) : null}
 
-            <button
+            {clipMode === "new" && <button
               type="button"
               onClick={() => setShowReferences(current => !current)}
               aria-expanded={showReferences}
@@ -920,9 +905,9 @@ function VideoDirector({ requestedScript }: { requestedScript?: ScriptDraft }) {
               {showReferences
                 ? ui("Hide reference frames")
                 : ui("Add reference frames")}
-            </button>
+            </button>}
 
-            {showReferences ? (
+            {clipMode === "new" && showReferences ? (
               <div className="mt-3 grid gap-4 sm:grid-cols-2">
                 <div>
                   <label
@@ -935,9 +920,9 @@ function VideoDirector({ requestedScript }: { requestedScript?: ScriptDraft }) {
                     id="first-frame-url"
                     type="url"
                     inputMode="url"
-                    value={firstFrameUrl}
+                    value={draftFirst}
                     onChange={event => {
-                      if (event.target.value === firstFrameUrl) return;
+                      if (event.target.value === draftFirst) return;
                       setFirstFrameUrl(event.target.value);
                       invalidateRightsAttestations();
                     }}
@@ -946,7 +931,7 @@ function VideoDirector({ requestedScript }: { requestedScript?: ScriptDraft }) {
                   />
                   {firstFrameError ? (
                     <p className="mt-1 text-xs text-red-500">
-                      {firstFrameError}
+                      {ui(firstFrameError)}
                     </p>
                   ) : null}
                 </div>
@@ -961,9 +946,9 @@ function VideoDirector({ requestedScript }: { requestedScript?: ScriptDraft }) {
                     id="last-frame-url"
                     type="url"
                     inputMode="url"
-                    value={lastFrameUrl}
+                    value={draftLast}
                     onChange={event => {
-                      if (event.target.value === lastFrameUrl) return;
+                      if (event.target.value === draftLast) return;
                       setLastFrameUrl(event.target.value);
                       invalidateRightsAttestations();
                     }}
@@ -972,7 +957,7 @@ function VideoDirector({ requestedScript }: { requestedScript?: ScriptDraft }) {
                   />
                   {lastFrameError ? (
                     <p className="mt-1 text-xs text-red-500">
-                      {lastFrameError}
+                      {ui(lastFrameError)}
                     </p>
                   ) : null}
                 </div>
@@ -1081,7 +1066,11 @@ function VideoDirector({ requestedScript }: { requestedScript?: ScriptDraft }) {
               id="video-asset-name"
               value={assetName}
               maxLength={110}
-              onChange={event => setAssetName(event.target.value)}
+              onChange={event => {
+                if (event.target.value === assetName) return;
+                setAssetName(event.target.value);
+                requestIdRef.current = null;
+              }}
               placeholder={ui("Summer launch — clip 01")}
               className="mb-4 w-full rounded-lg border border-border bg-background px-3 py-2 text-sm"
             />
@@ -1152,7 +1141,11 @@ function VideoDirector({ requestedScript }: { requestedScript?: ScriptDraft }) {
                   <button
                     type="button"
                     key={value}
-                    onClick={() => setResolution(value)}
+                    onClick={() => {
+                      if (resolution === value) return;
+                      setResolution(value);
+                      invalidateRightsAttestations();
+                    }}
                     aria-pressed={resolution === value}
                     className={`rounded-lg border py-2 text-xs font-medium ${
                       resolution === value
@@ -1249,6 +1242,7 @@ function VideoDirector({ requestedScript }: { requestedScript?: ScriptDraft }) {
                 <input
                   type="checkbox"
                   checked={referenceContainsRealPerson}
+                  disabled={priorConsentRequired}
                   onChange={event => {
                     setReferenceContainsRealPerson(event.target.checked);
                     invalidateRightsAttestations();
@@ -1437,8 +1431,7 @@ function VideoDirector({ requestedScript }: { requestedScript?: ScriptDraft }) {
                   onClick={() => {
                     setClipMode("continue");
                     setContinuitySourceJobId(job.id);
-                    setRightsConfirmed(false);
-                    setRealPersonConsentConfirmed(false);
+                    invalidateRightsAttestations();
                     window.scrollTo({ top: 0, behavior: "smooth" });
                   }}
                   className="mt-2 flex w-full items-center justify-center gap-2 rounded-lg border border-primary/30 bg-primary/5 py-2 text-sm font-medium text-primary transition-colors hover:bg-primary/10"
@@ -1456,7 +1449,7 @@ function VideoDirector({ requestedScript }: { requestedScript?: ScriptDraft }) {
               role="alert"
             >
               <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-              <p>{error}</p>
+              <p>{error === CREDIT_QUOTE_CHANGED ? ui(CREDIT_QUOTE_CHANGED) : error}</p>
             </div>
           ) : null}
         </div>

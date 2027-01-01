@@ -1,8 +1,10 @@
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { Check, LoaderCircle, Play, Scissors } from "lucide-react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import type { Asset, EditProject, WorkspaceDocument } from "@contracts/workspace";
 import type { SourceSpeech } from "@contracts/source-speech";
+import type { SavedAnalyzerReport } from "@contracts/analyzer-report";
+import { adviceForShort, matchesEditorialSource, shortlistReport } from "@contracts/editorial-direction";
 import {
   optionalClosingCard,
   reviewShortClips,
@@ -17,10 +19,14 @@ import { useUiText } from "@/lib/i18n/ui";
 import { checkShortEnds, isClippingVideo, readShortEnds, shortReleaseTargets } from "@/lib/short-speech-release";
 import { shortSpeechWarning } from "@/lib/speech-cut-safety";
 import { readShortOpening, shortOpening } from "@/lib/short-speech-opening";
+import { readShortEnding, shortEnding, type ShortEnding } from "@/lib/short-speech-ending";
 import {
   clippingCaptionReview, clippingSpeech, createClippingProject, needsMultilingualReview, protectedShortReview, shortCaptions,
 } from "@/lib/clipping-project";
-import { observeShortPreview, sampleShortCanvas, type CanvasSample, type ShortUpload } from "@/lib/short-canvas-sampling";
+import {
+  observeShortPreview, sampleShortCanvas, previewShortMargin, applyShortMargin,
+  type CanvasSample, type ShortUpload, type ShortMargin
+} from "@/lib/short-canvas-sampling";
 import { shortSource } from "@/lib/short-canvas";
 import { reusableShort, sameRecording, shortProjectId } from "@/lib/short-project-id";
 import { resolveVideoMetadata } from "@/lib/media-metadata";
@@ -55,6 +61,22 @@ type ClipDraft = {
   selected: boolean;
   includeCard?: boolean;
   includeOpening?: boolean;
+  includeEnding?: boolean;
+};
+type EndingCheck = {
+  source: string;
+  speech: SourceSpeech;
+  signal: AbortSignal;
+  offer?: boolean;
+};
+type MarginChoice = {
+  source: string;
+  revision: AbortSignal;
+  draft?: Partial<ClipDraft>;
+  speech: SourceSpeech;
+  projectId: string;
+  offer: ShortMargin;
+  enabled: boolean;
 };
 type OpenShort = (project: EditProject, autoEdit: boolean) => void;
 
@@ -69,12 +91,17 @@ function shortTitle(value: string) {
     for (const { index, segment } of new Intl.Segmenter(undefined, { granularity: "sentence" }).segment(line)) {
       const end = index + segment.trimEnd().length;
       if (end > 100) break;
-      if (end >= 50) cleanEnd = end;
+      if (end >= 12) cleanEnd = end;
     }
     if (cleanEnd) return line.slice(0, cleanEnd);
   }
-  const boundary = line.lastIndexOf(" ", 100);
-  if (boundary >= 65) return line.slice(0, boundary);
+  const boundary = line.lastIndexOf(" ", 99);
+  if (boundary >= 65) {
+    const fragment = line.slice(0, boundary)
+      .replace(/\s+(?:at|to|of|the|and|from|with|for|in|a|an|on)$/iu, "")
+      .replace(/[,،、:;，：；]$/u, "");
+    return fragment + "…";
+  }
   if (typeof Intl.Segmenter !== "function") {
     // Older browsers can still avoid cutting a surrogate pair in half.
     return line.slice(0, 100).replace(/[\uD800-\uDBFF]$/u, "").trimEnd();
@@ -104,8 +131,28 @@ export function ClippingDialog({
   const [open, setOpen] = useState(false);
   const { workspace } = useWorkspace();
   const owner = workspace.profile.email.toLowerCase();
+  const [params, setParams] = useSearchParams();
+  const requested = params.get("shortlist");
+  const source = requested && !params.has("project") && !params.has("asset") &&
+    ["shortlist", "shortReport", "shortPlatform", "preset"].every(key => params.getAll(key).length === 1) &&
+    (params.get("preset") === "general" || params.get("preset") === "interview") ?
+    workspace.assets.find(a => a.id === requested && a.status === "ready" && isClippingVideo(a)) : undefined;
+  const target = shortlistReport(workspace.analyzerReports, source, params.get("shortReport"), params.get("shortPlatform"));
+  const initial = target && source;
+  const active = open || Boolean(initial && !disabled);
+  const changeOpen = (next:boolean) => {
+    if (!next && initial) {
+      const clean=new URLSearchParams(params);
+      clean.delete("shortlist");
+      clean.delete("preset");
+      clean.delete("shortReport");
+      clean.delete("shortPlatform");
+      setParams(clean,{replace:true});
+    }
+    setOpen(next);
+  };
   return (
-    <Dialog open={open} onOpenChange={setOpen}>
+    <Dialog open={active} onOpenChange={changeOpen}>
       <DialogTrigger asChild>
         <button type="button" className={button} disabled={disabled}>
           <Scissors size={15} />
@@ -121,9 +168,12 @@ export function ClippingDialog({
             )}
           </DialogDescription>
         </DialogHeader>
-        {open && (
+        {active && (
           <SourcePicker
-            key={JSON.stringify([owner, selectedBrand(owner)])}
+            key={JSON.stringify([owner, selectedBrand(owner),initial?.id,target?.platform,target?.result.provenance.recordId])}
+            initialReport={target}
+            initialId={initial?.id}
+            initialPreset={initial && params.get("preset")==="general" ? "general" : "interview"}
             onOpenShort={(project, autoEdit) => {
               setOpen(false);
               onOpenShort(project, autoEdit);
@@ -135,11 +185,14 @@ export function ClippingDialog({
   );
 }
 
-function SourcePicker({ onOpenShort }: { onOpenShort: OpenShort }) {
+function SourcePicker({ onOpenShort,initialId,initialPreset,initialReport }: {
+  onOpenShort: OpenShort;initialId?:string;initialPreset:ShortClipPreset;
+  initialReport?:ReturnType<typeof shortlistReport>;
+}) {
   const ui = useUiText();
   const { workspace, updateWorkspace } = useWorkspace();
-  const [sourceId, setSourceId] = useState("");
-  const [preset, setPreset] = useState<ShortClipPreset>("interview");
+  const [sourceId, setSourceId] = useState(initialId ?? "");
+  const [preset, setPreset] = useState<ShortClipPreset>(initialPreset);
   const [measured, setMeasured] = useState<Asset>();
   const [unplayableUrl, setUnplayableUrl] = useState("");
   const [error, setError] = useState("");
@@ -354,6 +407,7 @@ function SourcePicker({ onOpenShort }: { onOpenShort: OpenShort }) {
         <ClipReview
           key={measured.id}
           asset={measured}
+          reviewedReport={measured.id === initialId ? initialReport : undefined}
           localUpload={localUpload}
           preset={preset}
           onOpenShort={onOpenShort}
@@ -439,17 +493,18 @@ function previewGuard(video: HTMLVideoElement, start: number, end: number) {
 
 // Predict reuse from the same range and transcript identity as Save. This
 // hint never replaces the account, brand and collision checks at write time.
-function SavedCut({ workspace, asset, speech, custom, start, end }: {
+function SavedCut({ workspace, asset, speech, custom, start, end, platform }: {
   workspace: WorkspaceDocument;
   asset: Asset;
   speech?: SourceSpeech;
   custom?: SourceSpeech;
+  platform?:EditProject["platform"];
   start: number;
   end: number;
 }) {
   const ui = useUiText();
-  const input = useMemo(() => ({ workspace, asset, speech, custom, start, end }),
-    [workspace, asset, speech, custom, start, end]);
+  const input = useMemo(() => ({ workspace, asset, speech, custom, start, end, platform }),
+    [workspace, asset, speech, custom, start, end, platform]);
   const [match, setMatch] = useState<{ input: typeof input; title: string }>();
   useEffect(() => {
     if (!workspace.projects.some(p => p.id.startsWith("project-short-")) ||
@@ -459,7 +514,7 @@ function SavedCut({ workspace, asset, speech, custom, start, end }: {
       try {
         const captions = clippingCaptionReview(workspace, asset, speech, custom);
         const burned = protectedShortReview(captions, speech, start, end);
-        const id = await shortProjectId(asset.id, start, end, workspace, speech, !!burned);
+        const id = await shortProjectId(asset.id, start, end, workspace, speech, !!burned, platform);
         const prior = workspace.projects.find(p => p.id === id);
         if (active && prior) setMatch({ input, title: prior.title });
       } catch {
@@ -467,7 +522,7 @@ function SavedCut({ workspace, asset, speech, custom, start, end }: {
       }
     }, 140);
     return () => { active = false; window.clearTimeout(timer); };
-  }, [input, workspace, asset, speech, custom, start, end]);
+  }, [input, workspace, asset, speech, custom, start, end, platform]);
   if (match?.input !== input) return null;
   return (
     <p className="text-xs text-foreground/80 [overflow-wrap:anywhere]" role="status">
@@ -477,21 +532,36 @@ function SavedCut({ workspace, asset, speech, custom, start, end }: {
   );
 }
 
+/** Advice is read only after the actual retained range has passed the
+ * source and speech checks. It is never a draft property or save input. */
+function ShortAdvice({asset,preset,start,end,report}:{
+  asset:Asset; preset:ShortClipPreset; start:number; end:number; report?:SavedAnalyzerReport;
+}) {
+  const hint=adviceForShort(report?.result.editorialDirection,asset,asset.duration!,preset,{start,end});
+  if(!hint) return null;
+  return <p role="note" dir="auto" className="my-1 border-l-2 border-primary/60 pl-3 text-xs leading-relaxed [overflow-wrap:anywhere]">
+    <span dir="ltr" className="mr-1 tabular-nums">{clock(hint.opening)} → {clock(hint.payoff)}</span>
+    {hint.reason}
+  </p>;
+}
+
 function ClipReview({
   asset,
+  reviewedReport,
   localUpload,
   preset,
   onOpenShort,
   onPreviewError,
 }: {
   asset: Asset;
+  reviewedReport?:ReturnType<typeof shortlistReport>;
   localUpload?: ShortUpload;
   preset: ShortClipPreset;
   onOpenShort: OpenShort;
   onPreviewError: () => void;
 }) {
   const ui = useUiText();
-  const { workspace, updateWorkspace, capabilities, getWorkspaceSnapshot } = useWorkspace();
+  const { workspace, updateWorkspace, capabilities, getWorkspaceSnapshot, captureForWorkspace } = useWorkspace();
   const duration = asset.duration!;
   const [customSpeech, setCustomSpeech] = useState<SourceSpeech>();
   const [importError, setImportError] = useState("");
@@ -534,7 +604,15 @@ function ClipReview({
   );
   const jobRef = useRef<AbortController | null>(null);
   useEffect(() => () => jobRef.current?.abort(), []);
-  const report = workspace.analyzerReports?.find(r => r.assetId === asset.id);
+  const platform = reviewedReport?.platform;
+  const report = useMemo(() => {
+    // A selected review is the only source of clip advice for this handoff.
+    // Manual entry can use an unambiguous report from the same recording.
+    const found = reviewedReport ? [reviewedReport] : workspace.analyzerReports?.filter(r => r.assetId === asset.id);
+    if (found?.length !== 1) return;
+    const [item] = found;
+    if (!item.result.editorialDirection || matchesEditorialSource(item.result.editorialDirection,asset)) return item;
+  }, [asset, reviewedReport, workspace.analyzerReports]);
   const speech = useMemo(
     () => clippingSpeech(workspace, asset.id, customSpeech),
     [workspace, asset.id, customSpeech]
@@ -544,7 +622,7 @@ function ClipReview({
     () => shortSpeechWarning(speech, asset.id),
     [speech, asset.id]
   );
-  const review = workspace.projects
+  const review = reviewedReport ? undefined : workspace.projects
     .flatMap(p => p.sourceReviews ?? [])
     .filter(r => r.assetId === asset.id)
     .sort((a,b)=>b.reviewedAt.localeCompare(a.reviewedAt))[0];
@@ -618,6 +696,15 @@ function ClipReview({
   const [checked, setChecked] = useState<{ key: string; signal: AbortSignal; offer?: boolean }>();
   useEffect(() => () => openingJob.current?.abort(), [openingKey]);
   const openingCheck = checked && !checked.signal.aborted && checked.key === openingKey ? checked : undefined;
+  const endings = useMemo(() =>
+    typeof OfflineAudioContext === "function" && speech && speech === customSpeech
+      ? suggestions.map(c => shortEnding(asset, speech, c, suggestions, preset, workspace)) : [],
+    [asset, speech, customSpeech, suggestions, preset, workspace]);
+  const endingSource = JSON.stringify([asset.id, asset.createdAt, asset.url, asset.size, duration,
+    asset.contentType, asset.width, asset.height]);
+  const [endingChecks, setEndingChecks] = useState<Record<string, EndingCheck>>({});
+  const endingJob = useRef<{ id: string; job: AbortController } | null>(null);
+  useEffect(() => () => endingJob.current?.job.abort(), [endingSource, customSpeech, preset]);
   const drafts = suggestions.map((c, i) => {
     const key = [preset, c.id, c.start, c.end].join(":");
     const edit = changes[key];
@@ -644,13 +731,22 @@ function ClipReview({
     // Both numeric fields stay authoritative, even if measurement finishes late.
     const untouched = edit?.end === undefined || (edit.includeCard !== undefined &&
       edit.end === String(edit.includeCard ? card?.cardEnd : card?.speechEnd));
+    // Explicit opening and ending choices can coexist. A hand edit of either
+    // clock takes control of both, even if it matches the original value.
+    const offeredRange = (edit?.start === undefined && edit?.end === undefined) ||
+      edit?.includeOpening !== undefined || edit?.includeEnding !== undefined;
+    const limit = preset === "interview" ? 75 : 60;
+    const ending = endings[i];
+    const check = endingChecks[key];
     return {
       id: key,
       start, end, playable, pairs,
       measuring: !release && edit?.end === undefined && targets.some(t => t.id === c.id),
       card: c === last && untouched ? card : undefined,
-      opening: i === 0 && ((edit?.start === undefined && edit?.end === undefined) ||
-        edit?.includeOpening !== undefined) ? opening : undefined,
+      opening: i === 0 && offeredRange && Number(end) <= limit ? opening : undefined,
+      ending: offeredRange && ending && ending.until - Number(start) <= limit ? ending : undefined,
+      endingCheck: check && !check.signal.aborted && check.source === endingSource &&
+        check.speech === customSpeech ? check : undefined,
       title: edit?.title ?? shortTitle(
         excerpt || asset.name.replace(/\.[^.]+$/, "") + " · " + (i + 1)
       ),
@@ -680,16 +776,50 @@ function ClipReview({
     )
       activePreview.current.cancel();
     const draft = drafts.find(d => d.id === id);
+    if (endingJob.current?.id === id && !("includeOpening" in value) &&
+        ("start" in value || "end" in value || value.selected === false))
+      endingJob.current.job.abort();
     const edges = draft && ("start" in value || "end" in value)
-      ? { start: draft.start, end: draft.end, includeCard: undefined, includeOpening: undefined }
+      ? { start: draft.start, end: draft.end, includeCard: undefined,
+          includeOpening: "includeEnding" in value ? draft.includeOpening : undefined,
+          includeEnding: "includeOpening" in value ? draft.includeEnding : undefined }
       : {};
     setChanges(s => ({ ...s, [id]: { ...s[id], ...edges, ...value } }));
   };
   const owner = workspace.profile.email.toLowerCase();
   const brand = selectedBrand(owner);
+  // Keep the original workspace row separate from the measured preview.
+  // A concurrent save may change its dimensions, URL or media identity.
+  const marginSource = (current: WorkspaceDocument) => {
+    const row = current.assets.find(a => a.id === asset.id);
+    if (!row || row.status !== "ready" || row.kind !== "video" || row.url !== asset.url ||
+        row.createdAt !== asset.createdAt || row.size !== asset.size || row.contentType !== asset.contentType ||
+        (row.width && row.width !== asset.width) || (row.height && row.height !== asset.height) ||
+        (row.duration && Math.abs(row.duration - duration) > .001)) return;
+    return JSON.stringify([owner, brand, preset, asset.id, asset.url, asset.createdAt, asset.size,
+      asset.contentType, asset.width, asset.height, duration, row.width, row.height, row.duration]);
+  };
+  const marginKey = marginSource(workspace);
+  const [margins, setMargins] = useState<Record<string, MarginChoice>>({});
+  const marginRun = useRef<AbortController | null>(null);
+  const marginRevision = useRef<AbortController | null>(null);
+  useEffect(() => () => {
+    marginRun.current?.abort();
+    marginRevision.current?.abort();
+  }, [marginKey, customSpeech]);
+  const marginFor = (d: ClipDraft) => {
+    const m = margins[d.id];
+    if (m && !m.revision.aborted && m.source === marginKey && d.selected &&
+        m.speech === speech && speech === customSpeech && m.draft === changes[d.id] &&
+        m.offer.start === Number(d.start) && m.offer.end === Number(d.end) &&
+        !workspace.projects.some(p => p.id === m.projectId)) return m;
+  };
 
   async function getSpeech(file?: File, provider = false) {
     if (jobRef.current) return;
+    marginRun.current?.abort();
+    marginRevision.current?.abort();
+    setMargins({});
     const job = new AbortController();
     jobRef.current = job;
     setBusy("speech");
@@ -708,6 +838,7 @@ function ClipReview({
         if (!clippingSpeech(workspace, asset.id, next))
           throw new Error("Some subtitle lines overlap. Check their timing and import the file again.");
       } else if (provider) {
+        const scope = await captureForWorkspace();
         const { transcribeMedia } = await import("@/lib/transcribe-media");
         setProgress(ui("Transcribing"));
         const result = await transcribeMedia(
@@ -715,7 +846,8 @@ function ClipReview({
           undefined,
           undefined,
           undefined,
-          job.signal
+          job.signal,
+          scope
         );
         if (!result.segments.length)
           throw new Error("No speech was found in this recording.");
@@ -777,15 +909,19 @@ function ClipReview({
         selected.map(async d => {
           const start = Number(d.start), end = Number(d.end);
           const captionReview = protectedShortReview(captions, speech, start, end);
+          const choice = marginFor(d);
           return {
-            ...d, captionReview,
-            projectId: await shortProjectId(asset.id, start, end, workspace, speech, !!captionReview),
+            ...d, captionReview, margin: choice?.enabled ? choice : undefined,
+            projectId: await shortProjectId(asset.id, start, end, workspace, speech, !!captionReview, platform),
           };
         })
       );
       // Check both the existing-project shortcut and the actual write snapshot.
       // Two tabs may have independently chosen the first unused range key.
       function verifySelection(current: WorkspaceDocument) {
+        const freshSource = current.assets.find(a=>a.id===asset.id && a.status==="ready" && isClippingVideo(a));
+        if (reviewedReport && !shortlistReport(current.analyzerReports, freshSource,
+          reviewedReport.result.provenance.recordId, reviewedReport.platform)) throw stale();
         const latest = clippingSpeech(current, asset.id, customSpeech);
         if (
           (customSpeech && !latest) ||
@@ -796,8 +932,10 @@ function ClipReview({
           const next = protectedShortReview(latestReview, latest, Number(d.start), Number(d.end));
           if (JSON.stringify(next) !== JSON.stringify(d.captionReview)) throw stale();
           const found = current.projects.find(p => p.id === d.projectId);
+          if (d.margin && (found || d.margin.revision.aborted || d.margin.source !== marginSource(current) ||
+              d.margin.projectId !== d.projectId || next)) throw stale();
           if (found && !reusableShort(
-            found, current, asset.id, Number(d.start), Number(d.end), speech
+            found, current, asset.id, Number(d.start), Number(d.end), speech, platform
           )) throw stale();
         }
       }
@@ -872,6 +1010,7 @@ function ClipReview({
           additions.push(
             createClippingProject({
               asset: measuredSource,
+              platform,
               start: Number(d.start),
               end: Number(d.end),
               title: d.title.trim(),
@@ -883,6 +1022,11 @@ function ClipReview({
             })
           );
           const added = additions.at(-1)!;
+          if (d.margin) {
+            const adjusted = applyShortMargin(added, measuredSource, d.margin.offer);
+            if (!adjusted) throw stale();
+            additions[additions.length - 1] = adjusted;
+          }
           if (customSpeech && !customSpeech.provenance && !added.captionAppearance &&
             added.transcript.some((cue, i, rows) => i > 0 && cue.start < rows[i - 1].end))
             throw new Error("Some subtitle lines overlap. Check their timing and import the file again.");
@@ -926,7 +1070,12 @@ function ClipReview({
     const origin = Number(d.start);
     const start = cue ? Math.max(origin, origin + cue.start - 0.3) : origin;
     const end = cue ? Math.min(Number(d.end), origin + cue.end + 0.3) : Number(d.end);
-    await playSource(d, start, end);
+    // Only the ordinary whole-range preview can authorize an offer.
+    // Edge checks, individual transcript rows and comparison passages never do.
+    const watch = marginKey && !cue && d.selected && speech && speech === customSpeech && !speech.provenance &&
+      !speech.range && asset.width && asset.height && asset.width * 16 === asset.height * 9 &&
+      !marginFor(d) ? speech : undefined;
+    await playSource(d, start, end, watch);
   }
 
   async function previewOpening(d: ClipDraft) {
@@ -948,7 +1097,28 @@ function ClipReview({
     }
   }
 
-  async function playSource(d: ClipDraft, start: number, end: number) {
+  async function previewEnding(d: ClipDraft, ending: ShortEnding, check?: EndingCheck) {
+    if (!customSpeech || speech !== customSpeech) return;
+    if (check?.offer) return playSource(d, ending.previewStart, ending.until);
+    endingJob.current?.job.abort();
+    const job = new AbortController();
+    endingJob.current = { id: d.id, job };
+    const entry = { source: endingSource, speech: customSpeech, signal: job.signal };
+    setEndingChecks(s => ({ ...s, [d.id]: entry }));
+    let offer = false;
+    try {
+      if (await playSource(d, ending.previewStart, ending.until))
+        offer = await readShortEnding(asset, ending, localUpload, job.signal);
+    } catch {
+      // The manual clock is always available, including on unsupported media.
+    } finally {
+      if (!job.signal.aborted)
+        setEndingChecks(s => ({ ...s, [d.id]: { ...entry, offer } }));
+      if (endingJob.current?.job === job) endingJob.current = null;
+    }
+  }
+
+  async function playSource(d: ClipDraft, start: number, end: number, watch?: SourceSpeech) {
     const video = player.current;
     if (!video || !validShortClipRange(start, end, duration)) return;
     activePreview.current?.cancel();
@@ -957,6 +1127,28 @@ function ClipReview({
     activePreview.current = { id: d.id, cancel: guard.cancel };
     try {
       video.currentTime = start;
+      if (watch && marginKey) {
+        try {
+          marginRun.current?.abort();
+          const job = new AbortController();
+          marginRun.current = job;
+          if (!marginRevision.current || marginRevision.current.signal.aborted)
+            marginRevision.current = new AbortController();
+          const revision = marginRevision.current.signal;
+          const signal = AbortSignal.any([guard.signal, job.signal]);
+          const cues = shortCaptions(watch, { id: d.id, inPoint: start, outPoint: end, duration: end - start });
+          previewShortMargin(video, asset, start, end, cues, signal, offer => {
+            void shortProjectId(asset.id, start, end, workspace, watch, false, platform).then(projectId => {
+              if (job.signal.aborted || revision.aborted || workspace.projects.some(p => p.id === projectId)) return;
+              const choice = { source: marginKey, revision, draft: changes[d.id], speech: watch,
+                projectId, offer, enabled: false };
+              setMargins(previous => ({ ...previous, [d.id]: choice }));
+            }).catch(() => { /* Keep the unchanged cut if its identity is unavailable. */ });
+          });
+        } catch {
+          // A missing frame or cancellation API cannot block an ordinary preview.
+        }
+      }
       await video.play();
       return true;
     } catch (e) {
@@ -1033,7 +1225,8 @@ function ClipReview({
         {!review && !report && asset.kind === "video" && (
           <Link
             className={button}
-            to={"/dashboard/analyze?asset=" + encodeURIComponent(asset.id)}
+            to={"/dashboard/analyze?asset=" + encodeURIComponent(asset.id) +
+              (capabilities.specialistModels ? "&shortlist=" + preset : "")}
           >
             {ui("Analyze source video")}
           </Link>
@@ -1098,7 +1291,7 @@ function ClipReview({
               <p role="status" className="text-xs text-foreground/80">{ui("Enter a title.")}</p>
             )}
             {!d.measuring && valid(d) && (
-              <SavedCut workspace={workspace} asset={asset} speech={speech} custom={customSpeech}
+              <SavedCut workspace={workspace} platform={platform} asset={asset} speech={speech} custom={customSpeech}
                 start={Number(d.start)} end={Number(d.end)} />
             )}
             {d.pairs.some(p => p.partial) ? (
@@ -1115,6 +1308,11 @@ function ClipReview({
               <p dir="auto" className="text-xs text-muted-foreground [overflow-wrap:anywhere]">
                 {suggestions[i].excerpt}
               </p>
+            )}
+            {d.playable && !d.pairs.some(p => p.partial) && !checkLanguages &&
+              !suggestions[i].needsContext && suggestions[i].evidence !== "time-range" &&
+              changes[d.id]?.start === undefined && changes[d.id]?.end === undefined && (
+              <ShortAdvice report={report} asset={asset} preset={preset} start={Number(d.start)} end={Number(d.end)} />
             )}
             {!!speech?.segments.length && (
               <button type="button" className="inline-flex min-h-9 items-center gap-2 text-sm text-primary"
@@ -1180,6 +1378,19 @@ function ClipReview({
                   : <Play aria-hidden size={14} />}
                 {ui("Preview")}
               </button>
+              {marginFor(d) && (
+                <label className="flex w-full flex-wrap items-center gap-2 text-sm">
+                  <input type="checkbox" className="size-4 shrink-0" disabled={!!busy} checked={margins[d.id].enabled}
+                    onChange={e => {
+                      const enabled = e.target.checked;
+                      setMargins(previous => ({ ...previous, [d.id]: { ...previous[d.id], enabled } }));
+                    }} />
+                  {ui("Move captions into the clear space below")}
+                  <span className="text-xs text-muted-foreground">
+                    {ui("Safe margin")} <span dir="ltr">{margins[d.id].offer.baseline}% → {margins[d.id].offer.margin}%</span>
+                  </span>
+                </label>
+              )}
               {d.selected && d.opening && (
                 <div className="flex w-full flex-wrap items-center gap-2 text-sm">
                   <button type="button" className={button}
@@ -1198,6 +1409,28 @@ function ClipReview({
                           start: String(e.target.checked ? 0 : d.opening!.start),
                         })} />
                       {ui("Include the original opening")} · <span dir="ltr">+{clock(d.opening.start)}</span>
+                    </label>
+                  )}
+                </div>
+              )}
+              {d.selected && d.ending && (
+                <div className="flex w-full flex-wrap items-center gap-2 text-sm">
+                  <button type="button" className={button}
+                    aria-busy={!!d.endingCheck && d.endingCheck.offer === undefined}
+                    onClick={() => void previewEnding(d, d.ending!, d.endingCheck)}>
+                    {d.endingCheck && d.endingCheck.offer === undefined
+                      ? <LoaderCircle aria-hidden size={14} className="motion-safe:animate-spin" />
+                      : <Play aria-hidden size={14} />}
+                    {ui("Preview past the cut")}
+                  </button>
+                  {d.endingCheck?.offer && (
+                    <label className="flex min-h-11 cursor-pointer items-center gap-2">
+                      <input type="checkbox" className="size-4 shrink-0" checked={!!d.includeEnding}
+                        onChange={e => change(d.id, {
+                          includeEnding: e.target.checked,
+                          end: String(e.target.checked ? d.ending!.until : d.ending!.end),
+                        })} />
+                      {ui("Include the extra time")} · <span dir="ltr">+{clock(d.ending.until - d.ending.end)}</span>
                     </label>
                   )}
                 </div>

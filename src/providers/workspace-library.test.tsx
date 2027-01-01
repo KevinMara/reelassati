@@ -57,6 +57,101 @@ describe("Library freshness without writing from the viewing tab", () => {
   });
   afterEach(() => vi.unstubAllGlobals());
 
+  it("pauses paid requests on a workspace conflict and rechecks the identity after refresh", async () => {
+    const api = open();
+    const scope = { ownerId: "owner", ownerEmail: owner, brandId: service.brand };
+    service.read.mockResolvedValue(answer(stored()));
+    expect(await api.refresh()).toBe(true);
+    expect(api.canSubmitForWorkspace(scope)).toBe(true);
+    expect(api.canSubmitForWorkspace({ ...scope, ownerId: "other" })).toBe(false);
+    expect(api.canSubmitForWorkspace({ ...scope, ownerEmail: "other@example.test" })).toBe(false);
+    service.brand = "changed";
+    expect(api.canSubmitForWorkspace(scope)).toBe(false);
+    expect(api.canSubmitForWorkspace({ ...scope, brandId: service.brand })).toBe(false);
+    service.brand = scope.brandId;
+    service.save.mockRejectedValueOnce(new PlatformApiError("newer", 409));
+    await expect(api.updateWorkspace(w => w)).rejects.toThrow("newer");
+    expect(api.canSubmitForWorkspace(scope)).toBe(false);
+    const refresh = api.refresh();
+    expect(api.canSubmitForWorkspace(scope)).toBe(false);
+    expect(await refresh).toBe(true);
+    expect(api.canSubmitForWorkspace(scope)).toBe(true);
+  });
+
+  it("binds paid work to the loaded owner and brand across authentication", async () => {
+    const api = open();
+    const scope = { ownerId: "owner", ownerEmail: owner, brandId: service.brand };
+    service.read.mockResolvedValue(answer(stored()));
+    expect(await api.refresh()).toBe(true);
+    await expect(api.captureForWorkspace()).resolves.toEqual(scope);
+    for (const other of [{ ownerId: "new" }, { ownerEmail: "other@example.test" }]) {
+      service.scope.mockResolvedValueOnce({ ...scope, ...other });
+      await expect(api.captureForWorkspace()).rejects.toMatchObject({ status: 409 });
+    }
+    service.scope.mockImplementationOnce(async () => {
+      service.brand = "changed";
+      return { ...scope, brandId: service.brand };
+    });
+    await expect(api.captureForWorkspace()).rejects.toThrow("intended workspace");
+    expect(service.save).not.toHaveBeenCalled();
+    service.brand = scope.brandId;
+    service.save.mockRejectedValueOnce(new PlatformApiError("newer", 409));
+    await expect(api.updateWorkspace(w => w)).rejects.toThrow("newer");
+    await expect(api.captureForWorkspace()).rejects.toThrow("prevent an overwrite");
+    expect(await api.refresh()).toBe(true);
+    await expect(api.captureForWorkspace()).resolves.toEqual(scope);
+  });
+
+  it("does not submit even an unchanged document to a newly selected brand at the same revision", async () => {
+    const api = open();
+    const previous = api.getWorkspaceSnapshot();
+    service.brand = "other";
+    service.scope.mockResolvedValue({ ownerEmail: owner, brandId: service.brand, ownerId: "owner" });
+    service.read.mockResolvedValue(answer(stored(5, [ready])));
+    const late = vi.fn((document: WorkspaceDocument) => document);
+    await expect(api.updateWorkspace(late)).rejects.toThrow("brand changed");
+    await api.retrySave();
+    await api.refreshProjectList(new AbortController().signal, "library-import");
+    api.adoptWorkspace(stored(5, [ready]));
+    expect(api.getWorkspaceSnapshot()).toBe(previous);
+    expect(late).not.toHaveBeenCalled();
+    expect(service.read).not.toHaveBeenCalled();
+    expect(service.save).not.toHaveBeenCalled();
+
+    expect(await api.refresh()).toBe(true);
+    service.save.mockResolvedValue(answer(stored(6, [ready])));
+    await api.updateWorkspace(w => w);
+    expect(service.save).toHaveBeenCalledTimes(1);
+    expect(service.save.mock.calls[0][0].assets).toEqual([ready]);
+    expect(service.save.mock.calls[0][1].brandId).toBe("other");
+  });
+
+  it("retains the authenticated owner even when a later session has the same email", async () => {
+    const api = open();
+    service.read.mockResolvedValue(answer(stored()));
+    expect(await api.refresh()).toBe(true);
+    service.scope.mockResolvedValue({ ownerEmail: owner, brandId: service.brand, ownerId: "different" });
+    await api.refreshProjectList(new AbortController().signal, "library-import");
+    await expect(api.updateWorkspace(w => w)).rejects.toThrow("brand changed");
+    expect(service.read).toHaveBeenCalledTimes(1);
+    expect(service.save).not.toHaveBeenCalled();
+  });
+
+  it("blocks a queued callback and its retry if the brand changes during authentication", async () => {
+    const api = open();
+    let done!: () => void;
+    service.scope.mockReturnValueOnce(new Promise(resolve => {
+      done = () => resolve({ ownerEmail: owner, brandId: service.brand, ownerId: "owner" });
+    }));
+    const first = api.updateWorkspace(w => w);
+    const second = api.updateWorkspace(w => w);
+    service.brand = "other";
+    done();
+    await Promise.all([first,second].map(task => expect(task).rejects.toThrow("workspace changed")));
+    await api.retrySave();
+    expect(service.save).not.toHaveBeenCalled();
+  });
+
   function fixture() {
     const api = open();
     const p = {

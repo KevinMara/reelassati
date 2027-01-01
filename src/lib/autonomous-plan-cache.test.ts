@@ -3,6 +3,7 @@ import { createEmptyWorkspace, type EditProject } from "@contracts/workspace";
 import {
   autonomousPlanCacheKey,
   autonomousQuoteKey,
+  optionalMediaQuote,
   createAutonomousPlanCache,
   type AutonomousPlanCacheInput,
   type AutonomousPlanResult,
@@ -130,6 +131,19 @@ function fixture() {
 }
 
 describe("manual same-input plan recovery", () => {
+  it("allows only a cost-free narrowing of the same preparation and plan", () => {
+    const { input } = fixture();
+    const key = (generateMedia:boolean,extra={}) => autonomousPlanCacheKey({
+      ...input,options:{...input.options,generateMedia,...extra}
+    });
+    const prior = {key:key(true),minimum:0};
+    expect(optionalMediaQuote(prior,key(false))).toBe(true);
+    expect(optionalMediaQuote({...prior,minimum:5},key(false))).toBe(false);
+    expect(optionalMediaQuote({...prior,recovered:true},key(false))).toBe(false);
+    expect(optionalMediaQuote({...prior,key:key(false)},key(true))).toBe(false);
+    expect(optionalMediaQuote(prior,key(false,{style:"different"}))).toBe(false);
+    expect(optionalMediaQuote(prior,key(false,{stock:"new"}))).toBe(false);
+  });
   it("invalidates plans produced before source-linked editorial coverage", () => {
     const { input } = fixture();
     expect(JSON.parse(autonomousPlanCacheKey(input)).planningContract).toBe(

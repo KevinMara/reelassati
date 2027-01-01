@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import type { Asset, EditOperation, EditProject } from "@contracts/workspace";
+import { analyzerInput } from "@contracts/analyzer-return";
+import { analysisEvidenceKey, analysisSourceKey, analysisSourceVersion } from "@contracts/source-analysis";
+import { normalizeSavedAnalyzerReports } from "@contracts/analyzer-report";
 import { normalizeGraphic } from "@contracts/motion-graphics";
 import {
   preflightAutonomousPlan,
@@ -158,6 +161,96 @@ function savedReport(): SavedAnalyzerReport {
     },
   };
 }
+
+describe("current review receipts across edits", () => {
+  const scope = { ownerEmail: "owner@example.com", brandId: "first" };
+  const file = { ...source, status: "ready" as const, createdAt: "2026-10-10T00:00:00Z" };
+  function saved(copy = true) {
+    const report = savedReport();
+    const { result } = report;
+    const recordId = "signed-review";
+    Object.assign(result.provenance, { recordId, operation: "video-analysis" });
+    Object.assign(result.review!.visualProtection!, { coverage: "unknown", reviewedRanges: [] });
+    result.coverage = {
+      input: copy ? "full-duration-proxy" : "full-duration-original",
+      durationSeconds: report.duration, providerFrameSampling: "provider-controlled",
+      proxyFramesPerSecond: copy ? 30 : null,
+    };
+    result.sourceAnalysis = {
+      version: 1, transport: copy ? "client-reported-clocks" : "original",
+      sourceVersion: analysisSourceVersion('"source-revision"')!,
+      reviewedSha256: "1".repeat(64), language: "it", provenanceRecordId: recordId,
+      sourceKey: analysisSourceKey(scope, file, project.platform),
+      evidenceKey: analysisEvidenceKey(result, report.duration),
+    };
+    if (!copy) result.directInput = analyzerInput(scope, file, project.platform, recordId, "1".repeat(64));
+    return report;
+  }
+  const quote = (report: SavedAnalyzerReport, asset = file, who = scope, language = "it") =>
+    autonomousSourceReviewCost([asset], project.platform, [report], language, who);
+
+  it.each([true, false])("reopens the original evidence without promoting unknown layout, copy=%s", async copy => {
+    const input = fixture();
+    const reports = JSON.parse(JSON.stringify(checkpointAnalyzerReport([], saved(copy))));
+    expect(quote(reports[0], { ...file, name: "Renamed" })).toBe(0);
+    const args = { ...input, sources: [file], reviewScope: scope, reviewLanguage: "it-IT", savedReports: reports };
+    for (const id of ["first", "other"]) {
+      const timeline = { ...project, id };
+      const replay = await prepareAutonomousSources({ ...args, project: timeline, runId: id });
+      expect(replay.analysis[0].visualProtection).toMatchObject({ coverage: "unknown", reviewedRanges: [] });
+      expect(replay.working.clips).toEqual(timeline.clips);
+    }
+    expect(input.review).not.toHaveBeenCalled();
+    // A withdrawn report must not reappear via the warm editor cache.
+    reports[0].result.sourceAnalysis = false;
+    await prepareAutonomousSources({ ...args, runId: "new" });
+    expect(input.review).toHaveBeenCalledOnce();
+  });
+
+  it("checks owner, brand, exact revision, clock, purpose language, evidence and record", () => {
+    const report = saved();
+    expect(quote(report, file, { ...scope, ownerEmail: "OWNER@EXAMPLE.COM" })).toBe(0);
+    for (const who of [{ ...scope, brandId: "second" }, { ...scope, ownerEmail: "other@example.com" }])
+      expect(quote(report, file, who)).toBeGreaterThan(0);
+    expect(quote(report, file, scope, "fr")).toBeGreaterThan(0);
+    expect(autonomousSourceReviewCost([file], project.platform, [report], "it")).toBeGreaterThan(0);
+    expect(autonomousSourceReviewCost([file], "youtube", [report], "it", scope)).toBeGreaterThan(0);
+    for (const change of [{ size: file.size + 1 }, { duration: file.duration! + 0.0001 },
+      { createdAt: "2030-01-01" }, { contentType: "video/webm" }])
+      expect(quote(report, { ...file, ...change })).toBeGreaterThan(0);
+    for (const revised of ["statement", "record", "audio", "scope", "coverage", "rejection"]) {
+      const changed = saved();
+      const { result } = changed;
+      if (revised === "statement") result.insights[0].visualEvidence = "A different picture";
+      if (revised === "record") result.provenance.recordId = "another-record";
+      if (revised === "audio") result.review!.audio = "absent";
+      if (revised === "scope" && result.sourceAnalysis) result.sourceAnalysis.sourceKey = "f".repeat(64);
+      if (revised === "coverage") result.coverage!.durationSeconds -= 0.001;
+      if (revised === "rejection") result.provenance.humanReview = { status: "rejected" } as never;
+      const [reopened] = normalizeSavedAnalyzerReports(normalizeSavedAnalyzerReports([changed]));
+      expect(quote(reopened)).toBeGreaterThan(0);
+    }
+  });
+
+  it("does not launder a broken preparation as a complete legacy review", () => {
+    const report = savedReport();
+    expect(quote(report)).toBe(0);
+    report.result.preparation = {
+      purpose: "automatic-source-layout-v1", assetId: file.id, bytes: file.size,
+      contentType: file.contentType, duration: file.duration!, platform: project.platform,
+      language: "it", provenanceRecordId: "wrong-origin",
+    };
+    const [reopened] = normalizeSavedAnalyzerReports(checkpointAnalyzerReport([], report));
+    expect(reopened.result.preparation).toBeUndefined();
+    expect(reopened.result.sourceAnalysis).toBe(false);
+    expect(quote(reopened)).toBeGreaterThan(0);
+    const previous = saved(false);
+    delete previous.result.sourceAnalysis;
+    previous.result.review = savedReport().result.review;
+    expect(quote(previous)).toBe(0);
+    expect(quote(previous, file, { ...scope, brandId: "second" })).toBeGreaterThan(0);
+  });
+});
 
 describe("measured silence during Auto-edit", () => {
   const silence: SourceSpeech = {

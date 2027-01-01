@@ -1,3 +1,7 @@
+import { CREDIT_QUOTE_CHANGED } from "@contracts/action-tariff";
+import { exactProblems } from "@contracts/literal-command";
+import { ORIGINAL_CLIP_LOCKED, REFERENCE_UNAVAILABLE, unplannedReference } from "@contracts/editor-errors";
+import { PlatformApiError } from "@/lib/platform-api";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   Asset,
@@ -15,6 +19,7 @@ import type { CatalogOverlayPreflightOptions } from "@/lib/catalog-overlay-prefl
 const harness = vi.hoisted(() => ({
   workspace: undefined as unknown as WorkspaceDocument,
   brand: "brand",
+  specialist: false,
   cleanups: [] as Array<() => void>,
   effects: [] as Array<() => void>,
   update: vi.fn(),
@@ -52,12 +57,14 @@ vi.mock("@/lib/timeline-media", () => ({
 vi.mock("@/lib/workspace-scope", () => ({ selectedBrand: () => harness.brand }));
 vi.mock("@/providers/workspace", () => ({
   useWorkspace: () => ({
+    capabilities: { specialistModels: harness.specialist },
     workspace: harness.workspace,
     getWorkspaceSnapshot: () => harness.workspace,
     updateWorkspace: harness.update,
   }),
 }));
-vi.mock("@/lib/platform-api", () => ({
+vi.mock("@/lib/platform-api", async importOriginal => ({
+  PlatformApiError: (await importOriginal<typeof import("@/lib/platform-api")>()).PlatformApiError,
   platformApi: {
     editorChat: (...args: unknown[]) => harness.editorChat(...args),
   },
@@ -109,6 +116,7 @@ const savedMessage = () =>
 
 beforeEach(() => {
   vi.clearAllMocks();
+  harness.specialist = false;
   harness.brand = "brand";
   harness.cleanups = [];
   harness.effects = [];
@@ -1187,7 +1195,26 @@ describe("saved additions and input retention", () => {
     expect(harness.editorChat).not.toHaveBeenCalled();
   });
 
+  it("blocks a stale multi-source transcription quote before the first cloud call", async () => {
+    const project = harness.workspace.projects[0];
+    harness.workspace.assets[0].duration = 30;
+    harness.workspace.assets.push({ ...harness.workspace.assets[0], id: "long", duration: 61 });
+    const plan = savedMessage().plan!;
+    plan.actions = [{
+      ...plan.actions[0], kind: "transcribe", assetIds: ["video", "long"],
+      replace: true, credits: 4,
+    }];
+    const chat = useEditorChat(project, { onSeek: vi.fn(), externalBusy: true });
+    await chat.resume("message");
+    expect(harness.transcribeMedia).not.toHaveBeenCalled();
+    expect(savedMessage().plan!.actions[0]).toMatchObject({
+      status: "blocked", error: expect.stringContaining("credit quote"),
+    });
+    expect(savedMessage().usedCredits).toBe(5);
+  });
+
   it("resumes a single-range addition without replacing captions outside its saved range", async () => {
+    harness.workspace.assets[0].duration = 30;
     const project = harness.workspace.projects[0];
     project.duration = 30;
     project.clips = [
@@ -1236,7 +1263,7 @@ describe("saved additions and input retention", () => {
           requestExcerpt: "Replace captions",
           scope: "requested",
           status: "pending",
-          credits: 0,
+          credits: 2,
           dependsOn: [],
         },
       ],
@@ -1259,8 +1286,11 @@ describe("saved additions and input retention", () => {
       range: { start: 10, end: 20 },
       selectedClipIds: ["clip"],
       references,
-      usedCredits: 5,
+      usedCredits: 7,
       status: "completed",
+    });
+    expect(harness.transcribeMedia.mock.calls[0][7]).toEqual({
+      messageId: addition.id, actionId: "captions",
     });
     expect(current.transcript).toEqual([
       { id: "before", start: 0, end: 5, text: "Keep before" },
@@ -1833,4 +1863,262 @@ describe("Reel catalog overlay pixel checks", () => {
     ).toMatchObject({ assetId: asset.id, track: "audio" });
     expect(savedMessage().plan!.actions[0].status).toBe("completed");
   });
+});
+
+describe("quoted revision authorizations", () => {
+  const prompt = "Lower only the selected audio";
+  function useRevisionTest(externalBusy: boolean) {
+    harness.specialist = true;
+    harness.workspace.assets[0].status = "ready";
+    const project = harness.workspace.projects[0];
+    project.clips = [{
+      id: "original", assetId: "video", track: "video", label: "Original",
+      start: 0, duration: 10, inPoint: 0, outPoint: 10, locked: false, color: "#222222",
+    }];
+    project.editorChat!.maxCredits = 2;
+    const chat = useEditorChat(project, { onSeek: vi.fn(), externalBusy });
+    return { project, chat };
+  }
+
+  it("executes an exact level and a caption with zero planner calls and no paid AI",async()=>{
+    const {chat}=useRevisionTest(false);
+    expect(await chat.send("Set the selected clip volume to 50%",[],undefined,["original"],{},0)).toBe(true);
+    let project=harness.workspace.projects[0];
+    expect(project.clips[0].volume).toBe(.5);
+    expect(project.editorChat!.messages.at(-1)).toMatchObject({status:"completed",usedCredits:0,creditReceipts:[]});
+    const next=useEditorChat(project,{onSeek:vi.fn()});
+    expect(await next.send('Aggiungi il sottotitolo "Questa è la prova."',[],{start:1,end:3},[],{},0)).toBe(true);
+    project=harness.workspace.projects[0];
+    expect(project.transcript).toMatchObject([{start:1,end:3,text:"Questa è la prova."}]);
+    expect(harness.editorChat).not.toHaveBeenCalled();
+  });
+  it.each(["same","changed","locked","removed","lost price"])("checks the exact stored zero-cost target on resume · %s", async change=>{
+    const {chat}=useRevisionTest(true);
+    expect(await chat.send("Set the selected clip volume to 42%",[],undefined,["original"],{},0)).toBe(true);
+    chat.stop();
+    const project=harness.workspace.projects[0];
+    project.editorChat=normalizeEditorChatState(JSON.parse(JSON.stringify(project.editorChat)));
+    const saved=project.editorChat!.messages.at(-1)!;
+    expect(saved).toMatchObject({planningAttempted:false,pendingAddition:true,usedCredits:0,request:{
+      acceptedCredits:0,localEditBinding:expect.stringMatching(/^[a-f0-9]{64}$/)}});
+    if(change==="changed") project.clips[0].volume=.63;
+    if(change==="locked") project.clips[0].locked=true;
+    if(change==="removed") project.clips=[];
+    if(change==="lost price") delete saved.request!.acceptedCredits;
+    const next=useEditorChat(project,{onSeek:vi.fn()});
+    await next.resume(saved.id);
+    const current=harness.workspace.projects[0];
+    expect(harness.editorChat).not.toHaveBeenCalled();
+    if(change==="same") {
+      expect(current.clips[0].volume).toBe(.42);
+      expect(current.editorChat!.messages.at(-1)).toMatchObject({status:"completed",usedCredits:0});
+      expect(current.editorChat!.messages.at(-1)?.pendingAddition).toBeFalsy();
+    } else {
+      expect(current.clips[0]?.volume).toBe(change==="changed"?.63:undefined);
+      expect(current.editorChat!.messages.at(-1)).toMatchObject({usedCredits:0,pendingAddition:true,planningAttempted:false});
+      if (change === "locked" || change === "removed") {
+        current.editorChat = normalizeEditorChatState(JSON.parse(JSON.stringify(current.editorChat)));
+        const reopened = useEditorChat(current, { onSeek: vi.fn() });
+        expect(harness.workspace.projects[0].editorChat!.messages.at(-1)).toMatchObject({
+          text: change === "locked" ? ORIGINAL_CLIP_LOCKED : exactProblems.volume,
+          status: "stopped", creditReceipts: [], creditReceiptsComplete: true,
+        });
+        expect(harness.editorChat).not.toHaveBeenCalled();
+        if (change === "locked") {
+          harness.workspace.projects[0].clips[0].locked = false;
+          await reopened.resume(saved.id);
+          expect(harness.workspace.projects[0].clips[0].volume).toBe(.42);
+          expect(harness.workspace.projects[0].editorChat!.messages.at(-1)).toMatchObject({
+            status: "completed", usedCredits: 0,
+          });
+          expect(harness.editorChat).not.toHaveBeenCalled();
+        }
+      }
+    }
+  });
+  it("keeps plan-only outside the zero-credit path and never bills a stale local approval",async()=>{
+    const {chat}=useRevisionTest(false);
+    await expect(chat.send("Set the selected clip volume to 50%",[],undefined,["original"],{executionMode:"plan"},0)).rejects.toThrow(CREDIT_QUOTE_CHANGED);
+    expect(harness.update).not.toHaveBeenCalled();
+    expect(harness.editorChat).not.toHaveBeenCalled();
+  });
+  function rejectReference() {
+    harness.editorChat.mockImplementationOnce(async (_input, options) => {
+      options.onCreditReceipt(undefined);
+      throw new PlatformApiError(REFERENCE_UNAVAILABLE, 404, [], undefined, "editor_reference_unavailable");
+    });
+  }
+
+  it.each([false, true])("saves a definitive reference rejection with no recovery purchase (queued %s)", async queued => {
+    const { chat, project } = useRevisionTest(queued);
+    project.editorChat!.maxCredits = 5;
+    rejectReference();
+    await chat.send(prompt, [{ assetId: "video" }], undefined, ["original"], {}, 5);
+    if (queued) {
+      chat.stop();
+      const p = harness.workspace.projects[0];
+      await useEditorChat(p, { onSeek: vi.fn() }).resume(p.editorChat!.messages.at(-1)!.id);
+    }
+    const p = harness.workspace.projects[0];
+    p.editorChat = normalizeEditorChatState(JSON.parse(JSON.stringify(p.editorChat)));
+    const message = p.editorChat!.messages.at(-1)!;
+    expect(message).toMatchObject({
+      text: REFERENCE_UNAVAILABLE, status: "failed", request: { acceptedCredits: 5 },
+      usedCredits: 0, creditReceipts: [], creditReceiptsComplete: true, planningAttempted: false,
+    });
+    expect(unplannedReference(message)).toBe(true);
+    await useEditorChat(p, { onSeek: vi.fn() }).resume(message.id);
+    expect(harness.editorChat).toHaveBeenCalledOnce();
+  });
+
+  it.each(["lost", "settled", "reserved"] as const)(
+    "never erases an earlier %s result when the reference disappears on recovery", async status => {
+      const { chat, project } = useRevisionTest(false);
+      project.editorChat!.maxCredits = 5;
+      const receipt = status === "lost" ? undefined : {
+        id: "original-receipt", credits: status === "settled" ? 5 : 0, status,
+      };
+      harness.editorChat.mockImplementationOnce(async (_input, options) => {
+        options.onCreditReceipt(receipt);
+        // Even identical text cannot prove a reference preflight rejection.
+        throw new Error(REFERENCE_UNAVAILABLE);
+      });
+      await chat.send(prompt, [{ assetId: "video" }], undefined, ["original"], {}, 5);
+      const p = harness.workspace.projects[0];
+      const saved = p.editorChat!.messages.at(-1)!;
+      expect(unplannedReference(saved)).toBe(false);
+      rejectReference();
+      await useEditorChat(p, { onSeek: vi.fn() }).resume(saved.id);
+      expect(harness.editorChat).toHaveBeenCalledTimes(2);
+      expect(harness.editorChat.mock.calls[1][0].requestId).toBe(saved.request!.requestId);
+      const after = normalizeEditorChatState(harness.workspace.projects[0].editorChat)!.messages.at(-1)!;
+      expect(unplannedReference(after)).toBe(false);
+      expect(after).toMatchObject({
+        text: REFERENCE_UNAVAILABLE, status: "failed", usedCredits: 5, planningAttempted: true,
+        creditReceipts: receipt ? [receipt] : [], creditReceiptsComplete: !!receipt,
+      });
+    }
+  );
+
+  it("preserves the two-credit quote and original target through Stop, normalization and explicit resume", async () => {
+    const { chat } = useRevisionTest(true);
+    await chat.send(prompt, [], undefined, ["original"], { executionMode: "plan" }, 2);
+    chat.stop();
+    const project = harness.workspace.projects[0];
+    project.editorChat = normalizeEditorChatState(JSON.parse(JSON.stringify(project.editorChat)));
+    const saved = project.editorChat!.messages.at(-1)!;
+    expect(saved).toMatchObject({
+      maxCredits: 2, usedCredits: 0, pendingAddition: true, planningAttempted: false,
+      request: { acceptedCredits: 2, prompt, maxCredits: 2, selectedClipIds: ["original"] },
+    });
+    harness.editorChat.mockImplementationOnce(async (input, options) => {
+      options.onCreditReceipt({ id: "received", status: "settled", credits: 2 });
+      return {
+        requestId: input.requestId, projectId: project.id, projectUpdatedAt: project.updatedAt,
+        message: "Ready", actions: [], blockedReasons: [], planCredits: 2, totalCredits: 2,
+      };
+    });
+    const reopened = useEditorChat(project, { onSeek: vi.fn() });
+    expect(harness.editorChat).not.toHaveBeenCalled();
+    await reopened.resume(saved.id);
+    expect(harness.editorChat).toHaveBeenCalledOnce();
+    expect(harness.editorChat.mock.calls[0][0]).toMatchObject({
+      prompt, acceptedCredits: 2, requestId: saved.requestId, selectedClipIds: ["original"], maxCredits: 2,
+    });
+    const restored = normalizeEditorChatState(harness.workspace.projects[0].editorChat)!.messages.at(-1)!;
+    expect(restored).toMatchObject({
+      usedCredits: 2, maxCredits: 2, plan: { planCredits: 2, totalCredits: 2 },
+      creditReceipts: [{ id: "received", status: "settled", credits: 2 }],
+    });
+  });
+  it.each(["rollback", "locked"])("leaves an unattempted queue entry untouched after %s", async change => {
+    const { chat } = useRevisionTest(true);
+    await chat.send(prompt, [], undefined, ["original"], {}, 2);
+    chat.stop();
+    const project = harness.workspace.projects[0];
+    const saved = structuredClone(project.editorChat!.messages.at(-1)!);
+    if (change === "rollback") harness.specialist = false;
+    else project.clips[0].locked = true;
+    const reopened = useEditorChat(project, { onSeek: vi.fn() });
+    await reopened.resume(saved.id);
+    expect(harness.editorChat).not.toHaveBeenCalled();
+    expect(harness.workspace.projects[0].editorChat!.messages.at(-1)).toMatchObject({
+      request: saved.request, usedCredits: 0, pendingAddition: true, planningAttempted: false,
+    });
+  });
+  it("refuses a stale 2-credit review on a broad request before a write, and leaves exact local mute free", async () => {
+    const { chat } = useRevisionTest(false);
+    await expect(chat.send("Rebuild the whole edit", [], undefined, ["original"], {}, 2)).rejects.toThrow(CREDIT_QUOTE_CHANGED);
+    expect(harness.update).not.toHaveBeenCalled();
+    await chat.send("Mute only the selected sound", [], undefined, ["original"], {}, 0);
+    expect(harness.editorChat).not.toHaveBeenCalled();
+    expect(harness.workspace.projects[0].editorChat!.messages.at(-1)).toMatchObject({
+      usedCredits: 0, creditReceipts: [], creditReceiptsComplete: true,
+    });
+  });
+});
+
+describe("voice choice survives a saved plan", () => {
+  function useSavedVoice() {
+    harness.specialist = true;
+    const project = harness.workspace.projects[0];
+    const message = project.editorChat!.messages[0];
+    message.request = {
+      requestId:"request-0000000001",projectId:project.id,prompt:"Create narration",mode:"auto",maxCredits:30,
+      executionMode:"plan",voiceReview:true,
+    };
+    message.mode = "auto";
+    message.maxCredits = 30;
+    message.plan!.planCredits = 5;
+    message.plan!.totalCredits = 25;
+    const action = {
+      id:"voice-op",kind:"generate" as const,media:"speech" as const,voice:"selection-required",
+      name:"Test",prompt:"A".repeat(1_000),status:"awaiting-approval" as const,credits:20,
+      scope:"requested" as const,dependsOn:[],label:"Speech",reason:"Requested",requestExcerpt:"Create narration",
+      voiceChoices:[{id:"sarah",credits:20},{id:"en_paul_neutral",credits:5}],
+    };
+    message.plan!.actions = [action];
+    return {action,message,chat:useEditorChat(project,{onSeek:vi.fn()})};
+  }
+
+  it("saves the exact chosen amount and ID without starting the unapproved plan",async () => {
+    const {action,message,chat} = useSavedVoice();
+    await chat.chooseVoice(message.id,action,action.voiceChoices[1]);
+    const current = normalizeEditorChatState(harness.workspace.projects[0].editorChat)!.messages[0];
+    expect(current.plan).toMatchObject({
+      totalCredits:10,actions:[{status:"pending",credits:5,voice:"en_paul_neutral",runtime:{approved:true}}],
+    });
+    expect(current.planApproved).toBeUndefined();
+    expect(harness.editorChat).not.toHaveBeenCalled();
+    await expect(chat.chooseVoice(message.id,action,action.voiceChoices[0])).rejects.toThrow(CREDIT_QUOTE_CHANGED);
+  });
+
+  it("never executes a choice when durable save fails or the quoted words changed",async () => {
+    const {action,message,chat} = useSavedVoice();
+    const before = structuredClone(harness.workspace);
+    harness.update.mockRejectedValueOnce(new Error("Lost write"));
+    await expect(chat.chooseVoice(message.id,action,action.voiceChoices[0])).rejects.toThrow("Lost write");
+    await expect(chat.chooseVoice(message.id,{...action,prompt:"Different"},action.voiceChoices[0])).rejects.toThrow(CREDIT_QUOTE_CHANGED);
+    expect(harness.workspace).toEqual(before);
+    expect(harness.provider).not.toHaveBeenCalled();
+    expect(harness.editorChat).not.toHaveBeenCalled();
+  });
+});
+
+it("prevents a changed brand from receiving a voice selected in another project", async () => {
+  harness.specialist = true;
+  const project = harness.workspace.projects[0], message=project.editorChat!.messages[0];
+  const action = {
+    id:"choice",kind:"generate" as const,media:"speech" as const,voice:"selection-required",
+    name:"Original",prompt:"Words",status:"awaiting-approval" as const,credits:1,
+    scope:"requested" as const,dependsOn:[],label:"Speech",reason:"Requested",requestExcerpt:"Speak",
+    voiceChoices:[{id:"sarah",credits:1}],
+  };
+  message.plan!.actions=[action];
+  const chat=useEditorChat(project,{onSeek:vi.fn()});
+  const before=structuredClone(harness.workspace);
+  harness.brand="other";
+  await expect(chat.chooseVoice(message.id,action,action.voiceChoices[0])).rejects.toThrow("workspace changed");
+  expect(harness.workspace).toEqual(before);
+  expect(harness.provider).not.toHaveBeenCalled();
 });

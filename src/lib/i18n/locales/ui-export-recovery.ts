@@ -204,6 +204,37 @@ const audioRows: Record<string, string> = {
   th: "เสียงที่ส่งออกไม่มีเสียงหรือเบามาก|เสียงที่ส่งออกถึงระดับสูงสุด|ระดับเสียงสูงสุดของไฟล์ส่งออก {{level}} dBFS",
 };
 
+export const av1ExportAdvice = "This AV1 video cannot be exported here. Replace it with an H.264 MP4 that keeps the original timing and audio.";
+const av1Rows: Record<string, string> = {
+  it: "Qui non è possibile esportare questo video AV1. Sostituiscilo con un MP4 H.264 che mantenga i tempi e l’audio originali.",
+  es: "Aquí no se puede exportar este vídeo AV1. Sustitúyelo por un MP4 H.264 que conserve los tiempos y el audio originales.",
+  fr: "Impossible d’exporter cette vidéo AV1 ici. Remplacez-la par un MP4 H.264 qui conserve la synchronisation et le son d’origine.",
+  de: "Dieses AV1-Video lässt sich hier nicht exportieren. Ersetze es durch eine H.264-MP4-Datei mit dem ursprünglichen Timing und Ton.",
+  pt: "Não é possível exportar este vídeo AV1 aqui. Substitua-o por um MP4 H.264 que mantenha a sincronização e o áudio originais.",
+  nl: "Je kunt deze AV1-video hier niet exporteren. Vervang de video door een H.264-MP4 met de oorspronkelijke timing en audio.",
+  pl: "Nie można tu wyeksportować tego filmu AV1. Zastąp go plikiem MP4 H.264 z oryginalnym rozkładem klatek w czasie i dźwiękiem.",
+  ro: "Acest videoclip AV1 nu poate fi exportat aici. Înlocuiește-l cu un MP4 H.264 care păstrează sincronizarea și sunetul originale.",
+  tr: "Bu AV1 video burada dışa aktarılamıyor. Orijinal zamanlamayı ve sesi koruyan bir H.264 MP4 ile değiştirin.",
+  uk: "Тут неможливо експортувати це відео AV1. Замініть його на MP4 H.264 зі збереженням початкового хронометражу та звуку.",
+  ru: "Здесь нельзя экспортировать это видео AV1. Замените его файлом MP4 H.264 с исходным хронометражем и звуком.",
+  ar: "لا يمكن تصدير فيديو AV1 هذا هنا. استبدله بملف MP4 بترميز H.264 يحافظ على التوقيت والصوت الأصليين.",
+  hi: "यहाँ इस AV1 वीडियो को एक्सपोर्ट नहीं किया जा सकता। इसकी जगह मूल टाइमिंग और ऑडियो वाली H.264 MP4 फ़ाइल इस्तेमाल करें।",
+  ja: "ここではこの AV1 動画を書き出せません。元のタイミングと音声を維持した H.264 の MP4 ファイルに置き換えてください。",
+  ko: "여기서는 이 AV1 동영상을 내보낼 수 없습니다. 원본 타이밍과 오디오를 유지한 H.264 MP4 파일로 교체하세요.",
+  zh: "此处无法导出这段 AV1 视频。请将其替换为保留原始时间信息和音频的 H.264 编码 MP4 文件。",
+  vi: "Không thể xuất video AV1 này tại đây. Hãy thay bằng tệp MP4 H.264 giữ nguyên thời gian hiển thị từng khung hình và âm thanh gốc.",
+  da: "Denne AV1-video kan ikke eksporteres her. Erstat den med en H.264 MP4-fil, der bevarer den oprindelige timing og lyd.",
+  sv: "Det går inte att exportera den här AV1-videon här. Ersätt den med en MP4-fil i H.264 som behåller originalets timing och ljud.",
+  no: "Denne AV1-videoen kan ikke eksporteres her. Erstatt den med en H.264-kodet MP4-fil som beholder originalens timing og lyd.",
+  fi: "Tätä AV1-videota ei voi viedä täällä. Korvaa se H.264-koodatulla MP4-tiedostolla, joka säilyttää alkuperäisen ajoituksen ja äänen.",
+  cs: "Toto video AV1 zde nelze exportovat. Nahraďte ho souborem MP4 s kodekem H.264, který zachová původní časování a zvuk.",
+  hu: "Ez az AV1-videó itt nem exportálható. Cseréld le egy H.264 kódolású MP4-fájlra, amely megőrzi az eredeti időzítést és hangot.",
+  el: "Δεν είναι δυνατή η εξαγωγή αυτού του βίντεο AV1 εδώ. Αντικαταστήστε το με ένα MP4 H.264 που διατηρεί τον αρχικό χρονισμό και ήχο.",
+  he: "אי אפשר לייצא כאן את סרטון ה־AV1 הזה. יש להחליף אותו בקובץ MP4 בקידוד H.264 ששומר על התזמון והשמע המקוריים.",
+  id: "Video AV1 ini tidak dapat diekspor di sini. Ganti dengan MP4 H.264 yang mempertahankan waktu tayang setiap bingkai dan audio asli.",
+  th: "ไม่สามารถส่งออกวิดีโอ AV1 นี้ที่นี่ได้ โปรดแทนที่ด้วยไฟล์ MP4 แบบ H.264 ที่คงจังหวะของภาพและเสียงต้นฉบับไว้",
+};
+
 const verifyExportKey = "Checking the exported file…";
 const verifyExportRows: Record<string, string> = {
   it: "Verifica del file esportato…",
@@ -305,6 +336,7 @@ export const exportRecoveryUi = Object.fromEntries(
     Object.fromEntries([
       [pageLoadFailureKey, pageLoadFailure[language]],
       [freshTabKey, freshTab[language]],
+      [av1ExportAdvice, av1Rows[language] ?? av1ExportAdvice],
       [verifyExportKey, verifyExportRows[language] ?? verifyExportKey],
       ...keys.map((key, index) => [key, values[index]]),
       ...audioKeys.map((key, index) => [

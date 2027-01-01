@@ -1,5 +1,14 @@
-import { speechCreditCost, speechCharacterCount } from "@contracts/billing";
+import { IMAGE_EDIT_PATH, type ImageEditRequest } from "@contracts/image-edit";
+import { acceptsEditingProfile } from "@contracts/model-plan";
+import {
+  AI_CREDIT_COSTS, imageCreditCost, speechCreditCost, speechCharacterCount, videoCreditCost,
+} from "@contracts/billing";
+import { customTrendResearchCreditCost } from "@contracts/pricing";
+import { textAttempt } from "./text-attempt";
+import { quotedActionPath, CREDIT_QUOTE_CHANGED, UNCONFIRMED_EDITORIAL_DELIVERY } from "@contracts/action-tariff";
 import { encodeEditRequest } from "@contracts/planning-footage";
+import { PLAN_REVIEW, encodePlanReview, REVIEW_REQUEST_TYPE,type PlanningReview } from "@contracts/planning-review";
+import { GENERATION_CHOICE } from "@contracts/auto-media-choice";
 import type { LOCAL_SILENCE_CHECK } from "@contracts/local-speech-model";
 import { catalogRequest } from "./catalog-request";
 import {
@@ -8,7 +17,7 @@ import {
 } from "@contracts/credit-receipt";
 import { ANALYZER_STREAM_TYPE, type EditDeliveryIssue } from "@contracts/analyzer-transport";
 import { videoReviewFailureMessage } from "@contracts/video-analysis-errors";
-import { EDIT_PLAN_CUT_SHORT } from "@contracts/editor-errors";
+import { EDIT_PLAN_CUT_SHORT, REFERENCE_UNAVAILABLE } from "@contracts/editor-errors";
 import { AnalyzerTransportError, unwrapAnalyzerResponse } from "./analyzer-response";
 import type {
   Asset,
@@ -50,11 +59,15 @@ interface ApiErrorBody {
   reference?: string;
   reason?: unknown;
   analysisIncomplete?: boolean;
+  requestInProgress?: unknown;
+  previousRequestFailed?: unknown;
 }
 
 export class PlatformApiError extends Error {
   deliveryIssue?: EditDeliveryIssue;
   releasedEditorPlan = false;
+  generationRejected = false;
+  pendingGeneration = false;
   workspaceAcknowledgementPending = false;
   releasedPlanTimeoutReceiptId?: string;
   retryAfterSeconds?: number;
@@ -134,6 +147,8 @@ export interface UploadRequestScope {
 }
 export interface UploadRequestOptions {
   scope?: UploadRequestScope;
+  /** Captured at display time. Never sent to or trusted by the server. */
+  quotedFor?: Pick<UploadRequestScope, "ownerEmail" | "brandId">;
   signal?: AbortSignal;
   onCreditReceipt?: (receipt: CreditReceipt | undefined) => void;
 }
@@ -201,15 +216,22 @@ async function requestJson<T>(
   init?: RequestInit,
   direct = false,
   scope?: UploadRequestScope,
-  onCreditReceipt?: UploadRequestOptions["onCreditReceipt"]
+  onCreditReceipt?: UploadRequestOptions["onCreditReceipt"],
+  quote?: { quotedFor?: UploadRequestOptions["quotedFor"]; discounted?: boolean }
 ): Promise<T> {
   let receiptReported = false;
   try {
     const session = await requestSession();
+    if (quote?.quotedFor) {
+      scope ??= sessionScope(session);
+      if (scope.ownerEmail !== quote.quotedFor.ownerEmail || scope.brandId !== quote.quotedFor.brandId)
+        throw new PlatformApiError(CREDIT_QUOTE_CHANGED, 409);
+    }
+    const route = quote?.discounted ? quotedActionPath(path) : path;
     const send = (activeSession: Session | null) => {
       init?.signal?.throwIfAborted();
       assertRequestScope(activeSession, scope);
-      return fetch(direct ? path : platformApiUrl(path), {
+      return fetch(direct ? path : platformApiUrl(route), {
         ...init,
         headers: {
           ...(init?.body instanceof FormData
@@ -292,11 +314,15 @@ async function requestJson<T>(
         (receipt?.status === "released" || receipt?.status === "settled")
       )
         window.dispatchEvent(new Event("reelassati:credits-changed"));
+      const missingReference = path === "/api/ai/editor-chat" && response.status === 404 &&
+        body.reason === "editor_reference_unavailable" && body.creditReceipt === undefined &&
+        body.requestInProgress !== true;
       const planCutShort =
         (path === "/api/ai/edit-plan" || path === "/api/ai/editor-chat") &&
         response.status === 422 && body.reason === "edit_plan_output_limit";
       const failure = new PlatformApiError(
-        planCutShort ? EDIT_PLAN_CUT_SHORT : body.error || body.message || `Request failed (${response.status})`,
+        missingReference ? REFERENCE_UNAVAILABLE :
+          planCutShort ? EDIT_PLAN_CUT_SHORT : body.error || body.message || `Request failed (${response.status})`,
         response.status,
         body.missing,
         typeof body.reference === "string" &&
@@ -308,6 +334,8 @@ async function requestJson<T>(
           : body.reason === "provider_billing_unavailable" &&
           response.status === 503
           ? body.reason
+          : missingReference
+          ? "editor_reference_unavailable"
           : planCutShort
           ? "edit_plan_output_limit"
           : path === "/api/ai/edit-plan" && response.status === 422 && body.reason === "edit_plan_invalid"
@@ -324,6 +352,13 @@ async function requestJson<T>(
           body.retryAfterSeconds >= 0 && body.retryAfterSeconds <= 86400
           ? body.retryAfterSeconds : undefined
       );
+      // Only a definitive rejection can retire a saved text request. An
+      // interrupted response or an unknown 5xx must keep its original ID.
+      failure.pendingGeneration = body.requestInProgress === true;
+      failure.generationRejected =
+        body.previousRequestFailed === true || receipt?.status === "released" ||
+        (response.status >= 400 && response.status < 500 && response.status !== 401 &&
+          body.requestInProgress !== true && receipt?.status !== "reserved" && receipt?.status !== "settled");
       failure.releasedEditorPlan =
         path === "/api/ai/editor-chat" &&
         [422, 502, 503, 504].includes(response.status) &&
@@ -367,6 +402,53 @@ async function requestJson<T>(
     return resolveMedia(parsed) as T;
   } finally {
     if (onCreditReceipt && !receiptReported) onCreditReceipt(undefined);
+  }
+}
+
+async function requestText<T>(
+  path: "/api/ai/script" | "/api/ai/publication-copy" | "/api/trends" | "/api/ai/transcribe",
+  input: {
+    requestId?: string; acceptedCredits?: number; scope?: TrendScope;
+    assetId?: string; language?: string; projectId?: string;
+    audioAssetIds?: string[]; partHashes?: string[];
+  },
+  options?: UploadRequestOptions
+): Promise<T> {
+  const scope = options?.scope ?? await captureUploadRequestScope();
+  if (options?.quotedFor && (scope.ownerEmail !== options.quotedFor.ownerEmail ||
+      scope.brandId !== options.quotedFor.brandId))
+    throw new PlatformApiError(CREDIT_QUOTE_CHANGED, 409);
+  const price = input.acceptedCredits;
+  // Preparation recreates transient WAV assets. Match on the ordered audio
+  // digests, source, project and language. Still send the current IDs to read.
+  const identity = path === "/api/ai/transcribe" && input.partHashes?.length
+    ? { ...input, audioAssetIds: undefined } : input;
+  const attempt = price !== undefined && !input.requestId
+    ? await textAttempt(path, scope, identity, price) : undefined;
+  const payload = attempt ? { ...input, ...attempt.fields } : input;
+  try {
+    options?.signal?.throwIfAborted();
+    const result = await requestJson<T>(path, {
+      method: "POST",
+      body: JSON.stringify(payload),
+      signal: options?.signal,
+    }, false, scope, options?.onCreditReceipt, {
+      quotedFor: options?.quotedFor,
+      // Never replay on a previous worker that ignores request IDs.
+      discounted: path === "/api/trends" || (path === "/api/ai/transcribe" && price !== undefined) ||
+        attempt?.shared || attempt?.retry || input.requestId !== undefined ||
+        (price !== undefined && price < AI_CREDIT_COSTS.script),
+    });
+    await attempt?.finish();
+    return result;
+  } catch (cause) {
+    if (cause instanceof PlatformApiError && cause.generationRejected)
+      await attempt?.finish();
+    else if (attempt && (cause instanceof TypeError ||
+      (cause instanceof PlatformApiError && cause.message !== CREDIT_QUOTE_CHANGED &&
+        (cause.status >= 500 || cause.pendingGeneration || cause.status === 200))))
+      cause.message = UNCONFIRMED_EDITORIAL_DELIVERY;
+    throw cause;
   }
 }
 
@@ -773,6 +855,10 @@ export const platformApi = {
     requestJson<import("@contracts/operations").OperationsStatus>(
       "/api/operations"
     ),
+  myAiCosts: (scope: UploadRequestScope, signal: AbortSignal) =>
+    requestJson<{ format: string; calls: unknown[]; receipts: unknown[]; truncated: boolean }>(
+      "/api/operations/my-ai-costs", { signal }, false, scope
+    ),
   accountData: () => requestJson<Record<string, unknown>>("/api/account/data"),
   requestAccountDeletion: () =>
     requestJson<{ requestId: string }>("/api/account/data", {
@@ -791,11 +877,11 @@ export const platformApi = {
 
   trendFeed: () => requestJson<TrendFeedResponse>("/api/trends"),
 
-  researchTrends: (scope: TrendScope) =>
-    requestJson<TrendFeedResponse>("/api/trends", {
-      method: "POST",
-      body: JSON.stringify({ scope }),
-    }),
+  researchTrends: (scope: TrendScope, options?: UploadRequestOptions) =>
+    requestText<TrendFeedResponse>("/api/trends", {
+      scope,
+      acceptedCredits: customTrendResearchCreditCost(scope.platform),
+    }, options),
 
   complianceStatus: () =>
     requestJson<{ status: ComplianceStatus }>("/api/compliance/status"),
@@ -1219,7 +1305,7 @@ export const platformApi = {
   downloadAssetBlob: async (
     id: string,
     signal?: AbortSignal,
-    options?: { scope?: UploadRequestScope; maxBytes?: number }
+    options?: { scope?: UploadRequestScope; maxBytes?: number; onVersion?: (tag: string | null) => void }
   ): Promise<Blob> => {
     signal?.throwIfAborted();
     const session = await requestSession();
@@ -1228,6 +1314,7 @@ export const platformApi = {
       platformApiUrl(`/api/assets/${encodeURIComponent(id)}`),
       {
         signal,
+        ...(options?.onVersion ? { cache: "no-store" as const, redirect: "error" as const } : {}),
         headers: {
           "X-Reelassati-Brand":
             options?.scope?.brandId ?? selectedBrand(session?.user.email),
@@ -1281,6 +1368,7 @@ export const platformApi = {
     } else blob = await response.blob();
     signal?.throwIfAborted();
     if (options?.scope) await verifyUploadRequestScope(options.scope);
+    options?.onVersion?.(response.headers.get("ETag"));
     return blob;
   },
   downloadAsset: async (
@@ -1325,6 +1413,8 @@ export const platformApi = {
 
   generateScript: (
     input: {
+      acceptedCredits?: number;
+      requestId?: string;
       topic: string;
       platform: string;
       tone: string;
@@ -1334,41 +1424,22 @@ export const platformApi = {
     },
     options?: UploadRequestOptions
   ) =>
-    requestJson<{ script: ScriptDraft }>(
-      "/api/ai/script",
-      {
-        method: "POST",
-        body: JSON.stringify(input),
-        signal: options?.signal,
-      },
-      false,
-      options?.scope
-    ),
+    requestText<{ script: ScriptDraft }>("/api/ai/script", input, options),
 
   generatePublicationCopy: (
     input: {
+      acceptedCredits?: number;
+      requestId?: string;
       brief: string;
       caption: string;
       hashtags: string[];
       platforms: string[];
-      language: "en" | "it";
+      language: string;
       fields: Array<"caption" | "hashtags">;
     },
     options?: UploadRequestOptions
   ) =>
-    requestJson<{
-      caption: string;
-      hashtags: string[];
-    }>(
-      "/api/ai/publication-copy",
-      {
-        method: "POST",
-        body: JSON.stringify(input),
-        signal: options?.signal,
-      },
-      false,
-      options?.scope
-    ),
+    requestText<{ caption: string; hashtags: string[] }>("/api/ai/publication-copy", input, options),
 
   editorChat: (
     input: import("@contracts/editor-chat").EditorChatRequest,
@@ -1384,7 +1455,11 @@ export const platformApi = {
       },
       false,
       options?.scope,
-      options?.onCreditReceipt
+      options?.onCreditReceipt,
+      {
+        quotedFor: options?.quotedFor,
+        discounted: input.acceptedCredits !== undefined && input.acceptedCredits < AI_CREDIT_COSTS.editPlan,
+      }
     ),
 
   findStorySections: (
@@ -1424,6 +1499,7 @@ export const platformApi = {
 
   generateEditPlan: async (
     input: {
+      acceptedCredits?: number;
       project: EditProject;
       command: string;
       selectedClipIds: string[];
@@ -1433,6 +1509,7 @@ export const platformApi = {
       effort?: import("@contracts/edit-model").EditEffort;
       stock?: boolean;
       catalogMedia?: boolean;
+      generateMedia?: boolean;
       captionStyling?: boolean;
       contentReview?: boolean;
       graphicRequest?: string;
@@ -1450,7 +1527,8 @@ export const platformApi = {
       reviewedDialogue?: import("@contracts/reviewed-dialogue").ReviewedDialogue;
       transitionPlanning?: boolean;
     },
-    options?: UploadRequestOptions
+    options?: UploadRequestOptions,
+    planningReview?: PlanningReview
   ) => {
     options?.signal?.throwIfAborted();
     const scope = options?.scope ?? (await captureUploadRequestScope());
@@ -1460,15 +1538,22 @@ export const platformApi = {
     }>("/api/capabilities", { signal: options?.signal }, false, scope);
     if (
       capabilities.editPlanTransportVersion !== "foreground-v1" ||
+      (input.generateMedia === false && capabilities.generationChoiceVersion !== GENERATION_CHOICE) ||
+      (planningReview && (capabilities.planningReviewVersion!==PLAN_REVIEW || !capabilities.specialistModels)) ||
       (input.sourceMode === "timed-frames" && capabilities.timedFramePlanningVersion !== "frames-v1") ||
       (input.reviewedDialogue !== undefined && capabilities.reviewedDialogueVersion !== "text-v1") ||
-      capabilities.editingModel !== "moonshotai/kimi-k3"
+      !acceptsEditingProfile(capabilities) ||
+      (input.model !== undefined && input.model !== "moonshotai/kimi-k3.1-pro" &&
+        capabilities.editingModel !== input.model)
     )
       throw new PlatformApiError(
         "Refresh the Studio before requesting an edit plan.",
         409
       );
     const requestId = crypto.randomUUID();
+    const document = encodeEditRequest(input, requestId);
+    const planBody = planningReview?encodePlanReview(document, planningReview):document;
+    if(!planBody) throw new PlatformApiError("The analysis copy is incomplete.",422);
     const local = new AbortController();
     let cancellation: Promise<void> | undefined;
     const cancelOnce = () =>
@@ -1512,13 +1597,17 @@ export const platformApi = {
         "/api/ai/edit-plan",
         {
           method: "POST",
-          headers: { Accept: ANALYZER_STREAM_TYPE },
-          body: encodeEditRequest(input, requestId),
+          headers: { Accept: ANALYZER_STREAM_TYPE, ...(planningReview ? {"Content-Type":REVIEW_REQUEST_TYPE}:{}) },
+          body: planBody,
           signal: local.signal,
         },
         false,
         scope,
-        options?.onCreditReceipt
+        options?.onCreditReceipt,
+        {
+          quotedFor: options?.quotedFor,
+          discounted: input.acceptedCredits !== undefined && input.acceptedCredits < AI_CREDIT_COSTS.editPlan,
+        }
       );
     } catch (cause) {
       if (!(cause instanceof PlatformApiError)) {
@@ -1542,8 +1631,20 @@ export const platformApi = {
     }
   },
 
+  exportCheckAvailable: (projectId:string, revision:string, signal:AbortSignal, scope:UploadRequestScope) =>
+    requestJson<import("@contracts/export-review").ExportReviewOffer>("/api/ai/export-check/available",{
+      method:"POST",body:JSON.stringify({projectId,revision}),signal
+    },false,scope),
+  reviewExport: (body:Blob, signal:AbortSignal, scope:UploadRequestScope) =>
+    requestJson<import("@contracts/export-review").MovieReview>("/api/ai/export-check",{
+      method:"POST",headers:{Accept:ANALYZER_STREAM_TYPE,"Content-Type":"application/octet-stream"},
+      body,signal
+    },false,scope),
   analyzeVideo: async (
     input: {
+      acceptedCredits?: number;
+      checkpoint?: import("@contracts/analyzer-checkpoint").AnalysisCheckpoint;
+      reviewPurpose?: "analyzer" | "shortlist";
       extractStyle?: boolean;
       schemaVersion?: typeof import("@contracts/video-analysis").VIDEO_ANALYSIS_SCHEMA_VERSION;
       language?: string;
@@ -1589,8 +1690,11 @@ export const platformApi = {
     try {
       return await requestJson<{
         schemaVersion?: typeof import("@contracts/video-analysis").VIDEO_ANALYSIS_SCHEMA_VERSION;
+        filedAnalysis?: string;
         scoreScope?: "audiovisual-editorial-only";
+        editorialDirection?: import("@contracts/editorial-direction").EditorialDirection;
         preparation?: import("@contracts/analyzer-report").AutonomousReviewOrigin;
+        sourceAnalysis?: import("@contracts/source-analysis").SourceAnalysis | false;
         directInput?: import("@contracts/analyzer-return").AnalyzerInput;
         summary: string;
         editingStyle?: import("@contracts/edit-style-template").EditStyleProfile;
@@ -1646,6 +1750,9 @@ export const platformApi = {
       signal?.removeEventListener("abort", canceled);
       if (typeof window !== "undefined")
         window.removeEventListener("pagehide", canceled);
+      // Wait for the bounded cancellation POST before the caller reconciles
+      // an aborted submission against the server's committed report.
+      if (cancellation) await cancellation;
     }
   },
 
@@ -1673,22 +1780,25 @@ export const platformApi = {
     language?: string,
     projectId?: string,
     audioAssetIds?: string[],
-    options?: UploadRequestOptions
+    options?: UploadRequestOptions & {
+      acceptedCredits?: number;
+      partHashes?: string[];
+      requestId?: string;
+    }
   ) =>
-    requestJson<{
+    requestText<{
       transcript: string;
       segments: EditProject["transcript"];
       provenance: ContentProvenance;
     }>(
       "/api/ai/transcribe",
       {
-        method: "POST",
-        body: JSON.stringify({ assetId, language, projectId, audioAssetIds }),
-        signal: options?.signal,
+        assetId, language, projectId, audioAssetIds,
+        acceptedCredits: options?.acceptedCredits,
+        partHashes: options?.partHashes,
+        requestId: options?.requestId,
       },
-      false,
-      options?.scope,
-      options?.onCreditReceipt
+      options
     ),
 
   quoteAudio: (kind: "music" | "sfx", seconds: number) =>
@@ -1726,6 +1836,7 @@ export const platformApi = {
     input: {
       requestId?: string;
       acceptedCredits?: number;
+      recoverOnly?: boolean;
       text: string;
       voice: string;
       assetName?: string;
@@ -1748,13 +1859,19 @@ export const platformApi = {
       },
       false,
       options?.scope,
-      options?.onCreditReceipt
+      options?.onCreditReceipt,
+      {
+        quotedFor: options?.quotedFor,
+        discounted: input.recoverOnly === true,
+      }
     );
     return result.asset;
   },
 
   generateImage: async (
     input: {
+      recoverOnly?: true;
+      acceptedCredits?: number;
       requestId?: string;
       prompt: string;
       assetName: string;
@@ -1775,13 +1892,36 @@ export const platformApi = {
       },
       false,
       options?.scope,
-      options?.onCreditReceipt
+      options?.onCreditReceipt,
+      {
+        quotedFor: options?.quotedFor,
+        discounted: input.recoverOnly || (input.acceptedCredits !== undefined &&
+          (Boolean(input.requestId) || input.acceptedCredits < imageCreditCost(input.resolution))),
+      }
+    );
+    return result.asset;
+  },
+
+  editImage: async (
+    input: ImageEditRequest,
+    options: UploadRequestOptions & { scope: UploadRequestScope; quotedFor: NonNullable<UploadRequestOptions["quotedFor"]> }
+  ): Promise<Asset> => {
+    // Older workers have no such action. Never fall back to generating a
+    // different image at a coincidentally identical price.
+    const result = await requestJson<{ asset: Asset }>(
+      IMAGE_EDIT_PATH,
+      { method: "POST", body: JSON.stringify(input), signal: options.signal },
+      false,
+      options.scope,
+      options.onCreditReceipt,
+      { quotedFor: options.quotedFor }
     );
     return result.asset;
   },
 
   createVideo: (
     input: {
+      acceptedCredits?: number;
       requestId: string;
       assetName: string;
       prompt: string;
@@ -1808,7 +1948,11 @@ export const platformApi = {
       },
       false,
       options?.scope,
-      options?.onCreditReceipt
+      options?.onCreditReceipt,
+      {
+        quotedFor: options?.quotedFor,
+        discounted: input.acceptedCredits !== undefined && input.acceptedCredits < videoCreditCost({ ...input, continuation: Boolean(input.continuitySourceJobId) }),
+      }
     ),
 
   videoJob: (id: string, options?: UploadRequestOptions) =>

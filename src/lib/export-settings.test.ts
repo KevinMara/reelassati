@@ -120,6 +120,7 @@ describe("export settings", () => {
       extension: "webm",
     });
     expect(plan.args).toContain("libvpx");
+    expect(plan.args[plan.args.indexOf("-cpu-used") + 1]).toBe("-6");
     expect(plan.args).toContain("libvorbis");
     expect(plan.args).not.toContain("libopus");
     expect(plan.args).not.toContain("libvpx-vp9");

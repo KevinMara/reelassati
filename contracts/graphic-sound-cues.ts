@@ -1,3 +1,4 @@
+import type { ClipGroupingSplit } from "./clip-groups";
 import type { EditProject, TimelineClip } from "./workspace";
 
 export interface GraphicSoundCue {
@@ -78,6 +79,48 @@ export function withDependentSoundIds(
     )
       selected.add(clip.id);
   return [...selected];
+}
+
+/** Only the first and last retained pieces own the original graphic's edges.
+ * Resolve older saved receipts before a split duplicates the label. The split
+ * already projected the audio clock, including any manual offset or ripple. */
+export function projectGraphicSoundEdges(
+  before: EditProject,
+  after: EditProject,
+  splits: readonly ClipGroupingSplit[]
+): EditProject {
+  const graphics = new Map(
+    splits
+      .filter(s => s.original.graphic &&
+        (s.pieces.length !== 1 || s.pieces[0].id !== s.original.id))
+      .map(s => [s.original.id, s.pieces])
+  );
+  if (!graphics.size) return after;
+  const originals = new Map(bindPlannedGraphicSounds(before).clips.map(c => [c.id, c]));
+  const sourceIds = new Map(
+    splits.flatMap(s => s.pieces.map(c => [c.id, s.original.id] as const))
+  );
+  let changed = false;
+  const clips = after.clips.flatMap(sound => {
+    if (sound.track !== "audio") return [sound];
+    const original = originals.get(sourceIds.get(sound.id) ?? sound.id);
+    const cue = original?.graphicCue;
+    if (!cue || original.track !== "audio" || original.assetId !== sound.assetId)
+      return [sound];
+    const pieces = graphics.get(cue.graphicClipId);
+    if (!pieces) return [sound];
+    const owner = cue.edge === "start" ? pieces[0] : pieces.at(-1);
+    if (owner && owner.id === sound.graphicCue?.graphicClipId) return [sound];
+    if (sound.locked)
+      throw new Error(owner
+        ? "Unlock the selected clips before moving them together."
+        : "Unlock the selected clips before deleting them.");
+    changed = true;
+    return owner
+      ? [{ ...sound, graphicCue: { ...cue, graphicClipId: owner.id } }]
+      : [];
+  });
+  return changed ? { ...after, clips } : after;
 }
 
 /** Timing inspector changes use the moved edge. Editing the opposite edge or

@@ -25,6 +25,7 @@ import {
 } from "@contracts/supporting-media-protection";
 import { serializeCubeLut, type CubeLut } from "@contracts/color-lut";
 import { compareTimelineLayers } from "./timeline-lanes";
+import { hlgDisplayInstaller } from "./render-hlg";
 import { visualLayerSourceFilter } from "./visual-layer-rendering";
 import {
   loadColorLut,
@@ -173,7 +174,8 @@ async function browserEngine(signal: AbortSignal): Promise<OverlayPixelEngine> {
       ffprobe: args => ffmpeg.ffprobe(args),
       readFile: (path, encoding) => ffmpeg.readFile(path, encoding),
       writeFile: async (path, bytes) => {
-        await ffmpeg.writeFile(path, bytes);
+        if (await ffmpeg.writeFile(path, bytes) === false)
+          throw new Error("Overlay input could not be prepared.");
       },
       deleteFile: path => ffmpeg.deleteFile(path),
       dispose,
@@ -583,6 +585,7 @@ async function runPreflight(
       { path: string; metadata: RenderSourceMetadata }
     >();
     const staged = new Map<string, string>();
+    const installHlgDisplay = hlgDisplayInstaller(engine);
     const verifiedLayers = new Set<string>();
     const luts = new Map<string, CubeLut>();
     let inputBytes = 0,
@@ -633,10 +636,10 @@ async function runPreflight(
         if (scope) await verifyUploadRequestScope(scope);
         checkpoint();
         const path = await engine.mountAsset(String(index), blob);
-        mounted.set(asset.id, {
-          path,
-          metadata: await probeRenderSource(engine, path),
-        });
+        const metadata = await probeRenderSource(engine, path);
+        if (asset.catalog?.alpha) delete metadata.hlgBt2020;
+        if (metadata.hlgBt2020) await installHlgDisplay();
+        mounted.set(asset.id, { path, metadata });
       }
       if (
         clip.colorLut &&
