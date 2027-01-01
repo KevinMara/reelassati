@@ -11,10 +11,11 @@ the decisions from the creator.
 - **Studio** — persistent projects, private uploads, four-track timeline,
   clip controls, transcript editing, reviewable AI edit plans, revisions, and
   structural preflight.
-- **Prompt Director** — model-aware Kling v3 Standard prompts, duration and
-  contradiction checks, async job polling, and generated-asset capture.
-- **Script, Analyze, Voice, Interview** — Kimi-based creation and planning,
-  OpenRouter video understanding, Whisper transcription, and MiniMax speech.
+- **Prompt Director** — video generation with source controls, continuity,
+  duration checks, quoting and job recovery.
+- **Script, Analyze, Voice, Interview** — script development, audiovisual
+  review, short selection, hosted and local transcription, and narration by
+  selected voice. See the [route register](docs/compliance/MODEL_PROVIDER_REGISTER.md).
 - **Library and Brand DNA** — durable media, scripts, motion/caption defaults,
   audience, and voice.
 - **Publishing** — Zernio profile/account connection, scheduling, and
@@ -66,8 +67,14 @@ Required for AI creation:
 OPENROUTER_API_KEY
 ```
 
-Owner-only Kimi subscription testing can temporarily replace only the default
-text model path:
+The [model rollout](docs/qa/MODEL_ROLLOUT.md) controls new requests with
+`REEL_MODEL_ROLLOUT=owner`, `previous` or `all`. Start in the owner cohort.
+An existing active subscription or the authorized test account and a
+sufficient balance are still required for paid requests. Source image
+editing requires the specialist profile and `REEL_IMAGE_EDITS=enabled`.
+
+The historical Kimi subscription test can temporarily replace eligible
+default text calls for the test owner on the previous profile.
 
 ```text
 KIMI_TEST_MODE=enabled
@@ -170,30 +177,36 @@ Configure the same value in the OpenRouter workspace webhook settings. Video
 callbacks are also bound to an installation-specific capability token; polling
 remains the recovery path if a callback is delayed.
 
-Optional model overrides:
+The previous profile reads these controls for supported routes.
 
 ```text
 OPENROUTER_TEXT_MODEL
 OPENROUTER_ANALYSIS_MODEL
 OPENROUTER_TREND_MODEL
-OPENROUTER_STT_MODEL
-OPENROUTER_TTS_MODEL
-OPENROUTER_TTS_VOICE
+OPENROUTER_IMAGE_MODEL
 OPENROUTER_VIDEO_MODEL
+OPENROUTER_CONTINUITY_VIDEO_MODEL
 ```
+
+[Voice IDs](contracts/voices.ts) determine narration routing. Hosted
+transcription uses the active profile. The Worker selects edit models.
 
 Never commit credentials. Keys found in old conversations should be rotated
 before use.
 
 ## Persistence and recovery
 
-- Workspace saves are owner-scoped, revisioned, and capped at 2 MB.
+- Workspace saves are revisioned per owner and brand. A snapshot fits at most
+  16,000,000 uncompressed bytes and 1,900,000 stored bytes. Larger snapshots
+  use compression while retaining the profile and brand kit fields.
 - The client queues saves, blocks mutation until the initial server load
   succeeds, and exposes retry, reload, and JSON backup controls after a
   conflict or connectivity failure.
-- Uploads are owner-scoped, reject active markup, and are capped at 64 MB.
-- AI analysis and transcription accept media up to 24 MB to stay inside edge
-  runtime memory limits.
+- Uploads are owner-scoped. [Large files](contracts/uploads.ts) use resumable
+  multipart uploads above 32 MiB with 16 MiB parts.
+- Direct AI media requests are limited to 24 MiB. A separate verified review
+  copy can cover a larger recording. Check its provenance, duration and audio.
+  The original remains the media used to edit and export.
 - Asset downloads use private cache headers, byte ranges, `nosniff`, and a
   sandbox content policy.
 
@@ -224,8 +237,9 @@ Generated migrations live in `drizzle/` and are packaged into
 
 ## Rendering boundary
 
-The hosted Studio produces a versioned edit brief and project timeline. It does
-not pretend an edge Worker can perform a full FFmpeg render. Production MP4
-composition should be connected to an isolated render worker or container that
-accepts the validated project schema, reports progress, and stores the result in
-R2.
+The hosted Studio saves an editable timeline and edit brief. Browser
+[rendering](src/lib/render-video.ts) uses local source files, WebCodecs and
+the bundled FFmpeg engine. A rendered MP4, a completed download, a saved
+Library asset and a returned AI movie review each have separate success
+conditions. Inspect the actual downloaded file and its audio. The Sites
+Worker handles request validation, provenance, quotes and storage.

@@ -21,6 +21,7 @@ export function createComparisonSession() {
         ticket: string;
         destination: string;
         outcome: ComparisonOutcome;
+        include?: boolean;
         source?: string;
       }
     | undefined;
@@ -40,6 +41,14 @@ export function createComparisonSession() {
       active = outcome ? { ticket, destination, outcome } : undefined;
     },
     read,
+    // Refreshing Weekly Coach remounts its controls. An opt-out belongs to
+    // this ticket only, for as long as the comparison itself remains here.
+    included(location: Location) {
+      return !read(location) || active?.include !== false;
+    },
+    setIncluded(location: Location, include: boolean) {
+      if (active && read(location)) active.include = include;
+    },
     visit(location: Location) {
       if (!read(location, active?.source)) active = undefined;
     },

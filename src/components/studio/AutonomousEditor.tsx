@@ -1,3 +1,4 @@
+import { VIDEO_DELIVERY_MISMATCH } from "@contracts/video-controls";
 import { MAX_AI_MEDIA_BYTES } from "@contracts/uploads";
 import { acceptsEditingProfile, executionModel } from "@contracts/model-plan";
 import { automaticPlanningEffort } from "@contracts/edit-model";
@@ -10,6 +11,7 @@ import { PLAN_REVIEW, PLANNING_REVIEW_CHANGED } from "@contracts/planning-review
 import { excludesNewMedia, GENERATION_CHOICE, GENERATION_LABEL, needsSupportingGeneration, NO_GENERATION, STOCK_OFF } from "@contracts/auto-media-choice";
 import { planningFootage } from "@contracts/planning-footage";
 import { activePlanningReview, planningReviewTarget } from "@/lib/planning-review";
+import { takeAnalyzerCopy } from "@/lib/analyzer-planning-copy";
 import { planningReviewNote } from "@/lib/planning-review-note";
 import { missingClipSelection, muteSelectionOnly, needsClipSelection } from "@contracts/editor-chat-targets";
 import { editorChatClipLabels } from "@/lib/editor-chat-target";
@@ -63,7 +65,7 @@ import { measureShotLight } from "@/lib/shot-light";
 import { fitPillarbox, measurePillarbox, pillarboxRequestCurrent, type PillarboxFit } from "@/lib/pillarbox-fit";
 import { GRADE_FRAME_VERSION, needsGradeFrames } from "@contracts/grade-frames";
 import { canSampleGrade, canSampleTimeline, sampleGradeRange, planningStills } from "@/lib/planning-stills";
-import { copyInputsCurrent, createPlanningCopies } from "@/lib/planning-copies";
+import { copyInputsCurrent, createPlanningCopies, originalForFilmstrip } from "@/lib/planning-copies";
 import { captionChoiceCurrent, sameRecordingCaptions, withSelectedCaptions, type ReusableLines } from "@/lib/reuse-source-captions";
 import { preflightEditColorLuts } from "@/lib/catalog-color-lut-preflight";
 import {
@@ -245,9 +247,11 @@ async function waitForSupportingVideo(
     }
     if (polled.job.status === "failed")
       throw new Error(
-        ui(
-          "A supporting video failed. Completed assets are saved; retry from your Library."
-        )
+        polled.job.error === VIDEO_DELIVERY_MISMATCH
+          ? VIDEO_DELIVERY_MISMATCH
+          : ui(
+              "A supporting video failed. Completed assets are saved; retry from your Library."
+            )
       );
     const video = await measuredSupportingVideo(polled, jobId, projectId, op, options.signal);
     if (video) return video;
@@ -589,6 +593,9 @@ export function AutonomousEditor({
   const largeVideos = gradeOnly ? [] : sources.filter(
     source => source.kind === "video" && source.size > MAX_AI_MEDIA_BYTES
   );
+  const linkedPlanningReview = Boolean(project.analyzerOptimization && largeVideos.length === 1 &&
+    planningReviewTarget(project, workspace.assets, workspace.analyzerReports,
+      { ownerEmail: referenceOwner, brandId: referenceBrand }, getUiLocale()));
   const analysisCost = gradeOnly ? 0 : autonomousSourceReviewCost(
     sources,
     project.platform,
@@ -1104,9 +1111,11 @@ export function AutonomousEditor({
       const copyScope = { ...scope, projectId: project.id };
       const copy = planningCopies.reader(copyScope, useFrames);
       // Reusing a prior review is independent of reusing a complete plan.
-      // Keep only the derivative for this run alive during slow preparation.
+      // Only a bounded, already fetched source may feed this Build’s filmstrip.
       const attachReview = capabilities.specialistModels && capabilities.planningReviewVersion===PLAN_REVIEW &&
-        !useFrames && !gradeOnly && !selection && !reviewedDialogue && !project.analyzerOptimization;
+        !useFrames && !gradeOnly && !reviewedDialogue &&
+        (linkedPlanningReview || (!selection && !project.analyzerOptimization));
+      const originalStrip = attachReview ? originalForFilmstrip() : undefined;
       let freshCopy:{id:string;file:Blob}|undefined;
       if (useFrames && (gradeFrameRequired && gradeOnly
         ? !canSampleGrade(project,getWorkspaceSnapshot().assets,gradeOnly)
@@ -1326,7 +1335,7 @@ export function AutonomousEditor({
                         Math.abs(asset.duration-duration)<=.15) freshCopy={id:asset.id,file};
                   }
                 },
-                undefined, target
+                undefined, target, originalStrip?.capture
               ),
             }).finally(async () => {
               // Cancellation can cross a completed settlement. Synchronize
@@ -1468,13 +1477,17 @@ export function AutonomousEditor({
             throw new Error(ui("Your edit changed. Please try again with the current timeline."));
         };
         if (target && freshCopy?.id !== target.asset.id) {
-          const held = copy(target.asset);
+          const held = copy(target.asset) ?? (linkedPlanningReview
+            ? takeAnalyzerCopy(target.asset, copyScope, target.proof.provenanceRecordId)
+            : undefined);
           if (held) {
             freshCopy = { id: target.asset.id, file: held };
           } else {
             checkReview();
             const { rebuildPlanningReview } = await import("@/lib/rebuild-planning-review");
-            const restored = await rebuildPlanningReview(target, scope, signal, checkReview, progress);
+            const restored = await rebuildPlanningReview(
+              target, scope, signal, checkReview, progress, originalStrip?.capture
+            );
             checkReview();
             planningCopies.remember(target.asset, copyScope, restored.file, restored.duration, true);
             freshCopy = { id: target.asset.id, file: restored.file };
@@ -1493,23 +1506,28 @@ export function AutonomousEditor({
               () => undefined
             )
           : undefined;
+        const originalFrames = originalStrip?.take(target);
+        // Keep the intended stills even when the Analyzer handoff was
+        // consumed directly and never entered the editor's retry cache.
+        const reviewCopy = (asset: Asset) => freshCopy?.id === asset.id ? freshCopy.file : copy(asset);
         const [measuredLabelChanges, shotLight, sourceStills, answerHold] = await Promise.all([
           automaticChoices ? measureLabelChanges(working, runWorkspace.assets, signal,
             automaticDuration && durationMode === "none" &&
             !reviewedDialogue && !chosenCaptions &&
             referenceBrief === (working.referenceStyleBrief ?? ""),
-            (id, wave) => { readyWaves.set(id, wave); }) : [],
+            (id, wave) => { readyWaves.set(id, wave); }, originalFrames) : [],
           automaticChoices && !referenceBrief
             ? measureShotLight(working, runWorkspace.assets, signal, undefined,
                 value => { titleSurfaces = value; },
-                allowFit ? () => { checkPillarbox = true; } : undefined)
+                allowFit ? () => { checkPillarbox = true; } : undefined, originalFrames)
             : "",
           useFrames
             ? gradeFrameRequired && gradeOnly
               ? sampleGradeRange(working,runWorkspace.assets,signal,gradeOnly,
                 (asset,abort) => platformApi.downloadAssetBlob(asset.id,abort,{scope,expectedBytes:asset.size}))
               : planningStills(working, runWorkspace.assets, signal, undefined, "timed-frames", gradeOnly, copy)
-            : planningStills(working, runWorkspace.assets, signal, undefined, undefined, undefined, copy, automaticChoices && !selection, reviewStrip?.read),
+            : planningStills(working, runWorkspace.assets, signal, originalFrames, undefined, undefined,
+                linkedPlanningReview ? reviewCopy : copy, automaticChoices && !selection, reviewStrip?.read),
           automaticChoices && automaticDuration && durationMode === "none" && !reviewedDialogue &&
               !referenceBrief && !chosenCaptions && !project.transcript.length && project.clips.length === 1
             ? measureAnswerHold(working, runWorkspace.assets, signal, a =>
@@ -1566,7 +1584,7 @@ export function AutonomousEditor({
           : working;
         const planningReview=attachReview?await activePlanningReview(
           planningProject,runWorkspace.assets,expectedReports,scope,getUiLocale(),
-          a=>freshCopy?.id===a.id?freshCopy.file:copy(a),signal
+          reviewCopy, signal
         ):undefined;
         if (target) {
           checkReview();
@@ -2874,7 +2892,7 @@ export function AutonomousEditor({
                 {largeVideos.length > 0 && !sampled && (
                   <p className="text-xs leading-relaxed text-muted-foreground">
                     {capabilities.specialistModels && capabilities.planningReviewVersion === PLAN_REVIEW &&
-                      !reviewedDialogue && !project.analyzerOptimization && largeVideos.length === 1 &&
+                      !reviewedDialogue && (!project.analyzerOptimization || linkedPlanningReview) && largeVideos.length === 1 &&
                       planningFootage(project).ordered.length === 1
                       ? ui("Planning can reuse the full-length review copy, including any audio. Stills alone have no sound.")
                       : ui("Large videos are reviewed with any audio. Planning uses the review and any available stills. Stills have no sound.")}

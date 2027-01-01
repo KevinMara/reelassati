@@ -141,32 +141,38 @@ export function scriptExperiment(
   }
 }
 
+// Keep whole centiseconds readable without moving a boundary into another shot.
+export const sourceActionTime = (time: number) =>
+  Number(time.toFixed(2)) === time ? time.toFixed(2) : String(time);
+
+export function optimizationMoment(
+  value: unknown,
+  rows: readonly { start: number; end: number; role: string }[]
+) {
+  const test = editorialExperiment(value);
+  if (!test || !rows.length) return;
+  return test === "opening"
+    ? rows[0]
+    : ([...rows].reverse().find(item =>
+        item.role === "payoff" || item.role === "proof" || item.role === "resolution"
+      ) ?? rows[rows.length - 1]);
+}
+
 export function optimizationExperiment(
   value: unknown,
   rows: readonly { start: number; end: number; role: string }[]
 ): string {
-  const test = editorialExperiment(value);
-  if (!test || !rows.length) return "";
-  const row =
-    test === "opening"
-      ? rows[0]
-      : ([...rows]
-          .reverse()
-          .find(
-            item =>
-              item.role === "payoff" ||
-              item.role === "proof" ||
-              item.role === "resolution"
-          ) ?? rows[rows.length - 1]);
+  const row = optimizationMoment(value, rows);
+  if (!row) return "";
   const direction =
-    test === "opening"
+    value === "opening"
       ? "Try one alternate entry into the same story. Check the first intelligible spoken thought and first legible picture. Prefer the earliest honest demonstration of the promise if it beats the current opening. Preserve necessary setup and the payoff."
       : "Keep the original promise and opening. Test whether the viewer can see and understand the payoff long enough to remember and share it. Protect the proof, meaningful reaction or closing action. Do not insert generic engagement requests.";
   return (
     "EDITORIAL TEST at " +
-    row.start.toFixed(2) +
+    sourceActionTime(row.start) +
     "–" +
-    row.end.toFixed(2) +
+    sourceActionTime(row.end) +
     "s (source time). " +
     direction +
     " Hold unrelated edits fixed for this comparison. Leave the source unchanged if the alternative lacks support. An experiment is a hypothesis. No retention, reach or shares for this recording can be inferred from other posts."

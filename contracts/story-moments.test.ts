@@ -15,6 +15,7 @@ import type { TimelineClip, EditOperation } from "./workspace";
 
 const shot: TimelineClip = {
   id: "visit",
+  label: "Camera demonstration",
   assetId: "machine",
   track: "video",
   start: 13,

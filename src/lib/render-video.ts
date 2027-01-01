@@ -20,7 +20,7 @@ import { nativeTransitionRecipes } from "@contracts/native-transitions";
 import { effectiveTimelineClips } from "@contracts/timeline-mixer";
 import { materializeNativeTransition } from "@contracts/native-transition-materialize";
 import { probeExportMetadata } from "./export-probe";
-import { exportAudioCheckFilter, exportAudioPeak } from "./export-audio-check";
+import { decodedExportMatches, exportAudioCheckFilter, exportAudioPeak } from "./export-audio-check";
 import { renderWithMeasuredAac } from "./render-aac";
 import {
   probeRenderSource,
@@ -569,11 +569,12 @@ async function renderVideoWithLease(
     );
     options.signal.throwIfAborted();
     options.onProgress(98, "Checking video and audio playback");
-    const audioStats: string[] = [];
-    const collectAudioStats = ({ message }: { message: string }) => {
-      if (message.startsWith("[Parsed_astats_")) audioStats.push(message);
+    const playbackStats: string[] = [];
+    const collectPlaybackStats = ({ message }: { message: string }) => {
+      if (message.startsWith("[Parsed_astats_") || message.startsWith("frame="))
+        playbackStats.push(message);
     };
-    ffmpeg.on("log", collectAudioStats);
+    ffmpeg.on("log", collectPlaybackStats);
     let decodeCode: number;
     try {
       decodeCode = await ffmpeg.exec([
@@ -594,10 +595,10 @@ async function renderVideoWithLease(
         "-",
       ]);
     } finally {
-      ffmpeg.off("log", collectAudioStats);
+      ffmpeg.off("log", collectPlaybackStats);
     }
     options.signal.throwIfAborted();
-    if (decodeCode !== 0)
+    if (decodeCode !== 0 || (!options.nativePreviewOnly && !decodedExportMatches(playbackStats, plan)))
       throw new Error(
         "The exported file has a playback error. Your project is saved; please retry export."
       );
@@ -617,7 +618,7 @@ async function renderVideoWithLease(
       ...verified,
       frameRate: plan.frameRate,
       format: plan.format,
-      audioPeakDbfs: exportAudioPeak(audioStats),
+      audioPeakDbfs: exportAudioPeak(playbackStats),
       ...(analyzerSourceSha256 ? { analyzerSourceSha256 } : {}),
     };
   } catch (cause) {

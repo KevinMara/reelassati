@@ -203,9 +203,10 @@ async function sample(
   asset: Asset,
   times: number[],
   targets: Target[],
-  signal: AbortSignal
+  signal: AbortSignal,
+  thumbnails = timelineThumbnails
 ) {
-  const frames = await timelineThumbnails(asset, times, signal);
+  const frames = await thumbnails(asset, times, signal);
   const canvas = document.createElement("canvas");
   const ctx = canvas.getContext("2d", { willReadFrequently: true });
   if (!ctx) throw new Error("No canvas available");
@@ -246,7 +247,8 @@ export async function measureLabelChanges(
   assets: Asset[],
   signal: AbortSignal,
   checkNumbers = false,
-  onMeasuredWaveform?: (assetId: string, wave: Awaited<ReturnType<typeof timelineWaveform>>) => void
+  onMeasuredWaveform?: (assetId: string, wave: Awaited<ReturnType<typeof timelineWaveform>>) => void,
+  thumbnails?: typeof timelineThumbnails
 ) {
   const out: MeasuredLabelChange[] = [];
   const grouped = new Map<string, Target[]>();
@@ -318,7 +320,7 @@ export async function measureLabelChanges(
           { length: 12 },
           (_, i) => text.start + (i - 5.5) * 0.11
         );
-        const coarse = await sample(asset, times, targets, local);
+        const coarse = await sample(asset, times, targets, local, thumbnails);
         const edges = coarse.map((frames, i) =>
           targets[i].demonstration ? replacementEdge(frames) :
             targets[i].state === "strike" ? strokeEdge(frames) : isolatedChange(frames)
@@ -344,7 +346,8 @@ export async function measureLabelChanges(
             asset,
             dense,
             peers.map(j => targets[j]),
-            local
+            local,
+            thumbnails
           );
           for (const [index, j] of peers.entries()) {
             measured.add(j);

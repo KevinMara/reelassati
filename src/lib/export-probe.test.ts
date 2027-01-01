@@ -14,7 +14,7 @@ import { createRequire } from "node:module";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { probeExportMetadata } from "./export-probe";
-import { exportAudioCheckFilter, exportAudioPeak } from "./export-audio-check";
+import { decodedExportMatches, exportAudioCheckFilter, exportAudioPeak } from "./export-audio-check";
 import { buildRenderPlan } from "./render-plan";
 import { verifyExportContainer } from "./export-verification";
 import type { EditProject, Asset } from "@contracts/workspace";
@@ -203,7 +203,7 @@ describe("the installed browser WASM export verifier", () => {
         for (const format of ["mp4", "webm"] as const)
           for (const frameRate of resolution === 2160
             ? ([24] as const)
-            : ([24, 25, 30, 60] as const)) {
+            : ([24, 25, 30, 50, 60] as const)) {
             // renderVideo creates and terminates a fresh core for each export.
             core = await makeCore();
             core.setLogger(() => {});
@@ -256,7 +256,7 @@ describe("the installed browser WASM export verifier", () => {
             expect(core.ret).toBe(0);
             core.reset();
             await expect(
-              probeExportMetadata(engine, plan)
+              probeExportMetadata(engine, { ...plan, requireMix: true })
             ).resolves.toMatchObject({
               width: plan.width,
               height: plan.height,
@@ -265,9 +265,12 @@ describe("the installed browser WASM export verifier", () => {
               core.FS.readFile(plan.filename) as Uint8Array,
               format
             );
+            const stats: string[] = [];
+            core.setLogger(({ message }) => stats.push(message));
             core.exec(
               "-v",
-              "error",
+              "info",
+              "-nostats",
               "-xerror",
               "-i",
               plan.filename,
@@ -275,13 +278,37 @@ describe("the installed browser WASM export verifier", () => {
               "0:v:0",
               "-map",
               "0:a:0",
+              "-af",
+              exportAudioCheckFilter,
               "-f",
               "null",
               "-"
             );
             expect(core.ret).toBe(0);
+            expect(decodedExportMatches(stats, plan), `${resolution}p ${format} ${frameRate}fps`).toBe(true);
+            expect(exportAudioPeak(stats)).toBe(-Infinity);
             core.reset();
             core.FS.unlink(plan.filename);
+            if (resolution === 720 && format === "webm" && frameRate === 50) {
+              // No input stream drives the filter graph when every shot
+              // is hidden and muted. Titles may still use the full canvas.
+              core = await makeCore();
+              stats.length = 0;
+              core.setLogger(({ message }) => stats.push(message));
+              core.FS.writeFile("input-0", validMp4);
+              const hidden = { ...project, clips: project.clips.map(c => ({ ...c, hidden: true, muted: true })) };
+              const silent = buildRenderPlan(hidden, assets, new Set(), { resolution, format });
+              core.exec(...silent.args);
+              expect(core.ret, stats.slice(-4).join("\n")).toBe(0);
+              core.reset();
+              stats.length = 0;
+              core.exec("-v", "info", "-nostats", "-xerror", "-i", silent.filename,
+                "-map", "0:v:0", "-map", "0:a:0", "-af", exportAudioCheckFilter, "-f", "null", "-");
+              expect(core.ret).toBe(0);
+              expect(decodedExportMatches(stats, silent)).toBe(true);
+              expect(exportAudioPeak(stats)).toBe(-Infinity);
+              core.reset();
+            }
           }
     } finally {
       core = originalCore;
@@ -459,6 +486,7 @@ describe("the installed browser WASM export verifier", () => {
           "null",
           "-",
         ]);
+        expect(decodedExportMatches(logs, plan)).toBe(true);
         const peak = exportAudioPeak(logs);
         expect(peak).toBeGreaterThan(-35);
         expect(peak).toBeLessThan(-15);

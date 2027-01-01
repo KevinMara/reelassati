@@ -1,5 +1,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createHash, createHmac } from "node:crypto";
+import { testVideo } from "./__fixtures__/generated-video";
+import { VIDEO_DELIVERY_MISMATCH } from "../contracts/video-controls";
 import { testPng, testJpeg2K } from "./__fixtures__/generated-picture";
 import { DatabaseSync } from "node:sqlite";
 import worker from "./server";
@@ -118,7 +120,7 @@ const env = {
   AI_PROVENANCE_SIGNING_KEY: "test-only-video-recovery-signing-key",
   ASSETS: { fetch: () => new Response("static") },
 };
-const providerBytes = new Uint8Array(9137).map((_, i) => i % 251);
+const providerBytes = testVideo;
 const providerStates = new Map<string, string>();
 const providerCalls: { url: string; method: string }[] = [];
 const submitted: Record<string, unknown>[] = [];
@@ -665,6 +667,97 @@ describe("picture generation through the authenticated worker", () => {
     await submit(makeVideo(id));
     expect(providerCalls).toHaveLength(1);
     expect(balance()).toBe(amount);
+  });
+
+  it.each([
+    ["duration", { duration: 7 }],
+    ["sound", { generateAudio: false }],
+    ["shape", { aspectRatio: "16:9" }],
+    ["resolution", { resolution: "1080p" }],
+  ])("releases a mismatching %s delivery through the original job", async (kind, settings) => {
+    const id = "unmatched-video-" + kind;
+    const before = balance();
+    const order = makeVideo(id, settings);
+    reply(output(id, "pending"));
+    const first = await (await submit(order)).json();
+    expect(first.creditReceipt).toMatchObject({ status: "reserved", credits: 0 });
+    expect(balance()).toBe(Number(before) - order.acceptedCredits);
+    providerResponses.set(id, [Response.json({ id, status: "completed", usage: { cost: 0.41 } })]);
+    // The queued order retains the terms that were in force at admission.
+    env.REEL_MODEL_ROLLOUT = "previous";
+    const path = "/api/video/jobs/" + id;
+    const result = await (await request(path)).json();
+    expect(result.job).toMatchObject({ id, status: "failed", error: VIDEO_DELIVERY_MISMATCH, canRecover: false });
+    expect(result).not.toHaveProperty("asset");
+    expect(result.creditReceipt).toEqual({ id: first.creditReceipt.id, status: "released", credits: 0 });
+    expect(job(id).result_asset_id).toBeNull();
+    expect(outcome(id)).toBe("failed");
+    expect(ledger(id)).toBe("released");
+    expect(sqlite.prepare("SELECT cost_usd FROM ai_provider_usage WHERE invocation_id=?").all(details(id).invocationId))
+      .toEqual([{ cost_usd: 0.41 }]);
+    expect(sqlite.prepare("SELECT id FROM assets WHERE id=?").get("video-" + id)).toBeUndefined();
+    expect(sqlite.prepare("SELECT id FROM ai_provenance_records WHERE entity_id=?").get("video-" + id)).toBeUndefined();
+    expect([...objects.keys()].some(key => key.includes("video-" + id + "."))).toBe(false);
+    expect((await request(path + "/recover", { method: "POST" })).ok).toBe(false);
+    expect((await (await request(path)).json()).creditReceipt).toEqual(result.creditReceipt);
+    expect((await (await submit(order)).json()).creditReceipt).toEqual(result.creditReceipt);
+    expect(providerCalls).toHaveLength(3);
+    expect(balance()).toBe(before);
+  });
+
+  it("releases a full-duration order whose audio edit reaches only the final 100 ms", async () => {
+    const id = "unmatched-video-partial-audio";
+    const before = balance();
+    const order = makeVideo(id);
+    const file = testVideo.slice();
+    const bytes = Buffer.from(file.buffer);
+    // 41,024 media ticks at 8 kHz, with the original five-second edit span.
+    bytes.writeUInt32BE(40224, bytes.lastIndexOf("elst") + 16);
+    reply(output(id, "pending"));
+    const first = await (await submit(order)).json();
+    providerResponses.set(id, [output(id)]);
+    providerResponses.set(id + "/content?index=0", [new Response(file, { headers: { "content-type": "video/mp4" } })]);
+    const path = "/api/video/jobs/" + id;
+    const result = await (await request(path)).json();
+    expect(providerResponses.get(id + "/content?index=0")).toHaveLength(0);
+    expect(result.job).toMatchObject({ status: "failed", error: VIDEO_DELIVERY_MISMATCH });
+    expect(result.creditReceipt).toEqual({ id: first.creditReceipt.id, status: "released", credits: 0 });
+    expect(result).not.toHaveProperty("asset");
+    expect((await (await submit(order)).json()).creditReceipt).toEqual(result.creditReceipt);
+    expect(providerCalls).toHaveLength(3);
+    expect(balance()).toBe(before);
+  });
+
+  it("does not deliver an invalid MP4 from an immediate completion", async () => {
+    const id = "unreadable-video";
+    const before = balance();
+    reply(Response.json({ id, status: "completed" }));
+    providerResponses.set(id + "/content", [new Response("invalid media", {
+      headers: { "content-type": "video/mp4" },
+    })]);
+    const result = await (await submit(makeVideo(id))).json();
+    expect(result.job).toMatchObject({ status: "failed", error: VIDEO_DELIVERY_MISMATCH });
+    expect(result.creditReceipt.status).toBe("released");
+    expect(result).not.toHaveProperty("asset");
+    expect(outcome(id)).toBe("failed");
+    expect(balance()).toBe(before);
+  });
+
+  it("preserves the original contract on a previously admitted job", async () => {
+    const id = "old-queued-frame";
+    const order = makeVideo(id);
+    reply(output(id, "pending"));
+    await submit(order);
+    const previous = details(id);
+    delete previous.deliveryVersion;
+    delete previous.generateAudio;
+    delete previous.resolution;
+    sqlite.prepare("UPDATE generation_jobs SET payload=? WHERE id=?").run(JSON.stringify(previous), id);
+    providerResponses.set(id, [output(id)]);
+    const result = await (await request("/api/video/jobs/" + id)).json();
+    expect(result.job.status).toBe("completed");
+    expect(ledger(id)).toBe("settled");
+    expect(result.asset.id).toBe("video-" + id);
   });
 
   it("uses only the owner's verified saved video and seed, never a competing inherited frame", async () => {

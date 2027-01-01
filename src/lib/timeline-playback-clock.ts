@@ -6,13 +6,83 @@ interface PlaybackScheduler {
   onEnd(): void;
 }
 
-export type PreviewCueClock = () =>
-  { time: number; end: number; epoch: number } | undefined;
+export type PreviewCueClock = {
+  (): { time: number; end: number; epoch: number } | undefined;
+  watchGate?(read: () => GainNode | undefined, pause?: (time: number) => void): () => void;
+};
 
 type ClockMedia = Pick<HTMLMediaElement,
   "currentTime" | "readyState" | "paused" | "seeking" | "ended" | "pause"> &
   Partial<Pick<HTMLMediaElement, "addEventListener" | "removeEventListener">>;
-export type AttachTimelineMedia = (media: ClockMedia, inPoint: number, gate?: GainNode) => () => void;
+export type AttachTimelineMedia = (media: ClockMedia, inPoint: number, gate?: GainNode, window?: MediaWindow) => () => void;
+
+/** A displayed source can contain speech beyond the selected timeline cut.
+ * One continuous decoder gets a single gate across adjacent splits. */
+type MediaWindow = { end: number; shared: boolean };
+
+// Keep the intrinsic zero and discard the old schedule, including the
+// implicit event at currentTime that can round up by a sample.
+function silence(gain: AudioParam) {
+  gain.value = 0;
+  gain.cancelScheduledValues(0);
+}
+
+function audioWindow(
+  media: ClockMedia,
+  node: GainNode,
+  bounds: MediaWindow,
+  frame: () => { time: number; end: number; audition: boolean; blocked: boolean }
+) {
+  const { gain, context } = node;
+  let live = true;
+  let start: { at: number; time: number } | undefined;
+  const close = () => {
+    start = undefined;
+    silence(gain);
+  };
+  const schedule = () => {
+    const clock = frame();
+    if (!live || !start || clock.blocked) return;
+    const rate = context.sampleRate;
+    const end = Math.min(bounds.end, clock.end);
+    const pairs = Math.round(end * rate) - Math.round(start.time * rate);
+    // Place a step between the last included sample and the first
+    // excluded one. A rounded sum of two seconds can leak one sample.
+    const at = (Math.round(start.at * rate) + pairs - .5) / rate;
+    const now = context.currentTime;
+    if (pairs <= 0 || at <= now) return silence(gain);
+    // A previous cutoff can have already reached zero on the audio
+    // thread. Explicitly schedule the new opening even on the same node.
+    gain.cancelScheduledValues(0);
+    gain.setValueAtTime(1, now);
+    if (clock.audition && !bounds.shared && end === clock.end && at - now > .004) {
+      gain.setValueAtTime(1, at - .004);
+      gain.linearRampToValueAtTime(0, at);
+    } else gain.setValueAtTime(0, at);
+  };
+  const arm = () => {
+    const clock = frame();
+    if (!live || start || clock.blocked || media.paused || media.seeking ||
+        media.ended || media.readyState < 3 || !Number.isFinite(media.currentTime)) return;
+    start = { at: context.currentTime, time: clock.time };
+    schedule();
+  };
+  const events = ["playing", "seeked", "canplay"];
+  for (const event of events) media.addEventListener?.(event, arm);
+  arm();
+  if (!start) close();
+  return {
+    close,
+    arm,
+    schedule,
+    release() {
+      if (!live) return;
+      live = false;
+      for (const event of events) media.removeEventListener?.(event, arm);
+      close();
+    },
+  };
+}
 
 // Animation frames can arrive a syllable late. Schedule the listening
 // boundary in the audio graph, separate from the clip's mix automation.
@@ -66,6 +136,18 @@ export function createTimelinePlaybackClock(
   let listenUntil: number | undefined;
   let generation = 0;
   let cueEpoch = 0;
+  const windows = new Set<ReturnType<typeof audioWindow>>();
+  const cues = new Set<{ read: () => GainNode | undefined; pause?: (time: number) => void }>();
+  const endWindows = () => {
+    // A prepared cue may already be sounding between paints. Close its gate
+    // without altering the authored mix or its gain envelope.
+    for (const { read } of cues) {
+      const node = read();
+      if (node) silence(node.gain);
+    }
+    for (const item of windows) item.release();
+    windows.clear();
+  };
   let pending: number | undefined;
   const endTime = () => Math.min(duration, listenUntil ?? duration);
   let source: { media: ClockMedia; inPoint: number; release?: () => void } | undefined;
@@ -96,6 +178,7 @@ export function createTimelinePlaybackClock(
     time = sample(now);
     scheduler.onTime(time);
     if (time >= endTime()) {
+      endWindows();
       listenUntil = undefined;
       running = false;
       // Stop at the sampled boundary, before a slow caption panel repaints.
@@ -104,18 +187,40 @@ export function createTimelinePlaybackClock(
     } else if (running && !blocked && token === generation)
       pending = scheduler.requestFrame(now => frame(now, token));
   };
+  const stop = () => {
+    endWindows();
+    if (running && !blocked) time = sample(scheduler.now());
+    detach();
+    listenUntil = undefined;
+    running = false;
+    generation++;
+    cancel();
+  };
+  // Only a running shared clock can authorize a cue between paints.
+  const cueClock: PreviewCueClock = () => {
+    if (!running || blocked || source) return;
+    const now = sample(scheduler.now()), end = endTime();
+    if (now < end) return { time: now, end, epoch: cueEpoch };
+  };
+  cueClock.watchGate = (read, pause) => {
+    const cue = { read, pause };
+    cues.add(cue);
+    return () => { cues.delete(cue); };
+  };
   return {
-    // Only the running, shared clock can authorize a cue between paints.
-    // A held timeline or the end of a bounded audition must never start it.
-    cueClock(): ReturnType<PreviewCueClock> {
-      if (!running || blocked || source) return;
-      const now = sample(scheduler.now()), end = endTime();
-      if (now < end) return { time: now, end, epoch: cueEpoch };
-    },
-    attachMedia(media: ClockMedia, inPoint: number, gate?: GainNode) {
-      detach();
-      const active = { media, inPoint, release: gate && listenUntil !== undefined
-        ? listeningGate(media, gate, inPoint + endTime()) : undefined };
+    cueClock,
+    attachMedia(media: ClockMedia, inPoint: number, gate?: GainNode, window?: MediaWindow) {
+      if (!window?.shared) detach();
+      const session = gate && window && audioWindow(media, gate, window, () => ({
+        time, end: endTime(), audition: listenUntil !== undefined, blocked,
+      }));
+      if (session) windows.add(session);
+      const release = () => {
+        if (session && windows.delete(session)) session.release();
+      };
+      if (window?.shared) return release;
+      const active = { media, inPoint, release: gate && !window && listenUntil !== undefined
+        ? listeningGate(media, gate, inPoint + endTime()) : release };
       source = active;
       return () => { if (source === active) detach(); };
     },
@@ -128,18 +233,22 @@ export function createTimelinePlaybackClock(
       const token = ++generation;
       if (!blocked) pending = scheduler.requestFrame(now => frame(now, token));
     },
-    stop() {
-      if (running && !blocked) time = sample(scheduler.now());
-      detach();
-      listenUntil = undefined;
-      running = false;
-      generation++;
-      cancel();
+    stop,
+    pause() {
+      const active = running && !blocked;
+      stop();
+      if (active) for (const cue of cues) cue.pause?.(time);
+      // Park the picture at the sampled pause even between paints.
+      scheduler.onTime(time);
     },
     /** Freeze at the last displayed sample. Loading time must never become a seek. */
     setBlocked(next: boolean) {
       if (next === blocked) return;
       blocked = next;
+      for (const item of windows) {
+        if (blocked) item.close();
+        else item.arm();
+      }
       generation++;
       cancel();
       anchorTime = time;
@@ -150,6 +259,7 @@ export function createTimelinePlaybackClock(
       }
     },
     seek(nextTime: number, until?: number) {
+      endWindows();
       cueEpoch++;
       // The layer reattaches after it has acted on the new seek version.
       detach();
@@ -160,7 +270,9 @@ export function createTimelinePlaybackClock(
       anchorNow = scheduler.now();
     },
     setDuration(nextDuration: number) {
+      if (nextDuration === duration) return;
       duration = Math.max(0, nextDuration);
+      for (const item of windows) item.schedule();
       time = bounded(time);
     },
   };

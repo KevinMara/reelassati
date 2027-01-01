@@ -758,6 +758,7 @@ export default function EditorPage() {
 
   const toggleTimelinePlayback = async () => {
     if (playing) {
+      playbackClock.pause();
       setPlaying(false);
       return;
     }

@@ -13,6 +13,8 @@ export const CLOSING_TEXT_NOTE =
   "Kept the color grade and removed the proposed fade so the closing text stays visible.";
 export const EDGE_NOTE =
   "Eased back to the original framing before the moving foreground reached the side.";
+export const SPEECH_ROOM_NOTE =
+  "Lowered the sound effects to make the words easier to hear.";
 export const SCORE_ROOM_NOTE =
   "Lowered the music slightly to keep the quieter part of the recording audible.";
 export const FRAME_AND_SCORE_NOTE = ORIGINAL_FRAME_NOTE + " " + SCORE_ROOM_NOTE;
@@ -48,6 +50,7 @@ export const EDITORIAL_REPAIR_NOTES: readonly string[] = [
   QUIET_ROOM_NOTE,
   FRAME_AND_SCORE_NOTE,
   SCORE_ROOM_NOTE,
+  SPEECH_ROOM_NOTE,
   FOCUS_NOTE,
   STYLE_CALLOUT_NOTE,
 ];

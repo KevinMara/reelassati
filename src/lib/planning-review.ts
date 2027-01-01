@@ -1,6 +1,6 @@
 import type { Asset, EditProject } from "@contracts/workspace";
 import type { SavedAnalyzerReport } from "@contracts/analyzer-report";
-import type { PlanningReview } from "@contracts/planning-review";
+import { planningReviewMatchesHandoff, type PlanningReview } from "@contracts/planning-review";
 import { planningFootage } from "@contracts/planning-footage";
 import { MAX_AI_MEDIA_BYTES } from "@contracts/uploads";
 import {
@@ -20,7 +20,7 @@ export function planningReviewTarget(
   language: string
 ) {
   const { ordered } = planningFootage(project);
-  if (project.analyzerOptimization || ordered.length !== 1) return;
+  if (ordered.length !== 1) return;
   const asset = assets.find(a => a.id === ordered[0].assetId);
   if (
     !asset ||
@@ -48,6 +48,7 @@ export function planningReviewTarget(
     proof.transport === "original" ||
     proof.sourceKey !== key ||
     proof.language !== language.toLowerCase().split("-")[0] ||
+    !planningReviewMatchesHandoff(project, asset, review.result.provenance.recordId) ||
     !validSourceAnalysis(review)
   )
     return;

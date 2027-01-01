@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   PLAN_REVIEW_MAX,
+  planningReviewMatchesHandoff,
   encodePlanReview,
   readPlanReview,
   REVIEW_REQUEST_TYPE,
@@ -140,4 +141,24 @@ describe("short-lived planning copy", () => {
         "reviewCopy"
       );
   });
+});
+
+it("binds Optimize to a single explicit report without authorizing older broad handoffs", () => {
+  const request = {
+    version: 1 as const, assetId: "a", sourceDuration: 30, brief: "Retain the explanation.",
+    reportRecordId: "one", createdAt: "today",
+  };
+  const selection = { recordId: "one", platform: "instagram", actions: [] };
+  const experiment = { recordId: "one", platform: "instagram", kind: "opening" as const };
+  const matches = (analyzerOptimization?: import("./analyzer-report").AnalyzerOptimization) =>
+    planningReviewMatchesHandoff({platform: "instagram", analyzerOptimization}, {id:"a", duration:30}, "one");
+  expect(matches()).toBe(true);
+  expect(matches(request)).toBe(true);
+  expect(matches({...request, selection})).toBe(true);
+  expect(matches({...request, reportRecordId:undefined, experiment})).toBe(true);
+  for (const change of [
+    { reportRecordId:undefined }, { reportRecordId:"two" }, { assetId:"b" }, { sourceDuration:30.02 },
+    { brief:" " }, { selection, experiment }, { selection: {...selection, recordId:"old"} },
+    { experiment: {...experiment, platform:"youtube"} },
+  ]) expect(matches({...request,...change})).toBe(false);
 });

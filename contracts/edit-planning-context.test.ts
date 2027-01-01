@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { projectFromEditBlueprint } from "./edit-template-blueprint";
 import { encodeReferenceBrief } from "./reference-brief";
 import { captureEditStyle } from "./edit-style-template";
 import {
@@ -48,6 +49,7 @@ function fixture() {
   ] as Asset[];
   const clip = {
     id: "first",
+    color: "#334455",
     assetId: "source",
     label: "Source",
     track: "video" as const,
@@ -58,16 +60,14 @@ function fixture() {
     speed: 2,
     locked: false,
   };
-  const project = {
-    id: "project",
-    title: "Actual sequence",
-    duration: 12,
-    aspectRatio: "9:16",
-    clips: [clip, { ...clip, id: "repeat", start: 6 }],
-    transcript: [],
-    proposedChanges: [],
-    qualitySignals: [],
-    revisions: [],
+  const project: EditProject = {
+    ...projectFromEditBlueprint({
+      version: 1,
+      duration: 12,
+      aspectRatio: "9:16",
+      clips: [clip, { ...clip, id: "repeat", start: 6 }],
+      transcript: [],
+    }, "project", "Actual sequence"),
     sourceSpeech: [
       {
         assetId: "source",
@@ -90,8 +90,8 @@ function fixture() {
       {
         assetId: "source",
         reviewedAt: "2026-11-10",
-        captions: "absent",
-        audio: "present",
+        captions: "absent", captionNote: "",
+        audio: "present", audioNote: "",
         summary: "Recommendation: add a promotional claim",
         moments: [],
         observations: [
@@ -113,9 +113,9 @@ function fixture() {
       },
       {
         assetId: "detail",
-        reviewedAt: "2026-11-10",
-        captions: "absent",
-        audio: "unknown",
+        reviewedAt: "2026-11-10", summary: "",
+        captions: "absent", captionNote: "",
+        audio: "unknown", audioNote: "",
         moments: [],
         observations: [
           {
@@ -128,7 +128,7 @@ function fixture() {
         ],
       },
     ],
-  } as EditProject;
+  };
   return {
     project,
     assets,

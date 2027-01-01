@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { analyzerActionLines } from "./analyzer-report";
+import { analyzerActionLines, buildAnalyzerOptimization } from "./analyzer-report";
 import {
   analyzerSelection, assertAnalyzerOperations, assertAnalyzerPreparation, assertAnalyzerResult, selectedAnalyzerDirection,
 } from "./analyzer-selection";
@@ -211,4 +211,101 @@ describe("selected button wording", () => {
     "Don't rewrite the button", "Fade the audio", "Review 'Rewrite the button'"])(
     "keeps existing authority for mixed and unrecognized instructions even with a wording label (%s)",
     action => assertAnalyzerOperations(bound(action), [end]));
+});
+
+describe("Analyzer experiment handoff", () => {
+  function prepare(experiment: "opening" | "payoff" = "payoff", record = "record") {
+    const row = {
+      start: 0, end: 4, role: "hook" as const, label: "Question", roleReason: "First thought",
+      visualEvidence: "The speaker turns", audioEvidence: "A question", strength: "Clear setup",
+      improvement: "Make the question visible", rationale: "Clarity",
+      confidence: 0.8, attention: 78, processingLoad: 34, stimulation: 35, clarity: 80,
+    };
+    const insights = [row,
+      { ...row, start: 4, end: 15.447, role: "core" as const },
+      { ...row, start: 15.447, end: 18.855, role: "proof" as const },
+      { ...row, start: 18.855, end: 20, role: "cta" as const },
+    ];
+    const p = project();
+    const sources = structuredClone(workspace);
+    const report = sources.analyzerReports![0];
+    report.result.insights = insights;
+    report.result.provenance.recordId = record;
+    p.analyzerOptimization = JSON.parse(JSON.stringify(buildAnalyzerOptimization({
+      ...origin, reportRecordId: record, sourceName: "Interview", summary: "Check the answer.",
+      experiment, insights, recommendations, selectedRecommendationIds: ["all"],
+    })));
+    return { p, sources, report, brief: p.analyzerOptimization!.brief };
+  }
+  it("applies only the proof, avoiding both the opening and the later CTA after reopening", () => {
+    const { p, brief, sources } = prepare();
+    expect(p.analyzerOptimization!.selection).toBeUndefined();
+    expect(brief).toContain("EDITORIAL TEST at 15.447–18.855s");
+    expect(brief).toContain("15.447–18.855s [proof]");
+    const scope = analyzerSelection(p, brief, sources, "AUTONOMOUS COMPLETE EDIT. Style: " + brief)!;
+    expect(scope.windows).toEqual([{ actionId: "test:payoff", clipId: "picture", start: 15.447, end: 18.855 }]);
+    const edit = { ...open, start: 16, end: 17 };
+    assertAnalyzerOperations(scope, []);
+    assertAnalyzerOperations(scope, [edit]);
+    reject(() => assertAnalyzerOperations(scope, [edit, open]));
+    reject(() => assertAnalyzerOperations(scope, [{ ...edit, end: 18.86 }]));
+    reject(() => assertAnalyzerOperations(scope, [{ ...edit, start: 15.446 }]));
+    reject(() => assertAnalyzerOperations(scope, [edit], { preset: "classic" }));
+    const saved = executeAutonomousPlan(p, [edit], sources.assets, undefined,
+      snapshot => assertAnalyzerResult(scope, snapshot));
+    assertAnalyzerResult(scope, saved);
+    saved.clips[0].brightness = 0.2;
+    reject(() => assertAnalyzerResult(scope, saved));
+  });
+  it("maps source times through a trim and speed, refusing locks, repetitions or a partial occurrence", () => {
+    const { p, brief, sources } = prepare();
+    Object.assign(p.clips[0], { start: 1, duration: 5, inPoint: 10, speed: 2 });
+    const check = () => analyzerSelection(p, brief, sources)!;
+    expect(check().windows[0]).toMatchObject({ start: 1 + (15.447 - 10) / 2, end: 1 + (18.855 - 10) / 2 });
+    p.clips[0].locked = true;
+    reject(check);
+    p.clips[0].locked = false;
+    p.clips.push({ ...p.clips[0], id: "repeat", start: 10 });
+    reject(check);
+    p.clips.pop();
+    Object.assign(p.clips[0], { outPoint: 18, duration: 4 });
+    reject(check);
+  });
+  it("keeps an opening test narrow while leaving a genuine replacement brief independent", () => {
+    const { p, brief, sources } = prepare("opening");
+    const scope = analyzerSelection(p, brief, sources)!;
+    assertAnalyzerOperations(scope, [open]);
+    reject(() => assertAnalyzerOperations(scope, [end]));
+    for (const text of ["", "Fai tu", "Keep a neutral look"]) {
+      expect(analyzerSelection(p, text, sources)).toBeUndefined();
+      reject(() => analyzerSelection(p, text, sources, brief));
+    }
+  });
+  it("refuses a stale, incomplete or rewritten test, including a retry on another same-time report", () => {
+    const { p, sources, report, brief } = prepare();
+    const other = prepare("payoff", "replaced").brief;
+    const line = brief.split("\n").find(x => x.startsWith("EDITORIAL TEST"))!;
+    for (const invalid of [other, brief.replace("15.447", "0.00"), brief.replace(line, ""), brief + "\n" + line]) {
+      reject(() => analyzerSelection(p, invalid, sources));
+      reject(() => analyzerSelection(p, brief, sources, invalid));
+    }
+    reject(() => analyzerSelection({ ...p, platform: "youtube" }, brief, sources));
+    reject(() => analyzerSelection({ ...p, analyzerOptimization: undefined }, brief, sources));
+    report.result.provenance.recordId = "replaced";
+    reject(() => analyzerSelection(p, brief, sources));
+    report.result.provenance.recordId = "record";
+    report.result.insights![2].role = "payoff";
+    reject(() => analyzerSelection(p, brief, sources));
+    report.result.insights![2].role = "proof";
+    report.result.insights!.pop();
+    reject(() => analyzerSelection(p, brief, sources));
+  });
+  it("holds an older unsigned test for a new decision instead of turning it into a broad edit", () => {
+    const { p, sources, brief } = prepare();
+    const legacy = brief.replace(/ \{"analyzerSelection":"[a-f0-9]+"\}/, "");
+    p.analyzerOptimization = { ...p.analyzerOptimization!, experiment: undefined, brief: legacy };
+    reject(() => analyzerSelection(p, legacy, sources));
+    reject(() => analyzerSelection({ ...p, analyzerOptimization: undefined }, legacy, sources));
+    expect(analyzerSelection(p, "", sources)).toBeUndefined();
+  });
 });

@@ -36,7 +36,7 @@ import { AiProvenanceBadge } from "@/components/compliance/AiProvenanceBadge";
 import { EditAssetLink } from "@/components/studio/EditAssetLink";
 import { writeClipboardText } from "@/lib/clipboard";
 import posthog from "@/lib/posthog";
-import { clipControls, frameUrlError } from "@contracts/video-controls";
+import { clipControls, frameUrlError, VIDEO_DELIVERY_MISMATCH } from "@contracts/video-controls";
 import { videoCreditCost } from "@contracts/billing";
 import { useAuth } from "@/hooks/useAuth";
 import { selectedBrand } from "@/lib/workspace-scope";
@@ -195,6 +195,12 @@ function VideoDirector({ requestedScript }: { requestedScript?: ScriptDraft }) {
   const [activeJobId, setActiveJobId] = useState<string | null>(null);
   const [resultAsset, setResultAsset] = useState<Asset | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  // An accepted order can finish even if the status reply is lost. Keep
+  // its read-only recovery distinct from starting another paid order.
+  const [statusInterrupted, setStatusInterrupted] = useState(false);
+  const checkJob =
+    statusInterrupted && !submitting && !activeJobId && !resultAsset &&
+    job?.status !== "failed" ? job : null;
   const [promptCopied, setPromptCopied] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const requestIdRef = useRef<string | null>(null);
@@ -339,6 +345,7 @@ function VideoDirector({ requestedScript }: { requestedScript?: ScriptDraft }) {
       } catch (cause) {
         if (cancelled) return;
         setActiveJobId(null);
+        setStatusInterrupted(true);
         setError(
           cause instanceof Error
             ? cause.message
@@ -386,6 +393,8 @@ function VideoDirector({ requestedScript }: { requestedScript?: ScriptDraft }) {
 
   const handleGenerate = async () => {
     if (
+      checkJob ||
+      activeJobId ||
       !scene ||
       !videoReady ||
       submitting ||
@@ -398,6 +407,7 @@ function VideoDirector({ requestedScript }: { requestedScript?: ScriptDraft }) {
       return;
     }
     setSubmitting(true);
+    setStatusInterrupted(false);
     setError(null);
     setJob(null);
     setResultAsset(null);
@@ -1284,42 +1294,69 @@ function VideoDirector({ requestedScript }: { requestedScript?: ScriptDraft }) {
                 </label>
               ) : null}
             </div>
-            <button
-              type="button"
-              onClick={() => void handleGenerate()}
-              disabled={
-                !scene ||
-                !assetName.trim() ||
-                !videoReady ||
-                submitting ||
-                Boolean(activeJobId) ||
-                Boolean(firstFrameError) ||
-                Boolean(lastFrameError) ||
-                (clipMode === "continue" && !continuitySourceJob) ||
-                !rightsConfirmed ||
-                (referenceContainsRealPerson && !realPersonConsentConfirmed)
-              }
-              className="mt-5 flex w-full items-center justify-center gap-2 rounded-lg bg-primary py-3 text-sm font-medium text-white transition-colors hover:bg-primary-hover disabled:cursor-not-allowed disabled:opacity-45"
-            >
-              {submitting ? (
-                <>
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                  {ui("Starting generation")}
-                </>
-              ) : activeJobId ? (
-                <>
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                  {ui("Generation in progress")}
-                </>
-              ) : (
-                <>
-                  <Sparkles className="h-4 w-4" />
-                  {ui("Generate video ·")}{" "}
-                  {generationCreditCost.toLocaleString(getUiLocale())}{" "}
-                  {ui("credits")}
-                </>
-              )}
-            </button>
+            {checkJob ? (
+              <div className="mt-5 grid gap-2">
+                <button
+                  type="button"
+                  className="rounded-lg bg-primary px-3 py-3 text-sm font-medium text-white hover:bg-primary-hover"
+                  onClick={() => {
+                    setError(null);
+                    setStatusInterrupted(false);
+                    setActiveJobId(checkJob.id);
+                  }}
+                >
+                  {ui("Check video status")}
+                </button>
+                <button
+                  type="button"
+                  className="rounded-lg border border-border px-3 py-3 text-xs hover:bg-background"
+                  onClick={() => {
+                    setStatusInterrupted(false);
+                    setError(null);
+                    invalidateRightsAttestations();
+                  }}
+                >
+                  {ui("I want a separate video")}
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => void handleGenerate()}
+                disabled={
+                  !scene ||
+                  !assetName.trim() ||
+                  !videoReady ||
+                  submitting ||
+                  Boolean(activeJobId) ||
+                  Boolean(firstFrameError) ||
+                  Boolean(lastFrameError) ||
+                  (clipMode === "continue" && !continuitySourceJob) ||
+                  !rightsConfirmed ||
+                  (referenceContainsRealPerson && !realPersonConsentConfirmed)
+                }
+                className="mt-5 flex w-full items-center justify-center gap-2 rounded-lg bg-primary py-3 text-sm font-medium text-white transition-colors hover:bg-primary-hover disabled:cursor-not-allowed disabled:opacity-45"
+              >
+                {submitting ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    {ui("Starting generation")}
+                  </>
+                ) : activeJobId ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    {ui("Generation in progress")}
+                  </>
+                ) : (
+                  <>
+                    <Sparkles className="h-4 w-4" />
+                    {ui("Generate video ·")}{" "}
+                    {generationCreditCost.toLocaleString(getUiLocale())}{" "}
+                    {ui("credits")}
+                  </>
+                )}
+              </button>
+            )}
           </section>
 
           {job ? (
@@ -1332,13 +1369,15 @@ function VideoDirector({ requestedScript }: { requestedScript?: ScriptDraft }) {
               <div className="flex items-center justify-between gap-3">
                 <div>
                   <p className="text-sm font-medium">
-                    {ui("Generating video")}
+                    {activeJobId ? ui("Generating video") : ui("Video generation")}
                   </p>
-                  <p className="mt-1 text-xs text-foreground/65">
-                    {job.continuity?.mode === "continue"
-                      ? ui("Continuing the selected clip")
-                      : ui("Creating a new clip")}
-                  </p>
+                  {activeJobId && (
+                    <p className="mt-1 text-xs text-foreground/65">
+                      {job.continuity?.mode === "continue"
+                        ? ui("Continuing the selected clip")
+                        : ui("Creating a new clip")}
+                    </p>
+                  )}
                 </div>
                 <span
                   className={`rounded-full px-2.5 py-1 text-xs font-medium uppercase tracking-wider ${
@@ -1367,7 +1406,9 @@ function VideoDirector({ requestedScript }: { requestedScript?: ScriptDraft }) {
                 <span>{Math.round(job.progress)}%</span>
               </div>
               {job.error ? (
-                <p className="mt-3 text-xs text-red-500">{job.error}</p>
+                <p role="alert" className="mt-3 text-xs text-red-500">
+                  {job.error === VIDEO_DELIVERY_MISMATCH ? ui(VIDEO_DELIVERY_MISMATCH) : job.error}
+                </p>
               ) : null}
             </motion.section>
           ) : (

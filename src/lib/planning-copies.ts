@@ -2,7 +2,7 @@ import type { Asset, EditProject } from "@contracts/workspace";
 import { MAX_AI_MEDIA_BYTES } from "@contracts/uploads";
 import type { UploadRequestScope } from "./platform-api";
 import { ANALYSIS_PROXY_BYTES } from "./analysis-proxy";
-import { TIMELINE_MEDIA_LIMITS } from "./timeline-media";
+import { timelineThumbnails, TIMELINE_MEDIA_LIMITS } from "./timeline-media";
 
 export type PlanningCopy = (asset: Asset) => Blob | undefined;
 type Destination = Pick<UploadRequestScope, "ownerEmail" | "brandId"> & {
@@ -22,6 +22,46 @@ function identity(a: Asset) {
     a.width,
     a.height,
   ]);
+}
+
+/** Auto-edit can reuse a bounded original it just downloaded for its private
+ * review. This slot belongs to one Build and is consumed before planning.
+ * The copy cache, report, provider payload and project never hold this Blob. */
+export function originalForFilmstrip(read = timelineThumbnails) {
+  let slot: { key: string; version: string; file: Blob } | undefined;
+  type Target = { asset: Asset; proof: { sourceVersion: string } };
+  return {
+    capture(asset: Asset, file: Blob, version: string) {
+      slot = undefined;
+      if (
+        !version || !asset.createdAt || asset.status !== "ready" ||
+        asset.kind !== "video" || asset.size <= MAX_AI_MEDIA_BYTES ||
+        asset.size > TIMELINE_MEDIA_LIMITS.videoBytes ||
+        file.size !== asset.size || file.type !== asset.contentType
+      ) return;
+      slot = { key: identity(asset), file, version };
+    },
+    take(target: Target | undefined): typeof timelineThumbnails | undefined {
+      const current = slot;
+      slot = undefined;
+      if (!current || !target || target.proof.sourceVersion !== current.version ||
+          target.asset.status !== "ready" || identity(target.asset) !== current.key)
+        return;
+      return async (asset, times, signal, mode, refine, localOnly) => {
+        signal.throwIfAborted();
+        if (mode || localOnly || asset.status !== "ready" || identity(asset) !== current.key)
+          return read(asset, times, signal, mode, refine, localOnly);
+        const url = URL.createObjectURL(current.file);
+        try {
+          const frames = await read({ ...asset, url }, times, signal, mode, refine, true);
+          signal.throwIfAborted();
+          return frames;
+        } finally {
+          URL.revokeObjectURL(url);
+        }
+      };
+    },
+  };
 }
 
 /** Recheck the real timeline after slow local work. Transcripts and renewed

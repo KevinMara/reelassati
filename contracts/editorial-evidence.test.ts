@@ -1,8 +1,11 @@
 import { describe, expect, it } from "vitest";
+import { projectFromEditBlueprint } from "./edit-template-blueprint";
 import type { EditProject, TimelineClip } from "./workspace";
 import { buildEditorialSpeechEvidence } from "./editorial-evidence";
 
-const source = {
+const source: TimelineClip = {
+  label: "Interview",
+  color: "#334455",
   id: "source",
   assetId: "media",
   track: "video",
@@ -12,11 +15,11 @@ const source = {
   outPoint: 16,
   speed: 2,
   locked: false,
-} as TimelineClip;
-const project = {
-  duration: 12,
-  clips: [source],
-  transcript: [],
+};
+const project: EditProject = {
+  ...projectFromEditBlueprint({
+    version: 1, duration: 12, clips: [source], transcript: [], aspectRatio: "9:16",
+  }, "test", "Italian interview"),
   sourceSpeech: [
     {
       assetId: "media",
@@ -35,7 +38,7 @@ const project = {
       ],
     },
   ],
-} as EditProject;
+};
 
 describe("editorial source speech evidence", () => {
   it("maps exact word clocks through source trim, placement and speed even without captions", () => {

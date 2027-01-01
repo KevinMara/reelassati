@@ -120,7 +120,8 @@ describe("versioned source visual evidence", () => {
     expect(normalizeSourceVisualEvidence(input).coverage).toBe("unknown");
   });
   it("provider schema accepts explicit unknown without fabricating boxes", () => {
-    const schema = fromJSONSchema(sourceVisualEvidenceSchema(4));
+    const wire = JSON.stringify(sourceVisualEvidenceSchema(4));
+    const schema = fromJSONSchema(JSON.parse(wire));
     expect(
       schema.safeParse({ ...unknownSourceVisualEvidence(), sourceDuration: 4 })
         .success

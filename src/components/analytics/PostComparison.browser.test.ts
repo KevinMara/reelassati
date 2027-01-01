@@ -22,6 +22,7 @@ it.skipIf(!chrome)(
         resolveDir: process.cwd(),
         loader: "tsx",
         contents: `
+      import {useState} from "react";
       import {createRoot} from "react-dom/client";
       import {MemoryRouter, Routes, Route} from "react-router-dom";
       import {ComparisonProvider} from "./src/components/analytics/ComparisonProvider";
@@ -31,9 +32,14 @@ it.skipIf(!chrome)(
       const action={id:"start",start:0,end:2,label:"First scene",observation:"Crowded introduction",action:"Simplify the opening.",reason:"One focus.",priority:"high",confidence:.85};
       const report={provenance:{recordId:"comparison-report"},summary:"A demonstration",insights:[shot,{...shot,start:2,end:6,role:"payoff"}],
         recommendations:[{...action,action:"Simplify the opening. ".repeat(600)},{...action,id:"finish",start:2,end:6,action:"Keep the result longer."}]};
+      function RefreshCoach() {
+        const [view,setView]=useState(0);
+        return <><button id="refresh" onClick={()=>setView(view+1)}>Refresh</button>
+          <PostComparison key={view} coach/></>;
+      }
       createRoot(document.querySelector("main")).render(<MemoryRouter><ComparisonProvider><Routes>
         <Route path="/" element={<PostComparison/>}/>
-        <Route path="/dashboard/coaching" element={<PostComparison key="coach" coach/>}/>
+        <Route path="/dashboard/coaching" element={<RefreshCoach/>}/>
         <Route path="/dashboard/analyze" element={<AnalyzerWorkspace asset={{id:"source",duration:6,name:"demo"}} result={report} platform="instagram" onCreateProject={async({brief})=>{window.saved=brief;return "edit";}}/>}/>
         <Route path="/dashboard/edit" element={<p>Editor</p>}/>
       </Routes></ComparisonProvider></MemoryRouter>);
@@ -141,6 +147,14 @@ it.skipIf(!chrome)(
       expect(await page.$("table")).toBeNull();
       expect(await page.$$eval("a", els => els.map(e => e.getAttribute("href")))).toEqual(links.slice(0, 2));
       expect(await page.$eval("main", root => root.textContent)).not.toContain("private-owner");
+      const box = "input[type=checkbox]";
+      await page.click(box);
+      await page.click("#refresh");
+      expect(await page.$eval(box, el => (el as HTMLInputElement).checked)).toBe(false);
+      expect(await page.$eval("main", el => el.textContent)).toContain("Hypothesis only");
+      await page.click(box);
+      await page.click("#refresh");
+      expect(await page.$eval(box, el => (el as HTMLInputElement).checked)).toBe(true);
       await page.click("a[href*='analyze']");
       const button = async (name: string) => {
         await page.waitForFunction(

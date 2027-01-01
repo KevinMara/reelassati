@@ -25,7 +25,8 @@ export async function rebuildPlanningReview(
   scope: UploadRequestScope,
   signal: AbortSignal,
   checkpoint: () => void,
-  progress: (stage: string) => void
+  progress: (stage: string) => void,
+  onOriginal?: (asset: Target["asset"], source: Blob, version: string) => void
 ) {
   function check() {
     signal.throwIfAborted();
@@ -55,6 +56,7 @@ export async function rebuildPlanningReview(
           original.size !== asset.size
         )
           throw changed();
+        onOriginal?.(asset, original, version);
         return original;
       },
       signal,

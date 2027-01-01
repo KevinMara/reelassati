@@ -1,3 +1,4 @@
+import { VIDEO_DELIVERY_MISMATCH } from "./video-controls";
 import { VOICE_UNAVAILABLE } from "./editor-voice-review";
 import { PLANNING_REVIEW_CHANGED } from "./planning-review";
 import { v5 as uuidv5 } from "uuid";
@@ -128,7 +129,7 @@ export function editorFailureMessage(error: unknown, translate?: (key: string) =
     MUTE_RANGE_ERROR, MUTE_REOPEN, missingClipSelection, EDITOR_CHAT_SAVE_LIMIT,
     CREDIT_QUOTE_CHANGED, REVISION_CONFLICT, VOICE_UNAVAILABLE, EDIT_WORKSPACE_CHANGED,
     PLANNING_REVIEW_CHANGED, REVIEW_INCOMPLETE,
-    PICTURE_SIZE_MISMATCH,
+    PICTURE_SIZE_MISMATCH, VIDEO_DELIVERY_MISMATCH,
     EDIT_PLAN_CUT_SHORT, REFERENCE_UNAVAILABLE, ORIGINAL_CLIP_LOCKED,
     ...Object.values(exactProblems),
     "This change needs an explicit timeline decision.",

@@ -134,8 +134,13 @@ export function lightBoundary(before: Sample, after: Sample, dense: Sample[]) {
   return time;
 }
 
-async function sample(asset: Asset, times: number[], signal: AbortSignal) {
-  const frames = await timelineThumbnails(asset, times, signal);
+async function sample(
+  asset: Asset,
+  times: number[],
+  signal: AbortSignal,
+  thumbnails = timelineThumbnails
+) {
+  const frames = await thumbnails(asset, times, signal);
   const canvas = document.createElement("canvas");
   const ctx = canvas.getContext("2d", { willReadFrequently: true });
   if (!ctx) return [];
@@ -219,7 +224,8 @@ export async function measureShotLight(
   signal: AbortSignal,
   read = sample,
   onSurfaces?: (evidence: TitleSurfaces) => void,
-  onPillarbox?: () => void
+  onPillarbox?: () => void,
+  thumbnails?: typeof timelineThumbnails
 ) {
   signal.throwIfAborted();
   if (
@@ -249,7 +255,8 @@ export async function measureShotLight(
         { length: 12 },
         (_, i) => c.inPoint + ((i + 0.5) * c.duration) / 12
       ),
-      local
+      local,
+      thumbnails
     );
     local.throwIfAborted();
     if (
@@ -302,7 +309,8 @@ export async function measureShotLight(
           { length: 12 },
           (_, i) => first.time + ((last.time - first.time) * (i + 1)) / 13
         ),
-        detail
+        detail,
+        thumbnails
       );
       detail.throwIfAborted();
       const cut = lightBoundary(first, last, dense);

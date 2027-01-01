@@ -396,7 +396,11 @@ async function requestJson<T>(
     if (
       typeof window !== "undefined" &&
       ((init?.method === "POST" && /^\/api\/(ai|trends|video)/.test(path)) ||
-        (parsed as { job?: { status?: string } }).job?.status === "completed")
+        (parsed as { job?: { status?: string } }).job?.status === "completed" ||
+        // A poll can release an earlier hold after the toolbar read it.
+        (init?.method === undefined && /^\/api\/video\/jobs\/[^/]+$/.test(path) &&
+          (parsed as { job?: { status?: string } }).job?.status === "failed" &&
+          readCreditReceipt((parsed as { creditReceipt?: unknown }).creditReceipt)?.status === "released"))
     )
       window.dispatchEvent(new Event("reelassati:credits-changed"));
     return resolveMedia(parsed) as T;

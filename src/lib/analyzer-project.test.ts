@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import { createEmptyWorkspace, type Asset } from "@contracts/workspace";
 import type { SavedAnalyzerReport } from "@contracts/analyzer-report";
-import { currentAnalyzerSource } from "./analyzer-project";
+import { currentAnalyzerSource, linkedAnalyzerProjects } from "./analyzer-project";
 
 function setup() {
   const source: Asset = {
@@ -41,6 +41,7 @@ it("refuses removed, duplicate, replaced and stale recordings or changed report 
   refuse(({fresh})=>{fresh.assets=[];});
   refuse(({fresh})=>{fresh.assets.push(fresh.assets[0]);});
   refuse(({fresh})=>{fresh.assets[0].duration=28.24;});
+  refuse(({fresh})=>{fresh.assets[0].createdAt="replaced";});
   refuse(({fresh})=>{fresh.assets[0].width=1080;});
   refuse(({fresh})=>{fresh.assets[0].status="processing";});
   refuse(({fresh})=>{fresh.assets[0].name="Other";});
@@ -55,4 +56,32 @@ it("refuses removed, duplicate, replaced and stale recordings or changed report 
   })).toBeUndefined();
   expect(currentAnalyzerSource(fresh, source, report, "id-1", {platform:"instagram"})).toBeUndefined();
   expect(currentAnalyzerSource(fresh, source, undefined, undefined)).toBe(fresh.assets[0]);
+});
+
+it("identifies each saved decision without inferring which one to open", () => {
+  const { source } = setup();
+  const request = {
+    version: 1 as const, assetId: source.id, platform: "tiktok", reportRecordId: "one",
+    sourceDuration: source.duration!, brief: "Keep both answers.", createdAt: "today",
+  };
+  const saved = {
+    id: "first", title: "Take", platform: "tiktok", duration: 20,
+    clips: [{track:"video",assetId:source.id}],
+    analyzerOptimization: {...request,createdAt:"yesterday"},
+  } as unknown as import("@contracts/workspace").EditProject;
+  const second = { ...saved, id: "other", duration: 18 };
+  const choose = (projects: typeof saved[]) =>
+    linkedAnalyzerProjects(projects,source,"tiktok",request).map(p=>p.id);
+  expect(choose([second, saved])).toEqual(["other", "first"]);
+  expect(choose([saved, saved, second])).toEqual(["other"]);
+  expect(choose([{ ...saved, clips:[] },{...second,platform:"instagram"}])).toEqual([]);
+  const selection = {recordId:"one",platform:"tiktok",actions:[]};
+  for (const change of [
+    {reportRecordId:"older"}, {reportRecordId:undefined}, {assetId:"unrelated"}, {sourceDuration:28},
+    {brief:"A different assignment."}, {selection},
+    {experiment:{recordId:"one",platform:"tiktok",kind:"opening" as const}},
+  ]) expect(choose([{...saved,analyzerOptimization:{...request,...change}}])).toEqual([]);
+  const narrower = {...saved, id:"new", analyzerOptimization:{...request, selection}};
+  expect(linkedAnalyzerProjects([saved,narrower],source,"tiktok",{...request,selection})).toEqual([narrower]);
+  expect(linkedAnalyzerProjects([saved],source,"tiktok",request,{assetId:"media",segments:[]})).toEqual([]);
 });

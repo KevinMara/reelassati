@@ -8,6 +8,7 @@ import {
   isShortPreviewEffect,
   nativeGraphicRuns,
   nativeGraphicsAt,
+  parkPreviewCue,
   previewCueInFlight,
   previewCueTiming,
   previewMediaAt,
@@ -466,6 +467,53 @@ describe("ready catalog attacks", () => {
     variantGroupId: "builtin-audio:zen-copy",
   } as Asset;
 
+  const mp3 = { ...asset, duration: .27, contentType: "audio/mpeg" };
+  const full = { ...cue, start: 2, duration: .27, outPoint: .27, fadeIn: .015, fadeOut: .04 };
+  function decoder() {
+    return {
+      currentTime: .132, duration: .27, playbackRate: 1, readyState: 4, paused: false,
+      seeking: false, muted: false, ended: false, error: null,
+      pause() { this.paused = true; },
+    };
+  }
+
+  it("keeps the decoded MP3 release without resetting currentTime on a real pause", () => {
+    const media = decoder();
+    const held = parkPreviewCue(media, full, mp3, 2.133);
+    expect(held).toEqual({ time: 2.133, position: .132 });
+    expect(media.currentTime).toBe(.132);
+    expect(media.paused).toBe(true);
+    expect(parkPreviewCue(media, full, mp3, 2.133)).toBeUndefined();
+  });
+
+  it("leaves trims, changed files, edits and unfamiliar cues on the exact seek path", () => {
+    const media = decoder();
+    for (const change of [
+      { duration: .19, outPoint: .19 }, { outPoint: .26 }, { inPoint: .01 },
+      { muted: true }, { speed: 1.1 }, { assetId: "another" },
+    ]) expect(parkPreviewCue(media, { ...full, ...change }, mp3, 2.133)).toBeUndefined();
+    for (const change of [
+      { variantGroupId: "builtin-audio:unknown" }, { contentType: "audio/ogg" },
+      { duration: .26 }, { id: "replacement" },
+    ]) expect(parkPreviewCue(media, full, { ...mp3, ...change }, 2.133)).toBeUndefined();
+    expect(media.paused).toBe(false);
+  });
+
+  it("requires a ready advancing decoder close to the sampled position on both sides of pause", () => {
+    for (const change of [
+      { readyState: 2 }, { seeking: true }, { ended: true }, { muted: true },
+      { currentTime: .121 }, { currentTime: .146 }, { currentTime: NaN },
+      { playbackRate: .75 }, { duration: NaN }, { duration: .23 },
+    ]) {
+      const media = { ...decoder(), ...change };
+      expect(parkPreviewCue(media, full, mp3, 2.133)).toBeUndefined();
+      expect(media.paused).toBe(false);
+    }
+    const media = decoder();
+    media.pause = () => { media.paused = true; media.currentTime = .12; };
+    expect(parkPreviewCue(media, full, mp3, 2.133)).toBeUndefined();
+  });
+
   it("allows a shortened, renamed cue with its original attack", () => {
     expect(isShortPreviewEffect(cue, asset)).toBe(true);
     expect(isShortPreviewEffect({ ...cue, duration: 0.27, outPoint: 0.27 }, asset)).toBe(true);
@@ -512,5 +560,137 @@ describe("ready catalog attacks", () => {
       { audioMix: { pan: 0, gainKeys: [{ at: 0.01, gain: 0 }] } },
     ] satisfies Partial<TimelineClip>[])
       expect(isShortPreviewEffect({ ...cue, ...patch }, asset)).toBe(false);
+  });
+});
+
+describe("explicit seeks during playback", () => {
+  function decoder() {
+    const media = mediaMock();
+    let position = 1.25;
+    const steps: string[] = [];
+    media.paused = false;
+    media.pause.mockImplementation(() => {
+      steps.push("pause");
+      media.paused = true;
+    });
+    media.play.mockImplementation(async () => {
+      steps.push("play");
+      media.paused = false;
+    });
+    Object.defineProperty(media, "currentTime", {
+      get: () => position,
+      set: (value: number) => {
+        position = value;
+        media.seeking = true;
+        media.readyState = 1;
+        steps.push("seek");
+      },
+    });
+    const wake = (name: string) => media.events.dispatchEvent(new Event(name));
+    const finish = () => {
+      media.seeking = false;
+      media.readyState = 4;
+      wake("seeked");
+      wake("canplay");
+    };
+    const transport = createPreviewMediaTransport(media);
+    transport.sync(position, 1, true);
+    return { media, transport, wake, finish, steps };
+  }
+  it.each([.77, 4.2])("parks the old decoder before moving to %s and plays once after the new position arrives", t => {
+    const { media, transport, wake, finish, steps } = decoder();
+    transport.sync(t, 1, true, true);
+    expect(steps).toEqual(["pause", "seek"]);
+    transport.sync(t, 1, true);
+    wake("waiting");
+    wake("loadeddata");
+    expect(media.currentTime).toBe(t);
+    expect(media.play).not.toHaveBeenCalled();
+    finish();
+    expect(steps).toEqual(["pause", "seek", "play"]);
+    transport.dispose();
+  });
+  it("only starts the final rapid seek, even if an older readiness event arrives", () => {
+    const { media, transport, wake, finish, steps } = decoder();
+    for (const t of [.3, 3.865, .77]) {
+      transport.sync(t, .5, true, true);
+      wake("canplay");
+      wake("seeked");
+    }
+    expect(steps).toEqual(["pause", "seek", "seek", "seek"]);
+    expect(media.currentTime).toBe(.77);
+    expect(media.playbackRate).toBe(.5);
+    finish();
+    expect(media.play).toHaveBeenCalledTimes(1);
+    transport.dispose();
+  });
+  it("defers a ready layer until its held companion is also ready", () => {
+    const { media, transport, wake, finish } = decoder();
+    transport.sync(2, 1, true, true);
+    transport.sync(2, 1, true, false, true);
+    wake("waiting");
+    expect(media.play).not.toHaveBeenCalled();
+    finish();
+    expect(media.play).not.toHaveBeenCalled();
+    transport.sync(2, 1, true);
+    expect(media.play).toHaveBeenCalledTimes(1);
+    transport.dispose();
+  });
+  it("stays paused through a delayed reply and plays only after resume", () => {
+    const { media, transport, finish } = decoder();
+    transport.sync(2, 1, true, true);
+    transport.sync(2, 1, false);
+    finish();
+    expect(media.play).not.toHaveBeenCalled();
+    transport.sync(2, 1, true);
+    expect(media.play).toHaveBeenCalledTimes(1);
+    transport.dispose();
+  });
+  it("ignores a completion after the layer has been removed", () => {
+    const { media, transport, finish } = decoder();
+    transport.sync(.77, 1, true, true);
+    transport.dispose();
+    finish();
+    expect(media.play).not.toHaveBeenCalled();
+  });
+  it("cancels the unresolved old play without overriding the next one", async () => {
+    const { media, transport, finish } = decoder();
+    let complete!: () => void;
+    media.paused = true;
+    media.play.mockImplementationOnce(() => new Promise(resolve => { complete = resolve; }));
+    transport.sync(1.25, 1, true);
+    transport.sync(.77, 1, true, true);
+    expect(media.pause).toHaveBeenCalledTimes(1);
+    expect(media.play).toHaveBeenCalledTimes(1);
+    finish();
+    complete();
+    await Promise.resolve();
+    transport.sync(.8, 1, true);
+    expect(media.play).toHaveBeenCalledTimes(2);
+    transport.dispose();
+  });
+  it("leaves an unchanged position, paused preview and ordinary source drift alone", () => {
+    const { media, transport, finish, steps } = decoder();
+    transport.sync(1.25, 1, true, true);
+    transport.sync(1.27, 1, true);
+    expect(steps).toEqual([]);
+    transport.sync(.77, 1, false, true);
+    finish();
+    expect(media.play).not.toHaveBeenCalled();
+    expect(media.currentTime).toBe(.77);
+    transport.dispose();
+  });
+  it("starts a line from a parked decoder without playing into its seek", () => {
+    const { media, transport, wake, finish, steps } = decoder();
+    media.paused = true;
+    transport.sync(1.25, 1, false);
+    transport.sync(.77, 1, true, true);
+    expect(steps).toEqual(["seek"]);
+    wake("waiting");
+    transport.sync(.77, 1, true);
+    expect(media.play).not.toHaveBeenCalled();
+    finish();
+    expect(steps).toEqual(["seek", "play"]);
+    transport.dispose();
   });
 });

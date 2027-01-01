@@ -1728,6 +1728,57 @@ describe("foreground K3 auto-edit planning", () => {
       nextOutput = original;
     }
   });
+  it("balances a new short accent against the spoken mix before signing, respecting an exact level", async () => {
+    const original = nextOutput;
+    const before = providerCalls.length;
+    const body = await input();
+    body.project.clips[0].volume = 0.35;
+    body.project.clips[0].audioMix = { pan: 0, gainKeys: [
+      { at: 1.265, gain: 1 }, { at: 1.315, gain: 0.5 },
+      { at: 1.498, gain: 0.5 }, { at: 1.552, gain: 1 },
+    ] };
+    body.project.trackSettings = [{ kind: "video", number: 1, gain: 0.72 }];
+    body.project.sourceSpeech = [{ assetId: "source", segments: [{
+      id: "statement", text: "Not now", start: 1.2, end: 2,
+      words: [{ text: "Not", start: 1.2, end: 1.53 }, { text: "now", start: 1.6, end: 2 }],
+    }] }];
+    const changes = [{
+      type: "sound", label: "Confirmation", reason: "A brief click on the answer.",
+      start: 1.323, end: 1.593, targetClipIds: [],
+      parameters: { assetId: "catalog:zen-copy", volume: 0.14 },
+    }];
+    try {
+      for (const graphicRequest of ["", "Add one copy click at 1.323 s at 14%."]) {
+        nextOutput = {
+          summary: "One click at 14%.", changes: structuredClone(changes),
+          editorialCoverage: [{
+            sceneId: "scene:0", purpose: "Mark the spoken answer.", decision: "preserve",
+            reason: "The confirmation punctuates the answer without interrupting the sentence.",
+            evidence: { speechIds: ["speech:0"], observationIndexes: [] }, operationIndexes: [0],
+          }],
+        };
+        const response = await request("/api/ai/edit-plan", {
+          ...body, command: "AUTONOMOUS COMPLETE EDIT. " + graphicRequest, graphicRequest,
+          range: { start: 0, end: 30 }, contentReview: true, stock: false,
+        });
+        const plan = await response.json();
+        expect(response.status, JSON.stringify(plan)).toBe(200);
+        expect(plan.changes).toHaveLength(1);
+        const [sound] = plan.changes;
+        expect(sound.provenance.marking.status).toBe("verified");
+        expect(sound.parameters.assetId).toBe("catalog:zen-copy");
+        expect(sound.start).toBe(1.323);
+        expect(sound.parameters.volume).toBe(graphicRequest ? 0.14 : 0.0459);
+        if (!graphicRequest) {
+          expect(plan.qualityReview.repairedOperationIds).toContain(sound.id);
+          expect(plan.summary).not.toContain("14%");
+        }
+      }
+      expect(providerCalls.length).toBe(before + 2);
+    } finally {
+      nextOutput = original;
+    }
+  });
   it("reports missing graphic actions before signing an automatic plan and preserves directed sounds", async () => {
     const original = nextOutput;
     const before = providerCalls.length;

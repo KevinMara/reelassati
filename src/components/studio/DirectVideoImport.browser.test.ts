@@ -72,6 +72,7 @@ describe.skipIf(!chrome)("Library and Analyzer video links", () => {
           analysisSchemaVersion:VIDEO_ANALYSIS_SCHEMA_VERSION}
       });
       const fail = () => { throw Error("Unexpected request"); };
+      export const requestLibraryVideoRange = fail;
       export const analyzeMedia = () => {window.probe.analysis++;fail()}, transcribeMediaLocally = fail;
       export const captureUploadRequestScope = async () => scope, selectedBrand = () => "fixture",
         verifyUploadRequestScope = async current => { if(current!==scope) fail() }, PlatformApiError = Error;

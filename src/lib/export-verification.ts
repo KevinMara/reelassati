@@ -62,7 +62,8 @@ export function verifyExportMetadata(
       : start + Number(sound.duration);
     // Allow codec lead-in and terminal padding. A full-duration video
     // stream cannot compensate for a missing or cut-off mix.
-    if (audio.length !== 1 || !Number.isFinite(start) || Math.abs(start) > 0.06 ||
+    if (audio.length !== 1 || Number(sound.sample_rate) !== 48_000 || sound.channels !== 2 ||
+        !Number.isFinite(start) || Math.abs(start) > 0.06 ||
         !Number.isFinite(end) || end <= start || Math.abs(end - expected.duration) > 0.06)
       throw verificationError();
   }

@@ -3,9 +3,11 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Asset, EditProject } from "@contracts/workspace";
 import { renderVideo } from "./render-video";
 
+type Log = (e: { message: string }) => void;
 type Tick = (e: { time: number }) => void;
 const engine = vi.hoisted(() => ({
   sourceProbe: vi.fn<(...args: unknown[]) => { hasAudio: boolean }>(() => ({ hasAudio: false })),
+  decoded: [] as [number, number][],
   late: undefined as Tick | undefined,
   initialTicks: undefined as number[] | undefined,
   probe: undefined as (() => void) | undefined,
@@ -14,11 +16,21 @@ vi.mock("@ffmpeg/ffmpeg", () => ({
   FFFSType: { WORKERFS: "WORKERFS" },
   FFmpeg: class {
     tick?: Tick;
-    on(type: string, fn: Tick) {
-      if (type === "progress") this.tick = engine.late = fn;
+    logger?: Log;
+    on(type: string, fn: Tick | Log) {
+      if (type === "log") this.logger = fn as Log;
+      if (type === "progress") this.tick = engine.late = fn as Tick;
     }
-    off() { this.tick = undefined; }
-    async exec() {
+    off(type: string) {
+      if (type === "log") this.logger = undefined;
+      if (type === "progress") this.tick = undefined;
+    }
+    async exec(args: string[]) {
+      if (args.at(-1) === "-") {
+        const [frames, pairs] = engine.decoded.shift() ?? [360, 576000];
+        this.logger?.({ message: `frame=  ${frames} fps=0.0 q=-0.0 Lsize=N/A time=00:00:12.00` });
+        this.logger?.({ message: `[Parsed_astats_0 @ 0x7] Number of samples: ${pairs}` });
+      }
       for (const time of engine.initialTicks ?? []) this.tick?.({ time });
       for (const seconds of [0, 6, 6, 0, 2, NaN, 15])
         this.tick?.({ time: seconds * 1_000_000 });
@@ -69,6 +81,7 @@ beforeEach(() => {
   vi.stubGlobal("fetch", async () => new Response(new Uint8Array([0])));
 });
 afterEach(() => {
+  engine.decoded.length = 0;
   engine.sourceProbe.mockClear();
   engine.late = engine.probe = undefined;
   engine.initialTicks = undefined;
@@ -165,6 +178,28 @@ it("rebuilds one failed final verification locally, validating the origin first"
   expect(firstProbe).toHaveBeenCalledTimes(1);
   expect(events.at(-1)).toEqual([98,"Rebuilding export · Checking video and audio playback"]);
   expect(engine.sourceProbe).toHaveBeenCalledTimes(inputs.length*2);
+});
+
+it.each([[342, 576000], [360, 547328]])(
+  "rebuilds a decodable middle gap at %i frames and %i samples once",
+  async (frames, pairs) => {
+    const { options } = capture();
+    const beforeRebuild = vi.fn(async () => {});
+    engine.decoded.push([frames, pairs]);
+    const result = await renderVideo(project, inputs, { ...options, beforeRebuild });
+    expect(result.rebuilt).toBe(true);
+    expect(beforeRebuild).toHaveBeenCalledTimes(1);
+    expect(engine.sourceProbe).toHaveBeenCalledTimes(2 * inputs.length);
+  }
+);
+
+it("does not deliver another gap or rebuild again if the new decode is short", async () => {
+  const { options } = capture();
+  const beforeRebuild = vi.fn(async () => {});
+  engine.decoded.push([360, 547328], [340, 576000]);
+  await expect(renderVideo(project, inputs, { ...options, beforeRebuild })).rejects.toThrow("playback error");
+  expect(beforeRebuild).toHaveBeenCalledTimes(1);
+  expect(engine.sourceProbe).toHaveBeenCalledTimes(2 * inputs.length);
 });
 
 it("keeps a second invalid movie unavailable and never loops",async()=>{

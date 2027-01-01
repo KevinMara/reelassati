@@ -9,7 +9,7 @@ import {
   registerAnalysisSource, registerAnalysisReport, savedSubmission,
   ChangedAnalysisSource, type CompletedAnalysis, type AnalysisSubmission,
 } from "@/lib/register-analysis";
-import { currentAnalyzerSource } from "@/lib/analyzer-project";
+import { currentAnalyzerSource, linkedAnalyzerProjects } from "@/lib/analyzer-project";
 import { useComparisonResult } from "@/components/analytics/comparison-handoff";
 import { editorialExperiment, type EditorialExperiment } from "@contracts/editorial-experiments";
 import { videoReviewFailureMessage } from "@contracts/video-analysis-errors";
@@ -65,6 +65,7 @@ import { useVideoOnlyChoice } from "@/hooks/useVideoOnlyChoice";
 import { SocialOriginalUpload } from "@/components/studio/SocialOriginalUpload";
 import { selectedBrand } from "@/lib/workspace-scope";
 import type { UploadRequestScope } from "@/lib/platform-api";
+import { createAnalyzerCopies } from "@/lib/analyzer-planning-copy";
 import { analyzerSourceSpeech, findAnalyzerSourceSpeech } from "@contracts/analyzer-speech";
 import type { SourceSpeech } from "@contracts/source-speech";
 import {
@@ -198,6 +199,8 @@ function AnalyzerSession({ owner, brand, initial, experiment, shortlist }: {
   const [pendingRead, setPendingRead] = useState<PendingRead>();
   const generation = useRef(0);
   const analyzedScope = useRef<UploadRequestScope | null>(null);
+  const [planningCopies] = useState(createAnalyzerCopies);
+  useEffect(() => () => planningCopies.clear(), [planningCopies]);
   const openingProject = useRef<AbortController | null>(null);
   const recoverable = unavailable?.owner === owner && unavailable.brand === brand
     ? unavailable.post
@@ -461,6 +464,7 @@ function AnalyzerSession({ owner, brand, initial, experiment, shortlist }: {
       const checkpoint=analysisCheckpoint(readyAsset,platform,source.previous,crypto.randomUUID());
       const request: PendingRead = { scope, id, source, submission: checkpoint.submission };
       attempt = request;
+      let verifiedCopy: { file: Blob; duration: number } | undefined;
       const analysis = await (
         await import("@/lib/analyze-media")
       ).analyzeMedia(
@@ -477,7 +481,7 @@ function AnalyzerSession({ owner, brand, initial, experiment, shortlist }: {
         receipt => {
           if (receipt?.status === "settled") creditsUsed = receipt.credits;
         },
-        undefined,
+        (file, duration) => { verifiedCopy = { file, duration }; },
         shortlist && initial?.id === readyAsset.id ? "shortlist" : "analyzer",
         checkpoint
       ).catch(async cause => {
@@ -533,6 +537,9 @@ function AnalyzerSession({ owner, brand, initial, experiment, shortlist }: {
       request.delivered = completed;
       try {
         await registerAnalysisReport(session, completed);
+        if (verifiedCopy && id === generation.current && !abort.signal.aborted && analysis.sourceAnalysis)
+          planningCopies.stage(readyAsset, scope, analysis.provenance.recordId,
+            verifiedCopy.file, verifiedCopy.duration);
       } catch (cause) {
         if (id === generation.current && !abort.signal.aborted) setUnfiled(completed);
         throw cause;
@@ -823,7 +830,10 @@ function AnalyzerSession({ owner, brand, initial, experiment, shortlist }: {
       throw new Error(ui("The analyzed source is no longer in this workspace."));
     await saveLocalEvidence({ sourceSpeech: speech }, signal);
   };
-  const createAnalyzedProject = async (optimization?: AnalyzerOptimization, speech?: SourceSpeech) => {
+  const createAnalyzedProject = async (
+    optimization?: AnalyzerOptimization, speech?: SourceSpeech,
+    destination?: { open: string } | "new"
+  ) => {
     if (!reportAsset?.duration || !analyzedScope.current || creatingProject || openingProject.current)
       return;
     const reading = new AbortController();
@@ -849,6 +859,20 @@ function AnalyzerSession({ owner, brand, initial, experiment, shortlist }: {
         invalidateSourceAuthorization();
         setError(ui("The analysis changed. Reopen the saved report."));
         return;
+      }
+      if (optimization && destination !== "new") {
+        await verifyUploadRequestScope(scope);
+        if (reading.signal.aborted || generation.current !== generationId ||
+            analyzedScope.current !== scope || fresh.profile.email.toLowerCase() !== scope.ownerEmail ||
+            selectedBrand(scope.ownerEmail) !== scope.brandId) return;
+        const matches = linkedAnalyzerProjects(fresh.projects, source, platform, optimization, speech);
+        // A different tab may just have created or removed this choice.
+        // Leave the refreshed list visible and let the user choose again.
+        if (destination || matches.length) {
+          if (destination && matches.some(p => p.id === destination.open)) return destination.open;
+          setError(ui("The analysis changed. Reopen the saved report."));
+          return;
+        }
       }
       await updateWorkspace(current => {
         if (
@@ -912,6 +936,8 @@ function AnalyzerSession({ owner, brand, initial, experiment, shortlist }: {
         };
       });
       if (generationId === generation.current && analyzedScope.current === scope) {
+        if (optimization?.reportRecordId)
+          planningCopies.handOff(source, { ...scope, projectId }, optimization.reportRecordId);
         setSelectedProjectId(projectId);
         setQueued(false);
         return projectId;
@@ -1378,6 +1404,13 @@ function AnalyzerSession({ owner, brand, initial, experiment, shortlist }: {
                 key={JSON.stringify([owner, brand, reportAsset.id, platform, result.provenance.recordId])}
                 asset={reportAsset}
                 initialSourceAudio={normalizeAnalyzerSourceAudio(matchingReport?.sourceAudio, reportAsset.id)}
+                onMeasureLargeAudio={async signal => {
+                  const scope = analyzedScope.current;
+                  if (!scope || scope.ownerEmail !== owner || scope.brandId !== brand || !matchingReport)
+                    throw new Error(ui("The analyzed source is no longer in this workspace."));
+                  const { measureLargeAnalyzerAudio } = await import("@/lib/analyzer-audio");
+                  return measureLargeAnalyzerAudio(reportAsset, matchingReport.result.sourceAnalysis, scope, signal);
+                }}
                 onSaveSourceAudio={(sourceAudio, signal) =>
                   saveLocalEvidence({ sourceAudio }, signal)
                 }
@@ -1385,6 +1418,7 @@ function AnalyzerSession({ owner, brand, initial, experiment, shortlist }: {
                 onTranscribe={transcribeSource}
                 result={result}
                 platform={platform}
+                projects={matchingReport ? workspace.projects : []}
                 onCreateProject={createAnalyzedProject}
                 initialAudience={matchingReport?.audience}
                 onAudienceChange={saveAudienceResponse}

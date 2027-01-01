@@ -16,7 +16,8 @@ import {
 import { opinionEvidence, relevantBrand, SECOND_OPINION_SYSTEM, SECOND_OPINION_SCHEMA } from "./editorial-opinion";
 import { IMAGE_EDIT_MAX_BYTES, IMAGE_EDIT_PATH } from "../contracts/image-edit";
 import { deliversPicture, imageContainer, imageDescription, PICTURE_SIZE_MISMATCH } from "../contracts/image-container";
-import { frameUrlError } from "../contracts/video-controls";
+import { frameUrlError, VIDEO_DELIVERY_MISMATCH } from "../contracts/video-controls";
+import { checkedGeneratedVideo, VideoDeliveryMismatch, VIDEO_DELIVERY_VERSION } from "./generated-video";
 import {
   chooseVideoRoute, imageRequest, pictureInputError, videoAvailable,
   videoEndpoint, videoFailed, type ProviderVideoJob,
@@ -163,6 +164,7 @@ import {
 import { plannerPresetPayload } from "./planner-preset-payload";
 import { plannerReviewPayload } from "./planner-review-payload";
 import { compareScoreOptions, leaveRoomForRecording, SCORE_COMPARISON, SCORE_COUNTERPOINT } from "./score-comparison";
+import { leaveRoomForSpeech } from "./speech-room";
 import { plannerSourceSilence, SOURCE_SILENCE_DIRECTION } from "./planner-source-silence";
 import { PresetContentError } from "../contracts/graphic-design-evidence";
 import { normalizeTransitionPresets } from "../contracts/transition-presets";
@@ -5495,6 +5497,7 @@ async function listZernioAccounts(
 }
 
 const SAFE_VIDEO_JOB_ERRORS = new Set([
+  VIDEO_DELIVERY_MISMATCH,
   "Video generation could not start",
   "Video generation could not be confirmed",
   "The generated output could not be marked and verified",
@@ -7617,7 +7620,6 @@ async function handleAi(
     const savedProject = presetWorkspace.projects.find(p => p.id === projectId);
     let planningMovie:ReviewedMovie|undefined;
     if (attachment) {
-      if (project.analyzerOptimization || savedProject?.analyzerOptimization) return staleReview();
       planningMovie=await verifiedPlanningMovie(attachment.copy,
         {ownerEmail:user.email,brandId:user.brandId||"default"},presetWorkspace,savedProject,project,async id=>{
           const row=await getAssetRow(env,user,id);
@@ -9477,7 +9479,11 @@ async function handleAi(
           ? leaveRoomForRecording(qualityProject, qualityAssets, graphicRequest, measuredMix,
               output.scoreChoice, final, checkpoint, compared !== prepared)
           : final;
-        return publishPlan(mixed.summary, mixed.changes, mixed.editorialCoverage, mixed.editorialNotes, captionTreatment, mixed.qualityReview);
+        const balanced = mixed === prepared && inferDirection && !grade && !reviewedDialogue && !caution &&
+            !activeDirectReference && !preservedScenes.length && !stockReview.omitted.length
+          ? leaveRoomForSpeech(qualityProject, qualityAssets, planningContext.speechEvidence, graphicRequest, mixed, checkpoint)
+          : mixed;
+        return publishPlan(balanced.summary, balanced.changes, balanced.editorialCoverage, balanced.editorialNotes, captionTreatment, balanced.qualityReview);
       }
     );
   }
@@ -11116,10 +11122,11 @@ async function handleVideoJobs(
       generateAudio: input.generateAudio !== false,
       continuation: Boolean(continuitySourceJobId),
     };
-    const videoCost = videoCreditCost(videoTerms, specialistModels(env, user));
+    const specialist = specialistModels(env, user);
+    const videoCost = videoCreditCost(videoTerms, specialist);
     if (!acceptsActionPrice(input.acceptedCredits, videoCost, videoCreditCost(videoTerms), request.headers.has("X-Reelassati-Quoted")))
       return errorResponse(CREDIT_QUOTE_CHANGED, 409);
-    const route = chooseVideoRoute(env, specialistModels(env, user), {
+    const route = chooseVideoRoute(env, specialist, {
       duration, aspectRatio, resolution, generateAudio: input.generateAudio !== false,
       continuation: Boolean(continuitySourceJobId), first: Boolean(firstFrameUrl), last: Boolean(lastFrameUrl),
     });
@@ -11286,6 +11293,8 @@ async function handleVideoJobs(
           assetName,
           creditReservation,
           model: selectedVideoModel,
+          // Preserve the admitted terms across callbacks, recovery and rollout changes.
+          ...(specialist ? { deliveryVersion: VIDEO_DELIVERY_VERSION } : {}),
           requestHash,
           rightsConfirmed: true,
           referenceContainsRealPerson: input.referenceContainsRealPerson === true,
@@ -11643,7 +11652,9 @@ async function handleVideoJobs(
               jobPayload.model,
               env.OPENROUTER_VIDEO_MODEL || "kwaivgi/kling-v3.0-std"
             ),
-            content: videoObject.body,
+            content: jobPayload.deliveryVersion === VIDEO_DELIVERY_VERSION
+              ? checkedGeneratedVideo(videoObject.body, videoObject.size, jobPayload)
+              : videoObject.body,
             embeddedMediaMarker: true,
             metadata: {
               invocationId: stringValue(jobPayload.invocationId) || null,
@@ -11771,6 +11782,8 @@ async function handleVideoJobs(
           ]);
           await env.BUCKET.delete(sourceKey).catch(() => undefined);
         } catch (cause) {
+          const mismatch = cause instanceof VideoDeliveryMismatch;
+          if (mismatch) finalizationStage = "delivery";
           logProviderFailure("OpenRouter", "video-finalization", {
             providerCode: `video_${finalizationStage.replaceAll("-", "_")}_failure`,
             status:
@@ -11836,14 +11849,18 @@ async function handleVideoJobs(
             `
             UPDATE generation_jobs
             SET finalizing_at = NULL, status = 'failed', progress = 100,
-                error = 'The generated output could not be marked and verified',
-                updated_at = ?
+                error = ?, updated_at = ?
             WHERE id = ? AND owner_email = ? AND result_asset_id IS NULL
           `
           )
-            .bind(new Date().toISOString(), id, user.email)
+            .bind(
+              mismatch ? VIDEO_DELIVERY_MISMATCH : "The generated output could not be marked and verified",
+              new Date().toISOString(), id, user.email
+            )
             .run();
-          throw cause;
+          // Return the same terminal job and actual receipt as a provider
+          // refusal. Transport and storage failures retain their recovery path.
+          if (!mismatch) throw cause;
         }
       }
     } else if (videoFailed(statusPayload.status)) {

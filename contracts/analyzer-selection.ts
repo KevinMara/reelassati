@@ -1,5 +1,6 @@
 import type { EditOperation, EditProject, WorkspaceDocument } from "./workspace";
-import { analyzerActionLines, eligibleAnalyzerOptimization } from "./analyzer-report";
+import { analyzerActionLines, analyzerExperiment, eligibleAnalyzerOptimization } from "./analyzer-report";
+import { normalizeVideoInsights, scoreVideoInsights } from "./video-analysis";
 import { EditPlanValidationError } from "./edit-plan-validation";
 import { isPrimaryFootage } from "./timeline-layers";
 import { effectiveTimelineClips } from "./timeline-mixer";
@@ -13,6 +14,7 @@ function conflict(index?: number, type?: EditOperation["type"]): never {
 // Recognize even a partially saved row so a damaged Retry fails closed.
 // These markers never provide times, instructions or selection authority.
 const selectedKey = /"analyzerSelection"\s*:/;
+const testHeading = /^EDITORIAL TEST\b/i;
 const priority = /^(?:HIGH|MEDIUM|LOW)\s+\d/i;
 const timedRow = /(?:^|\s)\d[\d.]*[–-]\d[\d.]*s\s*\{\s*"(?:action|observation)"\s*:/i;
 const broadHeading = /^\s*PRIORITIZED EDITORIAL ACTIONS:/im;
@@ -20,7 +22,7 @@ const same = (left: unknown, right: unknown) => JSON.stringify(left) === JSON.st
 
 function actionRows(text: string) {
   return text.split(/\r\n?|\n/).map(line => line.trim())
-    .filter(line => priority.test(line) || timedRow.test(line) || selectedKey.test(line));
+    .filter(line => testHeading.test(line) || priority.test(line) || timedRow.test(line) || selectedKey.test(line));
 }
 
 export function selectedAnalyzerDirection(project: EditProject, direction: string) {
@@ -29,7 +31,11 @@ export function selectedAnalyzerDirection(project: EditProject, direction: strin
   const handoff = project.analyzerOptimization;
   const brief = typeof handoff?.brief === "string" ? handoff.brief : "";
   if (selectedKey.test(text) || /^\s*SELECTED\s+EDITORIAL\s+ACTIONS\b/im.test(text)) return true;
-  if (handoff?.selection && (text === brief.trim() ||
+  // Keep old unsigned test handoffs out of broad Auto-edit, even on Retry.
+  const testing = /^\s*EDITORIAL TEST\b/im.test(brief);
+  if (/^\s*EDITORIAL TEST\b[^\r\n]*\(source time\)/im.test(text) ||
+      ((testing || handoff?.experiment) && /^\s*EDITORIAL TEST\b/im.test(text))) return true;
+  if ((handoff?.selection || handoff?.experiment || testing) && (text === brief.trim() ||
       /^\s*(?:analyzer\s+optimization\s+brief\b|(?:Exact source ID|SOURCE CONTEXT ONLY):)/im.test(text))) return true;
   if (/Goal:\s*apply ONLY the specified editorial test or selected actions/i.test(text) &&
       !/^\s*EDITORIAL TEST\b/im.test(text)) return true;
@@ -59,19 +65,37 @@ export function analyzerSelection(project: EditProject, direction: string, sourc
   if (!selected) return;
   const handoff = eligibleAnalyzerOptimization(project.analyzerOptimization, sources.assets);
   const selection = handoff?.selection;
-  if (!handoff || !selection?.recordId || selection.platform !== project.platform ||
-      !Array.isArray(selection.actions) || !selection.actions.length || selection.actions.some(a => !a?.id) ||
-      new Set(selection.actions.map(a => a.id)).size !== selection.actions.length ||
+  const experiment = handoff?.experiment;
+  const binding = selection ?? experiment;
+  if (!handoff || (selection && experiment) || !binding?.recordId || binding.platform !== project.platform ||
       !Number.isFinite(project.duration) || project.duration <= 0) conflict();
   const source = sources.assets.find(a => a.id === handoff.assetId);
   const reports = sources.analyzerReports?.filter(r =>
-    r.assetId === handoff.assetId && r.platform === selection.platform);
+    r.assetId === handoff.assetId && r.platform === binding.platform);
   const report = reports?.length === 1 ? reports[0] : undefined;
   if (!source || source.kind !== "video" || source.status !== "ready" ||
       source.duration !== handoff.sourceDuration || !Number.isFinite(source.duration) ||
       !report || report.duration !== handoff.sourceDuration ||
       report.result.provenance?.operation !== "video-analysis" ||
-      report.result.provenance.recordId !== selection.recordId) conflict();
+      report.result.provenance.recordId !== binding.recordId) conflict();
+  const saved = actionRows(handoff.brief);
+  if (!same(saved, actionRows(direction))) conflict();
+  const origin = {
+    assetId: handoff.assetId, duration: handoff.sourceDuration,
+    platform: binding.platform, reportRecordId: binding.recordId,
+  };
+  if (experiment) {
+    const rows = normalizeVideoInsights(report.result.insights, report.duration);
+    const test = analyzerExperiment(origin, experiment.kind, rows);
+    if (!test || scoreVideoInsights(rows, report.duration).status !== "complete" ||
+        !same(saved, [test.line])) conflict();
+    return mapWindows(project, source, handoff.sourceDuration, [
+      { id: `test:${experiment.kind}`, start: test.row.start, end: test.row.end },
+    ]);
+  }
+  if (!selection || !Array.isArray(selection.actions) || !selection.actions.length ||
+      selection.actions.some(a => !a?.id) ||
+      new Set(selection.actions.map(a => a.id)).size !== selection.actions.length) conflict();
   const actions = selection.actions.map(row => {
     const matches = report.result.recommendations?.filter(r => r.id === row.id);
     const action = matches?.length === 1 ? matches[0] : undefined;
@@ -83,14 +107,17 @@ export function analyzerSelection(project: EditProject, direction: string, sourc
   // Compare every row in both directions. A translated heading is harmless,
   // but no prefix, duplicate, reordered, rewritten or stale subset can pass.
   // Only a previously saved unkeyed handoff can use the legacy wire format.
-  const saved = actionRows(handoff.brief);
-  const origin = selectedKey.test(handoff.brief) ? {
-    assetId: handoff.assetId, duration: handoff.sourceDuration,
-    platform: selection.platform, reportRecordId: selection.recordId,
-  } : undefined;
-  if (!same(saved, actionRows(direction)) || ![false, true].some(compact =>
-    same(saved, analyzerActionLines(actions, true, compact, origin).slice(1))
+  const keyed = selectedKey.test(handoff.brief);
+  if (![false, true].some(compact =>
+    same(saved, analyzerActionLines(actions, true, compact, keyed ? origin : undefined).slice(1))
   )) conflict();
+  return mapWindows(project, source, handoff.sourceDuration, actions);
+}
+
+function mapWindows(
+  project: EditProject, source: Sources["assets"][number], duration: number,
+  actions: { id: string; start: number; end: number }[]
+) {
   const clips = effectiveTimelineClips(project).filter(c =>
     c.assetId === source.id && c.track === "video" && isPrimaryFootage(c));
   const windows = actions.map(row => {
@@ -100,7 +127,7 @@ export function analyzerSelection(project: EditProject, direction: string, sourc
     if (clip.locked || clip.hidden || clip.shotTransition || !clip.id ||
         ![clip.start, clip.duration, clip.inPoint, clip.outPoint, speed].every(Number.isFinite) ||
         speed < 0.25 || speed > 4 || clip.inPoint < 0 || clip.start < 0 || clip.duration <= 0 ||
-        clip.outPoint > handoff.sourceDuration || clip.start + clip.duration > project.duration + 1e-6 ||
+        clip.outPoint > duration || clip.start + clip.duration > project.duration + 1e-6 ||
         Math.abs(clip.inPoint + clip.duration * speed - clip.outPoint) > 1e-6 ||
         row.start < clip.inPoint || row.end > clip.outPoint) conflict();
     const at = (time: number) => clip.start + (time - clip.inPoint) / speed;

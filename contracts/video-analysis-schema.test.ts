@@ -3,7 +3,8 @@ import { fromJSONSchema } from "zod";
 import { videoAnalysisResponseSchema } from "./video-analysis";
 
 describe("video review provider schema", () => {
-  const schema = videoAnalysisResponseSchema(6, 4);
+  // Test the JSON as the remote schema adapter receives it, including nullable types.
+  const schema = JSON.parse(JSON.stringify(videoAnalysisResponseSchema(6, 4)));
   const parameters = schema.properties.changes.items.properties.parameters;
 
   it("keeps nullable fit values without putting null into a string enum", () => {

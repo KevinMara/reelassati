@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import { projectFromEditBlueprint } from "./edit-template-blueprint";
+import { normalizeVisual } from "./clip-visual";
 import { SCREEN_FIT_NOTE } from "./editorial-repair-notes";
 import { creativeDirection } from "./creative-direction";
 import { keepScreenText, recordedScreenLines } from "./screen-fit";
@@ -80,7 +81,7 @@ it("requires a time-overlapping, reviewed and attributed reading on the same pla
     s => s.project.sourceReviews![0].assetId = "replaced", s => s.asset.width = 0,
     s => { s.clip.inPoint = 100; s.clip.outPoint = 132; },
     s => s.clip.speed = 2, s => s.clip.locked = true, s => s.clip.hidden = true,
-    s => s.clip.linkId = "linked", s => s.clip.fit = "cover", s => s.clip.visual = { y: 1 },
+    s => s.clip.linkId = "linked", s => s.clip.fit = "cover", s => s.clip.visual = normalizeVisual({ y: 1 }),
     s => s.project.referenceStyleBrief = "Preserve the provided crop",
     s => s.project.clips.push({ ...s.clip, id: "duplicate" }), s => s.project.lastCommand = "Trim",
   ];
@@ -100,7 +101,10 @@ it("leaves instructions, motion, existing adjustments and mixed structural opera
   expect(patch({ start: .1 })).toBeUndefined();
   expect(patch({ end: 31 })).toBeUndefined();
   expect(patch({ targetClipIds: ["wrong"] })).toBeUndefined();
-  expect(patch({ status: "applied" })).toBeUndefined();
+  expect(patch({ status: "accepted" })).toBeUndefined();
+  expect(patch({ status: "rejected" })).toBeUndefined();
+  // Retain the deliberately out-of-contract legacy state as a runtime control.
+  expect(patch(JSON.parse('{"status":"applied"}'))).toBeUndefined();
   for (const visual of [{ x: 1 }, { y: -3 }, { rotation: 2 }, { flipX: true }, { opacity: .8 }])
     expect(patch({ parameters: { visual: { scale: 1.18, ...visual } } })).toBeUndefined();
   const withOther = (type: EditOperation["type"]) =>

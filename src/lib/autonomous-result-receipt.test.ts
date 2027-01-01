@@ -17,6 +17,7 @@ import {
   EDGE_NOTE,
   TRAVEL_NOTE,
   SCORE_ROOM_NOTE,
+  SPEECH_ROOM_NOTE,
   FRAME_AND_QUIET_NOTE,
   QUIET_ROOM_NOTE,
   FRAME_AND_SCORE_NOTE,
@@ -70,6 +71,7 @@ describe("stopped Auto-edit receipts", () => {
       EDGE_NOTE,
       TRAVEL_NOTE,
       SCORE_ROOM_NOTE,
+      SPEECH_ROOM_NOTE,
       FRAME_AND_QUIET_NOTE,
       QUIET_ROOM_NOTE,
       FRAME_AND_SCORE_NOTE,
@@ -105,6 +107,11 @@ describe("stopped Auto-edit receipts", () => {
       const expected = language === "en" ? raw : `${label} (3) · ${notice}`;
       expect(savedAutoEditPlan(counted, ui)).toBe(`${ui("Plan")}: ${expected}`);
       expect(counted.activity?.planSummary).toBe(raw);
+      const single = `Prepared 1 change. ${suffix}`;
+      const one = { activity: { kind: "auto-edit", planSummary: single } } as EditorChatMessage;
+      const expectedSingle = language === "en" ? single : `${label} (1) · ${notice}`;
+      expect(savedAutoEditPlan(one, ui)).toBe(`${ui("Plan")}: ${expectedSingle}`);
+      expect(one.activity?.planSummary).toBe(single);
 
       const prose = `Prepared 3 changes. Keep the timing. ${suffix}`;
       const mixed = { activity: { kind: "auto-edit", planSummary: prose } } as EditorChatMessage;

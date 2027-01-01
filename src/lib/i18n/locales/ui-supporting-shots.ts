@@ -1,5 +1,6 @@
 import type { InterfaceLanguage } from "@contracts/interface-language";
 import { PICTURE_SIZE_MISMATCH } from "@contracts/image-container";
+import { VIDEO_DELIVERY_MISMATCH } from "@contracts/video-controls";
 
 const mismatch: Record<InterfaceLanguage, string> = {
   en: PICTURE_SIZE_MISMATCH,
@@ -30,6 +31,149 @@ const mismatch: Record<InterfaceLanguage, string> = {
   he: "גודל התמונה או יחס הממדים לא תאמו לבקשה. התמונה לא נשמרה.",
   id: "Ukuran atau rasio gambar tidak sesuai permintaan. Gambar tidak disimpan.",
   th: "ขนาดหรือสัดส่วนของรูปภาพไม่ตรงตามที่ขอ จึงไม่ได้บันทึกรูปภาพ",
+};
+
+const delivery: Record<InterfaceLanguage, [string, string, string]> = {
+  en: [
+    VIDEO_DELIVERY_MISMATCH,
+    "Check video status",
+    "I want a separate video",
+  ],
+  it: [
+    "Non è stato possibile verificare formato, durata e audio del video richiesto. Nessun video è stato salvato.",
+    "Verifica lo stato del video",
+    "Voglio un altro video",
+  ],
+  es: [
+    "No se pudieron verificar el formato, la duración y el audio del vídeo solicitado. No se guardó ningún vídeo.",
+    "Consultar el estado del vídeo",
+    "Quiero otro vídeo",
+  ],
+  fr: [
+    "Impossible de vérifier le format, la durée et le son de la vidéo demandée. Aucune vidéo n’a été enregistrée.",
+    "Vérifier l’état de la vidéo",
+    "Je souhaite une autre vidéo",
+  ],
+  de: [
+    "Format, Dauer und Ton des angeforderten Videos konnten nicht überprüft werden. Es wurde kein Video gespeichert.",
+    "Videostatus prüfen",
+    "Ich möchte ein weiteres Video",
+  ],
+  pt: [
+    "Não foi possível verificar o formato, a duração e o áudio do vídeo solicitado. Nenhum vídeo foi salvo.",
+    "Verificar o status do vídeo",
+    "Quero outro vídeo",
+  ],
+  nl: [
+    "Het formaat, de duur en het geluid van de aangevraagde video konden niet worden gecontroleerd. Er is geen video opgeslagen.",
+    "Videostatus controleren",
+    "Ik wil een andere video",
+  ],
+  pl: [
+    "Nie udało się sprawdzić formatu, długości i dźwięku zamówionego filmu. Nie zapisano filmu.",
+    "Sprawdź stan filmu",
+    "Chcę osobny film",
+  ],
+  ro: [
+    "Nu s-au putut verifica formatul, durata și sunetul videoclipului solicitat. Nu s-a salvat niciun videoclip.",
+    "Verifică starea videoclipului",
+    "Vreau un alt videoclip",
+  ],
+  tr: [
+    "İstenen videonun biçimi, süresi ve sesi doğrulanamadı. Video kaydedilmedi.",
+    "Videonun durumunu kontrol et",
+    "Ayrı bir video istiyorum",
+  ],
+  uk: [
+    "Не вдалося перевірити формат, тривалість і звук замовленого відео. Відео не збережено.",
+    "Перевірити стан відео",
+    "Хочу окреме відео",
+  ],
+  ru: [
+    "Не удалось проверить формат, длительность и звук заказанного видео. Видео не сохранено.",
+    "Проверить статус видео",
+    "Хочу отдельное видео",
+  ],
+  ar: [
+    "تعذر التحقق من تنسيق الفيديو المطلوب ومدته وصوته. لم يُحفظ أي فيديو.",
+    "التحقق من حالة الفيديو",
+    "أريد فيديو منفصلًا",
+  ],
+  hi: [
+    "अनुरोधित वीडियो का फ़ॉर्मैट, अवधि और ऑडियो सत्यापित नहीं हो सके। कोई वीडियो सेव नहीं हुआ।",
+    "वीडियो की स्थिति जाँचें",
+    "मुझे अलग वीडियो चाहिए",
+  ],
+  ja: [
+    "指定された動画の形式、長さ、音声を確認できませんでした。動画は保存されていません。",
+    "動画の状態を確認",
+    "別の動画を作成したい",
+  ],
+  ko: [
+    "요청한 동영상의 형식, 길이, 오디오를 확인할 수 없어 저장하지 않았습니다.",
+    "동영상 상태 확인",
+    "별도의 동영상을 원합니다",
+  ],
+  zh: [
+    "无法核实所需视频的格式、时长和音频。未保存视频。",
+    "查看视频状态",
+    "我想另做一个视频",
+  ],
+  vi: [
+    "Không thể xác minh định dạng, thời lượng và âm thanh của video đã yêu cầu. Chưa lưu video nào.",
+    "Kiểm tra trạng thái video",
+    "Tôi muốn một video riêng",
+  ],
+  da: [
+    "Vi kunne ikke bekræfte den ønskede videos format, længde og lyd. Ingen video blev gemt.",
+    "Tjek videoens status",
+    "Jeg vil have en anden video",
+  ],
+  sv: [
+    "Det gick inte att verifiera den begärda videons format, längd och ljud. Ingen video sparades.",
+    "Kontrollera videons status",
+    "Jag vill ha en separat video",
+  ],
+  no: [
+    "Vi kunne ikke bekrefte ønsket format, lengde og lyd for videoen. Ingen video ble lagret.",
+    "Sjekk videostatus",
+    "Jeg vil ha en egen video",
+  ],
+  fi: [
+    "Pyydetyn videon muotoa, kestoa ja ääntä ei voitu vahvistaa. Videota ei tallennettu.",
+    "Tarkista videon tila",
+    "Haluan erillisen videon",
+  ],
+  cs: [
+    "Formát, délku a zvuk požadovaného videa se nepodařilo ověřit. Video nebylo uloženo.",
+    "Zkontrolovat stav videa",
+    "Chci samostatné video",
+  ],
+  hu: [
+    "A kért videó formátumát, hosszát és hangját nem sikerült ellenőrizni. Nem mentettünk videót.",
+    "Videó állapotának ellenőrzése",
+    "Külön videót szeretnék",
+  ],
+  el: [
+    "Δεν ήταν δυνατή η επαλήθευση της μορφής, της διάρκειας και του ήχου του βίντεο που ζητήσατε. Δεν αποθηκεύτηκε βίντεο.",
+    "Έλεγχος κατάστασης βίντεο",
+    "Θέλω ξεχωριστό βίντεο",
+  ],
+  he: [
+    "לא ניתן לאמת את הפורמט, המשך והשמע של הסרטון המבוקש. לא נשמר סרטון.",
+    "בדיקת מצב הסרטון",
+    "אני רוצה סרטון נפרד",
+  ],
+  id: [
+    "Format, durasi, dan audio video yang diminta tidak dapat diverifikasi. Video tidak disimpan.",
+    "Periksa status video",
+    "Saya ingin video terpisah",
+  ],
+  th: [
+    "ไม่สามารถตรวจสอบรูปแบบ ความยาว และเสียงของวิดีโอที่ขอได้ จึงไม่ได้บันทึกวิดีโอ",
+    "ตรวจสอบสถานะวิดีโอ",
+    "ฉันต้องการวิดีโอแยกต่างหาก",
+  ],
 };
 
 const rows: Record<
@@ -295,6 +439,7 @@ export const supportingShotsUi = Object.fromEntries(
     code,
     {
       ...Object.fromEntries(rows.en.map((key, index) => [key, labels[index]])),
+      ...Object.fromEntries(delivery.en.map((key, index) => [key, delivery[code as InterfaceLanguage][index]])),
       [PICTURE_SIZE_MISMATCH]: mismatch[code as InterfaceLanguage],
     },
   ])

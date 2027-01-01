@@ -34,11 +34,11 @@ export function silentPreviewLayer(clip: TimelineClip, asset: Asset, trackGain: 
 const shortEffects = new Map(
   editorAudioCatalog
     .filter(item => item.duration <= 1 && catalogAttackFrame(item) !== undefined)
-    .map(item => ["builtin-audio:" + item.id, item.duration] as const)
+    .map(item => ["builtin-audio:" + item.id, item] as const)
 );
 
 export function isShortPreviewEffect(clip: TimelineClip, asset: Asset) {
-  const duration = shortEffects.get(asset.variantGroupId ?? "");
+  const duration = shortEffects.get(asset.variantGroupId ?? "")?.duration;
   return duration !== undefined && asset.status === "ready" &&
     asset.kind === "audio" && clip.track === "audio" &&
     asset.id === clip.assetId && !clip.muted &&
@@ -46,6 +46,31 @@ export function isShortPreviewEffect(clip: TimelineClip, asset: Asset) {
     (clip.speed ?? 1) === 1 &&
     !clip.audioMix?.gainKeys?.length &&
     (clip.fadeIn ?? 0) + (clip.fadeOut ?? 0) <= clip.duration;
+}
+
+// A fresh MP3 seek can discard the already decoded release of a short
+// sound. On a real pause, retain that decoder only for a complete,
+// measured cue within half the ordinary 15 ms startup tolerance.
+export function parkPreviewCue(
+  media: Pick<HTMLMediaElement, "currentTime" | "readyState" | "paused" | "ended" |
+    "seeking" | "duration" | "muted" | "playbackRate" | "error" | "pause">,
+  clip: TimelineClip,
+  asset: Asset,
+  time: number
+) {
+  const item = shortEffects.get(asset.variantGroupId ?? "");
+  if (!item || !item.file.endsWith(".mp3") || asset.contentType !== "audio/mpeg" ||
+      !isShortPreviewEffect(clip, asset) || asset.duration !== item.duration ||
+      ![clip.duration, clip.outPoint, media.duration].every(
+        value => Math.abs(value - item.duration) <= EPSILON
+      ) || media.paused || media.ended || media.seeking || media.readyState < 3 ||
+      media.error || media.muted || media.playbackRate !== 1) return;
+  const elapsed = time - clip.start;
+  const close = () => media.currentTime > 0 && media.currentTime < clip.duration &&
+    Math.abs(media.currentTime - elapsed) <= .0075;
+  if (!(elapsed > 0 && elapsed < clip.duration) || !close()) return;
+  media.pause();
+  if (media.paused && close()) return { time, position: media.currentTime };
 }
 
 /** A prepared effect may start between paints. Never cross a paused,
@@ -239,6 +264,7 @@ type PreviewMedia = Pick<
 /** Transport lifetime matches the media element, including unresolved play requests. */
 export function createPreviewMediaTransport(media: PreviewMedia) {
   let pendingPlay: Promise<void> | undefined;
+  let awaitingSeek = false;
   let cued = false;
   let buffering = false;
   let speed = 1;
@@ -269,16 +295,25 @@ export function createPreviewMediaTransport(media: PreviewMedia) {
         (!media.seeking || !playing || explicitSeek) &&
         Math.abs(drift) > tolerance
       ) {
+        // Seeking while playing, or starting a line with a seek, can
+        // consume the first syllable while the preview is still held.
+        if (explicitSeek && playing) {
+          if (!media.paused || pendingPlay) media.pause();
+          pendingPlay = undefined;
+          awaitingSeek = true;
+        }
         lastSeek = sourceTime;
         media.currentTime = sourceTime;
       }
       cued = true;
     }
     if (media.playbackRate !== speed) media.playbackRate = speed;
+    if (!media.seeking) awaitingSeek = false;
     if (!advance) {
       if (!media.paused || pendingPlay) media.pause();
       pendingPlay = undefined;
     } else if (
+      !awaitingSeek &&
       media.readyState >= 1 &&
       media.paused &&
       !media.ended &&
@@ -296,7 +331,7 @@ export function createPreviewMediaTransport(media: PreviewMedia) {
   // When one track is stalled, another track can become ready without
   // changing aggregate readiness or advancing the timeline.
   const refreshHeldDecoder = () => {
-    if (buffering) apply(false);
+    if (buffering || (playing && awaitingSeek)) apply(false);
   };
   const events = ["waiting", "loadeddata", "canplay", "seeked"];
   for (const event of events) media.addEventListener(event, refreshHeldDecoder);

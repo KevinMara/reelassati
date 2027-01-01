@@ -8,7 +8,7 @@ import {
 } from "@contracts/post-outcomes";
 import type { SocialPostMetrics } from "@contracts/social-analytics";
 import { useContext, useState, useRef } from "react";
-import { Link, useSearchParams } from "react-router-dom";
+import { Link, useLocation, useSearchParams } from "react-router-dom";
 import { editorialExperiment } from "@contracts/editorial-experiments";
 import { getUiLocale, useUiText } from "@/lib/i18n/ui";
 import { StudioSelect } from "@/components/ui/studio-select";
@@ -93,7 +93,10 @@ export function PostComparison({
   const [params] = useSearchParams();
   const session = useContext(ComparisonSession);
   const links = useComparisonLinks();
-  const [includeOutcome, setIncludeOutcome] = useState(true);
+  const location = useLocation();
+  const [includeOutcome, setIncludeOutcome] = useState(
+    () => session?.included(location) ?? true
+  );
   const [dismissed, setDismissed] = useState(false);
   const incoming = coach
     ? editorialExperiment(params.get("experiment"))
@@ -278,7 +281,11 @@ export function PostComparison({
               type="checkbox"
               className="mt-0.5 shrink-0"
               checked={includeOutcome}
-              onChange={event => setIncludeOutcome(event.target.checked)}
+              onChange={event => {
+                const include = event.target.checked;
+                if (carried) session?.setIncluded(location, include);
+                setIncludeOutcome(include);
+              }}
             />
             {ui("Include the comparison in the next brief")}
           </label>

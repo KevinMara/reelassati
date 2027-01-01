@@ -58,7 +58,8 @@ export async function analyzeMedia(
   onCreditReceipt?: import("./platform-api").UploadRequestOptions["onCreditReceipt"],
   onVerifiedCopy?: (file: Blob, duration: number) => void,
   reviewPurpose?: "analyzer" | "shortlist",
-  checkpoint?: import("@contracts/analyzer-checkpoint").AnalysisCheckpoint
+  checkpoint?: import("@contracts/analyzer-checkpoint").AnalysisCheckpoint,
+  onOriginal?: (asset: Asset, source: Blob, version: string) => void
 ) {
   const scope = requestScope ?? (await captureUploadRequestScope());
   const input = {
@@ -111,6 +112,7 @@ export async function analyzeMedia(
       });
       if (source.size !== asset.size)
         throw new Error(translateUi("A source file could not be downloaded. Reload your Library and try again."));
+      if (sourceVersion && !signal?.aborted) onOriginal?.(asset, source, sourceVersion);
       return source;
     }, signal, onProgress, (bytes, videoFrames, hasAudio) => {
       if (!sourceVersion || extractStyle) return;

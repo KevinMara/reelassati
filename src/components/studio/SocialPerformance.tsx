@@ -1,3 +1,4 @@
+import { SocialMetricDot } from "./SocialMetricDot";
 import { PublishedEditComparison } from "./LocalEditComparison";
 import { getUiLocale, useUiText } from "@/lib/i18n/ui";
 import { StudioSelect } from "@/components/ui/studio-select";
@@ -177,7 +178,7 @@ export function SocialPerformance() {
           <LineChart
             data={data}
             accessibilityLayer
-            margin={{ left: -15, right: 10 }}
+            margin={{ top: 6, left: -15, right: 10 }}
           >
             <CartesianGrid
               vertical={false}
@@ -202,6 +203,7 @@ export function SocialPerformance() {
               domain={[0, "auto"]}
             />
             <Tooltip
+              isAnimationActive={false}
               labelFormatter={day =>
                 new Date(`${String(day)}T00:00:00Z`).toLocaleDateString(
                   locale,
@@ -225,7 +227,7 @@ export function SocialPerformance() {
                 dataKey={metric}
                 stroke={COLORS[SOCIAL_METRICS.indexOf(metric)]}
                 strokeWidth={2.5}
-                dot={false}
+                dot={<SocialMetricDot />}
                 connectNulls={false}
                 isAnimationActive={false}
               />

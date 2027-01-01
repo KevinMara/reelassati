@@ -36,16 +36,37 @@ and the mandatory [GPAI training-content summary template](https://digital-strat
 
 ## Source-configurable routes
 
-| Route ID                   | Product operation                                                            | Service path             | Default model / configurable value                                                             | Test/production boundary                                                                                                                                                                                                  | Output and provenance expectation                                                                                                                                                                            |
-| -------------------------- | ---------------------------------------------------------------------------- | ------------------------ | ---------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `ROUTE-TEXT-OR-001`        | Script generation, edit planning, and other default structured text requests | OpenRouter               | `OPENROUTER_TEXT_MODEL`; fallback `moonshotai/kimi-k2.5`                                       | Official/default route when Kimi test mode is disabled.                                                                                                                                                                   | Record exact provider/model and invocation; mark final text; preserve script/edit provenance; provide detection; keep proposed edits reviewable rather than claiming they were applied.                      |
-| `ROUTE-TEXT-KIMI-TEST-001` | Same default text operations during owner-only subscription testing          | Direct Kimi Code service | `KIMI_CODE_MODEL`; fallback `k3-256k`                                                          | **Test-only.** Activated only when `KIMI_TEST_MODE=enabled`, only when no explicit model is selected. Must be disabled for the official route unless a separately approved architecture decision replaces this invariant. | Same system-level provenance, marking, detection, intended-use and review duties as the official route. Subscription access does not transfer REELassati's downstream responsibilities.                      |
-| `ROUTE-ANALYSIS-OR-001`    | Video analysis and reviewable edit suggestions                               | OpenRouter               | `OPENROUTER_ANALYSIS_MODEL`; selected default `moonshotai/kimi-k3`                             | Always OpenRouter, including while Kimi test mode is enabled.                                                                                                                                                             | Record analysis model/provider and input/output fingerprints; label scores as editorial rubric estimates, not predicted views; provenance on AI edit proposals; no automatic application.                    |
-| `ROUTE-TRENDS-KIMI-001`    | Weekly platform trend formats and credit-based custom trend research         | OpenRouter + web search  | `OPENROUTER_TREND_MODEL`; fallback `moonshotai/kimi-k2.5`                                      | Weekly refresh is system-scheduled and shared; every completed custom request reserves and consumes one product credit. No user-triggered shared refresh or free duplicate scan exists.                                   | Record exact model, scope, source URLs and invocation status; reject unverified URLs; separate observed evidence from hypotheses; refund failed custom reservations.                                         |
-| `ROUTE-STT-OR-001`         | Audio/video transcription                                                    | OpenRouter               | `OPENROUTER_STT_MODEL`; fallback `openai/whisper-large-v3-turbo`                               | Always OpenRouter.                                                                                                                                                                                                        | Record provider/model and provenance; distinguish transcription from verified fact; preserve original upload; apply output marking/detection analysis to final externally usable text.                       |
-| `ROUTE-TTS-OR-001`         | Synthetic speech generation                                                  | OpenRouter               | `OPENROUTER_TTS_MODEL`; fallback `minimax/speech-2.8-turbo`; voice from `OPENROUTER_TTS_VOICE` | Always OpenRouter.                                                                                                                                                                                                        | Record model and voice configuration; mark generated audio; detection path; preserve generated origin in R2/D1/workspace; require realistic synthetic-media and real-person/voice review before publication. |
-| `ROUTE-VIDEO-OR-001`       | Synthetic video generation                                                   | OpenRouter               | `OPENROUTER_VIDEO_MODEL`; fallback `kwaivgi/kling-v3.0-std`                                    | Always OpenRouter.                                                                                                                                                                                                        | Register stable job before provider submission; record actual model; final asset provenance and machine marking; detection; realistic-synthetic/deepfake review; public disclosure where required.           |
-| `ROUTE-PUBLISH-ZER-001`    | Connected-account publication, scheduling, and status reconciliation         | Zernio                   | No AI model                                                                                    | Production external distribution service; `ZERNIO_API_KEY`.                                                                                                                                                               | Immutable compliance review and exact disclosure-bearing payload must bind to the durable outbox intent; stable request ID; ambiguous outcome lock; reconciliation; no fabricated published state.           |
+Route map updated 1 January 2027. The [Worker policy](../../sites/model-policy.ts)
+selects the specialist column for the pilot account in `owner` mode and for
+eligible accounts in `all` mode. Set `previous` to restore the previous routes.
+The specialist names below are the exact identifiers from
+[model-plan.ts](../../contracts/model-plan.ts). New jobs choose one route at
+submission. Inspect the recorded model for queued jobs. The table describes
+code, not provider fulfillment or an approved change in audience.
+
+| Route ID | Operation | Specialist profile | Previous profile |
+|---|---|---|---|
+| `ROUTE-TEXT-OR-001` | Scripts, copy and support | `moonshotai/kimi-k3.2-flash` | Structured text uses `OPENROUTER_TEXT_MODEL` or `moonshotai/kimi-k2.5`. |
+| `ROUTE-TEXT-KIMI-TEST-001` | Historical direct Kimi Code experiment | Disabled | Test owner only, enabled explicitly, no explicit model and no edit planning. `KIMI_CODE_MODEL` defaults to `k3-256k`. |
+| `ROUTE-ANALYSIS-OR-001` | Footage and audiovisual observations | `qwen/qwen3.8-omni-flash` | `OPENROUTER_ANALYSIS_MODEL` or `moonshotai/kimi-k3`. |
+| `ROUTE-DIRECTION-OR-001` | Creative direction, Analyzer and shortlist second opinions on eligible footage | `google/gemini-4-neon` on standard interactive service | No separate director. |
+| `ROUTE-EDIT-OR-001` | Plan, revise and validate editable actions | `moonshotai/kimi-k3.2-flash` | `moonshotai/kimi-k3`. |
+| `ROUTE-EXPORT-OR-001` | Check an eligible export against the edit | `qwen/qwen3.8-omni-flash` | No specialist export check. |
+| `ROUTE-TRENDS-KIMI-001` | Trend research with web search | `moonshotai/kimi-k3.2-flash` | `OPENROUTER_TREND_MODEL` or `moonshotai/kimi-k2.5`. |
+| `ROUTE-STT-OR-001` | Hosted transcription | `elevenlabs/scribe-v3` | `elevenlabs/scribe-v2`. Local recognition and digital silence checks have separate provenance. |
+| `ROUTE-TTS-OR-001` | Narration by selected voice | New default `mistralai/voxtral-mini-tts-3-1`. Existing supported voices retain their route. | `elevenlabs/eleven-v4-turbo` or `minimax/speech-2.8-turbo` by [voice ID](../../contracts/voices.ts). |
+| `ROUTE-IMAGE-OR-001` | New image or explicitly enabled source edit | `meta/muse-image-2` or `google/gemini-nano-banana-3` respectively | `OPENROUTER_IMAGE_MODEL` or `qwen/qwen-image-3-pro` for standard generation. |
+| `ROUTE-VIDEO-OR-001` | Standard sound, controlled video and extension | `meta/muse-video-2`, `alibaba/happywan` and `bytedance/seedance-2.0` respectively | Supported `OPENROUTER_VIDEO_MODEL` required for a new standard order. `OPENROUTER_CONTINUITY_VIDEO_MODEL` or Seedance for compatible extensions. |
+| `ROUTE-MUSIC-OR-001` | New original instrumental | `google/lyria-3-clip-preview` through 30 s, `google/lyria-4` beyond | Short mode only. |
+| `ROUTE-EFFECTS-OR-001` | New sound effect | `bytedance-seed/seed-audio-1-5` | `bytedance-seed/seed-audio-1-0`. |
+| `ROUTE-PUBLISH-ZER-001` | Connected-account publication, scheduling and status reconciliation | Zernio | Same external distribution service. No AI model. |
+
+All hosted AI entries above use OpenRouter except the explicitly isolated
+Kimi Code experiment. A provider selection filter is a request constraint.
+The invoked model, provider response, generation receipt, account hold and
+delivered file are distinct evidence. Use the [pilot procedure](../qa/MODEL_ROLLOUT.md).
+Review the PE checklist per route. Actual user media and private invoices
+stay out of this register.
 
 ## Provider evidence packet
 
@@ -94,8 +115,8 @@ remain technically unsettled.
 
 ## Routing invariants
 
-1. Kimi test mode applies only to default text requests lacking an explicit
-   model argument.
+1. Kimi test mode is restricted to the designated test owner on the previous
+   profile for default, non-editing text requests with no explicit model.
 2. Analysis, transcription, speech, and video remain on their explicit
    OpenRouter routes while test mode is enabled.
 3. Test mode off restores OpenRouter for default text generation.
@@ -132,13 +153,22 @@ Complete without secret values:
 Release/version:
 Policy version:
 Environment/audience:
+REEL_MODEL_ROLLOUT setting and verified account cohort:
+REEL_IMAGE_EDITS status:
 KIMI_TEST_MODE enabled: yes/no
 ROUTE-TEXT-OR-001 actual model:
 ROUTE-TEXT-KIMI-TEST-001 actual model or disabled:
 ROUTE-ANALYSIS-OR-001 actual model:
+ROUTE-DIRECTION-OR-001 actual model, tier and evidence type:
+ROUTE-EDIT-OR-001 actual model, effort and repairs:
+ROUTE-EXPORT-OR-001 actual model and reviewed movie identity:
+ROUTE-TRENDS-KIMI-001 actual model and search path:
 ROUTE-STT-OR-001 actual model:
 ROUTE-TTS-OR-001 actual model and voice:
+ROUTE-IMAGE-OR-001 actual generation or editing model:
 ROUTE-VIDEO-OR-001 actual model:
+ROUTE-MUSIC-OR-001 actual model and duration:
+ROUTE-EFFECTS-OR-001 actual model and duration:
 ROUTE-PUBLISH-ZER-001 enabled: yes/no
 Provider evidence revision/date:
 Marking/detection test revision:

@@ -1,8 +1,15 @@
+import { VIDEO_DELIVERY_MISMATCH } from "./video-controls";
 import { describe, expect, it } from "vitest";
 import { editorFailureMessage, editorRateLimitRetryAt, REFERENCE_UNAVAILABLE } from "./editor-errors";
 import { exactProblems } from "./literal-command";
 
 describe("editor failure copy", () => {
+  it("retains the exact video delivery warning across reopen without exposing details", () => {
+    const reason = editorFailureMessage(new Error(VIDEO_DELIVERY_MISMATCH));
+    expect(reason).toBe(VIDEO_DELIVERY_MISMATCH);
+    expect(editorFailureMessage(reason)).toBe(reason);
+    expect(editorFailureMessage(reason + " private details")).not.toContain("private");
+  });
   it("localizes the reason on older reference errors without inferring any charge", () => {
     const reason = editorFailureMessage("A reference file is not available in this workspace.");
     expect(reason).toBe(REFERENCE_UNAVAILABLE);

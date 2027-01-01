@@ -142,12 +142,12 @@ describe("encoded output verification", () => {
   };
   it("checks the complete encoded mix separately from picture, including WebM tags",()=>{
     const check=(...audio:unknown[])=>verifyExportMetadata({...probe,streams:[...probe.streams,...audio]}, {...expected,requireMix:true});
-    const sound={codec_type:"audio",duration:"10.0"};
+    const sound={codec_type:"audio",duration:"10.0",sample_rate:"48000",channels:2};
     expect(check(sound)).toMatchObject({duration:10.027});
-    expect(check({codec_type:"audio",tags:{DURATION:"00:00:10.014000000"}})).toMatchObject({duration:10.027});
+    expect(check({...sound,duration:undefined,tags:{DURATION:"00:00:10.014000000"}})).toMatchObject({duration:10.027});
     expect(()=>check()).toThrow();
     expect(()=>check(sound,sound)).toThrow();
-    for (const bad of [{duration:"9.8"},{duration:"NaN"},{duration:undefined},{start_time:1,duration:"9"}])
+    for (const bad of [{channels:1},{sample_rate:"44100"},{duration:"9.8"},{duration:"NaN"},{duration:undefined},{start_time:1,duration:"9"}])
       expect(()=>check({...sound,...bad})).toThrow();
   });
   it("returns actual encoded duration, allowing normal frame/audio packet rounding", () => {

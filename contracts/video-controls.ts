@@ -1,3 +1,6 @@
+export const VIDEO_DELIVERY_MISMATCH =
+  "We couldn’t verify the requested video format, length and audio. No video was saved.";
+
 /** The public URL is passed to the generator. Do not fetch it on behalf of
  * the caller. A provider can still reject an expired or inaccessible URL. */
 export function frameUrlError(value: string) {

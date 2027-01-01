@@ -68,6 +68,7 @@ const searches = () =>
   );
 const operation = (id: string, sourceIn?: number): EditOperation => ({
   id,
+  status: "proposed",
   type: "broll",
   label: "Illustration",
   reason: "Clarify the object",

@@ -41,6 +41,29 @@ afterEach(() => {
 
 describe("platform API transport", () => {
   it.each([
+    ["released", "failed", 1],
+    ["reserved", "failed", 0],
+    ["absent", "failed", 0],
+    ["invalid", "failed", 0],
+    ["released", "in_progress", 0],
+    ["settled", "completed", 1],
+  ])("refreshes the header after a video poll with %s and %s", async (status, outcome, expected) => {
+    const dispatchEvent = vi.fn();
+    vi.stubGlobal("window", { dispatchEvent, location: { origin: "https://studio.example" } });
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({
+      job: { id: "local-job", status: outcome },
+      ...(status === "absent" ? {} : { creditReceipt: {
+        id: status === "invalid" ? "" : "hold",
+        status: status === "invalid" ? "released" : status,
+        credits: status === "settled" ? 170 : 0,
+      } }),
+    })));
+    await platformApi.videoJob("local-job");
+    expect(dispatchEvent).toHaveBeenCalledTimes(expected as number);
+    if (expected) expect(dispatchEvent.mock.calls[0][0].type).toBe("reelassati:credits-changed");
+  });
+
+  it.each([
     ["auto", false], ["auto", true], ["chat", false], ["chat", true],
   ] as const)("preserves a cut-short %s plan and its receipt without replay (streamed %s)", async (kind, streamed) => {
     const creditReceipt = { id: "planner", credits: 0, status: "released" };

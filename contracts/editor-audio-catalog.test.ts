@@ -1,3 +1,5 @@
+import { projectFromEditBlueprint } from "./edit-template-blueprint";
+import { normalizeGraphic } from "./motion-graphics";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
@@ -18,14 +20,15 @@ function sound(id: string) {
   return editorAudioCatalog.find(entry => entry.id === id)!;
 }
 
-function projectAt(start: number) {
-  return {
-    id: "edit",
+function projectAt(start: number): EditProject {
+  return projectFromEditBlueprint({
+    version: 1,
+    aspectRatio: "9:16",
     duration: 60,
     transcript: [],
     clips: [
       {
-        id: "source",
+        id: "source", color: "#334455",
         assetId: "video",
         label: "Video",
         track: "video",
@@ -37,14 +40,15 @@ function projectAt(start: number) {
       },
       {
         id: "confirmation",
-        track: "graphics",
+        track: "overlay",
+        color: "#334455", inPoint: 0, outPoint: 1, locked: false,
         label: "Confirmation",
         start,
         duration: 1,
-        graphic: { text: "Saved" },
+        graphic: normalizeGraphic({kind:"text", text: "Saved"}),
       },
     ],
-  } as EditProject;
+  }, "edit", "Catalog timing");
 }
 
 function sceneCue(id: string, start: number, align = "peak") {

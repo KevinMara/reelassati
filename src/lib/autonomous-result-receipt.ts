@@ -342,7 +342,7 @@ export function savedAutoEditPlan(
   if (suffix) {
     const prefix = text.slice(0, -suffix.length);
     // Only the exact count followed by a single fixed note is server copy.
-    const count = /^Prepared ([1-9]\d*) changes\. $/.exec(prefix)?.[1];
+    const count = prefix === "Prepared 1 change. " ? "1" : /^Prepared ([1-9]\d*) changes\. $/.exec(prefix)?.[1];
     const label = count && ui("Prepared changes");
     plan = label && label !== "Prepared changes"
       ? `${label} (${count}) · ${ui(suffix)}`

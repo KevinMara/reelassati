@@ -132,12 +132,14 @@ export function AnalysisReview({
   audience,
   sourceAudio,
   onMeasureSourceAudio,
+  onCancelSourceAudio,
 }: {
   asset: Asset;
   result: Result;
   audience?: AudienceResponse;
   sourceAudio?: AnalyzerSourceAudio | "measuring" | "unavailable" | "unsaved";
   onMeasureSourceAudio?: () => void;
+  onCancelSourceAudio?: () => void;
 }) {
   const { t: ui } = useTranslation("ui");
   const roleName = (role: VideoRole) =>
@@ -408,11 +410,11 @@ export function AnalysisReview({
           <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
             <button
               type="button"
-              onClick={onMeasureSourceAudio}
-              disabled={sourceAudio === "measuring" || measuredAudio}
+              onClick={onCancelSourceAudio ?? onMeasureSourceAudio}
+              disabled={(sourceAudio === "measuring" && !onCancelSourceAudio) || measuredAudio}
               className="rounded border border-border px-2 py-1 text-start disabled:opacity-60"
             >
-              {ui(sourceAudio === "measuring" ? "Loading" : "Measure source audio")}
+              {ui(onCancelSourceAudio ? "Cancel" : sourceAudio === "measuring" ? "Loading" : "Measure source audio")}
             </button>
             <span role="status" className="text-muted-foreground">
               {sourceAudio === "unavailable" && ui("Waveform unavailable")}

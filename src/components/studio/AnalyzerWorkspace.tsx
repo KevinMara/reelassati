@@ -15,9 +15,10 @@ import {
   type AnalyzerOptimization,
   type AnalyzerSourceAudio,
 } from "@contracts/analyzer-report";
-import type { Asset } from "@contracts/workspace";
+import type { Asset, EditProject } from "@contracts/workspace";
 import type { platformApi } from "@/lib/platform-api";
-import { useUiText } from "@/lib/i18n/ui";
+import { useUiText, getUiLocale } from "@/lib/i18n/ui";
+import { linkedAnalyzerProjects } from "@/lib/analyzer-project";
 import { AnalysisReview } from "./AnalysisReview";
 
 type Result = Awaited<ReturnType<typeof platformApi.analyzeVideo>>;
@@ -35,8 +36,10 @@ export function AnalyzerWorkspace({
   result,
   platform,
   onCreateProject,
+  projects,
   initialSourceAudio,
   onSaveSourceAudio,
+  onMeasureLargeAudio,
   sourceSpeech,
   onTranscribe,
   initialAudience,
@@ -45,12 +48,15 @@ export function AnalyzerWorkspace({
   asset: Asset;
   result: Result;
   platform: string;
+  projects?: readonly EditProject[];
   onCreateProject: (
     optimization: AnalyzerOptimization,
     speech?: SourceSpeech,
+    destination?: { open: string } | "new",
   ) => Promise<string | undefined>;
   initialSourceAudio?: AnalyzerSourceAudio;
   onSaveSourceAudio: (audio: AnalyzerSourceAudio, signal: AbortSignal) => Promise<void>;
+  onMeasureLargeAudio?: (signal: AbortSignal) => Promise<{duration: number; peaks: Float32Array}>;
   sourceSpeech?: SourceSpeech;
   onTranscribe: (signal: AbortSignal, progress: (stage: string) => void) => Promise<void>;
   initialAudience?: AudienceResponse;
@@ -71,6 +77,7 @@ export function AnalyzerWorkspace({
   const [sourceAudio, setSourceAudio] = useState(initialSourceAudio);
   const [audioStatus, setAudioStatus] = useState<"measuring" | "unavailable" | "unsaved">();
   const audioRequest = useRef<AbortController | null>(null);
+  const [canCancelAudio, setCanCancelAudio] = useState(false);
   const [source, setSource] = useState("");
   const [period, setPeriod] = useState("");
   const [views, setViews] = useState("");
@@ -95,13 +102,17 @@ export function AnalyzerWorkspace({
     const request = new AbortController();
     audioRequest.current = request;
     setAudioStatus("measuring");
+    setCanCancelAudio(true);
     let saving = false;
     try {
-      const { timelineWaveform } = await import("@/lib/timeline-media");
-      const { duration, peaks } = await timelineWaveform(asset, request.signal, "analyzer");
+      const { timelineWaveform, TIMELINE_MEDIA_LIMITS } = await import("@/lib/timeline-media");
+      const { duration, peaks } = onMeasureLargeAudio && asset.size > TIMELINE_MEDIA_LIMITS.videoBytes
+        ? await onMeasureLargeAudio(request.signal)
+        : await timelineWaveform(asset, request.signal, "analyzer");
       request.signal.throwIfAborted();
       const measurement = measureAnalyzerSourceAudio(asset.id, duration, peaks);
       saving = true;
+      setCanCancelAudio(false);
       await onSaveSourceAudio(measurement, request.signal);
       request.signal.throwIfAborted();
       setSourceAudio(measurement);
@@ -111,7 +122,10 @@ export function AnalyzerWorkspace({
       if (!request.signal.aborted)
         setAudioStatus(saving ? "unsaved" : "unavailable");
     } finally {
-      if (audioRequest.current === request) audioRequest.current = null;
+      if (audioRequest.current === request) {
+        audioRequest.current = null;
+        setCanCancelAudio(false);
+      }
     }
   }
   async function recognizeSpeech() {
@@ -161,11 +175,25 @@ export function AnalyzerWorkspace({
   const tooManyActions = optimization.brief.length > AUTO_EDIT_DETAIL_LIMIT;
   const projectScope = JSON.stringify([asset.id, platform, sourceSpeech?.provenance?.recordId,
     experiment, optimization.selection, optimization.brief]);
-  const projectId = createdProject?.scope === projectScope ? createdProject.id : "";
+  const projectId = !projects && createdProject?.scope === projectScope ? createdProject.id : "";
+  const matches = useMemo(() => linkedAnalyzerProjects(projects ?? [], asset, platform, optimization, sourceSpeech),
+    [projects, asset, platform, optimization, sourceSpeech]);
   function setProjectId(id: string) {
     setCreatedProject(id ? { id, scope: projectScope } : undefined);
   }
   const cannotCreate = busy || pendingEvidence || noSelection || tooManyActions;
+  async function openEdit(destination?: { open: string } | "new") {
+    setBusy(true);
+    try {
+      const selected = projectId || await onCreateProject(optimization, sourceSpeech, destination);
+      if (selected) {
+        setProjectId(selected);
+        navigate(`/dashboard/edit?project=${encodeURIComponent(selected)}&optimize=1`);
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
   return (
     <div className="space-y-5">
       <AnalysisReview
@@ -174,6 +202,12 @@ export function AnalyzerWorkspace({
         audience={audience}
         sourceAudio={audioStatus ?? sourceAudio}
         onMeasureSourceAudio={() => void measureSourceAudio()}
+        onCancelSourceAudio={canCancelAudio ? () => {
+          audioRequest.current?.abort();
+          audioRequest.current = null;
+          setCanCancelAudio(false);
+          setAudioStatus(undefined);
+        } : undefined}
       />
       <details className="rounded-2xl border border-border bg-surface p-5 text-sm">
         <summary className="cursor-pointer font-semibold">
@@ -397,32 +431,40 @@ export function AnalyzerWorkspace({
               {ui("Optimize this video")}
             </h2>
             <p className="mt-2 max-w-2xl text-sm text-foreground/65">
-              {ui("Open a separate edit with these recommendations.")}
+              {matches.length ? ui("Saved projects") : ui("Open a separate edit with these recommendations.")}
             </p>
             {experiment && <ExperimentNote experiment={experiment} disabled={busy} optimizationOnly outcome={comparison} />}
           </div>
-          <button
-            type="button"
-            disabled={cannotCreate}
-            onClick={async () => {
-              setBusy(true);
-              try {
-                const id = projectId || (await onCreateProject(optimization, sourceSpeech));
-                if (id) {
-                  setProjectId(id);
-                  navigate(
-                    `/dashboard/edit?project=${encodeURIComponent(id)}&optimize=1`
-                  );
-                }
-              } finally {
-                setBusy(false);
-              }
-            }}
-            className="ai-magic inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-medium disabled:opacity-40"
-          >
-            <Sparkles className="h-4 w-4" />
-            {ui(busy ? "Saving…" : "Optimize this video")}
-          </button>
+          {matches.length ? (
+            <div className="w-full space-y-2">
+              {matches.map(project => (
+                <button key={project.id} type="button" disabled={cannotCreate}
+                  onClick={() => void openEdit({ open: project.id })}
+                  className="flex w-full flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-background px-4 py-2.5 text-start text-sm disabled:opacity-40">
+                  <span className="min-w-0 break-words">
+                    <strong>{project.title}</strong>
+                    <span className="block text-xs text-muted-foreground" dir="auto">
+                      {new Date(project.updatedAt).toLocaleString(getUiLocale())} · {project.duration.toFixed(2)}s
+                      {matches.length > 1 && ` · ${project.id.slice(0, 8)}`}
+                    </span>
+                  </span>
+                  <span className="inline-flex items-center gap-2 font-medium">
+                    {ui("Open in Edit")} <ArrowRight className="h-4 w-4" />
+                  </span>
+                </button>
+              ))}
+              <button type="button" disabled={cannotCreate} onClick={() => void openEdit("new")}
+                className="rounded-lg border border-border px-4 py-2.5 text-sm disabled:opacity-40">
+                {ui("Create optimization project")}
+              </button>
+            </div>
+          ) : (
+            <button type="button" disabled={cannotCreate} onClick={() => void openEdit()}
+              className="ai-magic inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-medium disabled:opacity-40">
+              <Sparkles className="h-4 w-4" />
+              {ui(busy ? "Saving…" : "Optimize this video")}
+            </button>
+          )}
         </div>
         {tooManyActions && (
           <p role="alert" className="mt-3 text-sm text-destructive">
@@ -539,7 +581,7 @@ export function AnalyzerWorkspace({
               >
                 {ui("Download analysis")}
               </button>
-              {projectId ? (
+              {matches.length ? null : projectId ? (
                 <Link
                   to={`/dashboard/edit?project=${encodeURIComponent(projectId)}&optimize=1`}
                   className="inline-flex items-center gap-2 rounded-lg bg-primary px-4 py-2.5 text-sm font-medium text-primary-foreground"
@@ -554,7 +596,7 @@ export function AnalyzerWorkspace({
                   onClick={async () => {
                     setBusy(true);
                     try {
-                      const id = await onCreateProject(optimization, sourceSpeech);
+                      const id = await onCreateProject(optimization, sourceSpeech, "new");
                       if (id) setProjectId(id);
                     } finally {
                       setBusy(false);

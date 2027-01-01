@@ -3,6 +3,7 @@ import type {
   EditProject,
   WorkspaceDocument,
 } from "../contracts/workspace";
+import { planningReviewMatchesHandoff } from "../contracts/planning-review";
 import type {
   SubmittedReview,
   PlanningReviewFact,
@@ -92,7 +93,9 @@ export async function verifiedPlanningMovie(
     original.kind !== "video" ||
     original.size <= MAX_AI_MEDIA_BYTES ||
     !original.duration ||
-    !original.createdAt
+    !original.createdAt ||
+    JSON.stringify(saved.analyzerOptimization) !== JSON.stringify(project.analyzerOptimization) ||
+    !planningReviewMatchesHandoff(project, original, copy.recordId)
   )
     return;
   const placements = sameFootage(project, original);

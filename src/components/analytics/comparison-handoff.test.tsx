@@ -138,6 +138,28 @@ describe("workspace-local comparison handoff", () => {
     expect(preview("instagram")).toContain("Hypothesis only");
   });
 
+  it("keeps the Coach checkbox choice on refresh only for its active handoff", () => {
+    const session = createComparisonSession();
+    const route = linkTo("coaching");
+    const destination = route.pathname + route.search;
+    session.send("local", destination, result);
+    session.setIncluded(route, false);
+    session.visit(route);
+    session.setIncluded(linkTo("coaching", "stale"), true);
+    expect(renderCoach(session)).toContain("Hypothesis only");
+    expect(renderCoach(session)).not.toContain("Above median");
+    expect(session.included(route)).toBe(false);
+    session.setIncluded(route, true);
+    expect(renderCoach(session)).toContain("Above median");
+    session.setIncluded(route, false);
+    session.send("next", destination, result);
+    expect(renderCoach(session, linkTo("coaching", "next"))).toContain("Above median");
+    expect(renderCoach(session, route)).toContain("Hypothesis only");
+    session.clear();
+    expect(session.included(route)).toBe(true);
+    expect(session.read(route)).toBeUndefined();
+  });
+
   it("drops the result on opt-out, stale routes, account change, new tab and reload", () => {
     const session = createComparisonSession();
     const destination = "/dashboard/coaching?experiment=payoff";

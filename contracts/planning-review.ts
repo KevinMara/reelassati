@@ -1,3 +1,26 @@
+import type { Asset, EditProject } from "./workspace";
+
+/** An Optimize handoff stays bound to its own review. Older broad handoffs
+ * have no reliable report identity and continue to use stills only. */
+export function planningReviewMatchesHandoff(
+  project: Pick<EditProject, "analyzerOptimization" | "platform">,
+  asset: Pick<Asset, "id" | "duration">,
+  recordId: string
+): boolean {
+  const request = project.analyzerOptimization;
+  if (!request) return true;
+  const bound = request.selection ?? request.experiment;
+  return Boolean(
+    request.version === 1 &&
+    request.assetId === asset.id &&
+    request.sourceDuration === asset.duration &&
+    typeof request.brief === "string" && request.brief.trim() &&
+    !(request.selection && request.experiment) &&
+    recordId && (request.reportRecordId ?? bound?.recordId) === recordId &&
+    (!bound || (bound.platform === project.platform && bound.recordId === recordId))
+  );
+}
+
 /** The same short-lived MP4 used for full-source analysis can travel in
  * the planning request. This is separate from edit JSON and export assets.
  * Nothing here makes a browser-supplied movie authoritative. */

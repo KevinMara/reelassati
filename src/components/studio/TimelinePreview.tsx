@@ -54,6 +54,7 @@ import {
   isShortPreviewEffect,
   nativeGraphicRuns,
   nativeGraphicsAt,
+  parkPreviewCue,
   previewCueInFlight,
   previewCueTiming,
   previewMediaAt,
@@ -76,6 +77,8 @@ function MediaLayer({
   trackGain = 1,
   waitingForMedia = false,
   attachMedia,
+  singleClock = false,
+  runEnd,
   cueClock,
   originalPicture = false,
   transitionRate,
@@ -91,6 +94,8 @@ function MediaLayer({
   trackGain?: number;
   waitingForMedia?: boolean;
   attachMedia?: AttachTimelineMedia;
+  singleClock?: boolean;
+  runEnd: number;
   cueClock?: PreviewCueClock;
   originalPicture?: boolean;
   transitionRate?: number;
@@ -104,6 +109,7 @@ function MediaLayer({
   const previousSeek = useRef(seekVersion);
   const attack = useRef<{ start: number; at: number; epoch: number } | undefined>(undefined);
   const primed = useRef<TimelineClip | undefined>(undefined);
+  const parked = useRef<ReturnType<typeof parkPreviewCue>>(undefined);
   const transportRef = useRef<
     ReturnType<typeof createPreviewMediaTransport> | undefined
   >(undefined);
@@ -207,17 +213,28 @@ function MediaLayer({
               gain.linearRampToValueAtTime(point.gain, now + point.after);
         // An explicitly shortened sound must stop at its real edge even
         // when the next animation frame arrives late.
-        if (run && effect) gain.setValueAtTime(0, now + remaining);
+        if (run && effect) {
+          gain.setValueAtTime(0, now + remaining);
+          // A stopped audition or an earlier source role can leave this
+          // gate closed. Only actual playback can reopen it.
+          gainRef.current.gate.gain.value = 1;
+        }
         if (run) void previewAudioContext?.resume().catch(() => undefined);
       } else media.volume = Math.min(1, audioMixAt(clip, sample, trackGain).gain);
       media.muted = pausedCue || (!active && !fire) || !!clip.muted || waitingForMedia;
+      // A companion picture can seek while this decoder is paused.
+      // Keep its cursor until playback resumes or the user moves it.
+      const held = parked.current;
+      const keep = held && effect && active && !forceSeek &&
+        sample === held.time && media.currentTime === held.position && media.paused && ready;
+      if ((run && !waitingForMedia) || !keep) parked.current = undefined;
       transportRef.current?.sync(
-        sourceTime,
+        keep ? held.position : sourceTime,
         clip.speed ?? 1,
         run && !media.error,
         forceSeek,
         waitingForMedia,
-        !!attachMedia
+        !!attachMedia && singleClock
       );
     };
     const load = () => sync(fired);
@@ -246,12 +263,27 @@ function MediaLayer({
     effect,
     waitingForMedia,
     attachMedia,
+    singleClock,
     cueClock,
   ]);
   useLayoutEffect(() => {
-    if (playing && active && ref.current && attachMedia)
-      return attachMedia(ref.current, clip.inPoint, gainRef.current?.gate);
-  }, [playing, active, attachMedia, clip.inPoint, seekVersion, asset.url]);
+    if (!effect) return;
+    const release = cueClock?.watchGate?.(() => gainRef.current?.gate, time => {
+      const media = ref.current;
+      if (media && gainRef.current) parked.current = parkPreviewCue(media, clip, asset, time);
+    });
+    return () => {
+      parked.current = undefined;
+      release?.();
+    };
+  }, [effect, cueClock, clip, asset, trackGain]);
+  const clockIn = singleClock ? clip.inPoint : 0;
+  useLayoutEffect(() => {
+    if (playing && active && !effect && ref.current && attachMedia)
+      return attachMedia(ref.current, clockIn, gainRef.current?.gate, {
+        end: runEnd, shared: !singleClock,
+      });
+  }, [playing, active, effect, attachMedia, clockIn, runEnd, singleClock, seekVersion, asset.url]);
   const opacity = Math.min(
     1,
     clip.fadeIn ? elapsed / clip.fadeIn : 1,
@@ -595,7 +627,10 @@ export function TimelinePreview({
   );
   // Muting one slice must not stop a continuous decoder between audible slices.
   const continuousRuns = useMemo(
-    () => new Set(mediaRuns.filter(run => run.clips.length > 1).map(run => run.key)),
+    () => new Map(mediaRuns.filter(run => run.clips.length > 1).map(run => {
+      const last = run.clips[run.clips.length - 1];
+      return [run.key, last.start + last.duration] as const;
+    })),
     [mediaRuns]
   );
   const graphicRuns = useMemo(
@@ -914,11 +949,12 @@ export function TimelinePreview({
                 playing={enabled && playing && mediaActive && !nativePreview.blocked}
                 waitingForMedia={shownReadiness !== "ready"}
                 cueClock={layerClock}
-                attachMedia={mediaActive && project.clips.length === 1 &&
-                  sourceProject.clips.length === 1 && clip.start === 0 &&
-                  clip.duration === project.duration && (clip.speed ?? 1) === 1 &&
-                  (asset.kind === "video" || asset.kind === "audio")
+                attachMedia={mediaActive && (asset.kind === "video" || asset.kind === "audio")
                   ? attachMedia : undefined}
+                runEnd={continuousRuns.get(key) ?? clip.start + clip.duration}
+                singleClock={project.clips.length === 1 &&
+                  sourceProject.clips.length === 1 && clip.start === 0 &&
+                  clip.duration === project.duration && (clip.speed ?? 1) === 1}
                 active={enabled && mediaActive}
                 seekVersion={seekVersion}
                 originalPicture={peek.active && mediaActive && clip.id === selectedClipId}

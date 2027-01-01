@@ -8,19 +8,44 @@ import { buildSync } from "esbuild";
 
 const root = resolve(import.meta.dirname, "..");
 const { outputFiles } = buildSync({
-  entryPoints: [resolve(root, "contracts/editor-audio-catalog.ts")],
+  stdin: {
+    contents: 'export * from "./contracts/editor-audio-catalog"; export { accentWindow } from "./sites/accent-windows";',
+    resolveDir: root,
+  },
   platform: "node",
   bundle: true,
   format: "esm",
   write: false,
 });
-const { editorAudioCatalog, catalogSoundPeaks, catalogAttackFrame } = await import(
+const { editorAudioCatalog, catalogSoundPeaks, catalogAttackFrame, accentWindow } = await import(
   "data:text/javascript;base64," +
     Buffer.from(outputFiles[0].contents).toString("base64")
 );
 
 const rate = 48000;
-function measure(file, attack) {
+// Stereo RMS after the default timeline fades. An attack can be quieter than a second larger hit.
+// Compare every 20 ms window, keeping the maximum. Use the actual 48 kHz media clock.
+function loudestWindow(pcm, duration) {
+  const count = Math.round(duration * rate);
+  const windowSize = rate / 50;
+  if (pcm.length < 8 * count) throw Error("Incomplete effect");
+  const power = new Float64Array(count);
+  let frame = 0, max = 0, sum = 0;
+  for (let i = 0; i < count; i++) {
+    const l = pcm.readFloatLE(i * 8), r = pcm.readFloatLE(i * 8 + 4);
+    const fade = Math.min(1, i / (rate * 0.015)) * Math.min(1, (count - i) / (rate * 0.04));
+    power[i] = ((l * l + r * r) / 2) * fade * fade;
+    sum += power[i];
+    if (i >= windowSize) sum -= power[i - windowSize];
+    if (i + 1 >= windowSize && sum > max) {
+      frame = i + 1 - windowSize;
+      max = sum;
+    }
+  }
+  return [frame, Math.round(1000 * 10 * Math.log10(max / windowSize)) / 1000];
+}
+
+function measure(file, attack, entry) {
   const pcm = execFileSync(
     "ffmpeg",
     [
@@ -42,6 +67,14 @@ function measure(file, attack) {
     ],
     { maxBuffer: 64 * 1024 * 1024, windowsHide: true }
   );
+  if (entry.duration <= 1) {
+    const expected = accentWindow(entry);
+    const [frame, db] = loudestWindow(pcm, entry.duration);
+    if (process.argv.includes("--print"))
+      console.log(`["${entry.sha256}", [${entry.duration}, ${frame}, ${db}]], // ${entry.id}`);
+    if (!expected || expected.frame !== frame || expected.rmsDbfs !== db)
+      throw new Error(`The loudest 20 ms changed for ${entry.id} (frame ${frame}, ${db} dBFS)`);
+  }
   const samples = new Float32Array(pcm.length / 8);
   let peak = 0;
   for (let i = 0; i < samples.length; i++) {
@@ -69,7 +102,7 @@ for (const entry of effects) {
   const file = resolve(root, "public/shared-assets/audio", entry.file);
   const hash = createHash("sha256").update(readFileSync(file)).digest("hex");
   if (hash !== entry.sha256) throw new Error(`File changed: ${entry.file}`);
-  const measured = measure(file, catalogAttackFrame(entry));
+  const measured = measure(file, catalogAttackFrame(entry), entry);
   const { peakSeconds, nearPeakSeconds } = catalogSoundPeaks(entry);
   const expected = [peakSeconds, nearPeakSeconds]
     .filter(seconds => seconds !== undefined)
@@ -85,5 +118,5 @@ for (const entry of effects) {
 }
 if (!process.exitCode)
   console.log(
-    `Verified ${effects.length} CC0 files and peak positions at ${rate} Hz.`
+    `Verified ${effects.length} CC0 files and peak positions at ${rate} Hz, including ${effects.filter(e => e.duration <= 1).length} short effect windows.`
   );

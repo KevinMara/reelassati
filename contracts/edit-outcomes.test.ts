@@ -221,7 +221,7 @@ describe("owner-only published outcomes", () => {
     "foreign workspace": x =>
       (x.workspace.profile.email = "changed@example.com"),
     "missing project": x => (x.workspace.projects = []),
-    "only a local render": x => delete x.version.delivery.asset,
+    "only a local render": x => Reflect.deleteProperty(x.version.delivery, "asset"),
     "altered export": x => x.workspace.assets[1].size++,
     "another asset": x => (x.workspace.posts[0].mediaAssetId = "raw"),
     "download never saved": x => delete x.workspace.assets[1].timelineExport,

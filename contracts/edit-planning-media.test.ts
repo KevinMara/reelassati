@@ -1,23 +1,34 @@
 import { describe, expect, it } from "vitest";
+import { AI_PROVENANCE_SCHEME, AI_COMPLIANCE_POLICY_VERSION } from "./compliance";
 import { editPlanningMedia } from "./edit-planning-media";
 import type { Asset, EditProject } from "./workspace";
 
 describe("edit planning Library context", () => {
   it("uses the newest factual review and excludes unavailable files and private URLs", () => {
-    const assets = [
+    const uploaded = { createdAt: "2026-10-10", url: "/private", size: 1024 };
+    const assets: Asset[] = [
       {
+        ...uploaded, contentType: "video/mp4",
         id: "demo",
         name: "Product.mp4",
         kind: "video",
         status: "ready",
         duration: 9,
         url: "https://private.example/token",
-        provenance: { token: "private" },
+        provenance: {
+          recordId: "protected-record", origin: "ai-generated", operation: "video-generation",
+          provider: "private-provider", model: "private-model", generatedAt: uploaded.createdAt,
+          policyVersion: AI_COMPLIANCE_POLICY_VERSION,
+          marking: {
+            scheme: AI_PROVENANCE_SCHEME, method: "signed-record+sha256-fingerprint",
+            status: "pending", publicToken: "private-token",
+          },
+        },
       },
-      { id: "image", name: "Still.png", kind: "image", status: "ready" },
-      { id: "failed", kind: "video", status: "failed" },
-      { id: "script", kind: "script", status: "ready" },
-    ] as Asset[];
+      { ...uploaded, id: "image", name: "Still.png", contentType: "image/png", kind: "image", status: "ready" },
+      { ...uploaded, id: "failed", name: "Failed.mp4", contentType: "video/mp4", kind: "video", status: "failed" },
+      { ...uploaded, id: "script", name: "Notes", contentType: "text/plain", kind: "script", status: "ready" },
+    ];
     const projects = [
       {
         sourceReviews: [
@@ -57,5 +68,7 @@ describe("edit planning Library context", () => {
     expect(serialized).not.toContain("Private unrelated");
     expect(serialized).not.toContain("Invent a product claim");
     expect(serialized).not.toContain("provenance");
+    expect(serialized).not.toContain("private-token");
+    expect(serialized).not.toContain("protected-record");
   });
 });

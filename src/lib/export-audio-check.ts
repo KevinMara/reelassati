@@ -1,6 +1,38 @@
 export const exportAudioCheckFilter =
   "astats=measure_perchannel=none:measure_overall=Peak_level+Number_of_samples";
 
+/** Count frames and stereo sample pairs during the existing verification
+ * decode. A middle packet loss can keep both end timestamps, the peak and a
+ * successful decoder exit. Intentional silence still has a full sample clock.
+ * This is a completeness check on the encoded tracks, not a loudness test. */
+export function decodedExportMatches(
+  lines: readonly string[],
+  expected: { duration: number; frameRate: number }
+): boolean {
+  let frames: number | undefined, samples: number | undefined;
+  for (const line of lines) {
+    // Only the final FFmpeg null-muxer summary belongs to this decode.
+    const picture = /^frame=\s*(\d+)\s+fps=.*\bLsize=N\/A(?:\s|$)/.exec(line);
+    if (picture) {
+      if (frames !== undefined) return false;
+      frames = Number(picture[1]);
+    }
+    const audio = /^\[Parsed_astats_[^\]]*\] Number of samples: (\d+)\s*$/.exec(line);
+    if (audio) {
+      if (samples !== undefined) return false;
+      samples = Number(audio[1]);
+    }
+  }
+  // An endpoint can land between two video frames. The last compressed
+  // audio packet can extend the decoded 48 kHz bed by up to 1,023 samples.
+  const pictures = expected.duration * expected.frameRate;
+  const pairs = Math.round(expected.duration * 48_000);
+  return frames !== undefined && frames > 0 &&
+    frames >= Math.floor(pictures + 1e-6) && frames <= Math.ceil(pictures - 1e-6) &&
+    samples !== undefined && samples > 0 &&
+    samples >= pairs - 1 && samples <= pairs + 1024;
+}
+
 /** Read the sample peak from the verification decode of the encoded file. */
 export function exportAudioPeak(lines: readonly string[]): number | undefined {
   let peak: number | undefined;

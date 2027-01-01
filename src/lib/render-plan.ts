@@ -433,8 +433,13 @@ export function buildRenderPlan(
     );
     visual = "encoded";
   }
+  // A graph driven entirely by generated canvas and silence can hand
+  // libvorbis 1,024 samples in one call. The shipped encoder accepts 64.
+  // Never pad the endpoint or change the block size of a real soundtrack.
+  const silenceBlocks = format === "webm" && !pictures.length && audio.length === 1
+    ? ",asetnsamples=n=64:p=0" : "";
   const mix = (ceiling: number) =>
-    `${audio.map(a => `[${a}]`).join("")}amix=inputs=${audio.length}:normalize=0:duration=longest,alimiter=limit=${ceiling}:level=0:latency=1,atrim=end_sample=${Math.round(duration * 48000)}[audio]`;
+    `${audio.map(a => `[${a}]`).join("")}amix=inputs=${audio.length}:normalize=0:duration=longest,alimiter=limit=${ceiling}:level=0:latency=1,atrim=end_sample=${Math.round(duration * 48000)}${silenceBlocks}[audio]`;
   // Encode the normal mix separately for measurement. If the check fails
   // or AAC reconstructs a peak at full scale, leave room for that transient.
   const normalMix = audioInputs && [...audioFilters, mix(.95)].join(";");

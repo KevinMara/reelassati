@@ -41,7 +41,7 @@ describe("selected section boundaries", () => {
     const action = {
       kind: "edit",
       operation: { start: 0, end: 25 },
-    } as EditorChatAction;
+    } as Extract<EditorChatAction, { kind: "edit" }>;
     expect(() =>
       assertActionWithinRanges(
         action,
