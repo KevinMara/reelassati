@@ -1,7 +1,7 @@
 import { getCaptionPreset } from "./editor-presets";
 import { solidColorContrast } from "./graphic-readability";
 import type { EditStyleProfile, EditStyleTemplate, EditStyleTraits } from "./edit-style-template";
-import type { EditProject } from "./workspace";
+import type { EditOperation, EditProject } from "./workspace";
 
 /** An old or interrupted handoff can contain both inputs. A new selection in
  * the Styles library clears the reference, so a present reference wins here. */
@@ -45,6 +45,54 @@ function requestedTrait(request: string): {
   };
   const only = (Object.keys(traits) as (keyof EditStyleTraits)[]).find(key => traits[key].test(clause));
   return { only, captionPart: only === "captions" && /\b(?:size|dimension[ei])\b/u.test(clause) ? "size" : undefined };
+}
+
+/** A shared clip fade changes both the sound and the picture. Read the
+ * creator's instructions only. Keep an exception bound to one named clip. */
+function savedAudioHold(direction: string) {
+  let hold: { except?: string } | undefined;
+  const clauses = direction.toLowerCase().replace(/’/gu, "'").replace(/[“”«»]/gu, '"')
+    .replace(/\n/gu, ". ").replace(/\s+/gu, " ")
+    .replace(/, (?=(?:except|tranne|eccetto) )/gu, " ")
+    .split(/[.!?;,:]+| (?:but|ma|però) | (?:and|e) (?=(?:keep|preserve|leave|do|don't|use|apply|mantieni|conserva|lascia|non|usa|applica) )| (?=without changing |senza modificare |senza cambiare )/u);
+  for (const raw of clauses) {
+    const clause = raw.trim().replace(/^(?:please|actually|instead|per favore|anzi|invece) /u, "");
+    const parts = clause.split(/\b(?:except(?: for)?|tranne|eccetto) /u);
+    const instruction = parts[0].trim();
+    if (/^(?:keep|preserve|leave|(?:do not|don't) (?:change|touch|alter|adjust)|without changing) (?:the |my |original |source |current |existing )*(?:audio|sound|mix|soundtrack)(?: unchanged| intact| untouched| alone| (?:exactly )?as (?:is|it is))?$/u.test(instruction) ||
+        /^(?:mantieni|conserva|lascia|(?:non|senza) (?:cambiare|modificare|toccare|alterare)) (?:il |mio |invariato )*(?:l')?(?:audio|suono|mix)(?: (?:originale|attuale|esistente|invariato|intatto|così com'è))*$/u.test(instruction)) {
+      const except = parts.length === 2
+        ? /^(?:(?:the|la) )?(?:clip )?"([^"]+)"$/u.exec(parts[1])?.[1]
+        : undefined;
+      hold = { except };
+    }
+    // A later explicit request for the Style's sound supersedes a hold.
+    if (/^(?:use|apply|copy|match) (?:only )?(?:the )?(?:saved |style's |saved style's )(?:audio|sound|mix)(?: fades)?$/u.test(clause) ||
+        /^(?:usa|applica|copia) (?:solo )?(?:(?:l')?audio|il suono|il mix) dello stile(?: salvato)?$/u.test(clause))
+      hold = undefined;
+  }
+  return hold;
+}
+
+/** The template stays editable. This decision applies only to the current
+ * direction, and only to gain changes on existing media. */
+export function protectedStyleLevels(
+  project: Pick<EditProject, "clips" | "editStyleTemplate" | "referenceStyleBrief">,
+  direction: string,
+  changes: readonly EditOperation[]
+): EditOperation[] {
+  if (!project.editStyleTemplate || project.referenceStyleBrief?.trim()) return [];
+  const hold = savedAudioHold(direction);
+  if (!hold) return [];
+  // A named exception must identify exactly one independent target. A
+  // duplicate name or a shared link cannot authorize the other tracks.
+  const allowed = hold.except
+    ? project.clips.filter(c => c.label?.trim().toLowerCase() === hold.except)
+    : [];
+  const target = allowed.length === 1 && !allowed[0].linkId && !allowed[0].groupId
+    ? allowed[0].id : undefined;
+  return changes.filter(op => op.type === "audio" &&
+    (!target || op.targetClipIds.length !== 1 || op.targetClipIds[0] !== target));
 }
 
 /** A framing or motion link can carry the donor's full grade. Match a
@@ -104,6 +152,7 @@ export function editStyleScope(template: EditStyleTemplate, direction = "", capt
   const request = direction.trim().toLocaleLowerCase().replace(/\s+/gu, " ");
   const { only, captionPart } = requestedTrait(request);
   const { preserveGrade, preserveExposure } = pictureGradeScope(direction);
+  const preserveAudio = !!savedAudioHold(direction);
   const allowed = (key: keyof EditStyleTraits) => !only || only === key;
   const native = !!template.blueprint && selected.pacing !== "unknown" &&
     selected.motion !== "unknown" && selected.transitions !== "unknown";
@@ -124,7 +173,7 @@ export function editStyleScope(template: EditStyleTemplate, direction = "", capt
     : undefined;
   return {
     captions, captionPart, captionTreatment,
-    preserveExposure,
+    preserveExposure, preserveAudio,
     color: allowed("color") && !profile.disabledTreatments?.includes("color") && !preserveGrade &&
       (!!profile.grade || selected.color !== "unknown"),
     graphics: allowed("graphics") && !profile.disabledTreatments?.includes("graphics") &&
@@ -132,7 +181,7 @@ export function editStyleScope(template: EditStyleTemplate, direction = "", capt
     motion: allowed("motion") && selected.motion !== "unknown",
     transitions: allowed("transitions") && selected.transitions !== "unknown",
     framing: allowed("framing") && (native || selected.framing !== "unknown"),
-    sound: allowed("sound") && (native || selected.sound !== "unknown"),
+    sound: !preserveAudio && allowed("sound") && (native || selected.sound !== "unknown"),
     pacing: allowed("pacing") && (selected.pacing !== "unknown" || !!profile.shotSeconds),
     shotSeconds: allowed("pacing") && !!profile.shotSeconds,
     graphicsPerMinute: allowed("graphics") && profile.graphicsPerMinute !== null,

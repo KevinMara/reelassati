@@ -3,7 +3,7 @@ import { LOCAL_SPEECH_MODEL } from "@contracts/local-speech-model";
 import type { ShortClipCandidate } from "@contracts/short-clips";
 import type { SourceSpeech } from "@contracts/source-speech";
 import type { Asset } from "@contracts/workspace";
-import { decayingShortEnd, shortBoundaryEnd, shortReleaseTarget, shortReleaseTargets, stereoShortEnd } from "./short-speech-release";
+import { compareShortRelease, decayingShortEnd, shortBoundaryEnd, shortReleaseTarget, shortReleaseTargets, stereoShortEnd } from "./short-speech-release";
 
 const asset = { id: "original", status: "ready", duration: 10, size: 90000 } as Asset;
 const word = { text: "Last.", start: 5.6, end: 6 };
@@ -25,6 +25,49 @@ const clip: ShortClipCandidate = {
 const target = (s = speech, c = [clip]) => shortReleaseTarget(asset, s, c, "general");
 
 describe("automatic short endings", () => {
+  it("uses a sustained quiet gap after a connected voiced ending, without following a new attack", () => {
+    const marker = { id: "interior", record: "take", start: .7, end: 1 };
+    const utterance = Float32Array.from({ length: 16000 }, (_, i) => {
+      const t = (i - 8000) / 8000;
+      const p = 2 * Math.PI * (128 * t + 240 * t * t);
+      return .09 * Math.exp(-Math.max(0, t) * 24) *
+        (Math.sin(p) + .36 * Math.sin(3 * p) + .44 * Math.sin(6 * p));
+    });
+    const check = (v: Float32Array) => compareShortRelease(v, v, marker);
+    const choice = check(utterance)!;
+    expect(choice.until).toBeGreaterThan(1.16);
+    expect(choice.until).toBeLessThan(1.3);
+    const changed = utterance.slice();
+    changed.set(utterance.subarray(6400, 8000), 9600);
+    const pause = utterance.slice();
+    pause.fill(0, 8000, 8080);
+    const noise = utterance.map((v, i) => i >= 8000 ? .02 * Math.sin(i * i) : v);
+    const silent = utterance.map((v, i) => i >= 8000 ? 0 : v);
+    const click = silent.slice();
+    click[8050] = .45;
+    for (const [label, bad] of Object.entries({ changed, pause, noise, silent, click, muted: new Float32Array(16000) }))
+      expect(check(bad), label).toBeUndefined();
+    for (const guard of [{ nearNext: true }, { terminal: true }, { atEnd: true }] as const)
+      expect(compareShortRelease(utterance, utterance, { ...marker, ...guard })).toBeUndefined();
+    expect(compareShortRelease(utterance, utterance.map(v => -v), marker)).toBeUndefined();
+  });
+
+  it("requires listening for a faint consonant, with no automatic extension", () => {
+    let n = 23;
+    const voice = Float32Array.from({ length: 16000 }, (_, i) => {
+      const t = i / 8000 - 1;
+      n = (n * 16807) % 2147483647;
+      const noise = (n / 2147483647 - .5);
+      if (i < 7520) return .1 * Math.sin(t * 720) + .05 * noise;
+      if (t < .02 || (t >= .06 && t < .1)) return .007 * noise;
+      return 0;
+    });
+    const marker = { id: "soft", record: "take", start: .7, end: 1 };
+    expect(compareShortRelease(voice, voice, marker)).toEqual(marker);
+    const second = voice.map((v, i) => i >= 8480 ? v * 20 : v);
+    expect(compareShortRelease(second, second, marker)).toBeUndefined();
+  });
+
   it("grants the video size limit only to video exports and retains the audio limit", () => {
     const source = { ...asset, kind: "export" as const, contentType: "video/mp4", size: 64 * 1024 * 1024 };
     const eligible = (a: Asset) => shortReleaseTargets(a, speech, [clip], "general");

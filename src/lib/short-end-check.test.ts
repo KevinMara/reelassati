@@ -6,7 +6,7 @@ const video = { kind: "video", size: 7 * 1024 * 1024 } as const;
 const ends = new Map([["second", 62.39]]);
 const delayed = (ms: number) => async () => {
   await new Promise(resolve => setTimeout(resolve, ms));
-  return ends;
+  return { ends };
 };
 
 describe("checking cuts from a signed source", () => {
@@ -99,7 +99,7 @@ describe("checking cuts from a signed source", () => {
     stop();
     checkShortEnds(video, async () => { throw new Error("transport"); }, publish);
     checkShortEnds(video, async () => undefined, publish);
-    checkShortEnds(video, async () => new Map(), publish);
+    checkShortEnds(video, async () => ({ ends: new Map() }), publish);
     await vi.runAllTimersAsync();
     expect(publish.mock.calls).toEqual([[{ retry: true }], [{ ends: undefined }], [{ ends: new Map() }]]);
   });

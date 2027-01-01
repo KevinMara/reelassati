@@ -20,11 +20,13 @@ import {
 import { editorStepLabels } from "../editor-steps";
 import { editorClipLabels } from "../editor-clips";
 import { editorCoverageUi } from "./ui-editor-coverage";
+import { styleAudioUi } from "./ui-style-audio";
 import { canvasColorUi } from "./ui-canvas-color";
 import { frameRetryUi } from "./ui-frame-retry";
 import { supportingShotsUi } from "./ui-supporting-shots";
 import { ownerCostsUi } from "./ui-owner-costs";
 import { colorRangeUi } from "./ui-color-range";
+import { editorVersionUi } from "./ui-editor-version";
 import { editorialStockUi } from "./ui-editorial-stock";
 import { GRADE_FRAME_OFFER, PAUSE_HELD, SPEECH_TRIM_HELD, STORY_CUT_HELD, VISUAL_PAUSE_HELD } from "@contracts/editor-errors";
 
@@ -2086,6 +2088,7 @@ export const editorReceiptUi = Object.fromEntries(
     language,
     {
       ...editorCoverageUi[language],
+      ...styleAudioUi[language],
       ...videoOnlyUi[language],
       ...canvasColorUi[language],
       [EDITOR_CHAT_SAVE_LIMIT]: savedChatLimit[language as InterfaceLanguage],
@@ -2122,6 +2125,7 @@ export const editorReceiptUi = Object.fromEntries(
       [VISUAL_PAUSE_HELD]: keptPicture[language],
       [STORY_CUT_HELD]: keptStory[language],
       [GRADE_FRAME_OFFER]: gradeOffer[language],
+      ...editorVersionUi[language],
       [PLANNING_REVIEW_CHANGED]: changedReview[language as InterfaceLanguage],
       [stillDifferent.en]: stillDifferent[language as InterfaceLanguage],
       [keptRecording.en]: keptRecording[language],

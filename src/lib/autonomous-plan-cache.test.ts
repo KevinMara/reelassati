@@ -153,6 +153,22 @@ describe("manual same-input plan recovery", () => {
     }
   });
 
+  it("matches the first authenticated read of a new upload without hiding a genuine change", () => {
+    const { input, result, working } = fixture();
+    const [asset] = input.assets;
+    const upload = { ...asset, duration: 59.387, width: 1920, height: 1080 };
+    delete upload.favorite;
+    const key = (favorite?: boolean) => autonomousPlanCacheKey({
+      ...input, assets: [favorite === undefined ? upload : { ...upload, favorite }],
+    });
+    const cache = createAutonomousPlanCache();
+    cache.write(key(), working, result);
+    expect(cache.read(key(false))?.result).toEqual(result);
+    expect(autonomousQuoteKey(key())).toBe(autonomousQuoteKey(key(false)));
+    expect(cache.has(key(true))).toBe(false);
+    expect(autonomousQuoteKey(key(true))).not.toBe(autonomousQuoteKey(key(false)));
+  });
+
   it("allows only a cost-free narrowing of the same preparation and plan", () => {
     const { input } = fixture();
     const key = (generateMedia:boolean,extra={}) => autonomousPlanCacheKey({

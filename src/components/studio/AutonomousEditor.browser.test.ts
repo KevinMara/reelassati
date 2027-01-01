@@ -63,7 +63,7 @@ const runEditor =
         };
         window.dismiss=()=>{open=false;show()};
         window.configure=(scenario="ok")=>{
-          window.done=0;window.sent=[];window.reviewCalls=0;window.scenario=scenario;
+          window.done=0;window.sent=[];window.reviewCalls=0;window.scenario=scenario;window.serviceChecks=[];
           window.retry=scenario==="new"?undefined:"failed";
           window.caps={ai:true,analysis:true,editingModel:"moonshotai/kimi-k3",
             analysisSchemaVersion:VIDEO_ANALYSIS_SCHEMA_VERSION,analysisTransportVersion:"foreground-v1",
@@ -214,7 +214,10 @@ const runEditor =
             export const timelineThumbnails=async(_,times)=>["missing","swallowed"].includes(window.scenario)?[]:
               times.map(sourceTime=>({sourceTime,url:"data:image/jpeg;base64,/9j/TEST"}));
             export class PlatformApiError extends Error {}
-            export const platformApi={generateEditPlan:async (req,options)=>{
+            export const platformApi={verifyPlanningService:async (scope,signal,specialist)=>{
+              signal.throwIfAborted();
+              window.serviceChecks.push([scope.ownerId,scope.brandId,specialist,window.reviewCalls]);
+            },generateEditPlan:async (req,options)=>{
               window.sent.push(req);
               if(window.scenario==="released-timeout"||window.scenario==="unknown-timeout"){
                 const released=window.scenario==="released-timeout";
@@ -411,6 +414,7 @@ const runEditor =
       expect(await page.evaluate("window.messages().at(-1).text")).toContain("Reopen the intended workspace");
       expect(await page.evaluate("window.preparedFrom")).toBeNull();
       expect(await page.evaluate("window.reviewCalls")).toBe(0);
+      expect(await page.evaluate("window.serviceChecks")).toEqual([]);
       expect(await page.evaluate("window.sent")).toEqual([]);
       await render("window.configure()");
       expect(await page.evaluate("window.choice().checked")).toBe(false);
@@ -446,6 +450,9 @@ const runEditor =
       await waitDone(2);
       expect(await page.evaluate("window.preparedFrom")).toBe("timed-frames");
       expect(await page.evaluate("window.sent.length")).toBe(2);
+      // Check the quoted profile before a paid source review. No new
+      // review or preflight is needed for the explicit sampled retry.
+      expect(await page.evaluate("window.serviceChecks")).toEqual([["owner","brand",false,0]]);
       const plan = await page.evaluate("window.sent.at(-1)");
       expect(plan).toMatchObject({
         sourceMode: "timed-frames",

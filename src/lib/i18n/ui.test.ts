@@ -35,12 +35,12 @@ describe("interface localization", () => {
     }
   });
   it("preserves safe review errors after reopening and never exposes provider details", async () => {
-    const { editorFailureMessage, PLANNING_REVIEW_CHANGED, REVIEW_INCOMPLETE } =
+    const { editorFailureMessage, PLANNING_EDITOR_REFRESH, PLANNING_EDITOR_REOPEN, PLANNING_REVIEW_CHANGED, REVIEW_INCOMPLETE } =
       await import("@contracts/editor-errors");
     for (const code of INTERFACE_LANGUAGE_CODES) {
       if (code === "en") continue;
       const catalog = await loadUiLocale(code);
-      for (const key of [PLANNING_REVIEW_CHANGED, REVIEW_INCOMPLETE,
+      for (const key of [PLANNING_EDITOR_REFRESH, PLANNING_EDITOR_REOPEN, PLANNING_REVIEW_CHANGED, REVIEW_INCOMPLETE,
         "Your edit changed. Please try again with the current timeline."]) {
         const label = catalog[key];
         expect(label, code).toBeTruthy();

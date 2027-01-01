@@ -1,5 +1,6 @@
 import type {
   EditProject,
+  TimelineClip,
   TranscriptSegment,
   WorkspaceDocument,
 } from "@contracts/workspace";
@@ -89,12 +90,28 @@ function recordingLines(project: EditProject, workspace: Sources, listenOnly = f
   return { lines, sourceSpeech, owners, reports };
 }
 
-function sameMeasuredLine(line: TranscriptSegment, original: TranscriptSegment) {
+// Shorts subtract two exact subtitle clocks as integers. Projecting the
+// recording subtracts seconds instead. Reproduce that second expression
+// only for the same exact millisecond inputs, without rounding an edit.
+function recordingTime(time: number, clip: TimelineClip) {
+  if (clip.start || (clip.speed ?? 1) !== 1 || !clip.inPoint) return time;
+  const offset = Math.round(time * 1000), origin = Math.round(clip.inPoint * 1000);
+  return Number.isSafeInteger(offset + origin) &&
+    offset / 1000 === time && origin / 1000 === clip.inPoint
+    ? (offset + origin) / 1000 - clip.inPoint
+    : time;
+}
+
+function measuredAt(time: number, measured: number, clip: TimelineClip) {
+  return time === measured || recordingTime(time, clip) === measured;
+}
+
+function sameMeasuredLine(line: TranscriptSegment, original: TranscriptSegment, clip: TimelineClip) {
   return line.sourceClipId === original.sourceClipId && line.text === original.text &&
-    line.start === original.start && line.end === original.end &&
+    measuredAt(line.start, original.start, clip) && measuredAt(line.end, original.end, clip) &&
     line.words && line.words.length === original.words?.length &&
     line.words.every((w, i) => w.text === original.words![i].text &&
-      w.start === original.words![i].start && w.end === original.words![i].end);
+      measuredAt(w.start, original.words![i].start, clip) && measuredAt(w.end, original.words![i].end, clip));
 }
 
 /** A long measured interval can include a pause or the previous syllable.
@@ -126,8 +143,8 @@ export function captionListeningContext(
     const clip = line.sourceClipId ? source.owners.get(line.sourceClipId) : undefined;
     if (!clip?.assetId) continue;
     const median = typical.get(clip.assetId);
-    const original = byStart.get(line.start);
-    if (!median || !original?.words || !sameMeasuredLine(line, original)) continue;
+    const original = byStart.get(line.start) ?? byStart.get(recordingTime(line.start, clip));
+    if (!median || !original?.words || !sameMeasuredLine(line, original, clip)) continue;
     for (const word of original.words) {
       if (word.text.length > 32 || !/^\p{L}[\p{L}\p{M}]*[.,!?…;:]?$/u.test(word.text)) continue;
       const seconds = word.end - word.start;
@@ -234,18 +251,20 @@ export function captionListeningRanges(
     latestEnd = Math.max(latestEnd, line.end);
     const clip = line.sourceClipId ? source.owners.get(line.sourceClipId) : undefined;
     const draft = draftRows.get(line.id);
-    const original = byStart.get(draft?.start ?? line.start);
-    if (overlaps || !clip?.assetId || duplicates.has(clip.assetId) ||
-        changedOwners.has(clip.id) || !original || original.sourceClipId !== clip.id ||
+    if (overlaps || !clip?.assetId || duplicates.has(clip.assetId) || changedOwners.has(clip.id)) continue;
+    const at = draft?.start ?? line.start;
+    const original = byStart.get(at) ?? byStart.get(recordingTime(at, clip));
+    if (!original || original.sourceClipId !== clip.id ||
         (currentDraft && (!draft || draft.sourceClipId !== clip.id)) ||
-        (draft?.end ?? line.end) !== original.end || line.start >= original.end || line.end <= original.start ||
+        !measuredAt(draft?.end ?? line.end, original.end, clip) ||
+        line.start >= original.end || line.end <= original.start ||
         line.end <= line.start || !line.text.trim() || line.start < clip.start ||
         line.end > Math.min(project.duration, clip.start + clip.duration)) continue;
     // Keep the longer review window for this occurrence after a correction.
     // The label may only quote words still exactly present on screen.
-    const review = line.start === original.start && line.end === original.end
+    const review = measuredAt(line.start, original.start, clip) && measuredAt(line.end, original.end, clip)
       ? hints.get(original) : undefined;
-    const context = review && sameMeasuredLine(line, original) ? review : undefined;
+    const context = review && sameMeasuredLine(line, original, clip) ? review : undefined;
     const start = review?.start ?? Math.max(clip.start, line.start - .35);
     const stop = Math.min(clip.start + clip.duration, project.duration);
     const end = review?.end ?? Math.min(stop, line.end + .35);

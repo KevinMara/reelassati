@@ -329,7 +329,7 @@ describe("caption decisions on the saved Auto-edit receipt", () => {
     const user = { ...receipt(draft, [skip]), role: "user" as const };
     for (const message of [ordinary, estimated, user]) {
       expect(savedContentDecisions(message)).toBe(draft);
-      expect(savedAutoEditPlan(message, key => key)).toContain("Plan");
+      expect(savedAutoEditPlan(message, key => key)).toContain("Edit plan: Added subtitles.");
     }
     expect(captionReceiptCoverage(draft, [], [])).toBe(draft);
   });

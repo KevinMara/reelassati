@@ -4,6 +4,7 @@ import {
   projectFromEditBlueprint,
   blueprintDesign,
   resolveBlueprintOperations,
+  pictureFadeTransitions,
   savedDesignLayers,
   type EditTemplateBlueprint,
 } from "./edit-template-blueprint";
@@ -753,9 +754,17 @@ export function resolveEditStyleOperations(
             example => example.id === params.templateExampleId
           )?.blueprint
         : safe.blueprint;
-    return (resolveBlueprintOperations(
+    const resolved = (resolveBlueprintOperations(
       [value], blueprint, index, blueprint === safe.blueprint ? baseScope : scope, palette
     ) as unknown[])[0];
+    const op = object(resolved);
+    if (!scope.preserveAudio || op.type !== "style") return resolved;
+    // A reference-only profile can produce direct parameters without an
+    // archived layer. Do not let those parameters alter the recording.
+    const { fadeIn, fadeOut, ...parameters } = object(op.parameters);
+    if (fadeIn === undefined && fadeOut === undefined) return resolved;
+    const visual = pictureFadeTransitions(object(parameters.visual), fadeIn, fadeOut);
+    return { ...op, parameters: { ...parameters, visual } };
   });
 }
 

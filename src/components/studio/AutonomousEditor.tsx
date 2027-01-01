@@ -153,7 +153,7 @@ import {
 import { fileAutonomousReview } from "@/lib/autonomous-review-checkpoint";
 import { renewWorkspaceMediaLinks } from "@/lib/workspace-media-links";
 import { VIDEO_ANALYSIS_SCHEMA_VERSION } from "@contracts/video-analysis";
-import { editorFailureMessage, editorRateLimitRetryAt, GRADE_FRAME_OFFER, EDIT_WORKSPACE_CHANGED, REFERENCE_UNAVAILABLE } from "@contracts/editor-errors";
+import { editorFailureMessage, editorRateLimitRetryAt, GRADE_FRAME_OFFER, EDIT_WORKSPACE_CHANGED, PLANNING_EDITOR_REFRESH, PLANNING_EDITOR_REOPEN, REFERENCE_UNAVAILABLE } from "@contracts/editor-errors";
 import {
   AUTONOMOUS_SOURCE_REVIEW_FOCUS,
   eligibleAnalyzerOptimization,
@@ -547,7 +547,11 @@ export function AutonomousEditor({
   const [failure, setFailure] = useState("");
   const [overlapKey, setOverlapKey] = useState<string>();
   const staleMedia = useRef<string | undefined>(undefined);
-  const needsReviewRefresh = overlapKey === runKey;
+  const [serviceRefresh, setServiceRefresh] = useState<{
+    projectId: string; ownerId: string; key: string; specialist: boolean;
+  }>();
+  const checkService = serviceRefresh?.projectId === project.id ? serviceRefresh : undefined;
+  const needsReviewRefresh = overlapKey === runKey || Boolean(checkService);
   const [localRetry, setLocalRetry] = useState<{ key: string; at: number }>();
   const lastActivity = project.editorChat?.messages.slice().reverse().find(
     message => message.activity?.kind === "auto-edit"
@@ -784,6 +788,38 @@ export function AutonomousEditor({
     setBusy(true);
     onBusyChange(true);
     try {
+      if (checkService) {
+        // Do not reload or save the document. Even a successful check
+        // needs a separate user action with the original profile and quote.
+        const { signal } = controller;
+        try {
+          const scope = await captureUploadRequestScope();
+          const check = () => {
+            signal.throwIfAborted();
+            if (!mounted.current || !canSubmitForWorkspace(scope) ||
+                checkService.key !== runKey || scope.ownerId !== checkService.ownerId ||
+                scope.ownerEmail !== referenceOwner || scope.brandId !== referenceBrand ||
+                !getWorkspaceSnapshot().projects.some(item => item.id === project.id))
+              throw new Error(EDIT_WORKSPACE_CHANGED);
+          };
+          check();
+          await platformApi.verifyPlanningService(scope, signal, checkService.specialist);
+          check();
+          if (checkService.specialist !== pricing) throw new Error(PLANNING_EDITOR_REOPEN);
+          setServiceRefresh(undefined);
+          setFailure("");
+          setOverlapKey(undefined);
+        } catch (error) {
+          if (!signal.aborted && mounted.current) {
+            const reason = editorFailureMessage(error, ui);
+            setFailure(ui(reason === PLANNING_EDITOR_REFRESH || reason === PLANNING_EDITOR_REOPEN
+              ? reason : reason === EDIT_WORKSPACE_CHANGED ||
+                (error instanceof PlatformApiError && error.status === 409)
+                ? EDIT_WORKSPACE_CHANGED : "The workspace review could not be refreshed."));
+          }
+        }
+        return;
+      }
       const current = await refreshProjectList(controller.signal, "analyzer-project");
       if (controller.signal.aborted || !mounted.current) return;
       if (!current || current.profile.email.toLowerCase() !== referenceOwner ||
@@ -897,6 +933,7 @@ export function AutonomousEditor({
     setFailure("");
     setStage(ui("Review"));
     setStatus(ui("Examining your footage…"));
+    let quotedOwner: string | undefined;
     let takeScope: ReturnType<typeof createVerifiedTakeScope> | undefined;
     let pendingFit: PillarboxFit | undefined;
     const checkpoint = (
@@ -1105,6 +1142,13 @@ export function AutonomousEditor({
         scope.brandId !== destination.brandId
       )
         throw new Error(EDIT_WORKSPACE_CHANGED);
+      quotedOwner = scope.ownerId;
+      // Check before purchasing a source review. The later plan preflight
+      // still protects a deployment change during a long review.
+      if (!gradeOnly && !useFrames && analysisCost > 0) {
+        await platformApi.verifyPlanningService(scope, signal, pricing);
+        checkpoint();
+      }
       const requestOptions = {
         scope, signal, onCreditReceipt,
         quotedFor: { ownerEmail: referenceOwner, brandId: referenceBrand },
@@ -2422,7 +2466,9 @@ export function AutonomousEditor({
         receiptsComplete && !receipts.length && frameOrigin &&
         retryActivity?.id === frameOrigin.id;
       const reason = editorFailureMessage(e, ui);
-      if (!signal.aborted && reason === PLANNING_REVIEW_CHANGED) {
+      if (!signal.aborted && quotedOwner && (reason === PLANNING_EDITOR_REFRESH || reason === PLANNING_EDITOR_REOPEN)) {
+        setServiceRefresh({ key: runKey, projectId: project.id, ownerId: quotedOwner, specialist: pricing });
+      } else if (!signal.aborted && reason === PLANNING_REVIEW_CHANGED) {
         staleMedia.current = runKey;
         planCache.clear();
         planningCopies.clear();
@@ -3037,9 +3083,9 @@ export function AutonomousEditor({
                   {ui("Edit paused")} · {stage}
                 </p>
                 <p className="break-words text-foreground/80">{failure}</p>
-                <p className="mt-2 text-xs text-foreground/60">
+                {!checkService && <p className="mt-2 text-xs text-foreground/60">
                   {ui("Completed preparation is reused.")}
-                </p>
+                </p>}
               </div>
             )}
             {status && (busy || finished || !savedQuote || currentQuote || failure) && (

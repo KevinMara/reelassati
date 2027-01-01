@@ -1695,6 +1695,54 @@ describe("foreground K3 auto-edit planning", () => {
       nextOutput = original;
     }
   });
+  it("keeps a requested saved picture fade, releases inseparable attempts and signs only retained controls", async () => {
+    const prior = nextOutput;
+    const body = await input();
+    const donor = structuredClone(body.project);
+    Object.assign(donor.clips[0], { contrast: 1.07, fadeIn: 1, fadeOut: 2, volume: .25 });
+    body.project.editStyleTemplate = {
+      id: "archive", name: "Evening", source: "edit",
+      profile: captureEditStyle(donor), blueprint: captureEditBlueprint(donor),
+    };
+    const plan = { ...body, graphicRequest: "Use the saved picture fades. Keep my audio unchanged." };
+    const level = { type: "audio", label: "Change volume", start: 0, end: 30,
+      targetClipIds: ["clip"], parameters: { volume: .25 } };
+    const look = { ...level, type: "style", label: "Picture treatment", parameters: { templateClipId: "layer-0" } };
+    const insert = { ...level, type: "broll", label: "Supporting insert", start: 4, end: 6,
+      parameters: { assetId: "source", sourceIn: 12, fit: "cover" } };
+    const signatureCount = () => sqlite.prepare(
+      "SELECT count(*) AS n FROM ai_provenance_records WHERE entity_type = 'edit-plan'"
+    ).get();
+    const calls = providerCalls.length;
+    try {
+      nextOutput = { summary: "Faded the sound", changes: [level, look] };
+      const response = await request("/api/ai/edit-plan", plan);
+      const accepted = await response.json();
+      expect(response.status, JSON.stringify(accepted.validation)).toBe(200);
+      expect(accepted.changes).toHaveLength(1);
+      expect(accepted.changes[0]).toMatchObject({
+        type: "style", targetClipIds: ["clip"], start: 0, end: 30,
+        parameters: { contrast: 1.07, visual: { entrance: { kind: "dissolve", duration: 1 },
+          exit: { kind: "dissolve", duration: 2 } } },
+      });
+      expect(accepted.changes[0].parameters.fadeIn).toBeUndefined();
+      expect(accepted.changes[0].provenance).toBeDefined();
+      expect(accepted.summary).not.toContain("Faded the sound");
+      expect(providerCalls).toHaveLength(calls + 1);
+      const balanceAfter = balance(), signed = signatureCount();
+      for (const changes of [[level], [insert, level, look]]) {
+        nextOutput = { summary: "Faded the sound", changes };
+        const refused = await request("/api/ai/edit-plan", plan);
+        expect(refused.status).toBe(422);
+        expect(await refused.json()).toMatchObject({ validation: { reason: "selection_conflict" } });
+        expect(signatureCount()).toEqual(signed);
+        expect(balance()).toBe(balanceAfter);
+      }
+      expect(providerCalls).toHaveLength(calls + 3);
+    } finally {
+      nextOutput = prior;
+    }
+  });
   it("signs a real saved-style camera move and omits sounds for missing graphics before returning the plan", async () => {
     const original = nextOutput;
     const before = providerCalls.length;

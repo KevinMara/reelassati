@@ -4,6 +4,7 @@ import type {
 } from "@contracts/short-clips";
 import type { SourceSpeech } from "@contracts/source-speech";
 import type { Asset, WorkspaceDocument } from "@contracts/workspace";
+import { shortReleaseTargets, type ShortRelease } from "./short-speech-release";
 import { captionPeriodicity } from "./caption-pulse";
 import type { ShortUpload } from "./short-canvas-sampling";
 import { boundedSource, TIMELINE_MEDIA_LIMITS } from "./timeline-media";
@@ -13,6 +14,8 @@ export type ShortEnding = {
   until: number;
   last: boolean;
   previewStart: number;
+  measured?: true;
+  automatic?: true;
 };
 
 // Imported subtitle clocks describe text, not the end of the recorded sound.
@@ -24,12 +27,13 @@ export function shortEnding(
   clip: ShortClipCandidate,
   suggestions: readonly ShortClipCandidate[],
   preset: ShortClipPreset,
-  workspace: Pick<WorkspaceDocument, "projects" | "analyzerReports">
+  workspace: Pick<WorkspaceDocument, "projects" | "analyzerReports">,
+  comparison?: ShortRelease
 ): ShortEnding | undefined {
   const duration = asset.duration;
   if (
     !speech ||
-    speech.provenance ||
+    (!!speech.provenance !== !!comparison) ||
     speech.range ||
     speech.assetId !== asset.id ||
     clip.evidence !== "speech" ||
@@ -62,22 +66,33 @@ export function shortEnding(
       cue.text
     ) ||
     speech.segments.some(
-      s => s.words?.length || (s !== cue && s.start <= end && s.end >= end)
+      s => (!comparison && s.words?.length) || (s !== cue && s.start <= end && s.end >= end)
     )
   )
     return;
   const last = cue === speech.segments.at(-1);
-  const until = last ? duration : Math.round((end + 0.4) * 1000) / 1000;
+  const horizon = last ? duration : Math.round((end + 0.4) * 1000) / 1000;
+  if (comparison) {
+    // Match the exact current word, original recording and verified local
+    // receipt. An adjusted default still needs the entire clear interval.
+    if (last || comparison.id !== clip.id || comparison.end !== end ||
+        !shortReleaseTargets(asset, speech, suggestions, preset).some(t =>
+          t.id === clip.id && t.start === comparison.start && t.end === end &&
+          t.record === comparison.record && !t.terminal && !t.nearNext && !t.atEnd
+        )) return;
+    if (comparison.until !== undefined && comparison.until > end + .32) return;
+  }
+  const until = comparison?.until ?? horizon;
   if (!(
-    until - end >= 0.14 &&
+    until - end >= (comparison ? 0.14 - 1e-9 : 0.14) &&
     until - end <= 2 &&
     until <= duration &&
     until - clip.start <= (preset === "interview" ? 75 : 60)
   ))
     return;
-  if (!last && !speech.segments.some(s => s.start >= until + 0.32)) return;
+  if (!last && !speech.segments.some(s => s.start >= horizon + 0.32)) return;
   const after = (r: { start: number; end: number }) =>
-    r.start < until + 0.32 && r.end > end;
+    r.start < horizon + 0.32 && r.end > end;
   if (
     speech.segments.some(after) ||
     suggestions.some(s => s.id !== clip.id && after(s))
@@ -85,15 +100,17 @@ export function shortEnding(
     return;
   const other = (s: SourceSpeech) =>
     s.assetId === asset.id && s.segments.some(after);
+  // An intentional cut exactly on the word clock prevents automatic
+  // extension. A previously saved cut ending at the proposed release
+  // does not cross it. Keep that range so Save can identify the project.
+  const inside = (time: number) => time < until && (comparison ? time >= end : time > end);
   for (const p of workspace.projects) {
     if (
       p.sourceSpeech?.some(other) ||
       p.clips?.some(
         c =>
           c.assetId === asset.id &&
-          (c.locked ||
-            (c.inPoint > end && c.inPoint < until) ||
-            (c.outPoint > end && c.outPoint < until))
+          (c.locked || inside(c.inPoint) || inside(c.outPoint))
       ) ||
       p.sourceReviews?.some(
         r =>
@@ -117,7 +134,11 @@ export function shortEnding(
     )
   )
     return;
-  return { end, until, last, previewStart: Math.max(clip.start, end - 1.6) };
+  return {
+    end, until, last, previewStart: Math.max(clip.start, end - 1.6),
+    ...(comparison && { measured: true as const }),
+    ...(comparison?.until && { automatic: true as const }),
+  };
 }
 
 // Use a short stereo window from the original recording. A decaying word,

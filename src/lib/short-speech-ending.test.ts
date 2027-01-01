@@ -1,4 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
+import { LOCAL_SPEECH_MODEL } from "@contracts/local-speech-model";
 import type { Asset, EditProject } from "@contracts/workspace";
 import type { SourceSpeech } from "@contracts/source-speech";
 import type { ShortClipCandidate } from "@contracts/short-clips";
@@ -41,6 +42,48 @@ const compare = (
   shortEnding(a, s, c, [c], "general", {
     projects: project ? [project as EditProject] : [],
   });
+
+describe("checking a locally measured ending", () => {
+  it("binds the comparison to a verified same-word clock and the complete unclaimed gap", () => {
+    const row = { ...cue, words: [{ ...cue, start: 10.1 }] };
+    const local: SourceSpeech = {
+      assetId: source.id, segments: [row, following],
+      provenance: {
+        provider: "Local browser", model: LOCAL_SPEECH_MODEL.id, recordId: "take",
+        origin: "ai-assisted", operation: "transcription", policyVersion: "test", generatedAt: "",
+        marking: {
+          status: "verified", scheme: "reelassati-provenance-v1",
+          method: "signed-record+sha256-fingerprint",
+        },
+      },
+    };
+    const option = { id: clip.id, record: "take", start: 10.1, end: 10.5, until: 10.72 };
+    const check = (s = local, choice: Parameters<typeof shortEnding>[6] = option, p?: Partial<EditProject>) =>
+      shortEnding(source, s, clip, [clip], "general", {
+        projects: p ? [p as EditProject] : [],
+      }, choice);
+    expect(check()).toMatchObject({ automatic: true, end: 10.5, until: 10.72 });
+    expect(check(local, option, { clips: [{
+      assetId: source.id, inPoint: clip.start, outPoint: option.until,
+    }] as never })).toMatchObject({ automatic: true, until: option.until });
+    const soft = check(local, { ...option, until: undefined })!;
+    expect(soft.automatic).toBeUndefined();
+    expect(soft.until).toBe(10.9);
+    expect(compare(source, local)).toBeUndefined();
+    expect(check(speech)).toBeUndefined();
+    for (const altered of [
+      { record: "changed" }, { id: "other" }, { start: 10.11 }, { end: 10.49 }, { until: 11 },
+    ]) expect(check(local, { ...option, ...altered })).toBeUndefined();
+    expect(check({ ...local, segments: [row, { ...following, start: 10.94 }] })).toBeUndefined();
+    const reviewed = { ...local.provenance!, humanReview: { status: "approved" as const } };
+    expect(check({ ...local, provenance: reviewed })).toBeUndefined();
+    for (const edge of [{ inPoint: 10.5 }, { outPoint: 10.55 }, { outPoint: 10.5 }, { locked: true }])
+      expect(check(local, option, { clips: [{ assetId: source.id, ...edge }] as never })).toBeUndefined();
+    expect(check(local, option, { sourceReviews: [{
+      assetId: source.id, moments: [{ start: 10.85, end: 11 }],
+    }] as never })).toBeUndefined();
+  });
+});
 
 describe("listening beyond an imported display time", () => {
   it("only compares the original sound after a complete selected cue", () => {

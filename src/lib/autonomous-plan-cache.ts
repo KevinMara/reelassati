@@ -40,10 +40,10 @@ export interface AutonomousPlanCacheInput {
 export function autonomousPlanCacheKey(input: AutonomousPlanCacheInput) {
   return JSON.stringify({
     ...input,
-    // Legacy assets acquire these fields locally. A server read returns
-    // them before favorite. Compare their values, never insertion order.
-    assets: input.assets.map(({ duration, width, height, ...asset }) => ({
-      ...asset, duration, width, height,
+    // A just-uploaded asset can omit favorite. The first server read
+    // materializes false and can reorder locally measured dimensions.
+    assets: input.assets.map(({ duration, width, height, favorite = false, ...asset }) => ({
+      ...asset, duration, width, height, favorite,
     })),
     planningContract: "scene-stock-lut-v2",
     project: {

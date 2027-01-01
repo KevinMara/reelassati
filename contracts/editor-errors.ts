@@ -101,6 +101,10 @@ export const EDIT_PLAN_CUT_SHORT =
 export const EDIT_WORKSPACE_CHANGED =
   "Your account or brand changed before the edit started. Reopen the intended workspace.";
 export { PLANNING_REVIEW_CHANGED };
+export const PLANNING_EDITOR_REFRESH =
+  "Refresh to check the editor version. This won’t start an edit.";
+export const PLANNING_EDITOR_REOPEN =
+  "Editing options changed. Copy your brief and save your work before reopening the editor.";
 export const REVIEW_INCOMPLETE =
   "The video review is incomplete. Please refresh before analyzing again.";
 
@@ -129,6 +133,7 @@ export function editorFailureMessage(error: unknown, translate?: (key: string) =
     MUTE_RANGE_ERROR, MUTE_REOPEN, missingClipSelection, EDITOR_CHAT_SAVE_LIMIT,
     CREDIT_QUOTE_CHANGED, REVISION_CONFLICT, VOICE_UNAVAILABLE, EDIT_WORKSPACE_CHANGED,
     PLANNING_REVIEW_CHANGED, REVIEW_INCOMPLETE,
+    PLANNING_EDITOR_REFRESH, PLANNING_EDITOR_REOPEN,
     PICTURE_SIZE_MISMATCH, VIDEO_DELIVERY_MISMATCH,
     EDIT_PLAN_CUT_SHORT, REFERENCE_UNAVAILABLE, ORIGINAL_CLIP_LOCKED,
     ...Object.values(exactProblems),

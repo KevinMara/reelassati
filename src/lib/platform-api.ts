@@ -1,6 +1,6 @@
 import { PLANNING_SOURCE_PROOF, type PlanningSourceProof } from "@contracts/planning-source-proof";
 import { IMAGE_EDIT_PATH, type ImageEditRequest } from "@contracts/image-edit";
-import { acceptsEditingProfile } from "@contracts/model-plan";
+import { acceptsEditingProfile, executionModel } from "@contracts/model-plan";
 import {
   AI_CREDIT_COSTS, imageCreditCost, speechCreditCost, speechCharacterCount, videoCreditCost,
 } from "@contracts/billing";
@@ -18,7 +18,9 @@ import {
 } from "@contracts/credit-receipt";
 import { ANALYZER_STREAM_TYPE, type EditDeliveryIssue } from "@contracts/analyzer-transport";
 import { videoReviewFailureMessage } from "@contracts/video-analysis-errors";
-import { EDIT_PLAN_CUT_SHORT, REFERENCE_UNAVAILABLE } from "@contracts/editor-errors";
+import {
+  EDIT_PLAN_CUT_SHORT, PLANNING_EDITOR_REFRESH, PLANNING_EDITOR_REOPEN, REFERENCE_UNAVAILABLE,
+} from "@contracts/editor-errors";
 import { AnalyzerTransportError, unwrapAnalyzerResponse } from "./analyzer-response";
 import type {
   Asset,
@@ -891,6 +893,22 @@ export const platformApi = {
     }),
   session: () => requestJson<SessionResponse>("/api/session"),
 
+  // This is a read of the current service, never a request to change
+  // the quoted profile, refresh the document or start paid work.
+  verifyPlanningService: async (
+    scope: UploadRequestScope, signal: AbortSignal, specialist: boolean
+  ) => {
+    const { capabilities } = await requestJson<{ capabilities: CapabilityState }>(
+      "/api/capabilities", { signal, cache: "no-store" }, false, scope
+    );
+    signal.throwIfAborted();
+    if (capabilities?.editingModel !== executionModel(specialist) ||
+        !acceptsEditingProfile(capabilities))
+      throw new PlatformApiError(PLANNING_EDITOR_REOPEN, 409);
+    if (!capabilities.ai || capabilities.editPlanTransportVersion !== "foreground-v1" ||
+        (specialist && capabilities.planningSourceProofVersion !== PLANNING_SOURCE_PROOF))
+      throw new PlatformApiError(PLANNING_EDITOR_REFRESH, 409);
+  },
   capabilities: () =>
     requestJson<{ capabilities: CapabilityState }>("/api/capabilities"),
 
@@ -1564,11 +1582,15 @@ export const platformApi = {
     const { capabilities } = await requestJson<{
       capabilities: CapabilityState;
     }>("/api/capabilities", { signal: options?.signal }, false, scope);
+    if (input.contentReview && (input.model === executionModel(true) || input.model === executionModel(false)) &&
+        (input.model !== capabilities.editingModel || !acceptsEditingProfile(capabilities)))
+      throw new PlatformApiError(PLANNING_EDITOR_REOPEN, 409);
+    if (input.sourceReviewInputs && (!capabilities.specialistModels ||
+        capabilities.planningSourceProofVersion !== PLANNING_SOURCE_PROOF))
+      throw new PlatformApiError(PLANNING_EDITOR_REFRESH, 409);
     if (
       capabilities.editPlanTransportVersion !== "foreground-v1" ||
       (input.generateMedia === false && capabilities.generationChoiceVersion !== GENERATION_CHOICE) ||
-      (input.sourceReviewInputs && (!capabilities.specialistModels ||
-        capabilities.planningSourceProofVersion !== PLANNING_SOURCE_PROOF)) ||
       (planningReview && (capabilities.planningReviewVersion!==PLAN_REVIEW || !capabilities.specialistModels)) ||
       (input.sourceMode === "timed-frames" && capabilities.timedFramePlanningVersion !== "frames-v1") ||
       (input.sourceMode === "grade-frames" && (!capabilities.specialistModels || capabilities.gradeFrameVersion !== "range-v1")) ||

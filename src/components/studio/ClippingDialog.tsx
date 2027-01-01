@@ -16,7 +16,7 @@ import { sourceRecognitionStamp } from "@contracts/analyzer-speech";
 import { AI_CREDIT_COSTS, timedCreditCost } from "@contracts/billing";
 import { useWorkspace } from "@/providers/workspace";
 import { getUiLocale, useUiText } from "@/lib/i18n/ui";
-import { checkShortEnds, isClippingVideo, readShortEnds, shortReleaseTargets } from "@/lib/short-speech-release";
+import { checkShortEnds, isClippingVideo, readShortEnds, shortReleaseTargets, type EndCheck } from "@/lib/short-speech-release";
 import { shortSpeechWarning } from "@/lib/speech-cut-safety";
 import { readShortOpening, shortOpening } from "@/lib/short-speech-opening";
 import { readShortEnding, shortEnding, type ShortEnding } from "@/lib/short-speech-ending";
@@ -668,7 +668,7 @@ function ClipReview({
   const releaseKey = targets.length ? JSON.stringify([
     asset.id, asset.createdAt, asset.url, asset.kind, asset.contentType, asset.size, duration, targets,
   ]) : undefined;
-  const [measuredEnd, setMeasuredEnd] = useState<{ key: string; ends?: Map<string, number>; retry?: true }>();
+  const [measuredEnd, setMeasuredEnd] = useState<{ key: string } & EndCheck>();
   const measure = useEffectEvent((signal: AbortSignal) =>
     readShortEnds(asset, targets, signal)
   );
@@ -699,20 +699,23 @@ function ClipReview({
   useEffect(() => () => openingJob.current?.abort(), [openingKey]);
   const openingCheck = checked && !checked.signal.aborted && checked.key === openingKey ? checked : undefined;
   const endings = useMemo(() =>
-    typeof OfflineAudioContext === "function" && speech && speech === customSpeech
-      ? suggestions.map(c => shortEnding(asset, speech, c, suggestions, preset, workspace)) : [],
-    [asset, speech, customSpeech, suggestions, preset, workspace]);
+    typeof OfflineAudioContext === "function" && speech && (speech === customSpeech || speech.provenance)
+      ? suggestions.map(c => shortEnding(asset, speech, c, suggestions, preset, workspace,
+          release?.comparisons?.get(c.id))) : [],
+    [asset, speech, customSpeech, suggestions, preset, workspace, release]);
   const endingSource = JSON.stringify([asset.id, asset.createdAt, asset.url, asset.size, duration,
     asset.contentType, asset.width, asset.height]);
   const [endingChecks, setEndingChecks] = useState<Record<string, EndingCheck>>({});
   const endingJob = useRef<{ id: string; job: AbortController } | null>(null);
-  useEffect(() => () => endingJob.current?.job.abort(), [endingSource, customSpeech, preset]);
+  useEffect(() => () => endingJob.current?.job.abort(), [endingSource, speech, preset]);
   const drafts = suggestions.map((c, i) => {
     const key = [preset, c.id, c.start, c.end].join(":");
     const edit = changes[key];
     const start = edit?.start ?? String(c.start);
-    const end = edit?.end ?? String(release?.ends?.get(c.id) ?? c.end);
-    const rangeChanged = Number(start) !== c.start || Number(end) !== (release?.ends?.get(c.id) ?? c.end);
+    const ending = endings[i];
+    const defaultEnd = release?.ends?.get(c.id) ?? (ending?.automatic ? ending.until : c.end);
+    const end = edit?.end ?? String(defaultEnd);
+    const rangeChanged = Number(start) !== c.start || Number(end) !== defaultEnd;
     const playable = !!start.trim() && !!end.trim() &&
       validShortClipRange(Number(start), Number(end), duration);
     // Assess the actual draft. A manual trim can remove either side of a
@@ -738,7 +741,6 @@ function ClipReview({
     const offeredRange = (edit?.start === undefined && edit?.end === undefined) ||
       edit?.includeOpening !== undefined || edit?.includeEnding !== undefined;
     const limit = preset === "interview" ? 75 : 60;
-    const ending = endings[i];
     const check = endingChecks[key];
     return {
       id: key,
@@ -748,7 +750,7 @@ function ClipReview({
       opening: i === 0 && offeredRange && Number(end) <= limit ? opening : undefined,
       ending: offeredRange && ending && ending.until - Number(start) <= limit ? ending : undefined,
       endingCheck: check && !check.signal.aborted && check.source === endingSource &&
-        check.speech === customSpeech ? check : undefined,
+        check.speech === speech ? check : undefined,
       title: edit?.title ?? shortTitle(
         excerpt || asset.name.replace(/\.[^.]+$/, "") + " · " + (i + 1)
       ),
@@ -1101,12 +1103,12 @@ function ClipReview({
   }
 
   async function previewEnding(d: ClipDraft, ending: ShortEnding, check?: EndingCheck) {
-    if (!customSpeech || speech !== customSpeech) return;
+    if (!speech || (speech !== customSpeech && !ending.measured)) return;
     if (check?.offer) return playSource(d, ending.previewStart, ending.until);
     endingJob.current?.job.abort();
     const job = new AbortController();
     endingJob.current = { id: d.id, job };
-    const entry = { source: endingSource, speech: customSpeech, signal: job.signal };
+    const entry = { source: endingSource, speech, signal: job.signal };
     setEndingChecks(s => ({ ...s, [d.id]: entry }));
     let offer = false, checked = false, finished = false;
     // A listener can copy a quiet endpoint after playing through it.
@@ -1119,7 +1121,9 @@ function ClipReview({
     }
     try {
       if (await playSource(d, ending.previewStart, ending.until, undefined, onFinish)) {
-        offer = await readShortEnding(asset, ending, localUpload, job.signal);
+        // The measured option already used the original recording. For a
+        // quiet release let the listener finish the comparison first.
+        if (!ending.measured) offer = await readShortEnding(asset, ending, localUpload, job.signal);
         checked = true;
       }
     } catch {
@@ -1441,9 +1445,9 @@ function ClipReview({
                       {seconds.format(d.ending.previewStart)}–{seconds.format(d.ending.until)} s
                     </span>
                   </button>
-                  {d.endingCheck?.offer && (
+                  {(d.ending.automatic || d.endingCheck?.offer) && (
                     <label className="flex min-h-11 cursor-pointer items-center gap-2">
-                      <input type="checkbox" className="size-4 shrink-0" checked={!!d.includeEnding}
+                      <input type="checkbox" className="size-4 shrink-0" checked={d.includeEnding ?? !!d.ending.automatic}
                         onChange={e => change(d.id, {
                           includeEnding: e.target.checked,
                           end: String(e.target.checked ? d.ending!.until : d.ending!.end),

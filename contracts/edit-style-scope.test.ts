@@ -563,3 +563,50 @@ describe("directed colors on a new title from a saved example", () => {
     expect(() => resolve()).toThrow("excluded");
   });
 });
+
+describe("a picture transfer that keeps the target sound", () => {
+  const request = "Use the saved picture fades and contrast. Keep my audio unchanged.";
+  const clean = () => {
+    const example = { ...source, clips: [{ ...source.clips[0], visual: undefined, fadeOut: 1.2 }] };
+    return { ...original(), profile: captureEditStyle(example), blueprint: captureEditBlueprint(example),
+      examples: [projectStyleExample(example, "Workshop")] };
+  };
+  it.each([
+    request, "Use the Style without changing my original audio.",
+    "Please don't change the source audio. Apply the saved contrast.",
+    "Usa le dissolvenze video. Mantieni il mio audio invariato.",
+    "Applica la correzione senza modificare l’audio originale.",
+    "Non toccare l'audio. Usa il contrasto dello stile.",
+  ])("moves shared fades to the picture without transferring gain for %j", direction => {
+    const saved = reopen(clean()).editStyleTemplate!;
+    const original = structuredClone(saved);
+    const visual = { entrance: { kind: "dissolve", duration: 0.4 }, exit: { kind: "dissolve", duration: 1.2 } };
+    expect(editTemplateDirection(saved, direction)).not.toMatch(/"volume"|"audioMix"|"fadeIn"|"fadeOut"/);
+    expect(editTemplateDirection(saved, direction)).toContain('"kind":"dissolve"');
+    for (const parameters of [styleOperation.parameters, { templateClipId: "layer-0" }]) {
+      const result = resolveEditStyleOperations([{ type: "style", parameters }], saved, direction);
+      expect(result).toMatchObject([{ parameters: { contrast: 1.2, visual } }]);
+      expect(JSON.stringify(result)).not.toMatch(/"fadeIn"|"fadeOut"/);
+    }
+    expect(saved).toEqual(original);
+  });
+  it("preserves explicit visual transitions and unrelated audio instructions", () => {
+    const saved = reopen(original()).editStyleTemplate!;
+    expect(resolveEditStyleOperations([styleOperation], saved, request))
+      .toMatchObject([{ parameters: { visual: { entrance: { kind: "wipe-left" } } } }]);
+    for (const direction of [
+      "", "Keep my audio language.", "Do not keep my audio unchanged.",
+      "Keep my audio unchanged. Actually, apply the saved audio.",
+      "Lascia l'audio invariato. Anzi, usa l'audio dello stile.",
+    ]) expect(resolveEditStyleOperations([styleOperation], saved, direction))
+      .toEqual(resolveEditStyleOperations([styleOperation], saved));
+  });
+  it("handles direct parameters when the example has no layer archive", () => {
+    const reference = { ...clean(), source: "reference" as const, blueprint: undefined };
+    const plan = [{ type: "style", parameters: { fadeIn: .5, visual: { scale: 1.2 } } }];
+    expect(resolveEditStyleOperations(plan, reference, request)).toEqual([
+      { type: "style", parameters: { visual: { scale: 1.2, entrance: { kind: "dissolve", duration: .5 } } } },
+    ]);
+    expect(resolveEditStyleOperations(plan, undefined, request)).toEqual(plan);
+  });
+});

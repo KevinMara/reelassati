@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { Asset, EditProject } from "@contracts/workspace";
+import { LOCAL_MULTILINGUAL, LOCAL_SPEECH_MODEL } from "@contracts/local-speech-model";
 import { rateStretchTimelineClip } from "./editor-trimming";
+import { createClippingProject } from "./clipping-project";
 import {
   applySpeechCaptions, captionListeningRanges, speechCaptionDraft,
 } from "./speech-caption-draft";
@@ -37,6 +39,47 @@ function fixture() {
 }
 
 describe("listening to measured captions", () => {
+  it.each([true, false])("links a reopened short on its own millisecond clock (full source %s)", keepFullSourceSpeech => {
+    const { project, workspace, assets } = fixture();
+    const [asset] = assets;
+    const speech = project.sourceSpeech![0];
+    speech.provenance = { ...speech.provenance!, model: LOCAL_SPEECH_MODEL.id };
+    speech.localRecognition = LOCAL_MULTILINGUAL;
+    speech.segments[3].words![1].text = "Lisboa.";
+    speech.segments[3].text = "Call Lisboa.";
+    const start = 40.48;
+    project.duration = asset.duration = 57;
+    const shift = (t: number) => (Math.round(t * 1000) + 40480) / 1000;
+    for (const row of speech.segments) for (const token of [row, ...row.words!]) {
+      token.start = shift(token.start);
+      token.end = shift(token.end);
+    }
+    const cut = structuredClone(createClippingProject({
+      asset, start, end: 46.68, sourceSpeech: speech, title: "Short", keepFullSourceSpeech,
+    }));
+    const saved = structuredClone(cut);
+    const replay = () => captionListeningRanges(cut, cut.transcript, workspace);
+    const line = cut.transcript[1];
+    expect(line.start).toBe(1.8);
+    expect(speech.segments[1].start - start).not.toBe(line.start);
+    expect(replay().size).toBe(cut.transcript.length);
+    expect(replay().get(line)?.start).toBeCloseTo(1.05);
+    const name = cut.transcript[3];
+    expect(replay().get(name)?.context?.text).toBe("Lisboa.");
+    expect(cut).toEqual(saved);
+    name.words![1].start += .00001;
+    expect(replay().get(name)?.context).toBeUndefined();
+    expect(replay().has(name)).toBe(true);
+    line.text = "A correction";
+    delete line.words;
+    expect(replay().has(line)).toBe(true);
+    line.start += 1e-12;
+    expect(replay().has(line)).toBe(false);
+    line.start = 1.8;
+    line.end -= .000001;
+    expect(replay().has(line)).toBe(false);
+  });
+
   it("includes the complete adjacent word or short phrase and never chases a long word", () => {
     const { project, workspace, draft } = fixture();
     const before = structuredClone(draft);

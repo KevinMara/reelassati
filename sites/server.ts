@@ -343,6 +343,7 @@ import {
   styleExampleUse,
 } from "../contracts/edit-style-template";
 import { requestsSavedGraphicDesign, savedCuePlanningContext, savedGraphicSources, verifiedGraphicSource, type SavedGraphicSource } from "../contracts/saved-graphic-sources";
+import { protectedStyleLevels } from "../contracts/edit-style-scope";
 import { projectFromEditBlueprint } from "../contracts/edit-template-blueprint";
 import { verifyExportContainer } from "../src/lib/export-verification";
 import { pcmWaveDuration, pcmWaveHasSignal } from "../contracts/audio-chunks";
@@ -9183,8 +9184,36 @@ async function handleAi(
             }, changes);
           }
         }
+        // Layer references are already resolved and evidence is bound to
+        // operation IDs. Do not shift the model's original scene indexes.
+        const heldLevels = protectedStyleLevels(qualityProject, catalogDirection, changes);
+        if (heldLevels.length) {
+          validationStage = "composition";
+          const omitted = new Set(heldLevels.map(op => op.id));
+          const candidate = changes.filter(op => !omitted.has(op.id));
+          try {
+            // A plain look and an independent permitted gain keep their
+            // original clocks. A dependent cut, cue or insert needs a new plan.
+            if (!candidate.length || candidate.some(op => op.type !== "style" && op.type !== "audio"))
+              throw new EditPlanValidationError("selection_conflict", "This plan would change protected audio.");
+            assertExecutableEditPlan(candidate);
+            assertAutonomousTrimSemantics(project, candidate);
+            assertPlannedAutonomousComposition(qualityProject, candidate);
+          } catch (error) {
+            return rejectPlan(error, changes);
+          }
+          changes = candidate;
+          const reason = "Kept the protected audio unchanged.";
+          summary = "Prepared " + changes.length + (changes.length === 1 ? " change. " : " changes. ") + reason;
+          editorialNotes = [{ kind: "decision", text: reason }];
+          if (editorialCoverage) editorialCoverage = reconcileEditorialCoverage({
+            ...editorialCoverage,
+            scenes: editorialCoverage.scenes.map(s => s.operationIds.some(id => omitted.has(id))
+              ? { ...s, purpose: "Preserve the requested sound.", reason } : s),
+          }, changes);
+        }
         const preservedScenes = preservedSourceScenes(editorialCoverage, planningContext, changes);
-        if (automaticTreatment || preservedScenes.length || changes.some(operation => operation.type === "transition" || isGraphicLinkedSound(operation))) {
+        if (heldLevels.length || automaticTreatment || preservedScenes.length || changes.some(operation => operation.type === "transition" || isGraphicLinkedSound(operation))) {
           try {
             validationStage = "composition";
             const statements = automaticTreatment && !grade && !reviewedDialogue && !caution &&

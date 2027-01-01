@@ -246,7 +246,7 @@ describe("late save failures", () => {
   it("keeps a second addition separate and switches back with the original clips, preset, effort and plan mode", async () => {
     props.selectedClipIds = ["X"];
     write("Plan the opening");
-    clickText("Plan");
+    clickText("Edit plan");
     clickText("Add captions");
     control("Reel effort").onValueChange("balanced");
     drop(0);
@@ -361,7 +361,7 @@ describe("correcting a draft", () => {
 
   it("scopes the time check to a plain edit and preserves plan-only intent", () => {
     write("Mute only from 21 to 28 seconds.");
-    clickText("Plan");
+    clickText("Edit plan");
     expect(warning()).toBeUndefined();
     send();
     expect(state.send.mock.calls[0][4].executionMode).toBe("plan");

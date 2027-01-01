@@ -32,6 +32,7 @@ import {
 } from "../contracts/native-graphics";
 import { graphicReadabilityProblems } from "../contracts/graphic-readability";
 import { savedGraphicSources } from "../contracts/saved-graphic-sources";
+import { protectedStyleLevels } from "../contracts/edit-style-scope";
 import {
   editorEffectCatalog,
   findCatalogEffect,
@@ -938,6 +939,8 @@ export function normalizeEditorChatPlan(
         operation.targetClipIds = operation.targetClipIds.filter(id =>
           project.clips.some(clip => clip.id === id && !clip.locked)
         );
+        if (protectedStyleLevels(project, request.prompt, [operation]).length)
+          throw new Error("This change would adjust audio you asked to keep.");
         if (
           !Number.isFinite(operation.start) ||
           !Number.isFinite(operation.end) ||

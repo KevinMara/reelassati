@@ -170,9 +170,28 @@ function graphicDesign(clip: TimelineClip) {
   }
   return design;
 }
+/** Legacy clip fades also attenuate the recording. Keep the same linear
+ * transition on the picture alone, without replacing an authored effect. */
+export function pictureFadeTransitions(
+  visual: Partial<NonNullable<TimelineClip["visual"]>> | undefined,
+  fadeIn: unknown,
+  fadeOut: unknown
+) {
+  const effects = { ...visual };
+  for (const [edge, seconds] of [["entrance", fadeIn], ["exit", fadeOut]] as const) {
+    if (typeof seconds !== "number" || !Number.isFinite(seconds) || seconds <= 0) continue;
+    if (effects[edge] && effects[edge].kind !== "none") continue;
+    effects[edge] = { kind: "dissolve", duration: seconds };
+  }
+  return Object.keys(effects).length ? effects : visual;
+}
+
 /** A saved design reuses transition treatment, never its old media clock. */
 function visualDesign(clip: TimelineClip, scope?: EditStyleScope) {
-  if (!clip.visual) return;
+  const pictureOnly = scope?.transitions && scope.preserveAudio && !clip.graphic;
+  if (!clip.visual) return pictureOnly
+    ? pictureFadeTransitions(undefined, clip.fadeIn, clip.fadeOut)
+    : undefined;
   const design: Partial<NonNullable<TimelineClip["visual"]>> = structuredClone(clip.visual);
   if (scope) {
     if (!scope.framing) {
@@ -191,7 +210,7 @@ function visualDesign(clip: TimelineClip, scope?: EditStyleScope) {
     delete effect.at;
     delete effect.sourceDuration;
   }
-  return design;
+  return pictureOnly ? pictureFadeTransitions(design, clip.fadeIn, clip.fadeOut) : design;
 }
 /** Keep the original layer numbers even when a graphic is absent from the
  * rendered example. Hidden video can still carry audio, so this check applies
@@ -219,7 +238,7 @@ function selectedLook(clip: TimelineClip, scope?: EditStyleScope) {
   const grade = scope?.editedGrade && !clip.graphic && clip.track === "video" ? scope.editedGrade : undefined;
   const values = Object.fromEntries(lookKeys
     .filter(k => clip[k] !== undefined && (!scope ||
-      (k === "fit" ? scope.framing : k === "fadeIn" || k === "fadeOut" ? scope.transitions : scope.color && !grade)))
+      (k === "fit" ? scope.framing : k === "fadeIn" || k === "fadeOut" ? scope.transitions && (!scope.preserveAudio || !!clip.graphic) : scope.color && !grade)))
     .map(k => [k, clip[k]]));
   if (grade) Object.assign(values, grade);
   if (scope?.preserveExposure) delete values.exposure;

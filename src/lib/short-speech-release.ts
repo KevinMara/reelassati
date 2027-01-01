@@ -3,11 +3,13 @@ import type { ShortClipCandidate, ShortClipPreset } from "@contracts/short-clips
 import type { SourceSpeech } from "@contracts/source-speech";
 import { normalizeTranscriptWords } from "@contracts/transcript-timing";
 import type { Asset } from "@contracts/workspace";
+import { captionPeriodicity } from "./caption-pulse";
 import { SPEECH_HANDLE } from "./speech-cut-safety";
 import { boundedSource, TIMELINE_MEDIA_LIMITS } from "./timeline-media";
 
 type Ends = Map<string, number>;
-type EndCheck = { ends?: Ends; retry?: true };
+export type ShortRelease = Boundary & { until?: number };
+export type EndCheck = { ends?: Ends; comparisons?: Map<string, ShortRelease>; retry?: true };
 type ShortMedia = Pick<Asset, "kind"> & { contentType?: string };
 
 // The picker, deadline and both size checks must agree on video exports.
@@ -26,7 +28,7 @@ function sourceByteLimit(asset: ShortMedia) {
 // wait and allow manual edits at any point, including during a retry.
 export function checkShortEnds(
   asset: ShortMedia & Pick<Asset, "size">,
-  measure: (signal: AbortSignal) => Promise<Ends | undefined>,
+  measure: (signal: AbortSignal) => Promise<EndCheck | undefined>,
   publish: (result: EndCheck) => void
 ) {
   const job = new AbortController();
@@ -44,7 +46,7 @@ export function checkShortEnds(
   };
   const failed = () => finish({ retry: true });
   const timer = setTimeout(failed, wait);
-  void measure(job.signal).then(ends => finish({ ends }), failed);
+  void measure(job.signal).then(result => finish(result ?? { ends: undefined }), failed);
   return stop;
 }
 
@@ -343,6 +345,83 @@ export function shortBoundaryEnd(
   }
 }
 
+// A final consonant can cross the word clock and resolve into a quiet
+// syllable. Judge only inside that word and an isolated, unclaimed pause.
+// A listening choice by itself must never move the cut.
+export function compareShortRelease(
+  l: Float32Array, r: Float32Array, t: Boundary
+): ShortRelease | undefined {
+  if (t.terminal || t.atEnd || t.nearNext) return;
+  const edge = Math.round(t.end * 8000);
+  const step = 160, before = Math.min(16, Math.floor((edge - Math.round(t.start * 8000)) / step));
+  const from = edge - before * step, to = edge + step * 25;
+  if (!(before >= 10 && from >= 0 && to <= l.length && l.length === r.length)) return;
+  if (!(cosine(l.subarray(edge - 320, edge + 320), r.subarray(edge - 320, edge + 320)) > .65)) return;
+  const mid = l.slice(from, to);
+  const level: number[] = [];
+  for (let i = 0; i < mid.length; i += step) {
+    let power = 0, peak = 0;
+    for (let j = i; j < i + step; j++) {
+      const a = mid[j], b = r[from + j];
+      mid[j] = (a + b) / 2;
+      peak = Math.max(peak, Math.abs(a), Math.abs(b));
+      power += mid[j] * mid[j];
+    }
+    const rms = Math.sqrt(power / step);
+    if (!Number.isFinite(rms) || peak >= .995 || peak > Math.max(.01, 8 * rms)) return;
+    level.push(rms);
+  }
+  const tail = level.slice(before);
+  // Estimate the room tone over the final quarter-second. A brief small
+  // fluctuation should not set the floor, but a second onset must veto it.
+  const room = tail.slice(12).sort((a, b) => a - b);
+  const floor = Math.max(.0003, room[Math.floor(room.length * .75)]);
+  if (room.at(-1)! > Math.max(.0012, 2 * floor)) return;
+  const gate = Math.max(.0012, 3 * floor);
+  const word = Math.max(...level.slice(0, before));
+  const peak = Math.max(...tail);
+  const across = Math.min(...level.slice(before - 2, before + 1));
+  if (floor > .004 || across < gate || word < .012 || peak > word ||
+      peak > 4 * Math.max(...level.slice(before - 3, before))) return;
+  // A 20 ms RMS bin can hide a short pause and the next attack. Check
+  // both sides of the actual cut again in smaller windows.
+  for (let i = (before - 1) * step; i < (before + 1) * step; i += 40) {
+    let energy = 0;
+    for (let j = i; j < i + 40; j++) energy += mid[j] ** 2;
+    if (energy < 40 * (gate / 2) ** 2) return;
+  }
+  const pitch = new Uint8Array(level.length);
+  captionPeriodicity(pitch, mid, 8000, 0, mid.length);
+  const voiced = (v: number) => v >= 65 && v < 99;
+  if (pitch.slice(0, before - 1).filter((v, i) => voiced(v) && level[i] >= .006).length < 2) return;
+
+  // If the sound breaks, never assume that the following burst is
+  // speech. A very soft release close to a fricative can be auditioned.
+  const length = tail.findIndex(v => v < gate);
+  const next = Math.max(...tail.slice(length));
+  if (next >= gate) {
+    if (next > word * .05 || next > 2 * across || Math.max(...tail.slice(6)) >= gate) return;
+    let high = 0, energy = 0;
+    for (let i = before * step - 2 * step; i < before * step + step; i++) {
+      high += (mid[i] - mid[i - 1]) ** 2;
+      energy += mid[i] ** 2;
+    }
+    if (high < energy) return;
+    return { ...t };
+  }
+  if (length < 2 || length > 11 || peak < 5 * floor) return;
+  const top = tail.indexOf(peak);
+  if (top > 3 || tail.slice(top + 1, length).some((v, i) => v > 1.65 * tail[top + i])) return;
+
+  // To extend by default require a continuous voiced finish, clearly
+  // above the recorded room tone, dying away to a sustained quiet gap.
+  if (across >= Math.max(.003, 10 * floor) && peak >= 10 * floor &&
+      pitch.slice(before, before + length).filter(voiced).length >= 2 &&
+      tail[length] <= peak * .2 && tail[length - 1] < peak * .75)
+    return { ...t, until: Math.round((t.end + Math.max(.14, length * .02 + SPEECH_HANDLE)) * 1000) / 1000 };
+  return { ...t };
+}
+
 export async function readShortEnds(
   asset: Asset, targets: readonly Boundary[], signal: AbortSignal
 ) {
@@ -368,11 +447,16 @@ export async function readShortEnds(
     ) return;
     const l = d.getChannelData(0), r = d.getChannelData(1);
     const ends = new Map<string, number>();
+    const comparisons = new Map<string, ShortRelease>();
     for (const t of targets) {
       const adjusted = shortBoundaryEnd(l, r, t, asset.duration);
       if (adjusted !== undefined && adjusted > t.end && adjusted <= asset.duration)
         ends.set(t.id, adjusted);
+      else {
+        const option = compareShortRelease(l, r, t);
+        if (option) comparisons.set(t.id, option);
+      }
     }
-    return ends;
+    return { ends, comparisons };
   } finally { await context.close().catch(() => undefined); }
 }

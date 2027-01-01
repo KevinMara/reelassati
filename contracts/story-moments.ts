@@ -35,10 +35,17 @@ export function verifiedStoryLinks(
   }
   return links;
 }
-export type MomentPlacement = { clipId: string; at: number } | null;
+export type MomentPlacement = {
+  clipId: string;
+  at: number;
+  /** Speed of the incoming visit where the director marked the hold. */
+  incomingSpeed?: number;
+} | null;
 export type StoryPlacement = {
   opening: MomentPlacement;
   payoff: MomentPlacement;
+  /** Applied edit IDs, for withdrawing review pointers on Undo. */
+  operations?: string[];
 };
 
 // The scene map rounds the incoming source clock to microseconds. Use
@@ -93,6 +100,17 @@ export function readMotionHold(
     at < to
   )
     return [from, to];
+}
+function completeHold(clip: TimelineClip | undefined, cue: ProposalCue) {
+  const span = readMotionHold(cue.hold, cue.at, cue.basis);
+  return Boolean(
+    span &&
+    clip &&
+    span[0] >= clip.start - precision &&
+    span[1] <= clip.start + clip.duration + precision &&
+    cue.sourceTime + (span[1] - cue.at) * (clip.speed ?? 1) <=
+      clip.outPoint + precision
+  );
 }
 function crosses(from: number, to: number, cue: ProposalCue) {
   // A note on a scene is not a sampled instant. Do not invent a protected
@@ -233,17 +251,7 @@ export function storyCutHolds(
         )
     )
     .map(cue => {
-      if (!cue.hold) return cue;
-      const span = readMotionHold(cue.hold, cue.at, cue.basis);
-      const clip = clips.find(c => c.id === cue.clipId);
-      if (
-        span &&
-        clip &&
-        span[0] >= clip.start - precision &&
-        span[1] <= clip.start + clip.duration + precision &&
-        cue.sourceTime + (span[1] - cue.at) * (clip.speed ?? 1) <=
-          clip.outPoint + precision
-      )
+      if (!cue.hold || completeHold(clips.find(c => c.id === cue.clipId), cue))
         return cue;
       return { ...cue, hold: undefined };
     });
@@ -306,7 +314,11 @@ export function placedStoryMoments(
     for (const piece of current) {
       if (roots.get(piece.id) !== cue.clipId) continue;
       const found = onVisit(piece, cue);
-      if (found) return found;
+      if (!found) continue;
+      const source = before.find(c => c.id === cue.clipId);
+      if (source && completeHold(source, cue))
+        return { ...found, incomingSpeed: source.speed ?? 1 };
+      return found;
     }
     return null;
   };

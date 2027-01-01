@@ -1,4 +1,5 @@
 import { editorReceiptUi } from "./i18n/locales/ui-editor-receipts";
+import { STYLE_AUDIO_NOTE, STYLE_AUDIO_PURPOSE } from "./i18n/locales/ui-style-audio";
 import { EDITORIAL_REPAIR_NOTES } from "@contracts/editorial-repair-notes";
 import { PAUSE_HELD, SPEECH_TRIM_HELD, STORY_CUT_HELD, VISUAL_PAUSE_HELD } from "@contracts/editor-errors";
 import type { AutonomousGraphicReview } from "./autonomous-execution";
@@ -308,9 +309,35 @@ const captionSkipSteps = new Set((Object.values(editorReceiptUi) as Record<strin
   labels => labels["Automatic captions are skipped where existing text cannot be checked."]
 ));
 
-export function savedContentDecisions(message: EditorChatMessage) {
+/** Only the server's counted hold receipt and its matching decision are UI
+ * copy. Never translate a phrase in creator text or a model explanation. */
+function hasStyleAudioHold(message: EditorChatMessage) {
   const activity = message.activity;
-  const review = activity?.editorialCoverage;
+  const text = activity?.planSummary;
+  return message.role === "assistant" && activity?.kind === "auto-edit" &&
+    (message.status === "completed" || message.status === "partial") &&
+    text?.endsWith(STYLE_AUDIO_NOTE) &&
+    /^Prepared (?:1 change|(?:[2-9]|[1-9]\d+) changes)\. $/.test(text.slice(0, -STYLE_AUDIO_NOTE.length)) &&
+    activity.editorialNotes?.some(n => n.kind === "decision" && n.text === STYLE_AUDIO_NOTE);
+}
+
+export function savedEditorialNotes(message: EditorChatMessage, ui: UiText) {
+  const notes = message.activity?.editorialNotes ?? message.plan?.editorialNotes;
+  return hasStyleAudioHold(message)
+    ? notes?.map(n => n.kind === "decision" && n.text === STYLE_AUDIO_NOTE
+        ? { ...n, text: ui(STYLE_AUDIO_NOTE) } : n)
+    : notes;
+}
+
+export function savedContentDecisions(message: EditorChatMessage, ui?: UiText) {
+  const activity = message.activity;
+  let review = activity?.editorialCoverage;
+  if (ui && review && hasStyleAudioHold(message)) {
+    review = { ...review, scenes: review.scenes.map(s =>
+      s.purpose === STYLE_AUDIO_PURPOSE && s.reason === STYLE_AUDIO_NOTE
+        ? { ...s, purpose: ui(STYLE_AUDIO_PURPOSE), reason: ui(STYLE_AUDIO_NOTE) }
+        : s) };
+  }
   if (!review || message.role !== "assistant" || activity?.kind !== "auto-edit" ||
       (message.status !== "partial" && message.status !== "completed") ||
       review.scenes.some(s => s.captionHold) || activity.appliedTypes?.includes("caption") ||
@@ -335,7 +362,7 @@ export function savedAutoEditPlan(
   if (!text) return;
   // Only the fixed server suffix is interface copy. Leave the model's
   // explanation and any user-authored text in their original language.
-  const suffix = EDITORIAL_REPAIR_NOTES.find(note =>
+  const suffix = hasStyleAudioHold(message) ? STYLE_AUDIO_NOTE : EDITORIAL_REPAIR_NOTES.find(note =>
     activity.planSummary?.endsWith(" " + note)
   );
   let plan = text;
@@ -348,7 +375,7 @@ export function savedAutoEditPlan(
       ? `${label} (${count}) · ${ui(suffix)}`
       : prefix + ui(suffix);
   }
-  return `${ui("Plan")}: ${plan}`;
+  return `${ui("Edit plan")}: ${plan}`;
 }
 
 /** Older auto-edit messages persisted the proposal as their headline. Derive a

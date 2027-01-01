@@ -17,7 +17,7 @@ import { editorFailureMessage, REFERENCE_UNAVAILABLE, unplannedReference } from 
 import { editorChatReceipt, editorCreditReceipt } from "@/lib/editor-chat-receipt";
 import { displayAutoEditInput } from "@/lib/auto-edit-direction";
 import { ReferenceGuidance } from "./ReferenceGuidance";
-import { persistedAutonomousReceipt, savedAutoEditPlan, savedContentDecisions } from "@/lib/autonomous-result-receipt";
+import { persistedAutonomousReceipt, savedAutoEditPlan, savedContentDecisions, savedEditorialNotes } from "@/lib/autonomous-result-receipt";
 import {
   Tooltip,
   TooltipTrigger,
@@ -506,7 +506,7 @@ export function EditorChat({
       request?.executionMode === "execute"
     )
       add(
-        "Plan",
+        "Edit plan",
         ui(request.executionMode === "plan" ? "Plan first" : "Automatic")
       );
     if (request?.effort === "balanced" || request?.effort === "max")
@@ -850,10 +850,10 @@ export function EditorChat({
               type="button"
               onClick={() => onAutoEdit()}
               title={ui("AI auto-edit")}
-              className="ai-magic flex h-10 min-w-0 items-center justify-center gap-1.5 rounded-lg px-2 text-sm font-semibold"
+              className="ai-magic flex min-h-10 min-w-0 items-center justify-center gap-1.5 rounded-lg px-2 text-sm font-semibold leading-4"
             >
               <Sparkles className="size-4 shrink-0" />{" "}
-              <span className="truncate">{ui("AI auto-edit")}</span>
+              <span className="text-balance hyphens-auto [overflow-wrap:anywhere]">{ui("AI auto-edit")}</span>
             </button>
             <button
               type="button"
@@ -863,13 +863,13 @@ export function EditorChat({
                 input.current?.focus();
               }}
               className={cn(
-                "flex h-10 shrink-0 items-center gap-1.5 rounded-lg border px-2 text-sm",
+                "flex min-h-10 min-w-[min(7.25rem,45%)] items-center justify-center gap-1.5 rounded-lg border px-2 text-sm leading-4 text-balance hyphens-auto [overflow-wrap:anywhere]",
                 executionMode === "plan"
                   ? "border-primary/50 bg-primary/15 text-primary"
                   : "border-border text-foreground/70 hover:bg-foreground/5"
               )}
             >
-              <ClipboardList className="size-4" /> {ui("Plan")}
+              <ClipboardList className="size-4 shrink-0" /> {ui("Edit plan")}
             </button>
           </div>
         )}
@@ -1060,7 +1060,7 @@ export function EditorChat({
                                     message.status === "partial")
                                 ? savedAutoEditPlan(message, ui)
                                 : editorChatReceipt(message, ui, project.clips)
-                                  ? `${ui("Plan")}: ${message.text}`
+                                  ? `${ui("Edit plan")}: ${message.text}`
                                   : undefined
                           }
                         />
@@ -1088,17 +1088,14 @@ export function EditorChat({
                       )}
                       <EditorialNotes
                         label={ui("Editorial notes")}
-                        notes={
-                          message.activity?.editorialNotes ??
-                          message.plan?.editorialNotes
-                        }
+                        notes={savedEditorialNotes(message, ui)}
                       />
                       <StyleExampleSources
                         ui={ui}
                         uses={message.activity?.styleExampleUse ?? message.plan?.styleExampleUse}
                       />
                       <EditorialCoverage
-                        review={savedContentDecisions(message)}
+                        review={savedContentDecisions(message, ui)}
                         sources={message.activity?.decisionEvidence?.sources}
                         moments={message.activity?.kind === "auto-edit" &&
                           (message.status === "completed" || message.status === "partial")

@@ -78,6 +78,10 @@ const object = (x: unknown) =>
 const list = (x: unknown, n = 256): unknown[] =>
   Array.isArray(x) ? x.slice(0, n) : [];
 const distinct = (a: string[]) => [...new Set(a)];
+function storyOperations(ids: unknown): ids is string[] {
+  return Array.isArray(ids) && ids.length > 0 && ids.length <= 128 &&
+    ids.every(key) && new Set(ids).size === ids.length;
+}
 // Only save the two pairs of clock references, never proposal prose, picture
 // URLs, reasoning, generated actions or alternative instructions. Read legacy
 // plans normally if the comparison is absent or only partly recoverable.
@@ -202,10 +206,14 @@ export function readDecisionEvidence(
   }
   const placement = (point:unknown) => {
     if (point === null) return null;
-    const {clipId, at} = object(point);
-    if (key(clipId) && time(at)) return {clipId,at};
+    const {clipId, at, incomingSpeed} = object(point);
+    if (key(clipId) && time(at)) return {
+      clipId, at,
+      ...(time(incomingSpeed) && incomingSpeed >= 0.25 && incomingSpeed <= 4 && {incomingSpeed}),
+    };
   };
   const story = object(v.storyPlacement);
+  const operations = story.operations;
   const opening = placement(story.opening);
   const payoff = placement(story.payoff);
   return {
@@ -214,7 +222,10 @@ export function readDecisionEvidence(
     ...(comparison ? {comparison} : {}),
     ...(heldStoryCuts.length ? {heldStoryCuts} : {}),
     ...(comparison && opening !== undefined && payoff !== undefined
-      ? {storyPlacement:{opening, payoff}} : {}),
+      ? {storyPlacement:{
+          opening, payoff,
+          ...(storyOperations(operations) && {operations:[...operations]}),
+        }} : {}),
     catalog: { considered, unavailable, replacements, verified },
     events,
   };
@@ -264,7 +275,12 @@ export function appliedEvidence(
 ) {
   const receipt = readDecisionEvidence(input);
   if (!receipt) return;
-  if (receipt.comparison) receipt.storyPlacement = placedStoryMoments(receipt.comparison, before, steps);
+  if (receipt.comparison) {
+    receipt.storyPlacement = placedStoryMoments(receipt.comparison, before, steps);
+    const operations = steps.map(step => step.operation);
+    if (storyOperations(operations))
+      receipt.storyPlacement.operations = operations;
+  }
   const items = new Map(assets.map(a => {
     const group = a.variantGroupId;
     if (a.kind === "audio" && a.status === "ready" && group?.startsWith("builtin-audio:")) {

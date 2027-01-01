@@ -1,3 +1,4 @@
+import { captureEditStyle } from "../contracts/edit-style-template";
 import { describe, expect, it, vi } from "vitest";
 import type { EditorChatAction, EditorChatRequest } from "../contracts/editor-chat";
 import type { EditOperation, EditProject, TimelineClip } from "../contracts/workspace";
@@ -176,5 +177,49 @@ describe("explicit clip-only chat instructions", () => {
     expect(() => applyChatAction(locked, current, [])).toThrow(/selection/);
     expect(() => context({ range: { start: 4, end: 3 } })).toThrow(/ranges/);
     expect(() => context({ range: { start: 1, end: 3 }, ranges: [{ start: 0, end: 2 }] })).toThrow(/ranges/);
+  });
+});
+
+describe("saved Style and the current sound instruction", () => {
+  it("omits a proposed gain change on protected audio after an earlier conflicting request", () => {
+    const ctx = context({
+      prompt: "Use the saved picture treatment. Keep my audio unchanged.",
+      history: [{ role: "user", text: "Mute the selected clip." }],
+    });
+    ctx.project.editStyleTemplate = {
+      id: "archive", name: "Picture", source: "edit", profile: captureEditStyle(ctx.project),
+    };
+    expect(propose(ctx, ["second"]).actions).toEqual([]);
+    ctx.request.prompt = "Apply the saved sound.";
+    expect(propose(ctx, ["second"]).actions).toHaveLength(1);
+    ctx.request.prompt = 'Mantieni il mio audio invariato, tranne la clip "Ambiente".';
+    ctx.project.clips = [first, { ...second, label: "Ambiente" }];
+    expect(propose(ctx, ["second"]).actions).toHaveLength(1);
+    expect(propose(ctx, ["first"]).actions).toEqual([]);
+  });
+});
+
+describe("an exception to saved Style sound protection", () => {
+  const bed = { ...second, track: "audio" as const, label: "Workshop" };
+  const ctx = context({ selectedClipIds: [] }, [first, bed]);
+  ctx.project.editStyleTemplate = {
+    id: "archive", name: "Picture", source: "edit", profile: captureEditStyle(ctx.project),
+  };
+  it("binds a named exception only to the same instruction and an independent target", () => {
+    ctx.request.prompt = 'Keep the original audio unchanged except for the clip "Workshop".';
+    expect(propose(ctx, ["second"]).actions).toHaveLength(1);
+    expect(propose(ctx, ["first", "second"]).actions).toEqual([]);
+    ctx.request.prompt = 'Keep my audio unchanged. Color all clips except for the clip "Workshop".';
+    expect(propose(ctx, ["second"]).actions).toEqual([]);
+    ctx.request.prompt = 'Mantieni il mio audio invariato, tranne la clip «Workshop».';
+    expect(propose(ctx, ["second"]).actions).toHaveLength(1);
+    for (const pair of [
+      [{ ...first, label: bed.label }, bed],
+      [first, { ...bed, linkId: "linked" }],
+      [first, { ...bed, groupId: "joined" }],
+    ]) {
+      ctx.project.clips = pair;
+      expect(propose(ctx, ["second"]).actions).toEqual([]);
+    }
   });
 });

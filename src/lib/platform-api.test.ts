@@ -10,7 +10,11 @@ import { supabase } from "@/lib/supabase/client";
 import { ANALYZER_STREAM_TYPE } from "@contracts/analyzer-transport";
 import { PLAN_REVIEW, readPlanReview, REVIEW_REQUEST_TYPE } from "@contracts/planning-review";
 import { normalizeEditorChatState } from "@contracts/editor-chat-state";
-import { editorChatRetryAt, editorFailureMessage, manualEditorRetryRequest } from "@contracts/editor-errors";
+import { executionModel } from "@contracts/model-plan";
+import { PLANNING_SOURCE_PROOF } from "@contracts/planning-source-proof";
+import {
+  editorChatRetryAt, editorFailureMessage, manualEditorRetryRequest, PLANNING_EDITOR_REFRESH, PLANNING_EDITOR_REOPEN,
+} from "@contracts/editor-errors";
 import { publicProviderFailure } from "../../sites/provider-failure";
 const planCapabilities = () =>
   Response.json({
@@ -37,6 +41,79 @@ beforeEach(() => {
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+});
+
+describe("refreshing planning access", () => {
+  const versions = (specialist: boolean, version?: string) =>
+    Response.json({
+      capabilities: {
+        ai: true, editPlanTransportVersion: "foreground-v1",
+        editingModel: executionModel(specialist), specialistModels: specialist,
+        planningSourceProofVersion: version,
+      },
+    });
+
+  it.each([
+    [false, false, undefined, undefined],
+    [true, true, PLANNING_SOURCE_PROOF, undefined],
+    [true, true, undefined, PLANNING_EDITOR_REFRESH],
+    [true, true, "unknown", PLANNING_EDITOR_REFRESH],
+    [false, true, PLANNING_SOURCE_PROOF, PLANNING_EDITOR_REOPEN],
+    [true, false, undefined, PLANNING_EDITOR_REOPEN],
+  ] as const)("only reads capabilities for the quoted profile (%s, %s, %s)", async (quoted, active, version, reason) => {
+    const fetchMock = vi.fn().mockResolvedValueOnce(versions(active, version));
+    vi.stubGlobal("fetch", fetchMock);
+    const scope = await captureUploadRequestScope();
+    const ctrl = new AbortController();
+    const read = platformApi.verifyPlanningService(scope, ctrl.signal, quoted);
+    if (reason) await expect(read).rejects.toMatchObject({ status: 409, message: reason });
+    else await expect(read).resolves.toBeUndefined();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(String(url)).toMatch(/\/api\/capabilities$/);
+    expect(init.body).toBeUndefined();
+    expect(init.method ?? "GET").toBe("GET");
+    expect(init.cache).toBe("no-store");
+    expect(init.signal).toBe(ctrl.signal);
+    expect(init.headers["X-Reelassati-Brand"]).toBe(scope.brandId);
+  });
+
+  it.each(["brand", "subject", "abort"])("discards a stale capability reply on %s", async change => {
+    const scope = await captureUploadRequestScope();
+    const abort = new AbortController();
+    const fetchMock = vi.fn().mockImplementationOnce(() => {
+      if (change === "brand") vi.stubGlobal("sessionStorage", { getItem: () => "another" });
+      if (change === "subject") vi.mocked(supabase.auth.getSession).mockResolvedValue({
+        data: { session: {
+          access_token: "test-changed-session", user: { id: "another", email: scope.ownerEmail },
+        } }, error: null,
+      } as never);
+      if (change === "abort") abort.abort();
+      return Promise.resolve(versions(true, PLANNING_SOURCE_PROOF));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(platformApi.verifyPlanningService(scope, abort.signal, true)).rejects.toBeDefined();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    [true, true, PLANNING_EDITOR_REFRESH],
+    [true, false, PLANNING_EDITOR_REOPEN],
+    [false, true, PLANNING_EDITOR_REOPEN],
+  ] as const)("still checks the profile after a long source review (%s → %s)", async (quoted, active, message) => {
+    const fetchMock = vi.fn().mockResolvedValueOnce(versions(active));
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(platformApi.generateEditPlan({
+      command: "Hold this direction", project: {} as never, selectedClipIds: [],
+      contentReview: true, acceptedCredits: 5, model: executionModel(quoted),
+      ...(quoted ? { sourceReviewInputs: {
+        version: PLANNING_SOURCE_PROOF, records: [{ assetId: "a", recordId: "record" }],
+        clock: "0".repeat(64),
+      } } : {}),
+    })).rejects.toMatchObject({ status: 409, message });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(String(fetchMock.mock.calls[0][0])).toMatch(/\/api\/capabilities$/);
+  });
 });
 
 describe("platform API transport", () => {

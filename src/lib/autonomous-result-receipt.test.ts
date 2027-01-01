@@ -94,7 +94,7 @@ describe("stopped Auto-edit receipts", () => {
       if (language !== "en") expect(notice).not.toBe(suffix);
       const planSummary = `${suffix} Keep the original words. ${suffix}`;
       const msg = { activity: { kind: "auto-edit", planSummary } } as EditorChatMessage;
-      expect(savedAutoEditPlan(msg, ui)).toBe(`${ui("Plan")}: ${suffix} Keep the original words. ${notice}`);
+      expect(savedAutoEditPlan(msg, ui)).toBe(`${ui("Edit plan")}: ${suffix} Keep the original words. ${notice}`);
       expect(msg.activity?.planSummary).toBe(planSummary);
 
       const raw = `Prepared 3 changes. ${suffix}`;
@@ -105,22 +105,22 @@ describe("stopped Auto-edit receipts", () => {
         expect(label).not.toBe("Prepared changes");
       }
       const expected = language === "en" ? raw : `${label} (3) · ${notice}`;
-      expect(savedAutoEditPlan(counted, ui)).toBe(`${ui("Plan")}: ${expected}`);
+      expect(savedAutoEditPlan(counted, ui)).toBe(`${ui("Edit plan")}: ${expected}`);
       expect(counted.activity?.planSummary).toBe(raw);
       const single = `Prepared 1 change. ${suffix}`;
       const one = { activity: { kind: "auto-edit", planSummary: single } } as EditorChatMessage;
       const expectedSingle = language === "en" ? single : `${label} (1) · ${notice}`;
-      expect(savedAutoEditPlan(one, ui)).toBe(`${ui("Plan")}: ${expectedSingle}`);
+      expect(savedAutoEditPlan(one, ui)).toBe(`${ui("Edit plan")}: ${expectedSingle}`);
       expect(one.activity?.planSummary).toBe(single);
 
       const prose = `Prepared 3 changes. Keep the timing. ${suffix}`;
       const mixed = { activity: { kind: "auto-edit", planSummary: prose } } as EditorChatMessage;
-      expect(savedAutoEditPlan(mixed, ui)).toBe(`${ui("Plan")}: Prepared 3 changes. Keep the timing. ${notice}`);
+      expect(savedAutoEditPlan(mixed, ui)).toBe(`${ui("Edit plan")}: Prepared 3 changes. Keep the timing. ${notice}`);
       const quoted = `Keep this sentence. ${suffix} Do not rewrite it.`;
       const authored = { activity: { kind: "auto-edit", planSummary: quoted } } as EditorChatMessage;
-      expect(savedAutoEditPlan(authored, ui)).toBe(`${ui("Plan")}: ${quoted}`);
+      expect(savedAutoEditPlan(authored, ui)).toBe(`${ui("Edit plan")}: ${quoted}`);
       const legacy = { activity: { kind: "auto-edit" }, text: raw } as EditorChatMessage;
-      expect(savedAutoEditPlan(legacy, ui)).toBe(`${ui("Plan")}: ${raw}`);
+      expect(savedAutoEditPlan(legacy, ui)).toBe(`${ui("Edit plan")}: ${raw}`);
     }
   });
 
