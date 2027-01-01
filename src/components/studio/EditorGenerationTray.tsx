@@ -19,6 +19,7 @@ import { LibraryAssetCard } from "./LibraryAssetCard";
 
 export function EditorGenerationTray({
   records,
+  interrupted,
   assets,
   jobs,
   checking,
@@ -27,6 +28,7 @@ export function EditorGenerationTray({
   onRecoverVideo,
 }: {
   records: EditorGeneration[];
+  interrupted?: readonly string[];
   assets: Asset[];
   jobs: GenerationJob[];
   checking: string[];
@@ -62,6 +64,7 @@ export function EditorGenerationTray({
           <GenerationCard
             key={record.id}
             record={record}
+            interrupted={interrupted?.includes(record.id)}
             asset={assets.find(a => a.id === record.assetId)}
             checking={checking.includes(record.id)}
             onCheck={onCheck}
@@ -94,6 +97,7 @@ export function EditorGenerationTray({
 
 function GenerationCard({
   record,
+  interrupted,
   asset,
   checking,
   onCheck,
@@ -102,6 +106,7 @@ function GenerationCard({
   onRecoverVideo,
 }: {
   record: EditorGeneration;
+  interrupted?: boolean;
   asset?: Asset;
   checking: boolean;
   onCheck: (r: EditorGeneration) => Promise<void>;
@@ -121,6 +126,15 @@ function GenerationCard({
         : record.kind === "voice"
           ? Mic2
           : Music2;
+  if (interrupted && !asset && record.status === "submitting")
+    return (
+      <article className="rounded-xl border border-border bg-background/50 p-2.5">
+        <p className="truncate text-sm font-medium">{record.name}</p>
+        <p className="mt-2 text-xs">
+          {ui("Interrupted")}
+        </p>
+      </article>
+    );
   const pending =
     record.status === "submitting" || record.status === "in_progress";
   return (

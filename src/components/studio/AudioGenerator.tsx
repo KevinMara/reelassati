@@ -11,7 +11,9 @@ import {
 
 export function AudioGenerator({
   onGenerate,
+  interruption,
 }: {
+  interruption?: string;
   onGenerate: (input: {
     kind: "music" | "sfx";
     seconds: number;
@@ -148,7 +150,7 @@ export function AudioGenerator({
       )}
       {message && (
         <p role="status" className="mt-2 text-sm">
-          {message}
+          {interruption || message}
         </p>
       )}
     </div>

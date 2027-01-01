@@ -102,6 +102,17 @@ interface ClippingProjectInput {
   platform?: EditProject["platform"];
 }
 
+// Subtract exact subtitle timestamps on their own clock. A floating-point
+// remainder can put the displayed endpoint just outside the picture, or
+// inside its last caption. Keep higher precision source times as supplied.
+export function shortOffset(time: number, origin: number) {
+  const end = Math.round(time * 1000), start = Math.round(origin * 1000);
+  return Number.isSafeInteger(end) && Number.isSafeInteger(start) &&
+    end / 1000 === time && start / 1000 === origin
+    ? (end - start) / 1000
+    : time - origin;
+}
+
 /** Source speech stays on the asset clock. Only editable captions move to the short clock. */
 export function shortCaptions(
   source: SourceSpeech,
@@ -116,7 +127,7 @@ export function shortCaptions(
       segment.start >= segment.end
     )
       return [];
-    const caption = mapTranscriptTime(segment, time => time - clip.inPoint, {
+    const caption = mapTranscriptTime(segment, time => shortOffset(time, clip.inPoint), {
       start: 0,
       end: clip.duration,
     });
@@ -197,7 +208,7 @@ export function createClippingProject({
   )
     throw new RangeError("Choose times within the source video.");
 
-  const duration = end - start;
+  const duration = shortOffset(end, start);
   const clip: TimelineClip = {
     id: `clip-${projectId}`,
     assetId: asset.id,

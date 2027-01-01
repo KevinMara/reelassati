@@ -1,4 +1,8 @@
 import type { Asset, EditOperation, TimelineClip } from "./workspace";
+import {
+  crossesChosenMoment, placedStoryMoments,
+  type StoryHold, type StoryPlacement,
+} from "./story-moments";
 import { editorAudioCatalog } from "./editor-audio-catalog";
 
 // Keep built-in sound IDs distinct from reviewed shared stock. Resolve their
@@ -52,6 +56,8 @@ export type EditDecisionEvidence = {
   sources: SourceEvidence[];
   catalog: CatalogSelection;
   comparison?: ProposalComparison;
+  heldStoryCuts?: StoryHold[];
+  storyPlacement?: StoryPlacement;
   events: Event[];
 };
 
@@ -179,10 +185,28 @@ export function readDecisionEvidence(
     });
   }
   const comparison = readComparison(v.comparison, sources);
+  const heldStoryCuts: StoryHold[] = [];
+  if (comparison) for (const raw of list(v.heldStoryCuts)) {
+    const {operation,from,to} = object(raw);
+    if (key(operation) && time(from) && time(to) && to > from &&
+        crossesChosenMoment(comparison, from, to) && !heldStoryCuts.some(h => h.operation === operation))
+      heldStoryCuts.push({operation,from,to});
+  }
+  const placement = (point:unknown) => {
+    if (point === null) return null;
+    const {clipId, at} = object(point);
+    if (key(clipId) && time(at)) return {clipId,at};
+  };
+  const story = object(v.storyPlacement);
+  const opening = placement(story.opening);
+  const payoff = placement(story.payoff);
   return {
     version: 1,
     sources,
     ...(comparison ? {comparison} : {}),
+    ...(heldStoryCuts.length ? {heldStoryCuts} : {}),
+    ...(comparison && opening !== undefined && payoff !== undefined
+      ? {storyPlacement:{opening, payoff}} : {}),
     catalog: { considered, unavailable, replacements, verified },
     events,
   };
@@ -193,7 +217,8 @@ export function planningEvidence(
   catalog: CatalogSelection,
   proposed: EditOperation[],
   approved: EditOperation[],
-  comparison?: ProposalComparison
+  comparison?: ProposalComparison,
+  heldStoryCuts?: StoryHold[]
 ) {
   const events: Event[] = [];
   const facts = (op: EditOperation) => {
@@ -218,7 +243,7 @@ export function planningEvidence(
     if (!approved.some(a => a.id === op.id && facts(a) === facts(op)))
       add(op, "withdrawn");
   for (const op of approved) add(op, "planned");
-  return readDecisionEvidence({ version: 1, sources, catalog, events, comparison });
+  return readDecisionEvidence({ version: 1, sources, catalog, events, comparison, heldStoryCuts });
 }
 
 /** Compare each operation with the immediately preceding timeline snapshot.
@@ -231,6 +256,7 @@ export function appliedEvidence(
 ) {
   const receipt = readDecisionEvidence(input);
   if (!receipt) return;
+  if (receipt.comparison) receipt.storyPlacement = placedStoryMoments(receipt.comparison, before, steps);
   const items = new Map(assets.map(a => {
     const group = a.variantGroupId;
     if (a.kind === "audio" && a.status === "ready" && group?.startsWith("builtin-audio:")) {

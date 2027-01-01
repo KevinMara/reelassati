@@ -17,6 +17,8 @@ import { directAnalyzerDigest } from "../contracts/analyzer-return";
 import { readMp4VideoTiming } from "../contracts/analysis-proxy";
 import { validateAnalysisProxyDuration } from "./analysis-media";
 import { planningFootage } from "../contracts/planning-footage";
+import { trimObservedEnding } from "../contracts/observed-ending";
+import { normalizeReview } from "../contracts/source-review";
 import { MAX_AI_MEDIA_BYTES } from "../contracts/uploads";
 import { mediaURL } from "./inline-media";
 
@@ -94,7 +96,8 @@ export async function verifiedPlanningMovie(
   )
     return;
   const placements = sameFootage(project, original);
-  if (!placements || placements !== sameFootage(saved, original)) return;
+  const savedPlacements = sameFootage(saved, original);
+  if (!placements || !savedPlacements) return;
   const report = workspace.analyzerReports?.find(
     r =>
       r.assetId === original.id &&
@@ -112,6 +115,31 @@ export async function verifiedPlanningMovie(
     proof.sourceKey !== analysisSourceKey(scope, original, project.platform)
   )
     return;
+  if (placements !== savedPlacements) {
+    // Auto-edit can remove a verified empty tail before requesting a plan.
+    // Reproduce that cut using only the signed report and saved timeline.
+    // A caller's own claimed ending never grants permission to trim.
+    if (proof.transport !== "server-compared-clocks") return;
+    const review = normalizeReview(report.result.review, original.duration);
+    if (!review.ending) return;
+    try {
+      const prepared = trimObservedEnding({
+        ...saved,
+        sourceReviews: [{
+          ...review,
+          assetId: original.id,
+          reviewedAt: report.createdAt,
+          moments: [],
+          summary: "",
+        }],
+      }, [original]);
+      if (prepared.duration !== project.duration ||
+          placements !== sameFootage(prepared, original)) return;
+    } catch {
+      // Locked or linked layers can make an otherwise plausible trim invalid.
+      return;
+    }
+  }
   const current = await version(original.id);
   signal.throwIfAborted();
   if (

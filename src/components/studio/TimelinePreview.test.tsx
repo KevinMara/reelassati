@@ -251,3 +251,69 @@ describe("timeline media composition", () => {
     expect(paused).toContain('data-preview-clip="jump"');
   });
 });
+
+describe("silent audio and the shared playback clock", () => {
+  const audio = { ...asset, id: "sound", kind: "audio", url: "/sound.mp3" } as Asset;
+  const sound = clip("cue", { track: "audio", lane: 1, assetId: audio.id });
+  const preview = (clips: TimelineClip[], settings?: EditProject["trackSettings"], shared = true) =>
+    renderToStaticMarkup(
+      <TimelinePreview
+        project={{
+          id: "test", title: "Test", aspectRatio: "9:16", duration: 5,
+          transcript: [], clips, trackSettings: settings,
+        } as unknown as EditProject}
+        assets={[asset, audio]} time={1} playing={true}
+        cueClock={shared ? () => undefined : undefined}
+      />
+    );
+
+  it("keeps silent audio loaded outside readiness without losing muted picture", () => {
+    const picture = clip("video", { muted: true });
+    const still = 'data-preview-clip="cue" data-preview-state="preload"';
+    for (const html of [
+      preview([picture, { ...sound, muted: true }]),
+      preview([picture, { ...sound, volume: 0 }]),
+      preview([picture, sound], [{ kind: "audio", number: 1, gain: 0 }]),
+      preview([picture, sound], [{ kind: "video", number: 1, soloSound: true }]),
+    ]) {
+      expect(html).toContain(still);
+      expect(html).toContain('data-preview-clip="video" data-preview-state="active"');
+    }
+    expect(preview([picture, { ...sound, volume: .01 }])).not.toContain(still);
+  });
+
+  it("keeps a paused audition closed inside the effect, then reopens it on resume", () => {
+    const cue = { ...sound, start: .95, duration: .27, outPoint: .27, fadeIn: .015, fadeOut: .04 };
+    const project = {
+      id: "test", title: "Test", aspectRatio: "9:16", duration: 5,
+      transcript: [], clips: [clip("video"), cue],
+    } as unknown as EditProject;
+    const player = (playing: boolean) => renderToStaticMarkup(
+      <TimelinePreview
+        project={project}
+        assets={[asset, { ...audio, variantGroupId: "builtin-audio:zen-copy" }]}
+        time={1} playing={playing} cueClock={() => undefined}
+      />
+    ).match(/<audio[^>]+>/)?.[0];
+    const held = player(false);
+    expect(held).toContain('data-preview-state="active"');
+    expect(held).toContain("muted");
+    const resumed = player(true);
+    expect(resumed).toContain('data-preview-state="active"');
+    expect(resumed).not.toContain("muted");
+  });
+
+  it("does not interrupt a continuous split, standalone take or independent preview", () => {
+    const picture = clip("video");
+    const muted = { ...sound, muted: true };
+    const active = 'data-preview-clip="cue" data-preview-state="active"';
+    expect(preview([muted])).toContain(active);
+    expect(preview([picture, muted], undefined, false)).toContain(active);
+    expect(preview([
+      picture,
+      { ...sound, id: "before", duration: 1, outPoint: 1 },
+      { ...muted, start: 1, duration: 1, inPoint: 1, outPoint: 2 },
+      { ...sound, id: "after", start: 2, duration: 3, inPoint: 2 },
+    ])).toContain(active);
+  });
+});

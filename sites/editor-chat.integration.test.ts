@@ -516,7 +516,11 @@ beforeAll(async () => {
           status: trendVerificationStatus,
         });
       lastRouterMetadata = new Headers(init?.headers).get("X-OpenRouter-Metadata");
-      providerCalls.push(JSON.parse(String(init?.body || "{}")));
+      // Large media requests are streamed from Blob parts. Inspect the
+      // actual body once, including when a second request starts in flight.
+      const requestBody = typeof init?.body === "string"
+        ? JSON.parse(init.body) : await new Response(init?.body ?? "{}").json();
+      providerCalls.push(requestBody);
       const responseOutput =
         providerOutputFactory?.(providerCalls.at(-1)!) ?? nextOutput;
       if (providerGate) {
@@ -542,7 +546,7 @@ beforeAll(async () => {
           status: providerFailure.status,
           headers: providerFailure.headers,
         });
-      if (JSON.parse(String(init?.body || "{}")).stream) {
+      if (requestBody.stream) {
         if (providerStreamFailure === "length")
           return new Response('data: {"choices":[{"index":0,"delta":{},"finish_reason":"length"}]}\n\ndata: [DONE]\n\n', {
             headers: { "Content-Type": "text/event-stream" },
@@ -1001,6 +1005,54 @@ describe("foreground K3 auto-edit planning", () => {
     }
   });
 
+  it("binds sampled color evidence to every in-range visit before billing and leaves whole-movie retries strict", async () => {
+    const body = await gradeInput();
+    const previous = env.REEL_MODEL_ROLLOUT, draft = nextOutput;
+    const before = balance(), calls = providerCalls.length;
+    const clip = body.project.clips[0];
+    const split = {
+      ...body.project, clips: [
+        { ...clip, duration: 9, outPoint: 9 },
+        { ...clip, id: "two", start: 9, duration: 21, inPoint: 9 },
+      ],
+    };
+    const plan = {
+      ...body, model:"moonshotai/kimi-k3.2-flash", acceptedCredits:2, sourceMode:"grade-frames",
+      sourceStills:stillsAt(7.25,8.5,9.75),
+    };
+    const path = "/api/ai/edit-plan";
+    try {
+      expect((await request(path, { ...body, sourceMode:"grade-frames",sourceStills:plan.sourceStills })).status).toBe(422);
+      env.REEL_MODEL_ROLLOUT="owner";
+      for (const patch of [
+        { sourceMode:"timed-frames" }, {sourceStills:stillsAt(6.99,8.5,9.9)},
+        { sourceStills:stillsAt(7.25,8.5,10) }, {sourceStills:stillsAt(7.25,7.25,9.75)},
+        { sourceStills:stillsAt(7,7.1,7.2) }, {sourceStills:stillsAt(9,9.2,9.5)},
+        { project:split }, {graphicRequest:"Edit my interview."}, {contentReview:false},
+        { project:{...body.project,clips:[{...clip,assetId:"foreign-proxy"}]} },
+        { project:{...body.project,clips:[{...clip,hidden:true}]} },
+        { selectedClipIds:["clip"] },{ transitionPlanning:true },
+      ]) {
+        const response=await request(path,{...plan,...patch});
+        const data=await response.json();
+        expect(response.status, JSON.stringify(patch).slice(0,55)).toBe(422);
+        expect(data).not.toHaveProperty("creditReceipt");
+      }
+      expect(providerCalls).toHaveLength(calls);
+      expect(balance()).toBe(before);
+      nextOutput={summary:"Lift this shot.", changes:[grade]};
+      const response=await request(path,plan);
+      const result=await response.json();
+      expect(response.status, JSON.stringify(result).slice(0,180)).toBe(200);
+      expect(result.changes).toMatchObject([{...grade,status:"proposed"}]);
+      expect(result.decisionEvidence.sources).toEqual([{input:"stills",assetId:"source",times:[7.25,8.5,9.75]}]);
+      expect(providerCalls).toHaveLength(calls+1);
+      const wire=JSON.stringify(providerCalls.at(-1));
+      expect(wire).toContain("You are a colorist");
+      expect(wire).not.toContain("video_url");
+      expect(balance()).toBe(before-2);
+    } finally {env.REEL_MODEL_ROLLOUT=previous; nextOutput=draft;}
+  });
   it("isolates an exact grade on original video and explicit full-coverage sampled retries", async () => {
     const body = await gradeInput();
     const previous = nextOutput;
@@ -2505,6 +2557,477 @@ describe("foreground K3 auto-edit planning", () => {
       );
     }
   });
+  describe("automatic source review settlement and recovery", () => {
+    it.each([
+      "delivered",
+      "lost",
+      "stale-read",
+      "rollback",
+      "changed-profile",
+      "changed-language",
+      "changed-brief",
+      "style",
+      "owner",
+      "brand",
+      "changed-size",
+      "changed-duration",
+      "changed-geometry",
+      "changed-quote",
+      "missing-rights",
+      "wrong-purpose",
+      "no-validator",
+      "file-changed",
+      "withdrawn",
+      "canceled",
+      "later-stop",
+      "commit-failed",
+      "fresh",
+    ])("keeps one exact paid submission through %s", async scenario => {
+      const { layoutCheckpoint, analysisCheckpoint } = await import("../contracts/analyzer-checkpoint");
+      const { fileAutonomousReview } = await import("../src/lib/autonomous-review-checkpoint");
+      const { autonomousSourceReviewCost } = await import("../src/lib/autonomous-credit-estimate");
+      const owner = "owner@example.com",
+        own = { ownerEmail: owner, brandId: "default" };
+      const ws = async () => (await (await request("/api/workspace")).json()).workspace as WorkspaceDocument;
+      const previous = env.REEL_MODEL_ROLLOUT,
+        calls = providerCalls.length,
+        before = balance();
+      const original = await ws(),
+        get = env.BUCKET.get,
+        originalBatch = DB.batch.bind(DB);
+      expect((await request("/api/workspace", { workspace: original }, owner, "PUT")).status).toBe(200);
+      const start = await ws(),
+        asset = start.assets.find(a => a.id === "source")!;
+      const quote = (w: WorkspaceDocument) =>
+        autonomousSourceReviewCost([asset], "instagram", w.analyzerReports, "en", own);
+      expect(quote(start)).toBe(10);
+      const specialist = scenario !== "rollback";
+      const requestId = crypto.randomUUID();
+      const control = new AbortController();
+      const preflight = [
+        "changed-profile",
+        "changed-language",
+        "changed-brief",
+        "style",
+        "owner",
+        "brand",
+        "changed-size",
+        "changed-duration",
+        "changed-geometry",
+        "changed-quote",
+        "missing-rights",
+        "wrong-purpose",
+        "no-validator",
+      ].includes(scenario);
+      const released = ["file-changed", "canceled", "commit-failed"].includes(scenario);
+      const ambiguous = ["stale-read", "withdrawn", "later-stop"].includes(scenario);
+      let sent: Record<string, unknown> | undefined;
+      let injected = false;
+      let status: number | undefined, receipt: unknown;
+      const batch = vi.spyOn(DB, "batch").mockImplementation(async statements => {
+        if (!injected && statements[0]?.sql.includes("UPDATE workspace_state SET document=")) {
+          injected = true;
+          if (scenario === "canceled") await request("/api/ai/analyze/cancel", { requestId });
+          if (scenario === "commit-failed")
+            sqlite.exec(`CREATE TRIGGER missed_commit
+                BEFORE UPDATE OF status ON credit_ledger WHEN NEW.status='settled'
+                BEGIN SELECT RAISE(ABORT,'Injected settlement failure'); END`);
+        }
+        return originalBatch(statements);
+      });
+      try {
+        env.REEL_MODEL_ROLLOUT = specialist ? "owner" : "previous";
+        env.BUCKET.get = async (key, options) => {
+          const object = await get(key, options);
+          if (!object || scenario === "no-validator") return object;
+          const changed = scenario === "file-changed" && providerCalls.length > calls;
+          return { ...object, httpEtag: changed ? '"replacement"' : '"first"' };
+        };
+        providerOutputFactory = () => videoAnalysisOutput();
+        const read = vi.fn(async () => {
+          if (scenario === "stale-read") return start;
+          const after = await ws();
+          if (scenario === "withdrawn" && after.analyzerReports?.[0])
+            after.analyzerReports[0].result.provenance.humanReview = { status: "rejected" };
+          return after;
+        });
+        const submit = vi.fn(async (checkpoint: ReturnType<typeof layoutCheckpoint>) => {
+          if (scenario === "changed-profile") env.REEL_MODEL_ROLLOUT = "previous";
+          if (scenario === "changed-size") checkpoint.size++;
+          if (scenario === "changed-duration") checkpoint.duration += 0.1;
+          if (scenario === "changed-geometry") checkpoint.width++;
+          if (scenario === "owner" || scenario === "brand")
+            checkpoint = layoutCheckpoint(
+              asset,
+              "instagram",
+              undefined,
+              checkpoint.submission,
+              scenario === "owner" ? { ...own, ownerEmail: "other@example.com" } : { ...own, brandId: "other" },
+              "en",
+              true
+            );
+          sent = {
+            schemaVersion: VIDEO_ANALYSIS_SCHEMA_VERSION,
+            requestId,
+            checkpoint,
+            assetId: asset.id,
+            platform: "instagram",
+            acceptedCredits: scenario === "changed-quote" ? 20 : 10,
+            language: scenario === "changed-language" ? "fr" : "en",
+            sourceRightsConfirmed: scenario !== "missing-rights",
+            extractStyle: scenario === "style",
+            reviewPurpose: scenario === "wrong-purpose" ? "analyzer" : undefined,
+            focus: scenario === "changed-brief" ? "Review the cast" : AUTONOMOUS_SOURCE_REVIEW_FOCUS,
+          };
+          const response = await request("/api/ai/analyze", sent);
+          const data = await response.json();
+          status = response.status;
+          receipt = data.creditReceipt;
+          if (response.status !== 200) throw Error("not delivered");
+          if (scenario === "later-stop") {
+            await request("/api/ai/analyze/cancel", { requestId });
+            control.abort();
+          }
+          if (["lost", "stale-read", "later-stop", "rollback"].includes(scenario))
+            throw Error("lost reply after commit");
+          return data;
+        });
+        const action = fileAutonomousReview({
+          asset,
+          platform: "instagram",
+          language: "en",
+          specialist,
+          scope: own,
+          reports: start.analyzerReports,
+          session: {
+            signal: control.signal,
+            assertOwner: () => {},
+            refreshProjectList: read,
+            updateWorkspace: async () => {
+              throw Error("unexpected second save");
+            },
+          },
+          submit,
+        });
+        if (preflight || released || ambiguous) await expect(action).rejects.toThrow();
+        else expect((await action).report.creditsUsed).toBe(10);
+        expect(submit).toHaveBeenCalledOnce();
+        expect(status).toBe(scenario === "commit-failed" ? 503 : preflight || released ? 409 : 200);
+        if (preflight) expect(receipt).toBeUndefined();
+        else
+          expect(receipt).toMatchObject({
+            credits: released ? 0 : 10,
+            status: released ? "released" : "settled",
+          });
+        const fresh = await ws(),
+          stored = fresh.analyzerReports?.[0];
+        expect(providerCalls.length - calls).toBe(preflight ? 0 : 1);
+        expect(before - balance()).toBe(preflight || released ? 0 : 10);
+        expect(quote(fresh)).toBe(preflight || released ? 10 : 0);
+        expect(fresh.revision - start.revision).toBe(preflight || released ? 0 : 1);
+        if (preflight || released) {
+          expect(stored).toBeUndefined();
+        } else {
+          expect(stored?.result.sourceAnalysis).toMatchObject({ transport: "original", language: "en" });
+          expect(providerCalls[calls].model).toBe(
+            specialist ? "qwen/qwen3.8-omni-flash" : "moonshotai/kimi-k3"
+          );
+          // Another tab missed the saved result and generated new local identifiers.
+          const stale = layoutCheckpoint(
+            asset,
+            "instagram",
+            undefined,
+            crypto.randomUUID(),
+            own,
+            "en",
+            specialist
+          );
+          expect(
+            (await request("/api/ai/analyze", { ...sent, checkpoint: stale, requestId: crypto.randomUUID() }))
+              .status
+          ).toBe(409);
+          expect(providerCalls).toHaveLength(calls + 1);
+          expect(before - balance()).toBe(10);
+          if (scenario === "fresh") {
+            // Explicitly request a fresh Analyzer review with the current prior record.
+            providerOutputFactory = input =>
+              input.model === "google/gemini-4-neon"
+                ? {
+                    takeaway: "Keep both steps.",
+                    caution: "Keep the hand and result in view.",
+                    assessments: [
+                      { id: "recommendation-1", note: "Reframe only when the hand carries the prop." },
+                    ],
+                    highlights: [
+                      {
+                        format: "general",
+                        opening: 1.75,
+                        payoff: 17,
+                        reason: "The same hand performs both steps.",
+                      },
+                    ],
+                  }
+                : videoAnalysisOutput();
+            const target = analysisCheckpoint(
+              asset,
+              "instagram",
+              stored!.result.provenance.recordId,
+              crypto.randomUUID()
+            );
+            const response = await request("/api/ai/analyze", {
+              ...sent,
+              checkpoint: target,
+              focus: undefined,
+              reviewPurpose: "analyzer",
+              requestId: crypto.randomUUID(),
+            });
+            expect(response.status, (await response.json()).error).toBe(200);
+            expect((await ws()).analyzerReports?.[0]?.submission).toBe(target.submission);
+            expect(before - balance()).toBe(20);
+            expect(providerCalls.length - calls).toBe(3);
+          }
+        }
+      } finally {
+        batch.mockRestore();
+        sqlite.exec("DROP TRIGGER IF EXISTS missed_commit");
+        env.BUCKET.get = get;
+        env.REEL_MODEL_ROLLOUT = previous;
+        providerOutputFactory = undefined;
+        const revert = await request(
+          "/api/workspace",
+          { workspace: { ...original, revision: (await ws()).revision } },
+          owner,
+          "PUT"
+        );
+        expect(revert.status).toBe(200);
+      }
+    });
+  });
+
+  describe("automatic source review settlement under overlap", () => {
+    it.each(["same", "late-hold", "new-language", "after-stop", "new-rollout"])(
+      "starts only the distinct requested work (%s)",
+      async scenario => {
+        const { layoutCheckpoint } = await import("../contracts/analyzer-checkpoint");
+        const owner = "owner@example.com",
+          own = { ownerEmail: owner, brandId: "default" };
+        const ws = async () => (await (await request("/api/workspace")).json()).workspace as WorkspaceDocument;
+        const previous = env.REEL_MODEL_ROLLOUT,
+          calls = providerCalls.length,
+          before = balance();
+        const original = await ws(),
+          get = env.BUCKET.get,
+          originalBatch = DB.batch.bind(DB);
+        expect((await request("/api/workspace", { workspace: original }, owner, "PUT")).status).toBe(200);
+        const start = await ws(),
+          asset = start.assets.find(a => a.id === "source")!;
+        const firstId = crypto.randomUUID();
+        const launch = (requestId: string, language: string, specialist: boolean) =>
+          request("/api/ai/analyze", {
+            assetId: asset.id,
+            language,
+            platform: "instagram",
+            requestId,
+            sourceRightsConfirmed: true,
+            extractStyle: false,
+            acceptedCredits: 10,
+            schemaVersion: VIDEO_ANALYSIS_SCHEMA_VERSION,
+            focus: AUTONOMOUS_SOURCE_REVIEW_FOCUS,
+            checkpoint: layoutCheckpoint(
+              asset,
+              "instagram",
+              undefined,
+              crypto.randomUUID(),
+              own,
+              language,
+              specialist
+            ),
+          });
+        const gate = foregroundGate();
+        env.REEL_MODEL_ROLLOUT = "owner";
+        env.BUCKET.get = async (key, options) => {
+          const object = await get(key, options);
+          return object && { ...object, httpEtag: '"first"' };
+        };
+        providerOutputFactory = () => videoAnalysisOutput();
+        const first = launch(firstId, "en", true);
+        let boundary = false;
+        const spy = vi.spyOn(DB, "batch").mockImplementation(async statements => {
+          if (
+            scenario === "late-hold" &&
+            providerCalls.length > calls &&
+            !boundary &&
+            statements[0]?.sql.includes("INSERT INTO credit_ledger")
+          ) {
+            boundary = true;
+            // Another tab settles after preflight but before this reservation.
+            await gate.close();
+            await first;
+          }
+          return originalBatch(statements);
+        });
+        try {
+          await gate.entered;
+          providerGate = undefined;
+          if (scenario === "after-stop") await request("/api/ai/analyze/cancel", { requestId: firstId });
+          if (scenario === "new-rollout") env.REEL_MODEL_ROLLOUT = "previous";
+          const second = await launch(
+            crypto.randomUUID(),
+            scenario === "new-language" ? "fr" : "en",
+            scenario !== "new-rollout"
+          );
+          await gate.close();
+          const winner = scenario === "same" || scenario === "late-hold" ? await first : second;
+          const loser = winner === second ? await first : second;
+          expect(boundary).toBe(scenario === "late-hold");
+          expect(winner.status).toBe(200);
+          expect((await winner.json()).creditReceipt).toMatchObject({ status: "settled", credits: 10 });
+          if (scenario === "after-stop") {
+            expect(loser.ok).toBe(false);
+            expect(ownerHold(analyzerOperationKey(owner, "default", firstId))).toMatchObject({
+              status: "released",
+            });
+          } else {
+            expect(loser.status).toBe(409);
+            const missed = await loser.json();
+            expect(missed.creditReceipt).toMatchObject({ status: "released", credits: 0 });
+            if (scenario === "same") expect(missed.error).toContain("Wait before sending");
+            if (scenario === "late-hold") expect(missed.error).toContain("Your edit changed");
+          }
+          expect(providerCalls.length - calls).toBe(winner === second ? 2 : 1);
+          if (scenario === "new-rollout")
+            expect(providerCalls.slice(calls).map(p => p.model)).toEqual([
+              "qwen/qwen3.8-omni-flash",
+              "moonshotai/kimi-k3",
+            ]);
+          expect(before - balance()).toBe(10);
+          const fresh = await ws();
+          expect(fresh.revision - start.revision).toBe(1);
+          expect(fresh.analyzerReports).toHaveLength(1);
+          expect(fresh.analyzerReports?.[0].result.sourceAnalysis).toMatchObject({
+            language: scenario === "new-language" ? "fr" : "en",
+          });
+        } finally {
+          await gate.close();
+          await first;
+          spy.mockRestore();
+          env.BUCKET.get = get;
+          env.REEL_MODEL_ROLLOUT = previous;
+          providerOutputFactory = undefined;
+          const revert = await request(
+            "/api/workspace",
+            { workspace: { ...original, revision: (await ws()).revision } },
+            owner,
+            "PUT"
+          );
+          expect(revert.status).toBe(200);
+        }
+      }
+    );
+  });
+
+  it("only returns a settled, recent, exact automatic review receipt after a missed reply", async () => {
+    const { layoutCheckpoint } = await import("../contracts/analyzer-checkpoint");
+    const { ANALYZER_DEADLINE_MS } = await import("../contracts/analyzer-transport");
+    const owner = "owner@example.com",
+      own = { ownerEmail: owner, brandId: "default" };
+    const ws = async () => (await (await request("/api/workspace")).json()).workspace as WorkspaceDocument;
+    const previous = env.REEL_MODEL_ROLLOUT,
+      calls = providerCalls.length,
+      before = balance();
+    const original = await ws(),
+      get = env.BUCKET.get;
+    expect((await request("/api/workspace", { workspace: original }, owner, "PUT")).status).toBe(200);
+    const start = await ws(),
+      asset = start.assets.find(a => a.id === "source")!;
+    const checkpoint = layoutCheckpoint(asset, "instagram", undefined, crypto.randomUUID(), own, "en", true);
+    const requestId = crypto.randomUUID();
+    const packet = { requestId, layoutSubmission: checkpoint.submission };
+    const cancel = async (body: Record<string, unknown>, as = owner) =>
+      (await request("/api/ai/analyze/cancel", body, as)).json();
+    try {
+      env.REEL_MODEL_ROLLOUT = "owner";
+      env.BUCKET.get = async (key, options) => {
+        const object = await get(key, options);
+        return object && { ...object, httpEtag: '"first"' };
+      };
+      providerOutputFactory = () => videoAnalysisOutput();
+      const body = {
+        assetId: asset.id,
+        language: "en",
+        platform: "instagram",
+        requestId,
+        sourceRightsConfirmed: true,
+        extractStyle: false,
+        acceptedCredits: 10,
+        schemaVersion: VIDEO_ANALYSIS_SCHEMA_VERSION,
+        focus: AUTONOMOUS_SOURCE_REVIEW_FOCUS,
+        checkpoint,
+      };
+      const response = await request("/api/ai/analyze", body);
+      expect(response.status).toBe(200);
+      const settled = (await response.json()).creditReceipt;
+      expect(settled).toMatchObject({ status: "settled", credits: 10 });
+      for (let n = 0; n < 2; n++)
+        expect(await cancel(packet)).toMatchObject({ ...packet, canceled: false, creditReceipt: settled });
+      for (const invalid of [
+        { requestId },
+        { ...packet, layoutSubmission: crypto.randomUUID() },
+        { ...packet, layoutSubmission: 42 },
+        { ...packet, requestId: crypto.randomUUID() },
+      ])
+        expect(await cancel(invalid)).not.toHaveProperty("creditReceipt");
+      expect(await cancel(packet, "elsewhere@example.com")).not.toHaveProperty("creditReceipt");
+      const another = await worker.fetch(
+        new Request("https://studio.example/api/ai/analyze/cancel", {
+          method: "POST",
+          headers: {
+            Authorization: "Bearer " + owner,
+            "Content-Type": "application/json",
+            "X-Reelassati-Brand": "other",
+          },
+          body: JSON.stringify(packet),
+        }),
+        env as never
+      );
+      expect(await another.json()).not.toHaveProperty("creditReceipt");
+      const row = sqlite
+        .prepare("SELECT metadata_json,settled_at FROM credit_ledger WHERE id=?")
+        .get(settled.id) as { metadata_json: string; settled_at: string };
+      expect(row.metadata_json).not.toContain(checkpoint.submission);
+      const change = sqlite.prepare("UPDATE credit_ledger SET metadata_json=?,settled_at=? WHERE id=?");
+      try {
+        change.run(
+          JSON.stringify({ ...JSON.parse(row.metadata_json), workspaceSha256: "0".repeat(64) }),
+          row.settled_at,
+          settled.id
+        );
+        expect(await cancel(packet)).not.toHaveProperty("creditReceipt");
+        change.run(
+          row.metadata_json,
+          new Date(Date.now() - ANALYZER_DEADLINE_MS - 1000).toISOString(),
+          settled.id
+        );
+        expect(await cancel(packet)).not.toHaveProperty("creditReceipt");
+      } finally {
+        change.run(row.metadata_json, row.settled_at, settled.id);
+      }
+      expect(providerCalls.length - calls).toBe(1);
+      expect(before - balance()).toBe(10);
+    } finally {
+      env.BUCKET.get = get;
+      env.REEL_MODEL_ROLLOUT = previous;
+      providerOutputFactory = undefined;
+      const revert = await request(
+        "/api/workspace",
+        { workspace: { ...original, revision: (await ws()).revision } },
+        owner,
+        "PUT"
+      );
+      expect(revert.status).toBe(200);
+    }
+  });
+
   describe("a second opinion for a complete Analyzer report", () => {
     const advice = {
       takeaway:"Keep the result and the hand together.",
@@ -2669,7 +3192,7 @@ describe("foreground K3 auto-edit planning", () => {
       return {...current, command:"AUTONOMOUS COMPLETE EDIT. "+direction, graphicRequest:direction,contentReview:true,
         range:{start:0,end:30}, transitionPlanning:true, model:"moonshotai/kimi-k3.2-flash", acceptedCredits:5};
     };
-    it("carries only the exact reviewed MP4 into the director and planner, with no second analysis", async () => {
+    it.each([false, true])("carries only the exact reviewed MP4 with no second analysis (verified empty tail %s)", async verifiedTail => {
       const previous = env.REEL_MODEL_ROLLOUT, calls = providerCalls.length, before = balance();
       const raw = objects.get("source")!, proxy = objects.get("proxy")!, original = env.BUCKET.get;
       const read = async () => ((await (await request("/api/workspace")).json()) as {workspace:WorkspaceDocument}).workspace;
@@ -2691,6 +3214,13 @@ describe("foreground K3 auto-edit planning", () => {
       try {
         env.REEL_MODEL_ROLLOUT = "owner";
         sqlite.prepare("UPDATE assets SET bytes=? WHERE id='source'").run(originalSize);
+        if (verifiedTail) {
+          // Provide the real source sample table as well as the copy's.
+          // The storage fixture serves only the ranges needed for timing.
+          const head = bytes.slice();
+          new DataView(head.buffer).setUint32(bytes.length - mdat.length, originalSize - (bytes.length - mdat.length));
+          objects.set("source", head);
+        }
         restore("proxy",bytes);
         env.BUCKET.get=async (key,options)=>{
           const item=await original(key,options);
@@ -2708,7 +3238,7 @@ describe("foreground K3 auto-edit planning", () => {
         });
         const analysis=await result.json();
         expect(result.status,JSON.stringify(analysis)).toBe(200);
-        expect(analysis.sourceAnalysis).toMatchObject({transport:"client-reported-clocks"});
+        expect(analysis.sourceAnalysis).toMatchObject({transport:verifiedTail?"server-compared-clocks":"client-reported-clocks"});
         const current=await read();
         current.analyzerReports=checkpointAnalyzerReport(current.analyzerReports,{
           assetId:"source",duration:30,platform:"instagram",createdAt:new Date().toISOString(),result:analysis,
@@ -2754,11 +3284,27 @@ describe("foreground K3 auto-edit planning", () => {
         expect(holds()).toBe(count);
         expect(balance()).toBe(afterReview);
         expect(providerCalls).toHaveLength(calls+1);
-        const response=await plan();
+        const shorten = (end: number) => ({
+          project: {
+            ...body.project, duration:end,
+            clips:body.project.clips.map(c => ({...c,duration:end,outPoint:end})),
+            sourceReviews:body.project.sourceReviews?.map(r=>({...r, ending:{
+              time:end-.2,confidence:.95,completed:true,trailingContent:"empty",note:"Caller claim",
+            }})),
+          },
+          range:{start:0,end},
+        });
+        // A claimed ending cannot authorize a different trim, or any trim
+        // when only the browser supplied clocks.
+        for(const end of verifiedTail ? [28.19,28.21] : [28.2])
+          expect((await plan(shorten(end))).status).toBe(409);
+        expect(holds()).toBe(count);
+        expect(balance()).toBe(afterReview);
+        const response=await plan(verifiedTail?shorten(28.2):{});
         const receipt=await response.json();
         expect(response.status,JSON.stringify(receipt)).toBe(200);
         expect(receipt.decisionEvidence.sources).toEqual([{assetId:"source",input:"indirect",
-          reviewCopy:{fps:30,clocks:"browser",audio:false}}]);
+          reviewCopy:{fps:30,clocks:verifiedTail?"server":"browser",audio:false}}]);
         expect(providerCalls.slice(calls).map(p=>p.model)).toEqual([
           "qwen/qwen3.8-omni-flash","google/gemini-4-neon","moonshotai/kimi-k3.2-flash"
         ]);
@@ -2981,6 +3527,57 @@ describe("foreground K3 auto-edit planning", () => {
         env.REEL_MODEL_ROLLOUT=previous;
       }
     });
+    it.each(["keep-style", "only-cut", "before", "explicit"])(
+      "protects a chosen event only for delegated edits (%s)", async mode => {
+        const previous = env.REEL_MODEL_ROLLOUT, calls = providerCalls.length, before = balance();
+        try {
+          env.REEL_MODEL_ROLLOUT = "owner";
+          const start = mode === "before" ? 23.8 : 24.9;
+          const cut = {type:"silence",label:"Tighter rhythm",start,end:start+0.3,targetClipIds:["clip"],
+            parameters:{},reason:"Shorten a quiet interval."};
+          const tone = {type:"style",label:"Match midtones",start:10,end:12,targetClipIds:["clip"],
+            parameters:{contrast:1.04},reason:"Match exposure."};
+          const changes = mode === "only-cut" ? [cut] : [tone, cut];
+          providerOutputFactory = p => p.model === "google/gemini-4-neon" ? choice : {
+            summary:"Remove the pause.", changes, editorialCoverage:[{...execute.editorialCoverage[0],
+              decision:"improve",operationIndexes:changes.map((_,i)=>i)}],
+          };
+          const direction = mode === "explicit" ? "Remove 24.90 to 25.20 seconds and adjust midtones." : "";
+          const response = await request("/api/ai/edit-plan", await prepare(direction));
+          const result = await response.json();
+          expect(providerCalls.slice(calls).map(c=>c.model)).toEqual([
+            ...(direction ? [] : ["google/gemini-4-neon"]), "moonshotai/kimi-k3.2-flash",
+          ]);
+          if (mode === "only-cut") {
+            expect(response.status,JSON.stringify(result)).toBe(422);
+            expect(result.validation.reason).toBe("audit_preserved_scene_removed");
+            expect(result.creditReceipt).toMatchObject({status:"released",credits:0});
+            expect(balance()).toBe(before);
+          } else {
+            expect(response.status,JSON.stringify(result)).toBe(200);
+            expect(balance()).toBe(before-5);
+            expect(result.changes.map((op:EditOperation)=>op.type)).toEqual(
+              mode === "keep-style" ? ["style"] : ["style","silence"]
+            );
+            if (mode === "keep-style") {
+              expect(result.summary).not.toContain("Remove the pause.");
+              expect(result.decisionEvidence.heldStoryCuts).toEqual([
+                {operation:expect.any(String),from:start,to:start+0.3},
+              ]);
+              // Preserve the proposed IDs for history. Only retained
+              // operations can appear as applied work in this scene.
+              const scene = result.editorialCoverage.scenes[0];
+              expect(scene.operationIds).toContain(result.decisionEvidence.heldStoryCuts[0].operation);
+              expect(scene.issues).toContain("missing-operation");
+              expect(scene.retainedOperations).toEqual([{id:result.changes[0].id,label:result.changes[0].label}]);
+            } else expect(result.decisionEvidence).not.toHaveProperty("heldStoryCuts");
+          }
+        } finally {
+          providerOutputFactory = undefined;
+          env.REEL_MODEL_ROLLOUT = previous;
+        }
+      }
+    );
     it("releases the original hold for unsupported evidence and never switches models", async()=>{
       const previous=env.REEL_MODEL_ROLLOUT,calls=providerCalls.length,before=balance();
       try {

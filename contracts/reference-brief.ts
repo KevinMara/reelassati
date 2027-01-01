@@ -1,6 +1,6 @@
 import { DETECT_ENDING, OPEN_DURATION } from "./automatic-direction";
 import type { SourceEvidence } from "./edit-decision-evidence";
-import type { EditProject } from "./workspace";
+import type { Asset, EditProject } from "./workspace";
 
 /** A reference's observations retain its source clock. They are never edit instructions. */
 export const EDIT_REFERENCE_ASPECTS = [
@@ -98,6 +98,15 @@ export function editReference(brief: unknown) {
       aspects.length > EDIT_REFERENCE_ASPECTS.length || new Set(aspects).size !== aspects.length ||
       !aspects.every(a => EDIT_REFERENCE_ASPECTS.includes(a))) return;
   return { assetId: source.assetId, duration: source.duration, aspects: aspects as readonly string[], audio: data.audio };
+}
+
+/** An active Library example is guidance, never a new supporting layer.
+ * Only the exact video ID in this workspace counts. Names and notes carry
+ * no authority. Existing timeline placements remain ordinary source clips. */
+export function referenceOnlyVideo(project: EditProject, assets: readonly Asset[]) {
+  const ref = editReference(project.referenceStyleBrief);
+  return ref && assets.some(a => a.kind === "video" && a.id === ref.assetId)
+    ? ref.assetId : undefined;
 }
 
 /** Match the panel selection to this automatic request and to the actual

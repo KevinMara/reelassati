@@ -12,7 +12,8 @@ import {
   nextEditorGeneration,
   recoverSavedEditorResults,
 } from "@/lib/editor-generations";
-import { platformApi, type UploadRequestScope } from "@/lib/platform-api";
+import { CREDIT_QUOTE_CHANGED } from "@contracts/action-tariff";
+import { platformApi, PlatformApiError, verifyUploadRequestScope, type UploadRequestScope } from "@/lib/platform-api";
 import { useWorkspace } from "@/providers/workspace";
 
 const running = new Set<string>();
@@ -27,6 +28,8 @@ export function useEditorGenerations(projectId: string) {
   current.current = workspace;
   const [checking, setChecking] = useState<string[]>([]);
   const [message, setMessage] = useState("");
+  const [conflicts, setConflicts] = useState<{ id: string; workspace: boolean }[]>([]);
+  const latestBatch = useRef<EditorGeneration[]>([]);
 
   useEffect(() => {
     const missing = workspace.jobs.filter(
@@ -149,6 +152,8 @@ export function useEditorGenerations(projectId: string) {
   ) => {
     setMessage("");
     const records: EditorGeneration[] = [];
+    latestBatch.current = records;
+    setConflicts([]);
     await updateWorkspace(w => {
       let next = w;
       for (let i = 0; i < Math.min(4, Math.max(1, count)); i++) {
@@ -182,6 +187,19 @@ export function useEditorGenerations(projectId: string) {
               : completeEditorGeneration(w, record.id, result)
           );
         } catch (cause) {
+          // A request can lose its owner while the transport authenticates.
+          // Avoid a false start notice when this tab cannot write the failure.
+          if (cause instanceof PlatformApiError && cause.status === 409) {
+            let changedWorkspace = false;
+            try {
+              await verifyUploadRequestScope(scope);
+            } catch (changed) {
+              changedWorkspace = changed instanceof PlatformApiError && changed.status === 409;
+            }
+            if (latestBatch.current === records && (changedWorkspace || cause.message === CREDIT_QUOTE_CHANGED))
+              setConflicts(previous => [...previous, { id: record.id, workspace: changedWorkspace }]);
+            if (changedWorkspace) return;
+          }
           await updateWorkspace(w =>
             failEditorGeneration(
               w,
@@ -249,10 +267,13 @@ export function useEditorGenerations(projectId: string) {
     });
   };
 
+  const records = (workspace.editorGenerations ?? []).filter(g => g.projectId === projectId);
   return {
-    records: (workspace.editorGenerations ?? []).filter(
-      g => g.projectId === projectId
-    ),
+    records,
+    interrupted: records
+      .filter(g => g.status === "submitting" && conflicts.some(c => c.workspace && c.id === g.id))
+      .map(g => g.id),
+    quoteChanged: conflicts.some(c => !c.workspace && records.some(g => g.id === c.id && g.status !== "completed")),
     checking,
     message,
     start,

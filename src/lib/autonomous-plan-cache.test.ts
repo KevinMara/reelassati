@@ -131,6 +131,28 @@ function fixture() {
 }
 
 describe("manual same-input plan recovery", () => {
+  it("can resume measured legacy footage across a server read without accepting another source", () => {
+    const { input, result, working } = fixture();
+    const { duration, ...video } = input.assets[0];
+    const measured = { ...video, favorite: false, duration, width: 720, height: 1280 };
+    const stored = { ...video, duration, width: 720, height: 1280, favorite: false };
+    const key = (asset: typeof measured) => autonomousPlanCacheKey({ ...input, assets: [asset] });
+    expect(JSON.stringify(measured)).not.toBe(JSON.stringify(stored));
+    expect(key(measured)).toBe(key(stored));
+    expect(autonomousQuoteKey(key(measured))).toBe(autonomousQuoteKey(key(stored)));
+    const cache = createAutonomousPlanCache();
+    cache.write(key(measured), working, result);
+    expect(cache.read(key(stored))?.result).toEqual(result);
+    for (const change of [
+      { duration: 4.001 }, { width: 721 }, { height: 1279 }, { favorite: true },
+      { size: 101 }, { id: "another" }, { createdAt: "replaced" }, { url: "/other.mp4" },
+    ]) {
+      const replacement = key({ ...stored, ...change });
+      expect(replacement).not.toBe(key(measured));
+      expect(autonomousQuoteKey(replacement)).not.toBe(autonomousQuoteKey(key(measured)));
+    }
+  });
+
   it("allows only a cost-free narrowing of the same preparation and plan", () => {
     const { input } = fixture();
     const key = (generateMedia:boolean,extra={}) => autonomousPlanCacheKey({

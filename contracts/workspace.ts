@@ -35,6 +35,7 @@ export interface CapabilityState {
   editPlanTransportVersion?: "foreground-v1";
   reviewedDialogueVersion?: "text-v1";
   timedFramePlanningVersion?: "frames-v1";
+  gradeFrameVersion?: typeof import("./grade-frames").GRADE_FRAME_VERSION;
   planningReviewVersion?: "source-review-copy-v1";
   generationChoiceVersion?: "supporting-media-v1";
   specialistModels?: boolean;

@@ -1,14 +1,15 @@
 import { MAX_AI_MEDIA_BYTES } from "@contracts/uploads";
 import { acceptsEditingProfile, executionModel } from "@contracts/model-plan";
+import { automaticPlanningEffort } from "@contracts/edit-model";
 import { delegatesEditChoices } from "@contracts/automatic-direction";
 import { MUTE_PREVIEW, MUTE_RANGE_ERROR, MUTE_SAVED, timedMuteIntent } from "@contracts/timed-mute";
 import { localEditorChange } from "@/lib/local-mute-edit";
 import { literalSummary, literalTarget } from "@/lib/local-literal-edit";
 import { literalCommand } from "@contracts/literal-command";
-import { PLAN_REVIEW } from "@contracts/planning-review";
+import { PLAN_REVIEW, PLANNING_REVIEW_CHANGED } from "@contracts/planning-review";
 import { excludesNewMedia, GENERATION_CHOICE, GENERATION_LABEL, needsSupportingGeneration, NO_GENERATION, STOCK_OFF } from "@contracts/auto-media-choice";
 import { planningFootage } from "@contracts/planning-footage";
-import { activePlanningReview } from "@/lib/planning-review";
+import { activePlanningReview, planningReviewTarget } from "@/lib/planning-review";
 import { planningReviewNote } from "@/lib/planning-review-note";
 import { missingClipSelection, muteSelectionOnly, needsClipSelection } from "@contracts/editor-chat-targets";
 import { editorChatClipLabels } from "@/lib/editor-chat-target";
@@ -24,6 +25,7 @@ import { measureSourceContacts } from "@contracts/source-contact";
 import { cachedTimelineWaveform, TIMELINE_MEDIA_LIMITS, type TimelineWaveform } from "@/lib/timeline-media";
 import { confirmedEndingNotes } from "@contracts/ending-offer";
 import { appliedEvidence, readDecisionEvidence, type SourceEvidence } from "@contracts/edit-decision-evidence";
+import { effectiveTimelineClips } from "@contracts/timeline-mixer";
 import { sharedCatalogPlanningAssets } from "@contracts/shared-media-catalog";
 import {
   autoEditDirectionInput,
@@ -59,7 +61,8 @@ import { measureLabelChanges } from "@/lib/measure-label-changes";
 import { ReviewedDialogueFile, useReviewedDialogue } from "./ReviewedDialogueFile";
 import { measureShotLight } from "@/lib/shot-light";
 import { fitPillarbox, measurePillarbox, pillarboxRequestCurrent, type PillarboxFit } from "@/lib/pillarbox-fit";
-import { canSampleTimeline, planningStills } from "@/lib/planning-stills";
+import { GRADE_FRAME_VERSION, needsGradeFrames } from "@contracts/grade-frames";
+import { canSampleGrade, canSampleTimeline, sampleGradeRange, planningStills } from "@/lib/planning-stills";
 import { copyInputsCurrent, createPlanningCopies } from "@/lib/planning-copies";
 import { captionChoiceCurrent, sameRecordingCaptions, withSelectedCaptions, type ReusableLines } from "@/lib/reuse-source-captions";
 import { preflightEditColorLuts } from "@/lib/catalog-color-lut-preflight";
@@ -144,13 +147,14 @@ import {
   pendingStyleExampleAssets,
   saveStyleExampleReview,
 } from "@/lib/style-example-preparation";
+import { fileAutonomousReview } from "@/lib/autonomous-review-checkpoint";
+import { renewWorkspaceMediaLinks } from "@/lib/workspace-media-links";
 import { VIDEO_ANALYSIS_SCHEMA_VERSION } from "@contracts/video-analysis";
-import { editorFailureMessage, editorRateLimitRetryAt, EDIT_WORKSPACE_CHANGED, REFERENCE_UNAVAILABLE } from "@contracts/editor-errors";
+import { editorFailureMessage, editorRateLimitRetryAt, GRADE_FRAME_OFFER, EDIT_WORKSPACE_CHANGED, REFERENCE_UNAVAILABLE } from "@contracts/editor-errors";
 import {
   AUTONOMOUS_SOURCE_REVIEW_FOCUS,
   eligibleAnalyzerOptimization,
   checkpointAnalyzerReport,
-  type SavedAnalyzerReport,
 } from "@contracts/analyzer-report";
 import {
   analyzerSelection, assertAnalyzerOperations, assertAnalyzerPreparation, assertAnalyzerResult, selectedAnalyzerDirection,
@@ -319,7 +323,7 @@ export function AutonomousEditor({
 }) {
   const ui = useUiText();
   const project = projectWithActiveStyle(savedProject);
-  const { workspace, getWorkspaceSnapshot, updateWorkspace, capabilities, canSubmitForWorkspace } =
+  const { workspace, getWorkspaceSnapshot, updateWorkspace, refreshProjectList, capabilities, canSubmitForWorkspace } =
     useWorkspace();
   const referenceOwner = workspace.profile.email.toLowerCase();
   const referenceBrand = selectedBrand(referenceOwner);
@@ -536,6 +540,9 @@ export function AutonomousEditor({
   const [status, setStatus] = useState("");
   const [finished, setFinished] = useState(false);
   const [failure, setFailure] = useState("");
+  const [overlapKey, setOverlapKey] = useState<string>();
+  const staleMedia = useRef<string | undefined>(undefined);
+  const needsReviewRefresh = overlapKey === runKey;
   const [localRetry, setLocalRetry] = useState<{ key: string; at: number }>();
   const lastActivity = project.editorChat?.messages.slice().reverse().find(
     message => message.activity?.kind === "auto-edit"
@@ -614,10 +621,18 @@ export function AutonomousEditor({
     planningCost + analysisCost + transcriptCost + styleExampleCost;
   // Saves and playhead changes must not invalidate an estimate. Editing inputs do.
   const recoveryJobs = recoverableMediaRequests(retryActivity);
+  const gradeFrameRequired = Boolean(pricing && gradeOnly &&
+    capabilities.gradeFrameVersion === GRADE_FRAME_VERSION &&
+    needsGradeFrames(project, gradeOnly, workspace.assets));
+  const effort = automaticPlanningEffort(project, {
+    specialist: pricing,
+    grade,
+    retry: Boolean(retryActivity || frameOrigin || gradeFrameRequired),
+  });
   const mediaOptions = {
     model,
     pricing,
-    effort: "max",
+    effort,
     stock: stockMedia,
     generateMedia,
     style,
@@ -676,20 +691,25 @@ export function AutonomousEditor({
 
   // A cooldown on its own says nothing about a charge or the failed operation.
   const [frameChoice, setFrameChoice] = useState<string>();
-  const frameAttempt =
-    ready && !busy && !retryTime &&
-    capabilities.timedFramePlanningVersion === "frames-v1" &&
-    retryActivity && frameOrigin
-      ? JSON.stringify([runKey, retryActivity.id, frameOrigin, quoteKey])
-      : undefined;
-  const canReadFrames = Boolean(frameAttempt && canSampleTimeline(
-    project, workspace.assets, asset => planningCopies.has(asset, {
-      ownerEmail: referenceOwner, brandId: referenceBrand, projectId: project.id,
-    })
-  ));
+  const frameAttempt = ready && !busy && !retryTime &&
+    capabilities.timedFramePlanningVersion === "frames-v1"
+    ? gradeFrameRequired
+      ? JSON.stringify([runKey, "grade-frames", quoteKey,gradeOnly,
+        sources.map(a=>[a.id,a.size,a.createdAt])])
+      : retryActivity && frameOrigin
+        ? JSON.stringify([runKey, retryActivity.id, frameOrigin, quoteKey])
+        : undefined
+    : undefined;
+  const canReadFrames = Boolean(frameAttempt && (gradeFrameRequired && gradeOnly
+    ? canSampleGrade(project, workspace.assets, gradeOnly)
+    : canSampleTimeline(
+      project, workspace.assets, asset => planningCopies.has(asset, {
+        ownerEmail: referenceOwner, brandId: referenceBrand, projectId: project.id,
+      })
+    )));
   // An expiring local copy must never turn a selected frame attempt into
   // a full review. Keep it checked until the user deliberately opts out.
-  const frameRetryKey = canReadFrames || frameChoice === frameAttempt ? frameAttempt : undefined;
+  const frameRetryKey = gradeFrameRequired || canReadFrames || frameChoice === frameAttempt ? frameAttempt : undefined;
   const sampled = Boolean(frameChoice && frameChoice === frameRetryKey);
   // Discard the choice on dismissal, account/brand switch or another retry.
   if (frameChoice && frameChoice !== frameRetryKey) setFrameChoice(undefined);
@@ -733,7 +753,7 @@ export function AutonomousEditor({
     } catch (error) {
       if (mounted.current && !controller.signal.aborted) {
         setStatus("");
-        setFailure(ui(editorFailureMessage(error)));
+        setFailure(ui(editorFailureMessage(error, ui)));
       }
     } finally {
       activeEditorProjects.delete(runKey);
@@ -747,8 +767,75 @@ export function AutonomousEditor({
     }
   }
 
+  // A concurrent review or changed original requires a clean authenticated
+  // read. Refresh never submits an edit or buys another review.
+  async function refreshAfterOverlap() {
+    if (!needsReviewRefresh || runController.current || matching || referenceBusy || writing) return;
+    const controller = new AbortController();
+    runController.current = controller;
+    setBusy(true);
+    onBusyChange(true);
+    try {
+      const current = await refreshProjectList(controller.signal, "analyzer-project");
+      if (controller.signal.aborted || !mounted.current) return;
+      if (!current || current.profile.email.toLowerCase() !== referenceOwner ||
+          selectedBrand(referenceOwner) !== referenceBrand ||
+          !current.projects.some(item => item.id === project.id)) {
+        setFailure(ui("The workspace review could not be refreshed."));
+        return;
+      }
+      if (staleMedia.current === runKey) {
+        // A metadata-only refresh may still point at an older report. Check
+        // its validators before offering a paid retry on this timeline.
+        const signal = controller.signal;
+        try {
+          const scope = await captureUploadRequestScope();
+          const check = () => {
+            signal.throwIfAborted();
+            if (!mounted.current || !canSubmitForWorkspace(scope) ||
+                scope.ownerEmail !== referenceOwner || scope.brandId !== referenceBrand)
+              throw new Error(EDIT_WORKSPACE_CHANGED);
+          };
+          check();
+          const active = current.projects.find(p => p.id === project.id)!;
+          const inUse = new Set(active.clips.map(c => c.assetId));
+          for (const asset of current.assets) {
+            if (!inUse.has(asset.id) || asset.kind !== "video") continue;
+            const review = findSavedAutonomousReview(
+              asset, active.platform, current.analyzerReports, true, getUiLocale(), scope
+            );
+            if (review?.sourceAnalysis)
+              await assertReviewRevision(asset, review.sourceAnalysis, scope, signal, check);
+          }
+          check();
+          staleMedia.current = undefined;
+        } catch (error) {
+          if (!signal.aborted && mounted.current)
+            setFailure(editorFailureMessage(error, ui) === PLANNING_REVIEW_CHANGED
+              ? ui("The file still differs from the reviewed video. Check the original in your Library before editing.")
+              : ui("The workspace review could not be refreshed."));
+          return;
+        }
+      }
+      planCache.clear();
+      setQuote(undefined);
+      setFailure("");
+      setOverlapKey(undefined);
+    } finally {
+      if (runController.current === controller) {
+        runController.current = null;
+        if (mounted.current) {
+          setBusy(false);
+          onBusyChange(false);
+        }
+      }
+    }
+  }
+
   async function run(quoteOnly = false) {
+    if (needsReviewRefresh) return;
     if (localCommand) return;
+    if (gradeFrameRequired && !sampled) return;
     if (sampled && (quoteOnly || !canReadFrames)) return;
     if (oversizedField || dialogueBlocked || grade === null) return;
     if (matching || referenceBusy || writing || runController.current) return;
@@ -870,7 +957,7 @@ export function AutonomousEditor({
         }),
         ...(useFrames ? [{
           label: ui("Edit plan"),
-          value: ui("Sampled frames for this retry"),
+          value: ui(gradeFrameRequired ? GRADE_FRAME_OFFER : "Sampled frames for this retry"),
         }] : []),
         {
           label: ui("Footage"),
@@ -1016,12 +1103,14 @@ export function AutonomousEditor({
       };
       const copyScope = { ...scope, projectId: project.id };
       const copy = planningCopies.reader(copyScope, useFrames);
-      // The short-lived filmstrip cache has a different size threshold.
-      // Keep at most one smaller, already-verified derivative during this run.
+      // Reusing a prior review is independent of reusing a complete plan.
+      // Keep only the derivative for this run alive during slow preparation.
       const attachReview = capabilities.specialistModels && capabilities.planningReviewVersion===PLAN_REVIEW &&
         !useFrames && !gradeOnly && !selection && !reviewedDialogue && !project.analyzerOptimization;
       let freshCopy:{id:string;file:Blob}|undefined;
-      if (useFrames && !canSampleTimeline(project, getWorkspaceSnapshot().assets, a => Boolean(copy(a))))
+      if (useFrames && (gradeFrameRequired && gradeOnly
+        ? !canSampleGrade(project,getWorkspaceSnapshot().assets,gradeOnly)
+        : !canSampleTimeline(project, getWorkspaceSnapshot().assets, a => Boolean(copy(a)))))
         throw localFrameFailure;
       diagnosticStage = "source-metadata";
       const measuredSources = await resolveAutonomousSourceMetadata(
@@ -1216,56 +1305,52 @@ export function AutonomousEditor({
             const { analyzeMedia } = await import("@/lib/analyze-media");
             checkpoint();
             activeSourceRequest = "source-review";
-            const review = await analyzeMedia(
-              asset,
-              project.platform,
-              AUTONOMOUS_SOURCE_REVIEW_FOCUS,
-              progress,
-              signal,
-              scope,
-              getUiLocale(),
-              false,
-              onCreditReceipt,
-              (file, duration) => {
-                if (!signal.aborted && mounted.current) {
-                  planningCopies.remember(asset, copyScope, file, duration);
-                  if (attachReview && asset.size>MAX_AI_MEDIA_BYTES && asset.duration &&
-                      Math.abs(asset.duration-duration)<=.15) freshCopy={id:asset.id,file};
-                }
-              }
-            );
+            const language = getUiLocale();
+            const { review, report } = await fileAutonomousReview({
+              asset, platform: project.platform, language, specialist: pricing, scope,
+              reports: expectedReports,
+              session: {
+                signal, updateWorkspace, refreshProjectList,
+                assertOwner: current => {
+                  checkpoint(current);
+                  if (!canSubmitForWorkspace(scope)) throw new Error(EDIT_WORKSPACE_CHANGED);
+                },
+              },
+              submit: target => analyzeMedia(
+                asset, project.platform, AUTONOMOUS_SOURCE_REVIEW_FOCUS,
+                progress, signal, scope, language, false, onCreditReceipt,
+                (file, duration) => {
+                  if (!signal.aborted && mounted.current) {
+                    planningCopies.remember(asset, copyScope, file, duration, attachReview);
+                    if (attachReview && asset.size>MAX_AI_MEDIA_BYTES && asset.duration &&
+                        Math.abs(asset.duration-duration)<=.15) freshCopy={id:asset.id,file};
+                  }
+                },
+                undefined, target
+              ),
+            }).finally(async () => {
+              // Cancellation can cross a completed settlement. Synchronize
+              // only the still-open original document, then honor Stop.
+              if (signal.aborted && mounted.current && runController.current === controller &&
+                  canSubmitForWorkspace(scope))
+                await refreshProjectList(new AbortController().signal, "analyzer-project");
+            });
             activeSourceRequest = undefined;
             checkpoint();
-            const report: SavedAnalyzerReport = {
-              assetId: asset.id,
-              duration: asset.duration!,
-              platform: project.platform,
-              createdAt: new Date().toISOString(),
-              result: {
-                ...review,
-                schemaVersion: VIDEO_ANALYSIS_SCHEMA_VERSION,
-                insights: review.insights ?? [],
-              },
-            };
-            // Persist paid preparation now, before transcription or planning.
-            // A later failure, navigation or reload must not repurchase it.
-            await updateWorkspace(current => {
-              checkpoint(current);
-              return {
-                ...current,
-                analyzerReports: checkpointAnalyzerReport(
-                  current.analyzerReports,
-                  report
-                ),
-              };
-            });
-            // Account only for our own evidence checkpoint. Concurrent timeline,
-            // library or report edits must still invalidate the prepared plan.
+            await verifyUploadRequestScope(scope);
+            checkpoint();
+            // The authorized read rotates signed URLs. Adopt only renewals
+            // of the same paths and our own report, never a later edit.
+            runWorkspace.assets = renewWorkspaceMediaLinks(
+              runWorkspace, getWorkspaceSnapshot().assets
+            ).assets;
             expectedReports = checkpointAnalyzerReport(expectedReports, report);
             cacheKey = keyFor(
               { ...runWorkspace, analyzerReports: expectedReports },
               expectedProject
             );
+            if (!inputsStillCurrent() || getUiLocale() !== language)
+              throw new Error(ui("Your edit changed. Please try again with the current timeline."));
             return review;
           },
           transcribe: async (asset, observed) => {
@@ -1373,6 +1458,28 @@ export function AutonomousEditor({
           automaticDuration
         );
         diagnosticStage = "planning";
+        const target = attachReview
+          ? planningReviewTarget(working, runWorkspace.assets, expectedReports, scope, getUiLocale())
+          : undefined;
+        const checkReview = () => {
+          checkpoint();
+          checkCopyInputs();
+          if (!inputsStillCurrent())
+            throw new Error(ui("Your edit changed. Please try again with the current timeline."));
+        };
+        if (target && freshCopy?.id !== target.asset.id) {
+          const held = copy(target.asset);
+          if (held) {
+            freshCopy = { id: target.asset.id, file: held };
+          } else {
+            checkReview();
+            const { rebuildPlanningReview } = await import("@/lib/rebuild-planning-review");
+            const restored = await rebuildPlanningReview(target, scope, signal, checkReview, progress);
+            checkReview();
+            planningCopies.remember(target.asset, copyScope, restored.file, restored.duration, true);
+            freshCopy = { id: target.asset.id, file: restored.file };
+          }
+        }
         setStatus(ui("Building the cut, pacing, captions, and visual treatment…"));
         setStage(ui("Edit plan"));
         // A broad direction still needs picture evidence. Keep the original
@@ -1380,7 +1487,7 @@ export function AutonomousEditor({
         const automaticChoices = !gradeOnly && delegatesEditChoices(style);
         let checkPillarbox = false;
         let titleSurfaces: import("@contracts/title-surface").TitleSurfaces | undefined;
-        const reviewStrip = reviewedWebm.length === 1
+        const reviewStrip = reviewedWebm.length === 1 && !target
           ? await import("@/lib/review-strip").then(
               module => module.createReviewStrip(reviewedWebm[0], scope, checkpoint),
               () => undefined
@@ -1398,7 +1505,10 @@ export function AutonomousEditor({
                 allowFit ? () => { checkPillarbox = true; } : undefined)
             : "",
           useFrames
-            ? planningStills(working, runWorkspace.assets, signal, undefined, "timed-frames", gradeOnly, copy)
+            ? gradeFrameRequired && gradeOnly
+              ? sampleGradeRange(working,runWorkspace.assets,signal,gradeOnly,
+                (asset,abort) => platformApi.downloadAssetBlob(asset.id,abort,{scope,expectedBytes:asset.size}))
+              : planningStills(working, runWorkspace.assets, signal, undefined, "timed-frames", gradeOnly, copy)
             : planningStills(working, runWorkspace.assets, signal, undefined, undefined, undefined, copy, automaticChoices && !selection, reviewStrip?.read),
           automaticChoices && automaticDuration && durationMode === "none" && !reviewedDialogue &&
               !referenceBrief && !chosenCaptions && !project.transcript.length && project.clips.length === 1
@@ -1458,13 +1568,18 @@ export function AutonomousEditor({
           planningProject,runWorkspace.assets,expectedReports,scope,getUiLocale(),
           a=>freshCopy?.id===a.id?freshCopy.file:copy(a),signal
         ):undefined;
+        if (target) {
+          checkReview();
+          if (!planningReview || planningReview.recordId !== target.proof.provenanceRecordId)
+            throw new Error(PLANNING_REVIEW_CHANGED);
+        }
         checkpoint();
         checkCopyInputs();
         result = await platformApi.generateEditPlan(
           {
             acceptedCredits: planningCost,
             project: planningProject,
-            ...(useFrames ? { sourceMode: "timed-frames" as const } : {}),
+            ...(useFrames ? { sourceMode: gradeFrameRequired ? "grade-frames" as const : "timed-frames" as const } : {}),
             ...(measuredLabelChanges.length ? { measuredLabelChanges } : {}),
             ...(contactPeaks.length ? { contactPeaks } : {}),
             ...(recordedRhythm ? { recordedRhythm } : {}),
@@ -1496,7 +1611,7 @@ export function AutonomousEditor({
             contentReview: true,
             transitionPlanning: !gradeOnly && !selection,
             graphicRequest: style.trim(),
-            effort: "max",
+            effort,
             selectedClipIds: [],
             range: gradeOnly ?? { start: 0, end: working.duration },
           },
@@ -1628,6 +1743,7 @@ export function AutonomousEditor({
       if (selection) assertAnalyzerOperations(selection, changesToApply);
       if (gradeOnly) checkGrade(project, gradeOnly, changesToApply);
       if (recordingHolds.length) graphicReview.omittedRecordingChanges = recordingHolds;
+      if (decisionEvidence?.heldStoryCuts?.length) graphicReview.heldStoryCut = true;
       if (pauses.held.length) {
         graphicReview.omittedPauses = pauses.held.filter(op => op.type === "silence" && !pauses.pictureHolds?.has(op.id)).map(op => op.id);
         if (pauses.pictureHolds?.size) graphicReview.omittedPictureCuts = [...pauses.pictureHolds];
@@ -1782,7 +1898,7 @@ export function AutonomousEditor({
           receipt.details.unshift(skippedLabel);
           receipt.summary = ui("No changes made");
         }
-        decisionEvidence = appliedEvidence(decisionEvidence, working.clips, [], []);
+        decisionEvidence = appliedEvidence(decisionEvidence, effectiveTimelineClips(working), [], []);
         await saveActivity(receipt.summary, receipt.status, [], undefined, receipt.details, endingNotes, editorialCoverage);
         setFinished(true);
         setStatus(receipt.summary);
@@ -2130,7 +2246,7 @@ export function AutonomousEditor({
         working.proposedChanges = [...project.proposedChanges, ...executable];
       }
       const appliedOperations: Array<Pick<EditOperation, "type">> = [];
-      const beforeExecution = working.clips;
+      const beforeExecution = decisionEvidence?.comparison ? effectiveTimelineClips(working) : working.clips;
       const events: Array<{clips: EditProject["clips"]; operation: string}> = [];
       working = executeAutonomousPlan(
         working,
@@ -2140,7 +2256,7 @@ export function AutonomousEditor({
         (snapshot, operation) => {
           if (selection) assertAnalyzerResult(selection, snapshot);
           steps.push({ label: operation.label, project: snapshot });
-          events.push({clips:snapshot.clips, operation:operation.id});
+          events.push({clips:decisionEvidence?.comparison ? effectiveTimelineClips(snapshot) : snapshot.clips, operation:operation.id});
           appliedOperations.push({ type: operation.type });
         }
       );
@@ -2272,11 +2388,22 @@ export function AutonomousEditor({
       const retryFrames = !signal.aborted && e === localFrameFailure &&
         receiptsComplete && !receipts.length && frameOrigin &&
         retryActivity?.id === frameOrigin.id;
-      const reason = editorFailureMessage(e);
+      const reason = editorFailureMessage(e, ui);
+      if (!signal.aborted && reason === PLANNING_REVIEW_CHANGED) {
+        staleMedia.current = runKey;
+        planCache.clear();
+        planningCopies.clear();
+        preparationCache.current = createAutonomousPreparationCache();
+        setQuote(undefined);
+        setOverlapKey(runKey);
+      } else if (!signal.aborted && activeSourceRequest === "source-review" &&
+                 e instanceof PlatformApiError && e.status === 409 &&
+                 reason === "Reel is temporarily busy. Wait before sending your request again.")
+        setOverlapKey(runKey);
       const missingShotResult = diagnosticStage === "supporting-media" && missingMediaReceipt &&
         issuedRequests.has(missingMediaReceipt) && reason === "Reel is unavailable right now. Please try again.";
       const failureText = stopReceipt?.text ??
-        (retryFrames ? "Could not read all the frames on this device. You can try sampled frames again." :
+        (retryFrames || (gradeFrameRequired && (coverageFailure || e === localFrameFailure)) ? "Could not read all the frames on this device. You can try sampled frames again." :
           lostStatement ? "This cut leaves out part of the comparison between then and now." :
           coverageFailure ? frameCoverageError :
           missingShotResult ? "The edit result didn't arrive. Check your connection and reopen the project before trying again." :
@@ -2771,25 +2898,36 @@ export function AutonomousEditor({
                       type="checkbox"
                       className="mt-1 shrink-0"
                       checked={sampled}
-                      disabled={matching}
+                      disabled={matching || (gradeFrameRequired && !canReadFrames)}
                       onChange={event => setFrameChoice(event.target.checked ? frameRetryKey : undefined)}
                     />
                     <span>
-                      {ui("Sampled frames for this retry")}
+                      {ui(gradeFrameRequired ? GRADE_FRAME_OFFER : "Sampled frames for this retry")}
                       <span className="mt-1 block text-xs leading-relaxed text-muted-foreground">
-                        {largeVideos.length > 0
+                        {gradeFrameRequired ? (canReadFrames ? null : <span role="alert">{ui("Could not read all the frames on this device. You can try sampled frames again.")}</span>) : largeVideos.length > 0
                           ? ui("This retry uses stills and any saved notes. It skips a new audio review. Planning costs the same.")
                           : ui("For this build, Reel uses frames and any available transcript or review. It cannot hear the original audio from frames. Planning costs the same. Leave off for full video.")}
-                        {sampled && !canReadFrames && <span role="alert" className="block">{ui(frameCoverageError)}</span>}
+                        {!gradeFrameRequired && sampled && !canReadFrames && <span role="alert" className="block">{ui(frameCoverageError)}</span>}
                         {captions && !chosenCaptions && ` ${ui("Automatic captions are skipped where existing text cannot be checked.")}`}
                       </span>
                     </span>
                   </label>
                 )}
+                {needsReviewRefresh ? (
+                  <button
+                    type="button"
+                    disabled={busy || matching || referenceBusy || Boolean(writing) || !ready}
+                    onClick={() => void refreshAfterOverlap()}
+                    className="ai-magic flex w-full items-center justify-center gap-2 rounded-lg px-3 py-2.5 text-sm font-medium disabled:opacity-40"
+                  >
+                    {busy ? ui("Refreshing") : ui("Refresh")}
+                    <span>· 0 {ui("credits")}</span>
+                  </button>
+                ) : <>
                 <button
                   type="button"
                   disabled={
-                    busy || matching || referenceBusy || Boolean(writing) || grade === null || !ready || !project.clips.length || !durationTarget || Boolean(oversizedField) || dialogueBlocked || Boolean(retryTime) || (sampled && !canReadFrames)
+                    busy || matching || referenceBusy || Boolean(writing) || grade === null || !ready || !project.clips.length || !durationTarget || Boolean(oversizedField) || dialogueBlocked || Boolean(retryTime) || (sampled && !canReadFrames) || (gradeFrameRequired && !sampled)
                   }
                   onClick={() => void run(false)}
                   className="ai-magic flex w-full items-center justify-center gap-2 rounded-lg px-3 py-2.5 text-sm font-medium disabled:opacity-40"
@@ -2804,7 +2942,7 @@ export function AutonomousEditor({
                     <span className="shrink-0">· {buildPrice} {ui("credits")}</span>
                   )}
                 </button>
-                {!busy && !sampled && !currentQuote && (
+                {!busy && !sampled && !gradeFrameRequired && !currentQuote && (
                   <p className="text-xs text-muted-foreground">
                     {ui("Review and planning cost up to {{credits}} credits.", { credits: preparationCost })}
                     {generateMedia && !gradeOnly && " " + ui("You confirm the cost before media is generated.")}
@@ -2821,7 +2959,7 @@ export function AutonomousEditor({
                         : `${ui("Credits used")} · ${currentQuote.preparationPaid}`}
                     </span>
                   )}
-                  {sampled ? (
+                  {sampled || gradeFrameRequired ? (
                     <span role="status" className="text-xs text-muted-foreground">
                       {ui(planningCost < AI_CREDIT_COSTS.editPlan ? REVISION_LABEL : "Edit plan")} · {planningCost} {ui("credits")}
                       {styleExampleCost > 0 && ` · ${ui("Style example review: {{credits}} credits.", { credits: styleExampleCost })}`}
@@ -2839,6 +2977,7 @@ export function AutonomousEditor({
                     {ui("credits")}
                   </button>}
                 </div>
+                </>}
                 {busy && (
                   <button
                     type="button"

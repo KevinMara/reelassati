@@ -1,6 +1,7 @@
 import type { Asset, EditProject, TimelineClip } from "@contracts/workspace";
 import { isPrimaryFootage } from "@contracts/timeline-layers";
 import type { GradeOnlyRange } from "@contracts/grade-only";
+import { gradePictures } from "@contracts/grade-frames";
 import { MAX_AI_MEDIA_BYTES } from "@contracts/uploads";
 import {
   planningFootage,
@@ -221,15 +222,37 @@ export function canSampleTimeline(
   );
 }
 
+export function canSampleGrade(project: EditProject, assets: Asset[], range: GradeOnlyRange) {
+  const view = gradePictures(project,range);
+  return canSampleTimeline(view,assets,()=>true) &&
+    framePlacements(view,assets,range,()=>true).length > 0;
+}
+
+/** A color-only request can sample an original larger than the planning
+ * upload limit. Fetch fresh bytes in the original account's scope inside
+ * each decoder slot. Never advertise these pictures as a whole-film review. */
+export async function sampleGradeRange(
+  project: EditProject, assets: Asset[], signal: AbortSignal, range: GradeOnlyRange,
+  download: (asset: Asset, signal: AbortSignal) => Promise<Blob>
+) {
+  signal.throwIfAborted();
+  if (!canSampleGrade(project, assets, range)) return [];
+  return timedFrames(gradePictures(project, range), assets, signal,
+    (asset, times, abort) => timelineThumbnails(
+      asset,times,abort,"timed-frames",undefined, scoped => download(asset,scoped)
+    ), range, undefined, true);
+}
+
 async function timedFrames(
   project: EditProject,
   assets: Asset[],
   signal: AbortSignal,
   read: typeof timelineThumbnails,
   gradeRange?: GradeOnlyRange,
-  copy?: PlanningCopy
+  copy?: PlanningCopy,
+  scopedOriginal = false
 ): Promise<PlannerStill[]> {
-  const placements = framePlacements(project, assets, gradeRange, a => Boolean(copy?.(a)));
+  const placements = framePlacements(project, assets, gradeRange, a => scopedOriginal || Boolean(copy?.(a)));
   if (!placements.length) return [];
 
   // Group split takes to reuse one decoder, preserving clip IDs for overlapping visits.

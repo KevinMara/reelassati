@@ -595,9 +595,10 @@ export function timelineThumbnails(
   signal: AbortSignal,
   mode?: "timed-frames" | "confirm-label",
   refine?: "state-change" | { closingBefore: number } | { boundaryBefore: number },
-  localCopyOnly = false
+  localCopyOnly: boolean | ((signal: AbortSignal) => Promise<Blob>) = false
 ) {
   const planning = mode === "timed-frames";
+  const loadOriginal = planning && typeof localCopyOnly === "function" ? localCopyOnly : undefined;
   // Slow tabs can deliver a seek late. Keep the 35 s per-source deadline.
   const eventLimit = planning ? 20_000 : 12_000;
   const times = thumbnailTimes(sourceTimes, planning);
@@ -609,7 +610,7 @@ export function timelineThumbnails(
             asset,
             image
               ? TIMELINE_MEDIA_LIMITS.imageBytes
-              : TIMELINE_MEDIA_LIMITS.videoBytes
+              : loadOriginal ? asset.size : TIMELINE_MEDIA_LIMITS.videoBytes
           );
           if (
             !image &&
@@ -669,7 +670,15 @@ export function timelineThumbnails(
             };
             // Avoid 18 remote range requests. The bounded reader also handles
             // expired links using the existing authenticated owner API.
-            if (
+            if (loadOriginal) {
+              const blob = await loadOriginal(shared);
+              shared.throwIfAborted();
+              if (blob.size !== asset.size || !blob.size ||
+                  !(image ? /^image\//i : /^video\//i).test(blob.type))
+                throw new Error("The selected source has changed.");
+              objectUrl = URL.createObjectURL(blob);
+              await load(objectUrl);
+            } else if (
               planning &&
               video &&
               !/^(?:blob|data):/.test(asset.url) &&

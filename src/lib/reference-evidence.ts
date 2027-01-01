@@ -3,6 +3,7 @@ import {
   type ReferenceAudioMeasurement,
 } from "@contracts/reference-brief";
 import { AUTO_EDIT_DETAIL_LIMIT } from "@contracts/editor-chat";
+import { normalizeReferenceEditStyle, type EditStyleProfile } from "@contracts/edit-style-template";
 import type { ReferenceAudio } from "./reference-audio";
 export { EDIT_REFERENCE_ASPECTS };
 
@@ -26,6 +27,10 @@ export interface ReferenceEvidence {
   selectedAspects: string[];
   observationSource?: "insights";
   sampledFrom?: number;
+  pacingGuidance?: {
+    shotSeconds: NonNullable<EditStyleProfile["shotSeconds"]>;
+    basis: "review-estimate";
+  };
   summary: string;
   observations: Array<{
     sourceAssetId: string;
@@ -222,11 +227,26 @@ export function buildReferenceEvidence(
       technicalParameters: "unknown",
     },
   };
+  // Review intervals group events. Only the shot profile describes the cuts.
+  // Leave the selected source facts and local sound measurements intact even
+  // if there is no space left for this optional guidance.
+  function finish(data: ReferenceEvidence) {
+    const fitted = fitReference(data);
+    if (purpose !== "edit" || !aspects.includes("Cut pacing") ||
+        !structured || !fitted.observations.length) return fitted;
+    const shotSeconds = normalizeReferenceEditStyle(response.editingStyle)?.shotSeconds;
+    if (!shotSeconds || shotSeconds.long > source.duration) return fitted;
+    const guided: ReferenceEvidence = {
+      ...fitted,
+      pacingGuidance: { shotSeconds, basis: "review-estimate" },
+    };
+    return encodeReferenceBrief(guided).length <= AUTO_EDIT_DETAIL_LIMIT ? guided : fitted;
+  }
   const local = source.localAudio;
   if (!audioSelected || purpose !== "edit" || local?.assetId !== source.assetId ||
-      local.sourceDuration !== source.duration) return fitReference(evidence);
+      local.sourceDuration !== source.duration) return finish(evidence);
   const measured = referenceAudioMeasurement(local.measured, source.duration);
-  if (!measured) return fitReference(evidence);
+  if (!measured) return finish(evidence);
   const reviewPresence = evidence.audio.presence;
   const signal = measured.peakDbfs === null ? "absent" : measured.peakDbfs >= -60 ? "present" : "unknown";
   const withAudio: ReferenceEvidence = {
@@ -244,10 +264,10 @@ export function buildReferenceEvidence(
       encodeReferenceBrief(evidence).length <= AUTO_EDIT_DETAIL_LIMIT) {
     // Dropping measurement detail cannot reinstate a contradicted claim.
     if (reviewPresence !== "unknown" && withAudio.audio.presence === "unknown")
-      return fitReference({ ...evidence, audio: { ...evidence.audio, presence: "unknown", note: "" } });
-    return evidence;
+      return finish({ ...evidence, audio: { ...evidence.audio, presence: "unknown", note: "" } });
+    return finish(evidence);
   }
-  return fitReference(withAudio);
+  return finish(withAudio);
 }
 
 export function referenceEvidenceBrief(evidence: ReferenceEvidence): string {

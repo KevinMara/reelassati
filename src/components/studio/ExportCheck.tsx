@@ -11,6 +11,7 @@ import {
 } from "@contracts/export-review";
 import type { EditProject } from "@contracts/workspace";
 import { MAX_AI_MEDIA_BYTES } from "@contracts/uploads";
+import { DialogClose } from "@/components/ui/dialog";
 import { getUiLocale, useUiText } from "@/lib/i18n/ui";
 import { exportFileDigest } from "@/lib/analyzer-media";
 import {
@@ -99,7 +100,31 @@ type Props = {
   scope: UploadRequestScope;
   projectId: string;
   current: () => EditProject | undefined;
+  onReviewSeek?: (at: number) => boolean;
 };
+
+// Use movie time as-is. The preview has a listening lead-in. Only the editor
+// maps this position through trims, speed and overlapping clips to each source.
+export function seekReviewMoment(
+  {
+    current,
+    projectId,
+    revision,
+    onReviewSeek,
+  }: Pick<Props, "current" | "projectId" | "revision" | "onReviewSeek">,
+  at: number
+): boolean {
+  const project = current();
+  return (
+    !!project &&
+    project.id === projectId &&
+    Number.isFinite(at) &&
+    at >= 0 &&
+    at < project.duration &&
+    exportRevision(project) === revision &&
+    !!onReviewSeek?.(at)
+  );
+}
 
 export function ExportCheck({
   file,
@@ -107,6 +132,7 @@ export function ExportCheck({
   scope,
   projectId,
   current,
+  onReviewSeek,
 }: Props) {
   const ui = useUiText();
   const [offer, setOffer] = useState<{
@@ -186,7 +212,20 @@ export function ExportCheck({
     }
   };
   if (report?.file === file)
-    return <MovieFindings report={report.result} file={file} />;
+    return (
+      <MovieFindings
+        report={report.result}
+        file={file}
+        jump={
+          onReviewSeek &&
+          (at =>
+            seekReviewMoment(
+              { current, projectId, revision, onReviewSeek },
+              at
+            ))
+        }
+      />
+    );
   return (
     <section className="space-y-2 rounded-xl border border-border p-3 text-sm">
       <p className="text-xs text-muted-foreground">
@@ -227,7 +266,16 @@ export function ExportCheck({
   );
 }
 
-function MovieFindings({ report, file }: { report: MovieReview; file: File }) {
+function MovieFindings({
+  report,
+  file,
+  jump,
+}: {
+  report: MovieReview;
+  file: File;
+  jump?: (at: number) => boolean;
+}) {
+  const [position, setPosition] = useState<{ row: number; moved: boolean }>();
   const ui = useUiText(),
     player = useRef<HTMLVideoElement>(null);
   const names: Record<CheckArea, string> = {
@@ -267,6 +315,60 @@ function MovieFindings({ report, file }: { report: MovieReview; file: File }) {
     video.currentTime = Math.max(0, at - 0.45);
     video.focus();
   };
+  const timeControls = (
+    row: number,
+    area: CheckArea,
+    at: number,
+    end: number,
+    digits = [at, end].some(t => Number(t.toFixed(2)) !== t) ? 3 : 2
+  ) => (
+    <div className="flex flex-wrap items-center justify-between gap-x-3">
+      <button
+        type="button"
+        className="min-h-9 text-primary underline"
+        onClick={() => seek(at)}
+      >
+        {names[area]} ·{" "}
+        <span dir="ltr">
+          {at.toFixed(digits)}–{end.toFixed(digits)} s
+        </span>
+      </button>
+      {jump && (
+        <button
+          type="button"
+          className="min-h-9 text-xs underline"
+          onClick={() => setPosition({ row, moved: jump(at) })}
+        >
+          {ui("Timeline")} · {ui("Jump to moment")}
+          <span dir="ltr" className="sr-only">
+            {" "}
+            {at.toFixed(digits)} s
+          </span>
+        </button>
+      )}
+      {position?.row === row && (
+        <div className="flex w-full flex-wrap items-center justify-between gap-x-2 text-xs">
+          <span role="status">
+            {position.moved ? (
+              <>
+                {ui("Timeline playhead")} ·{" "}
+                <span dir="ltr">{at.toFixed(digits)} s</span>
+              </>
+            ) : (
+              ui(
+                "Your edit changed. Please try again with the current timeline."
+              )
+            )}
+          </span>
+          {position.moved && (
+            <DialogClose className="min-h-9 px-1 underline">
+              {ui("Close")}
+            </DialogClose>
+          )}
+        </div>
+      )}
+    </div>
+  );
   return (
     <section className="space-y-2 rounded-xl border border-border p-3 text-sm [overflow-wrap:anywhere]">
       <h3 className="font-medium">{ui("AI edit review")}</h3>
@@ -297,16 +399,7 @@ function MovieFindings({ report, file }: { report: MovieReview; file: File }) {
       />
       {report.issues.map((issue, i) => (
         <div key={i} className="space-y-1">
-          <button
-            type="button"
-            className="min-h-9 text-primary underline"
-            onClick={() => seek(issue.start)}
-          >
-            {names[issue.area]} ·{" "}
-            <span dir="ltr">
-              {issue.start.toFixed(2)}–{issue.end.toFixed(2)} s
-            </span>
-          </button>
+          {timeControls(i, issue.area, issue.start, issue.end)}
           <p dir="auto">{issue.observation}</p>
           <p dir="auto" className="text-muted-foreground">
             {issue.next}
@@ -319,18 +412,10 @@ function MovieFindings({ report, file }: { report: MovieReview; file: File }) {
           {report.unresolved.map(area => names[area]).join(" · ")}
         </p>
       )}
-      {report.manualMixChecks?.map(([start, end]) => (
-        <button
-          key={start}
-          type="button"
-          className="block min-h-9 text-primary underline"
-          onClick={() => seek(start)}
-        >
-          {names.mix} ·{" "}
-          <span dir="ltr">
-            {start.toFixed(3)}–{end.toFixed(3)} s
-          </span>
-        </button>
+      {report.manualMixChecks?.map(([start, end], i) => (
+        <div key={start}>
+          {timeControls(report.issues.length + i, "mix", start, end, 3)}
+        </div>
       ))}
     </section>
   );

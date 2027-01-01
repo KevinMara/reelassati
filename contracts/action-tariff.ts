@@ -41,6 +41,10 @@ export function acceptsActionPrice(
 
 export const INCOMPLETE_EDITORIAL_TEXT =
   "No usable text came back. No credits were used.";
+export const SCRIPT_COPY_CONFLICT =
+  "The generated narration differs from the script. No credits were used.";
+export const SCRIPT_RETRY_UNAVAILABLE =
+  "This tab couldn't save a retry ID. Allow browser storage before generating. No request was sent.";
 export const UNCONFIRMED_EDITORIAL_DELIVERY =
   "Delivery is uncertain. Retry unchanged in this tab. A new request may cost credits.";
 
@@ -48,6 +52,8 @@ export function isEditorialNotice(value: string) {
   return (
     value === CREDIT_QUOTE_CHANGED ||
     value === INCOMPLETE_EDITORIAL_TEXT ||
+    value === SCRIPT_COPY_CONFLICT ||
+    value === SCRIPT_RETRY_UNAVAILABLE ||
     value === UNCONFIRMED_EDITORIAL_DELIVERY
   );
 }

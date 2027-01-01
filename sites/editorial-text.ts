@@ -22,6 +22,72 @@ export function usableScript(value: string) {
   return /[\p{L}\p{N}]/u.test(value);
 }
 
+type ChosenScript = {
+  hook: string;
+  body: string;
+  cta: string;
+  fullScript: string;
+};
+const words = (value: string) => value.replace(/\s+/gu, " ").trim();
+
+// A supplied production label belongs outside the spoken copy. Only remove
+// explicitly delimited directions, never arbitrary brackets or parentheticals.
+const line = (value: string) =>
+  value
+    .replace(
+      /\[(?:visual|camera|on[- ]screen|sfx|shot|inquadratura|in scena|plano|en pantalla|cámara)\s*:[^\][\n]{1,600}\]/giu,
+      " "
+    )
+    .replace(/\[(?:pause|pausa|silence|silenzio|silencio)\]/giu, " ")
+    .trim();
+
+const comparable = (value: string) =>
+  words(value.normalize("NFC"))
+    .replace(/[“”«»]/gu, '"')
+    .replace(/[‘’]/gu, "'")
+    .replace(/(^|\s)\*\*([^*]+)\*\*(?=$|\s)/gu, "$1$2")
+    .replace(/^"([^"]+)"$/u, "$1")
+    .replace(/(?<=[。！？]) (?=\p{L})/gu, "");
+
+/** The selected hook and body must survive the handoff to narration. The
+ * CTA can be an unused option. Never use alternatives, titles or shot notes
+ * to settle disagreements about the words. */
+export function chosenScriptCopy(
+  input: ChosenScript
+): ChosenScript | undefined {
+  const hook = line(input.hook);
+  const cta = line(input.cta);
+  let body = line(input.body);
+  const supplied = line(input.fullScript);
+  if (input.fullScript && !supplied) return;
+  if (!body && supplied) {
+    // A flat response can omit body. Split only explicit, complete edges.
+    if (!hook && !cta) body = supplied;
+    else {
+      let rest = words(supplied);
+      if (hook) {
+        if (!rest.startsWith(words(hook) + " ")) return;
+        rest = rest.slice(words(hook).length + 1);
+      }
+      if (cta && (rest === words(cta) || rest.endsWith(" " + words(cta))))
+        rest = rest.slice(0, -words(cta).length).trim();
+      body = rest;
+    }
+  }
+  if (!usableScript(body)) return;
+  const core = [hook, body].filter(Boolean).join("\n\n");
+  const withEnding = [core, cta].filter(Boolean).join("\n\n");
+  if (!supplied) return { hook, body, cta, fullScript: withEnding };
+  if (words(supplied) === words(core) || words(supplied) === words(withEnding))
+    return { hook, body, cta, fullScript: supplied };
+  // Resolve typography only if the visible reading is unambiguous. Preserve
+  // signs, decimal points, accents, word order, speaker names and negation.
+  const matches = [...new Set([core, withEnding])].filter(
+    reading => comparable(reading) === comparable(supplied)
+  );
+  if (matches.length === 1) return { hook, body, cta, fullScript: matches[0] };
+}
+
 export function cleanGeneratedTags(value: unknown) {
   if (!Array.isArray(value)) return [];
   const tags = new Map<string, string>();

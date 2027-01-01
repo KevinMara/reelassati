@@ -4,6 +4,7 @@ import type {
   EditProject,
   WorkspaceDocument,
 } from "@contracts/workspace";
+import { gradeOnlyTargets } from "@contracts/grade-only";
 import { createClippingProject } from "./clipping-project";
 import { shortCanvasColor } from "./short-canvas";
 import { sampleShortCanvas } from "./short-canvas-sampling";
@@ -130,6 +131,58 @@ function harness(initial = make()) {
 beforeEach(() => vi.resetAllMocks());
 
 describe("optional bounded Auto-edit", () => {
+  it.each([
+    [15.78, 41.76, 25.98],
+    [19.3, 78.65, 59.35],
+    [3600.001, 3601.003, 1.002],
+  ])("keeps the exact selected interval %s–%s across both short clocks", async (start, end, duration) => {
+    const speech = {
+      assetId: source.id,
+      segments: [
+        { id: "cue", start, end, text: "Yes.", words: [{ text: "Yes.", start, end }] },
+      ],
+    };
+    const short = createClippingProject({
+      asset: source, projectId: shortId, title: "Yes", start, end, sourceSpeech: speech,
+    });
+    const app = harness(short);
+    vi.mocked(encodeShortMedia).mockResolvedValue({ blob: file, width: 1920, height: 1080, duration });
+    const prepared = await app.run();
+    for (const project of [short, prepared]) {
+      const clip = project.clips[0];
+      expect(project.duration).toBe(duration);
+      expect(clip.duration).toBe(duration);
+      expect(project.transcript[0]).toMatchObject({
+        start: 0, end: duration, words: [{ start: 0, end: duration }],
+      });
+      expect(gradeOnlyTargets(project, {start: 0, end: duration})).toEqual([clip.id]);
+      expect(() => gradeOnlyTargets(project, {start: 0, end: duration + 0.001})).toThrow();
+    }
+    expect(short.clips[0]).toMatchObject({ inPoint: start, outPoint: end });
+    expect(short.sourceSpeech?.[0]).toEqual(speech);
+    expect(prepared.clips[0]).toMatchObject({ inPoint: 0, outPoint: duration });
+    expect(prepared.sourceSpeech?.[0].segments[0]).toMatchObject({ start: 0, end: duration });
+  });
+
+  it("preserves sub-millisecond source and word clocks on a bounded copy", async () => {
+    const start = 10.00123, end = 20.99997, at = 11.00001;
+    const short = createClippingProject({
+      asset: source, projectId: shortId, title: "Keep it exact", start, end,
+      sourceSpeech: {
+        assetId: source.id,
+        segments: [{ id: "cue", start: at, end, text: "Yes.", words: [{ text: "Yes.", start: at, end }] }],
+      },
+    });
+    const app = harness(short);
+    const prepared = await app.run();
+    for (const project of [short, prepared]) {
+      expect(project.duration).toBe(end - start);
+      expect(project.transcript[0].words?.[0]).toMatchObject({ start: at - start, end: end - start });
+    }
+    expect(prepared.clips[0].outPoint).toBe(end - start);
+    expect(prepared.sourceSpeech?.[0].segments[0].start).toBe(at - start);
+  });
+
   it("restores only the warning for an older bounded copy with an exact unreviewed source", async () => {
     const parent = make();
     parent.id = "saved-full";

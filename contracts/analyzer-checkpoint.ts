@@ -1,7 +1,8 @@
 import type { Asset, WorkspaceDocument } from "./workspace";
+import { analysisSourceKey, type ReviewScope } from "./source-analysis";
 import { AI_CREDIT_COSTS, timedCreditCost } from "./billing";
 
-/** Explicit Analyzer and Shorts reviews only. No raw captions, prompt or
+/** File one explicit review before settlement. No raw captions, prompt or
  * owner data is needed to match a lost response. An ID is not authorization. */
 export type AnalysisCheckpoint = {
   protocol: "file-v1";
@@ -16,6 +17,9 @@ export type AnalysisCheckpoint = {
   height: number;
   platform: string;
   acceptedCredits: number;
+  // Only for Auto-edit's fixed source review. It cannot authorize a different
+  // instruction, rollout, source, owner, workspace or editorial opinion.
+  layout?: { sourceKey: string; language: string; specialist: boolean };
 };
 
 export function analysisCheckpoint(
@@ -40,6 +44,25 @@ export function analysisCheckpoint(
       asset.duration,
       AI_CREDIT_COSTS.videoAnalysisPerMinute
     ),
+  };
+}
+
+export function layoutCheckpoint(
+  asset: Asset,
+  platform: string,
+  previous: string | undefined,
+  submission: string,
+  scope: ReviewScope,
+  language: string,
+  specialist: boolean
+): AnalysisCheckpoint {
+  return {
+    ...analysisCheckpoint(asset, platform, previous, submission),
+    layout: {
+      sourceKey: analysisSourceKey(scope, asset, platform),
+      language: language.toLowerCase().split("-")[0],
+      specialist,
+    },
   };
 }
 

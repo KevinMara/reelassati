@@ -289,11 +289,10 @@ export function buildRenderPlan(
       // Place each clip once on the output sample clock. An integer
       // millisecond delay shifts the two fractional 30 fps phases by 16 samples.
       const delay = Math.round(span.start * 48000);
-      // A 44.1 kHz source can produce one extra sample after conversion.
-      // Bound the unity-speed span using the same clock as its successor.
-      const limit = speed === 1
-        ? `atrim=end_sample=${Math.round((span.start + span.duration) * 48000) - delay},`
-        : "";
+      // Resampling and atempo can both emit extra samples. Bound the
+      // finished span to its own two timeline edges, never a neighbor's
+      // start. Deliberate overlaps stay audible up to their actual ends.
+      const limit = `atrim=end_sample=${Math.round((span.start + span.duration) * 48000) - delay},`;
       // The 312-sample Opus pre-skip puts packet starts on half milliseconds.
       // Restore that sample phase (648 samples at 13.5 ms, reported at 14 ms)
       // before enforcing real gaps. Both thresholds must be below one tick
@@ -316,7 +315,7 @@ export function buildRenderPlan(
               ? ""
               : `atempo=${speed}`;
       addAudioFilter(
-        `[${index}:a]${beforeTrim}atrim=${trim},asetpts=PTS-round(${start}/TB),${afterTrim},${limit}${tempo ? `${tempo},` : ""}${audioMixFilter(span, timelineTrackGain(project, span))},adelay=${delay}S:all=1[a${index}]`
+        `[${index}:a]${beforeTrim}atrim=${trim},asetpts=PTS-round(${start}/TB),${afterTrim},${tempo ? `${tempo},` : ""}${limit}${audioMixFilter(span, timelineTrackGain(project, span))},adelay=${delay}S:all=1[a${index}]`
       );
       audio.push(`a${index}`);
     }

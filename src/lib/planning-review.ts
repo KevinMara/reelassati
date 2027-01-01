@@ -10,18 +10,15 @@ import {
 } from "@contracts/source-analysis";
 import { directAnalyzerDigest } from "@contracts/analyzer-return";
 
-/** Select only a review already prepared for this active edit. Nothing
- * here downloads, uploads, starts inference, or repurchases an analysis. */
-export async function activePlanningReview(
+/** A previously authorized full-duration review. This selection alone does
+ * not authorize sending a different file or buying another analysis. */
+export function planningReviewTarget(
   project: EditProject,
   assets: readonly Asset[],
   reports: readonly SavedAnalyzerReport[] | undefined,
   scope: ReviewScope,
-  language: string,
-  read: (asset: Asset) => Blob | undefined,
-  signal: AbortSignal
-): Promise<PlanningReview | undefined> {
-  signal.throwIfAborted();
+  language: string
+) {
   const { ordered } = planningFootage(project);
   if (project.analyzerOptimization || ordered.length !== 1) return;
   const asset = assets.find(a => a.id === ordered[0].assetId);
@@ -32,14 +29,6 @@ export async function activePlanningReview(
     asset.size <= MAX_AI_MEDIA_BYTES ||
     !asset.duration ||
     !asset.createdAt
-  )
-    return;
-  const file = read(asset);
-  if (
-    !file ||
-    file.type !== "video/mp4" ||
-    file.size < 16 ||
-    file.size > 20 * 1024 * 1024
   )
     return;
   const key = analysisSourceKey(scope, asset, project.platform);
@@ -60,6 +49,31 @@ export async function activePlanningReview(
     proof.sourceKey !== key ||
     proof.language !== language.toLowerCase().split("-")[0] ||
     !validSourceAnalysis(review)
+  )
+    return;
+  return { asset, proof };
+}
+
+/** Recheck the file against the report at handoff, even for an in-tab hit. */
+export async function activePlanningReview(
+  project: EditProject,
+  assets: readonly Asset[],
+  reports: readonly SavedAnalyzerReport[] | undefined,
+  scope: ReviewScope,
+  language: string,
+  read: (asset: Asset) => Blob | undefined,
+  signal: AbortSignal
+): Promise<PlanningReview | undefined> {
+  signal.throwIfAborted();
+  const target = planningReviewTarget(project, assets, reports, scope, language);
+  if (!target) return;
+  const { asset, proof } = target;
+  const file = read(asset);
+  if (
+    !file ||
+    file.type !== "video/mp4" ||
+    file.size < 16 ||
+    file.size > 20 * 1024 * 1024
   )
     return;
   const bytes = await file.arrayBuffer();

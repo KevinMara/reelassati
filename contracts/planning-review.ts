@@ -2,6 +2,8 @@
  * the planning request. This is separate from edit JSON and export assets.
  * Nothing here makes a browser-supplied movie authoritative. */
 export const PLAN_REVIEW = "source-review-copy-v1";
+export const PLANNING_REVIEW_CHANGED =
+  "The video or analysis copy changed. Refresh your Library and try again.";
 export const REVIEW_REQUEST_TYPE = "application/octet-stream";
 const META_MAX = 1024;
 const JSON_MAX = 2_000_000;

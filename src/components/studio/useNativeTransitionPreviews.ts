@@ -61,6 +61,7 @@ export function useNativeTransitionPreviews(
     key: JSON.stringify([
       source.id,
       source.aspectRatio,
+      source.frameRate,
       recipe,
       sourceAssets
         .filter(a =>
@@ -68,7 +69,7 @@ export function useNativeTransitionPreviews(
         )
         .map(a => [a.id, a.url, a.status, a.size]),
     ]),
-  })), [recipes.items, source.id, source.aspectRatio, sourceAssets]);
+  })), [recipes.items, source.id, source.aspectRatio, source.frameRate, sourceAssets]);
   const signature = JSON.stringify(work.map(item => item.key));
   // Avoid queuing distant cuts when a project opens. Keep completed previews
   // valid when seeking or when the export dialog claims the renderer.

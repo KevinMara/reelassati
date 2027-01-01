@@ -91,6 +91,25 @@ describe("existing video output recovery", () => {
     expect(unavailable).not.toContain("Recover video");
     expect(unavailable).toContain("Check video");
   });
+  it("shows a workspace interruption only on the affected pending request", () => {
+    const w = createEmptyWorkspace("test@example.com");
+    const music = nextEditorGeneration(w, "project", "music", "original", now);
+    const video = nextEditorGeneration(w, "project", "video", "other", now);
+    const render = (interrupted?: string[]) => renderToStaticMarkup(
+      createElement(EditorGenerationTray, {
+        records: [music, video], interrupted, assets: [], jobs: [], checking: [],
+        onCheck: async () => {}, onRename: async () => {}, onRecoverVideo: async () => {},
+      })
+    );
+    const blocked = render([music.id]);
+    expect(blocked).toContain("Interrupted");
+    expect(blocked).not.toContain("Check music");
+    expect(blocked).toContain("Check video");
+    expect(blocked.match(/Waiting for provider output/g)).toHaveLength(1);
+    expect(music.status).toBe("submitting");
+    expect(render()).toContain("Check music");
+  });
+
   it("disables recovery while the existing output request is active", () => {
     const workspace = createEmptyWorkspace("test@example.com");
     const record = {

@@ -11,6 +11,7 @@ import {
   nativeTransitionProgram,
 } from "@contracts/native-transition-program";
 import { encodeNativeFrameProgram } from "./native-frame-encoding";
+import { nativeGraphicClock } from "./native-graphic-clock";
 import { visualLayerSourceFilter } from "./visual-layer-rendering";
 import { visualRenderFilter } from "./visual-rendering";
 import { sourceClockArguments, type RenderSourceMetadata } from "./render-source-probe";
@@ -69,6 +70,10 @@ export async function renderNativeTransition(
     options.sourceMetadata
   );
   const frames = Math.max(2, Math.ceil(recipe.duration * fps - 1e-8));
+  // Cover exactly the source samples visible on the half-open canvas.
+  // A fractional start can leave an extra local frame for the preview
+  // encoder. It must not read beyond the authorized source handles.
+  const visible = nativeGraphicClock(recipe.start, recipe.duration, fps).frames;
   const program = nativeTransitionProgram(recipe.reference.id, frames, fps);
   const roles = nativeTransitionDefinitions[recipe.reference.id].inputOrder;
   const frameBytes = width * height * 4,
@@ -79,6 +84,7 @@ export async function renderNativeTransition(
   >();
   const temporary = new Set<string>();
   async function load(role: "outgoing" | "incoming", frame: number) {
+    frame = Math.min(frame, visible - 1);
     let batch = cache.get(role);
     if (!batch || frame < batch.start || frame >= batch.start + batch.count) {
       signal.throwIfAborted();
@@ -87,12 +93,12 @@ export async function renderNativeTransition(
       const path = span.assetId && options.filenames.get(span.assetId);
       if (!asset || !path || asset.kind !== "video" || asset.status !== "ready")
         throw new Error("A native transition source is unavailable");
-      const count = Math.min(batchSize, frames - frame);
+      const count = Math.min(batchSize, visible - frame);
       const file = `${options.prefix}-${role}.rgba`;
       temporary.add(file);
       const source = options.sourceMetadata.get(asset.id);
       const filter = visualLayerSourceFilter(
-        span,
+        { ...span, start: recipe.start },
         { width, height, frameRate: fps },
         {
           scope: role === "outgoing" ? 9001 : 9002,

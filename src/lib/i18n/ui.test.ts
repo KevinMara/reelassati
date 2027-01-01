@@ -1,5 +1,6 @@
 import { createInstance } from "i18next";
 import { describe, expect, it } from "vitest";
+import { SCRIPT_COPY_CONFLICT, SCRIPT_RETRY_UNAVAILABLE } from "@contracts/action-tariff";
 import { INTERFACE_LANGUAGE_CODES } from "@contracts/interface-language";
 import { editorFailureMessage, ORIGINAL_CLIP_LOCKED, REFERENCE_UNAVAILABLE } from "@contracts/editor-errors";
 import { exactProblems } from "@contracts/literal-command";
@@ -21,6 +22,38 @@ function placeholders(text: string) {
 }
 
 describe("interface localization", () => {
+  it("preserves safe review errors after reopening and never exposes provider details", async () => {
+    const { editorFailureMessage, PLANNING_REVIEW_CHANGED, REVIEW_INCOMPLETE } =
+      await import("@contracts/editor-errors");
+    for (const code of INTERFACE_LANGUAGE_CODES) {
+      if (code === "en") continue;
+      const catalog = await loadUiLocale(code);
+      for (const key of [PLANNING_REVIEW_CHANGED, REVIEW_INCOMPLETE,
+        "Your edit changed. Please try again with the current timeline."]) {
+        const label = catalog[key];
+        expect(label, code).toBeTruthy();
+        expect(label, code).not.toBe(key);
+        expect(uiLocales[code][key], code).toBe(label);
+        const translate = (k: string) => catalog[k] || k;
+        const stored = editorFailureMessage(new Error(label), translate);
+        expect(stored, code).toBe(key);
+        expect(editorFailureMessage(stored), code).toBe(key);
+        expect(editorFailureMessage(label + " private", translate)).not.toContain("private");
+      }
+    }
+  });
+  it("explains inconsistent narration and unavailable retry storage in both catalogs", async () => {
+    for (const code of INTERFACE_LANGUAGE_CODES) {
+      if (code === "en") continue;
+      const catalog = await loadUiLocale(code);
+      for (const key of [SCRIPT_COPY_CONFLICT, SCRIPT_RETRY_UNAVAILABLE]) {
+        expect(catalog[key], code).toBeTruthy();
+        expect(catalog[key], code).not.toBe(key);
+        expect(uiLocales[code][key], code).toBe(catalog[key]);
+      }
+    }
+  });
+
   it("distinguishes preview language and price in both voice catalogs", async () => {
     for (const code of INTERFACE_LANGUAGE_CODES) {
       expect(speechCreditsText(1, code)).not.toContain("undefined");

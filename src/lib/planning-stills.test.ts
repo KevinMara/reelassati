@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { canSampleTimeline, planningStills } from "./planning-stills";
+import { canSampleGrade, canSampleTimeline, planningStills, sampleGradeRange } from "./planning-stills";
 import { cachedTimelineThumbnails, timelineThumbnails } from "./timeline-media";
 import type { EditProject, Asset } from "@contracts/workspace";
 const project = {
@@ -671,6 +671,37 @@ describe("explicit timed-frame recovery", () => {
     await timelineThumbnails(asset, times.slice(0, 12), signal, "timed-frames");
     expect(canvas.toDataURL).toHaveBeenLastCalledWith("image/jpeg", 0.8);
     expect(remove).toHaveBeenCalledTimes(3);
+
+    // The full-size grade source cannot leak into ordinary thumbnail
+    // fetches, a retry, a later account or a different timeline.
+    const huge = { ...asset, id:"big", size:113200292 };
+    const interval={start:4.2,end:6.7};
+    const target={...run, clips:[
+      {...clip,id:"early",assetId:"not-in-scope",duration:3,outPoint:3},
+      {...clip,id:"active",assetId:huge.id,start:3,duration:5,inPoint:1,outPoint:8.5,speed:1.5},
+    ]};
+    const url = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:fresh");
+    const revoke = vi.spyOn(URL, "revokeObjectURL").mockImplementation(()=>{});
+    const download = vi.fn(async () => ({ size:huge.size, type:"video/mp4" }) as Blob);
+    expect(canSampleGrade(target,[huge],interval)).toBe(true);
+    expect(canSampleGrade(target,[huge],{start:2,end:4})).toBe(false);
+    expect(canSampleTimeline(target,[huge])).toBe(false);
+    const frames = await sampleGradeRange(target,[huge],signal,interval,download);
+    expect(frames.length).toBeGreaterThanOrEqual(3);
+    expect(frames.every(f=> f.clipId==="active" && f.sourceTime>=2.8 && f.sourceTime<6.55)).toBe(true);
+    expect(download).toHaveBeenCalledWith(huge,expect.any(AbortSignal));
+    expect(revoke).toHaveBeenCalledWith("blob:fresh");
+    await expect(timelineThumbnails(huge,[2.8],signal)).rejects.toThrow("size limit");
+    for (const fail of [
+      async () => ({ size:huge.size-1, type:"video/mp4" }) as Blob,
+      async () => ({ size:huge.size, type:"text/html" }) as Blob,
+      async () => { throw Error("Account changed."); },
+    ]) expect(await sampleGradeRange(target,[huge],signal,interval,fail)).toEqual([]);
+    expect(url).toHaveBeenCalledTimes(1);
+    const closed=new AbortController();
+    closed.abort();
+    await expect(sampleGradeRange(target,[huge],closed.signal,interval,download)).rejects.toMatchObject({name:"AbortError"});
+    expect(download).toHaveBeenCalledTimes(1);
   });
 
   it("bounds a stalled decoder and propagates user cancellation", async () => {

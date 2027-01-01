@@ -228,3 +228,50 @@ describe("concurrent workspace startup", () => {
     expect(JSON.stringify([body, vi.mocked(console.error).mock.calls])).not.toContain("PRIVATE");
   });
 });
+
+describe("existing physical inference receipts", () => {
+  function priorRelease() {
+    const f = fixture();
+    f.sqlite.exec(`CREATE TABLE ai_provider_usage(
+      id TEXT PRIMARY KEY NOT NULL, invocation_id TEXT NOT NULL, reservation_id TEXT,
+      stage TEXT NOT NULL, started_at TEXT NOT NULL, elapsed_ms INTEGER NOT NULL,
+      http_status INTEGER, state TEXT NOT NULL, prompt_tokens INTEGER, completion_tokens INTEGER,
+      reasoning_tokens INTEGER, cache_read_tokens INTEGER, cache_write_tokens INTEGER,
+      cost_usd REAL, upstream TEXT, model_match INTEGER, generation_sha256 TEXT, generation_conflict INTEGER
+    );
+    INSERT INTO ai_provider_usage
+      (id,invocation_id,reservation_id,stage,started_at,elapsed_ms,state,cost_usd)
+      VALUES ('old','i','r','script','2026-12-24T11:00:00.000Z',42,'received',0.001);`);
+    return f;
+  }
+
+  it("adds the nullable route exactly once when cold Worker requests race", async () => {
+    const { get, hooks, sqlite } = priorRelease();
+    let attempts = 0;
+    hooks.statement = sql => {
+      if (sql.includes("ALTER TABLE ai_provider_usage ADD COLUMN route_json")) attempts++;
+    };
+    const replies = await Promise.all(["/api/workspace", "/api/brands", "/api/billing/summary"].map(path => get(path)));
+    expect(replies.map(r => r.status)).toEqual([200, 200, 200]);
+    expect(attempts).toBeGreaterThan(1);
+    expect(sqlite.prepare("PRAGMA table_info(ai_provider_usage)").all().filter(r => r.name === "route_json"))
+      .toEqual([expect.objectContaining({ type: "TEXT", notnull: 0 })]);
+    expect(sqlite.prepare("SELECT id, reservation_id, cost_usd, route_json FROM ai_provider_usage").all())
+      .toEqual([{ id: "old", reservation_id: "r", cost_usd: 0.001, route_json: null }]);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("checks duplicate-column failures against the actual usage schema and retries cleanly", async () => {
+    const { get, hooks, sqlite } = priorRelease();
+    hooks.statement = sql => {
+      if (sql.includes("ALTER TABLE ai_provider_usage ADD COLUMN route_json"))
+        throw Error("D1_ERROR: duplicate column name: route_json");
+    };
+    expect((await get("/api/brands")).status).toBe(500);
+    expect(sqlite.prepare("PRAGMA table_info(ai_provider_usage)").all().some(r => r.name === "route_json")).toBe(false);
+    hooks.statement = undefined;
+    expect((await get("/api/brands")).status).toBe(200);
+    expect(sqlite.prepare("SELECT route_json FROM ai_provider_usage").get()?.route_json).toBeNull();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+});

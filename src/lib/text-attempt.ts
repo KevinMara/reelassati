@@ -146,8 +146,12 @@ export async function textAttempt(
       acceptedCredits: price,
     };
     pending.set(key, fields);
+    let savedInTab = false;
     try {
-      sessionStorage.setItem(key, JSON.stringify(fields));
+      const serialized = JSON.stringify(fields);
+      if (sessionStorage.getItem(key) !== serialized)
+        sessionStorage.setItem(key, serialized);
+      savedInTab = sessionStorage.getItem(key) === serialized;
     } catch {
       /* in-memory only */
     }
@@ -163,6 +167,7 @@ export async function textAttempt(
       }
     }
     return {
+      savedInTab,
       retry: Boolean(previous),
       // Another tab may have claimed this ID before sending its POST. Only
       // count a matching handoff that existed before this call, so a failed

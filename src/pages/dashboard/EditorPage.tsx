@@ -474,6 +474,7 @@ export default function EditorPage() {
   const sectionsController = useRef<AbortController | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [localError, setLocalError] = useState<string | null>(null);
+  const returnPlayhead = useRef<HTMLInputElement>(null);
   const [exportOpen, setExportOpen] = useState(false);
   const [mixerOpen, setMixerOpen] = useState(false);
   const [rhythmOpen, setRhythmOpen] = useState(false);
@@ -3774,6 +3775,7 @@ export default function EditorPage() {
                 prepareNativeTransitions={!exportOpen}
                 onBufferingChange={playbackClock.setBlocked}
                 attachMedia={playbackClock.attachMedia}
+                cueClock={playbackClock.cueClock}
                 seekVersion={previewSeekVersion}
                 zoom={previewZoom / 100}
                 pan={previewPan}
@@ -3881,6 +3883,7 @@ export default function EditorPage() {
                 type="range"
                 min={0}
                 max={project.duration}
+                ref={returnPlayhead}
                 step={0.05}
                 value={playhead}
                 onChange={event => seekTimeline(Number(event.target.value))}
@@ -4531,6 +4534,15 @@ export default function EditorPage() {
         <RenderExportPanel
           project={project}
           onClose={() => setExportOpen(false)}
+          onReviewReturn={() => {
+            returnPlayhead.current?.focus({ preventScroll: true });
+            document.getElementById("editor-preview-panel")?.scrollIntoView({ block: "nearest" });
+          }}
+          onReviewSeek={at => {
+            playbackClock.stop();
+            setPlaying(false);
+            seekTimeline(at);
+          }}
           onBrief={downloadEditBrief}
           briefHold={hasAdjustments ? ui("Draft") : editBriefHold(busyAction, titleDraft, ui)}
         />

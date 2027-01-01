@@ -4,7 +4,7 @@ import type {
   TimelineClip,
   WorkspaceDocument,
 } from "@contracts/workspace";
-import { needsMultilingualReview, shortCaptions } from "./clipping-project";
+import { needsMultilingualReview, shortCaptions, shortOffset } from "./clipping-project";
 import { sampleOwnedCanvas } from "./short-canvas-sampling";
 import { shortCanvas } from "./short-canvas";
 import { encodeShortMedia } from "./clipping-media";
@@ -135,7 +135,7 @@ function boundedVersion(
     start: 0,
     inPoint: start,
     outPoint: end,
-    duration: end - start,
+    duration: shortOffset(end, start),
     speed: 1,
   };
   const clips = copy.clips.map(clip =>
@@ -145,8 +145,8 @@ function boundedVersion(
           ...clip,
           assetId: asset.id,
           canvasMatch: undefined,
-          inPoint: clip.inPoint - start,
-          outPoint: clip.outPoint - start,
+          inPoint: shortOffset(clip.inPoint, start),
+          outPoint: shortOffset(clip.outPoint, start),
         }
   );
   const sourceSpeech = copy.sourceSpeech?.map(record => {
@@ -427,7 +427,7 @@ export async function prepareShortAutoEdit({
         !picture.hidden && !picture.visual && version.aspectRatio === "9:16" &&
         version.transcript.length && !original.revisions.length && !original.editStyleTemplate &&
         (!original.clips[0].canvasMatch || shortCanvas(original,[asset])?.enabled)) {
-      const match = await sampleOwnedCanvas(derivative,media.blob,[],versionId,0,end-start,signal);
+      const match = await sampleOwnedCanvas(derivative,media.blob,[],versionId,0,picture.outPoint,signal);
       if (match) {
         picture.canvasMatch = { ...match, prepared: { clipId: picture.id, parentId: asset.id } };
         if (!shortCanvas(version,[derivative])) delete picture.canvasMatch;

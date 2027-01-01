@@ -10,6 +10,8 @@ import { ConciseResponse } from "./ConciseResponse";
 import { EditorialNotes } from "./EditorialNotes";
 import { useEditorRetryClock } from "./useEditorRetryClock";
 import { EditorialCoverage, StyleExampleSources } from "./EditorialCoverage";
+import { verifiedStoryLinks } from "@contracts/story-moments";
+import { effectiveTimelineClips } from "@contracts/timeline-mixer";
 import { editorMessageSelection } from "@contracts/editor-chat-state";
 import { editorFailureMessage, REFERENCE_UNAVAILABLE, unplannedReference } from "@contracts/editor-errors";
 import { editorChatReceipt, editorCreditReceipt } from "@/lib/editor-chat-receipt";
@@ -386,6 +388,9 @@ export function EditorChat({
     : selection.clips;
   const lostSelection = clipIds !== undefined && contextClips.length !== clipIds.length;
   const clipNames = useMemo(() => editorChatClipLabels(project.clips, ui), [project.clips, ui]);
+  const pictureClips = useMemo(() => effectiveTimelineClips({
+    clips: project.clips, trackSettings: project.trackSettings,
+  }), [project.clips, project.trackSettings]);
   const tooManyClips = contextClips.length > EDITOR_CHAT_CLIP_LIMIT;
   const targetContext = editorChatTargetContext(
     timeTarget,
@@ -707,7 +712,7 @@ export function EditorChat({
       );
       if (!submitted) updateComposer(current => recoverDraft(current, sent));
     } catch (error) {
-      updateComposer(current => recoverDraft(current, sent, editorFailureMessage(error)));
+      updateComposer(current => recoverDraft(current, sent, editorFailureMessage(error, ui)));
     }
   }
   function starter(id: EditorTaskPresetId) {
@@ -1038,7 +1043,7 @@ export function EditorChat({
                         <ConciseResponse
                           text={
                             message.status === "failed"
-                              ? ui(editorFailureMessage(message.text))
+                              ? ui(editorFailureMessage(message.text, ui))
                               : (persistedAutonomousReceipt(
                                   message,
                                   project,
@@ -1095,6 +1100,10 @@ export function EditorChat({
                       <EditorialCoverage
                         review={savedContentDecisions(message)}
                         sources={message.activity?.decisionEvidence?.sources}
+                        moments={message.activity?.kind === "auto-edit" &&
+                          (message.status === "completed" || message.status === "partial")
+                          ? verifiedStoryLinks(message.activity.decisionEvidence, pictureClips) : undefined}
+                        onSeek={onSeek}
                         appliedChanges={project.proposedChanges}
                         ui={ui}
                       />
@@ -1402,7 +1411,7 @@ export function EditorChat({
                   field: ui("Your instructions"),
                   limit: EDITOR_CHAT_PROMPT_LIMIT,
                 })
-              : ui(hint || editorFailureMessage(error))}
+              : ui(hint || editorFailureMessage(error, ui))}
           </p>
         )}
         <form
@@ -2094,7 +2103,7 @@ function ActionCard({
 
       {action.error && (
         <p className="mt-2 break-words text-[11px] leading-relaxed text-destructive">
-          {ui(editorFailureMessage(action.error))}
+          {ui(editorFailureMessage(action.error, ui))}
         </p>
       )}
       {chooseVoice ? (

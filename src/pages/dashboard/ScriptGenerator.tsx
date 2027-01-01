@@ -8,7 +8,7 @@ import { normalizeScriptWritingPack } from "@contracts/script-writing-pack";
 import { editorialExperiment, scriptExperiment } from "@contracts/editorial-experiments";
 import { ExperimentNote } from "@/components/analytics/ExperimentNote";
 import { useComparisonResult } from "@/components/analytics/comparison-handoff";
-import { lazy, useLayoutEffect, useRef, useState } from "react";
+import { lazy, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { sameScriptSelection, updateScriptDraft } from "@/lib/script-visual-plan";
@@ -170,6 +170,9 @@ function DirectScriptSession() {
     updateWorkspace,
     getWorkspaceSnapshot,
     captureForWorkspace,
+    error: workspaceError,
+    canRetrySave,
+    saveConflict,
   } = useWorkspace();
   const quotedFor = quoteWorkspace(workspace.profile.email);
   const scriptCost = aiCreditCosts(capabilities.specialistModels).script;
@@ -212,6 +215,19 @@ function DirectScriptSession() {
   const [error, setError] = useState<string | null>(null);
 
   const aiReady = capabilities.ai;
+  const deliveries = useRef(new Map<string, () => Promise<void>>());
+
+  // A workspace-level Retry save can also acknowledge an interrupted write.
+  // Never finish based on the optimistic snapshot during a save or error.
+  useEffect(() => {
+    if (loading || saving || workspaceError || canRetrySave || saveConflict) return;
+    for (const { id } of workspace.scripts) {
+      const finish = deliveries.current.get(id);
+      if (!finish) continue;
+      deliveries.current.delete(id);
+      void finish();
+    }
+  }, [loading, saving, workspaceError, canRetrySave, saveConflict, workspace.scripts]);
 
   function beginTask() {
     controllerRef.current?.abort();
@@ -272,6 +288,10 @@ function DirectScriptSession() {
           throw new Error(
             ui("The destination workspace changed before saving this script.")
           );
+        const previous = current.scripts.find(item => item.id === script.id);
+        if (sameScriptSelection(script, previous)) return current;
+        if (previous && activityLabel === "Script generated")
+          throw new Error(ui("Save failed"));
         return {
           ...current,
           scripts: [
@@ -298,6 +318,12 @@ function DirectScriptSession() {
         !sameScriptSelection(script, canonical)
       )
         throw new Error(ui("Save failed"));
+      const finish = deliveries.current.get(canonical.id);
+      if (finish) {
+        deliveries.current.delete(canonical.id);
+        await finish();
+        task.current();
+      }
       setGeneratedScript(canonical);
       setSaveState("saved");
     } catch (cause) {
@@ -310,6 +336,7 @@ function DirectScriptSession() {
   const handleGenerate = async () => {
     if (
       !topic.trim() ||
+      controllerRef.current ||
       !aiReady ||
       generating ||
       saving ||
@@ -343,6 +370,7 @@ function DirectScriptSession() {
     try {
       const scope = await task.authenticate();
       task.current();
+      let finishDelivery: (() => Promise<void>) | undefined;
       const { script } = await platformApi.generateScript(
         {
           acceptedCredits: scriptCost,
@@ -353,11 +381,18 @@ function DirectScriptSession() {
           language,
           brandVoice: brandInstructions || undefined,
         },
-        { scope, quotedFor, signal: task.controller.signal }
+        {
+          scope, quotedFor, signal: task.controller.signal,
+          onScriptDelivery: finish => { finishDelivery = finish; },
+        }
       );
       task.current();
-      setGeneratedScript(script);
-      await saveScript(script, "Script generated", {
+      if (finishDelivery) deliveries.current.set(script.id, finishDelivery);
+      // A lost save acknowledgement may have left an already edited draft.
+      const current = getWorkspaceSnapshot().scripts.find(item => item.id === script.id);
+      const selected = current ?? script;
+      setGeneratedScript(selected);
+      await saveScript(selected, "Script generated", {
         scope,
         current: task.current,
       });
@@ -876,7 +911,7 @@ function DirectScriptSession() {
                 <button
                   type="button"
                   onClick={() => void saveEdits()}
-                  disabled={saveState === "saving" || saving || generating}
+                  disabled={saveState === "saved" || saveState === "saving" || saving || generating}
                   className="mt-4 w-full rounded-lg bg-primary py-2.5 text-sm font-medium text-white transition-colors hover:bg-primary-hover disabled:opacity-50"
                 >
                   {saveState === "saving" || saving

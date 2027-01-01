@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { EditorialCoverage } from "./EditorialCoverage";
+import { loadUiLocale } from "@/lib/i18n/load-ui-locale";
 import {
   CAMERA_CONTINUITY_NOTE,
   EDGE_NOTE,
@@ -52,6 +53,21 @@ const review: EditorialCoverageReview = {
   ],
 };
 describe("chat content decisions", () => {
+  it("offers localized jumps inside the existing disclosure only for verified times", async () => {
+    for (const language of INTERFACE_LANGUAGE_CODES) {
+      const copy = await loadUiLocale(language);
+      const ui = (key: string) => copy[key] ?? key;
+      if (language !== "en") for (const key of ["Hook", "Payoff"])
+        expect(ui(key), language + " " + key).not.toBe(key);
+      const controls = renderToStaticMarkup(<EditorialCoverage review={review}
+        moments={[{role:"opening",at:1.5},{role:"payoff",at:15.760000000000002}]}
+        onSeek={() => {}} ui={ui}/>);
+      expect(controls.match(/<button/g), language).toHaveLength(2);
+      expect(controls,language).toContain("15.76s");
+      expect(controls.indexOf("<button")).toBeGreaterThan(controls.indexOf("</summary>"));
+      expect(renderToStaticMarkup(<EditorialCoverage review={review} ui={ui}/>)).not.toContain("<button");
+    }
+  });
   it("labels the actual planning copy without suggesting that it was original footage", () => {
     const render = (audio:boolean) => renderToStaticMarkup(
       <EditorialCoverage review={review} sources={[{assetId:"a",input:"indirect",reviewCopy:{clocks:"browser",fps:29.97,audio}}]}

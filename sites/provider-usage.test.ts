@@ -1,3 +1,5 @@
+import { specialistRoute } from "./model-policy";
+import { readMeterRoute } from "./provider-usage-route";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -498,5 +500,240 @@ describe("physical provider receipts", () => {
     );
     expect(new Uint8Array(data)).toEqual(new Uint8Array([1, 2, 3]));
     expect(seen).toEqual([null, 0.04]);
+  });
+});
+
+describe("bounded route evidence", () => {
+  const endpoint = "https://openrouter.ai/api/v1/chat/completions";
+  it.each([
+    ["creative-background", "low", "medium", "flex", ["google-ai-studio/flex"]],
+    [
+      "creative",
+      "high",
+      "high",
+      "default",
+      ["google-ai-studio", "google-vertex/global"],
+    ],
+    ["revise", "low", "low", null, ["moonshotai"]],
+    ["footage", "high", "high", null, ["alibaba"]],
+  ] as const)(
+    "records the final %s wire choice separately from the reported route",
+    async (role, requested, effort, tier, only) => {
+      const body = {
+        ...specialistRoute(role, requested),
+        messages: [{ role: "user", content: "private-message" }],
+        stream: true,
+      };
+      const bytes = JSON.stringify(body);
+      const returned = body.model + "-20261104";
+      vi.stubGlobal(
+        "fetch",
+        vi
+          .fn()
+          .mockResolvedValue(
+            stream(
+              {
+                model: returned,
+                service_tier: "priority",
+                choices: [{ delta: { content: "{}" } }],
+              },
+              { choices: [{ finish_reason: "stop" }] },
+              { choices: [], usage },
+              "[DONE]"
+            )
+          )
+      );
+      await providerExchange(
+        db,
+        { ...invocation, model: body.model },
+        role === "revise" ? "repair" : role,
+        "hold-A",
+        async (send, observe, meter) => {
+          const sent = meter(body, role);
+          expect(sent).toBe(body);
+          const response = await send(endpoint, {
+            method: "POST",
+            body: JSON.stringify(sent),
+          });
+          return readAnalysisCompletion(
+            response,
+            new AbortController().signal,
+            observe
+          );
+        }
+      );
+      expect(fetch).toHaveBeenCalledExactlyOnceWith(endpoint, {
+        method: "POST",
+        body: bytes,
+      });
+      expect(results()).toHaveLength(1);
+      const row = results()[0];
+      expect(row).toMatchObject({
+        stage: role === "revise" ? "repair" : role,
+        model_match: 1,
+        cost_usd: usage.cost,
+        reasoning_tokens: 19,
+      });
+      expect(readMeterRoute(row.route_json)).toEqual({
+        endpoint: "chat/completions",
+        role,
+        request: {
+          model: body.model,
+          service_tier: tier,
+          reasoning: { effort, enabled: null },
+          provider: {
+            only,
+            order: null,
+            allow_fallbacks: false,
+            require_parameters: true,
+            data_collection: "deny",
+          },
+          stream: true,
+        },
+        reported: { model: returned, service_tier: "priority" },
+      });
+      expect(String(row.route_json)).not.toMatch(
+        /private|messages|content|max_price/
+      );
+    }
+  );
+
+  it("omits untrusted labels and never reads text, options, signatures or media", async () => {
+    const sensitive = vi.fn(() => {
+      throw Error("not metering data");
+    });
+    const body = {
+      model: "private-model",
+      reasoning: { effort: "private-effort", enabled: false },
+      service_tier: "private-tier",
+      provider: {
+        only: ["moonshotai", "private-provider"],
+        order: ["moonshotai"],
+        get options() {
+          return sensitive();
+        },
+        max_price: { request: "private-price" },
+      },
+      get input_audio() {
+        return sensitive();
+      },
+      get messages() {
+        return sensitive();
+      },
+      get callback_url() {
+        return sensitive();
+      },
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn()
+        .mockResolvedValue(
+          Response.json({
+            provider: "private-upstream",
+            service_tier: "private-response",
+            model: body.model,
+            usage: { cost: 0 },
+          })
+        )
+    );
+    await providerExchange(
+      db,
+      { ...invocation, model: body.model },
+      "legacy",
+      undefined,
+      async (send, _observe, meter) => {
+        expect(meter(body, "private-role" as never)).toBe(body);
+        return (
+          await send(endpoint + "?private-callback", {
+            headers: { Authorization: "private-credential" },
+          })
+        ).json();
+      }
+    );
+    expect(sensitive).not.toHaveBeenCalled();
+    const row = results()[0];
+    expect(row.cost_usd).toBe(0);
+    expect(readMeterRoute(row.route_json)).toMatchObject({
+      endpoint: null,
+      role: null,
+      request: {
+        model: null,
+        service_tier: null,
+        reasoning: { effort: null, enabled: false },
+        provider: { only: null, order: ["moonshotai"] },
+      },
+      reported: { model: null, service_tier: null },
+    });
+    expect(JSON.stringify(row)).not.toMatch(
+      /private|signature|messages|audio|credential|max_price/
+    );
+  });
+
+  it("quarantines contradictory observations and preserves one reported cost", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        Response.json({
+          id: "gen-1798761600-AbCdEFghIJklMNopQrST",
+          model: invocation.model + "-20261104",
+          service_tier: "default",
+          usage,
+        })
+      )
+    );
+    await providerExchange(
+      db,
+      invocation,
+      "footage",
+      undefined,
+      async (send, observe, meter) => {
+        const response = await send(endpoint, {
+          method: "POST",
+          body: JSON.stringify(meter({ model: invocation.model }, "footage")),
+        });
+        observe({
+          id: "gen-1798761600-AbCdEFghIJklMNopQrSU",
+          model: invocation.model,
+          service_tier: "flex",
+        });
+        return response.json();
+      }
+    );
+    expect(results()).toHaveLength(1);
+    expect(results()[0]).toMatchObject({
+      generation_conflict: 1,
+      generation_sha256: null,
+      cost_usd: usage.cost,
+    });
+    expect(readMeterRoute(results()[0].route_json)).toMatchObject({
+      request: { model: invocation.model },
+      reported: { model: null, service_tier: null },
+    });
+  });
+
+  it("leaves a purged receipt absent on a late video invoice", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(Response.json({ id: "job" }))
+    );
+    await providerExchange(
+      db,
+      invocation,
+      "video",
+      "hold-A",
+      async (send, _observe, meter) =>
+        (
+          await send("https://openrouter.ai/api/v1/videos", {
+            method: "POST",
+            body: JSON.stringify(meter({ model: ROUTE_MODELS.video })),
+          })
+        ).json()
+    );
+    expect(results()[0].route_json).toContain(ROUTE_MODELS.video);
+    sql.exec("DELETE FROM ai_provider_usage");
+    await settleVideoUsage(db, invocation.id, { usage: { cost: 0.91 } });
+    expect(results()).toEqual([]);
+    expect(fetch).toHaveBeenCalledOnce();
   });
 });

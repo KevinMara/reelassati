@@ -1,6 +1,6 @@
 import { getUiLocale, useUiText } from "@/lib/i18n/ui";
 import { editorFailureMessage } from "@contracts/editor-errors";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { WandSparkles } from "lucide-react";
 import { SaveEditStyleTemplate } from "./EditStyleTemplates";
 import { ReferenceGuidance, referenceAspectLabel } from "./ReferenceGuidance";
@@ -8,6 +8,7 @@ import {
   normalizeReferenceEditStyle,
   type EditStyleProfile,
 } from "@contracts/edit-style-template";
+import { editReference } from "@contracts/reference-brief";
 import type { Asset } from "@contracts/workspace";
 import { CompactSelect } from "@/components/ui/compact-select";
 import { AI_CREDIT_COSTS, timedCreditCost } from "@contracts/billing";
@@ -67,10 +68,27 @@ function ReferenceStyleSession({
   const { user } = useAuth();
   const aspects =
     purpose === "script" ? SCRIPT_REFERENCE_ASPECTS : EDIT_REFERENCE_ASPECTS;
-  const [assetId, setAssetId] = useState("");
+  const project = purpose === "edit" && projectId
+    ? workspace.projects.find(p => p.id === projectId)
+    : undefined;
+  // Direct evidence wins over a stale template in an interrupted handoff,
+  // as in projectWithActiveStyle.
+  const brief = project?.referenceStyleBrief;
+  const saved = useMemo(() => {
+    const ref = editReference(brief);
+    return ref && workspace.assets.some(a => a.id === ref.assetId && a.kind === "video" &&
+      a.status === "ready" && a.duration === ref.duration) ? ref : undefined;
+  }, [brief, workspace.assets]);
+  // Until the user edits the picker, follow the current project's own saved
+  // selection. This is display state, never authority to run another analysis.
+  const [picked, setAssetId] = useState<string>();
+  const [choices, setSelected] = useState<string[]>();
+  const assetId = picked ?? saved?.assetId ?? "";
+  const selected: readonly string[] = choices ?? saved?.aspects ?? aspects;
+  const matchesSaved = saved && assetId === saved.assetId &&
+    selected.length === saved.aspects.length && selected.every(a => saved.aspects.includes(a));
   const videoOnly = useVideoOnlyChoice();
   const [url, setUrl] = useState("");
-  const [selected, setSelected] = useState<string[]>([...aspects]);
   const [busy, setBusy] = useState(false);
   useLayoutEffect(() => {
     if (!busy || !onBusyChange) return;
@@ -113,6 +131,12 @@ function ReferenceStyleSession({
   const mounted = useRef(true);
   const generation = useRef(0);
   const controller = useRef<AbortController | null>(null);
+  const refreshing = useRef<string | undefined>(undefined);
+  useLayoutEffect(() => {
+    // Cancel an outstanding refresh if another save changed its selection.
+    if (refreshing.current !== undefined && (!saved || brief !== refreshing.current))
+      controller.current?.abort();
+  }, [brief, saved]);
   useEffect(() => {
     mounted.current = true;
     return () => {
@@ -121,15 +145,23 @@ function ReferenceStyleSession({
     };
   }, []);
 
-  function invalidate() {
+  function clearDirection() {
+    // Editing one control must preserve the other when the project save clears the old brief.
+    setAssetId(assetId);
+    setSelected([...selected]);
+    onChange("");
+  }
+
+  function invalidate(clear = true) {
     generation.current++;
     controller.current?.abort();
     controller.current = null;
+    refreshing.current = undefined;
     setBusy(false);
     setResult("");
     setStyleProfile(undefined);
     setDetail("");
-    onChange("");
+    if (clear) clearDirection();
   }
 
   async function run(
@@ -138,13 +170,15 @@ function ReferenceStyleSession({
       signal: AbortSignal,
       current: () => void,
       progress: (stage: string) => void
-    ) => Promise<void>
+    ) => Promise<void>,
+    replacing?: string
   ) {
     const expected = { ...contextRef.current };
     const id = ++generation.current;
     controller.current?.abort();
     const abort = new AbortController();
     controller.current = abort;
+    refreshing.current = replacing;
     const current = () => {
       abort.signal.throwIfAborted();
       const active = contextRef.current;
@@ -158,7 +192,8 @@ function ReferenceStyleSession({
         active.sourceKey !== expected.sourceKey ||
         (expected.projectId &&
           !getWorkspaceSnapshot().projects.some(
-            p => p.id === expected.projectId
+            p => p.id === expected.projectId &&
+              (replacing === undefined || p.referenceStyleBrief === replacing)
           ))
       ) {
         abort.abort();
@@ -176,7 +211,9 @@ function ReferenceStyleSession({
     setError("");
     setDetail("");
     setResult("");
-    onChange("");
+    // A deliberate refresh of the same selection replaces the saved facts
+    // only on success. A cancellation or failed request leaves them usable.
+    if (replacing === undefined) clearDirection();
     setStyleProfile(undefined);
     try {
       const scope = await captureUploadRequestScope();
@@ -193,14 +230,16 @@ function ReferenceStyleSession({
         );
       await task(scope, abort.signal, current, progress);
     } catch (cause) {
-      if (mounted.current && generation.current === id && !abort.signal.aborted) {
-        if (cause instanceof VideoImportCancelled) setDetail("");
-        else setError(ui(editorFailureMessage(cause)));
+      if (mounted.current && generation.current === id) {
+        setDetail("");
+        if (!abort.signal.aborted && !(cause instanceof VideoImportCancelled))
+          setError(ui(editorFailureMessage(cause, ui)));
       }
     } finally {
       if (mounted.current && generation.current === id) {
         setBusy(false);
         controller.current = null;
+        refreshing.current = undefined;
       }
     }
   }
@@ -390,9 +429,42 @@ function ReferenceStyleSession({
           intervals: evidence.observations.length,
         })
       );
-    });
+    }, matchesSaved ? brief : undefined);
   }
 
+  const analysisOffer = (
+    <>
+      {measured && (
+        <p className="text-xs text-foreground/70">
+          {ui("Measured reference:")} {asset!.duration!.toLocaleString(getUiLocale(), {
+            minimumFractionDigits: 2, maximumFractionDigits: 2,
+          })}{" "}
+          {ui("seconds · analysis costs")} {cost} {ui("credits.")}
+        </p>
+      )}
+      <button
+        type="button"
+        disabled={
+          !selected.length ||
+          !measured ||
+          !capabilities.analysis ||
+          capabilities.analysisTransportVersion !== "foreground-v1" ||
+          (purpose === "edit" && !capabilities.editStyleTemplates)
+        }
+        onClick={analyze}
+        className={
+          purpose === "script"
+            ? "inline-flex items-center gap-2 rounded-md border border-primary/25 bg-primary/10 px-3 py-2 text-xs font-medium text-primary disabled:opacity-40"
+            : "ai-magic inline-flex items-center gap-2 rounded-lg px-3 py-2 text-sm disabled:opacity-40"
+        }
+      >
+        {cost === null
+          ? ui("Measure a reference before analysis")
+          : ui("Analyze reference · {{credits}} credits", { credits: cost })}
+        <WandSparkles aria-hidden="true" className="h-3.5 w-3.5" />
+      </button>
+    </>
+  );
   const Panel = purpose === "script" ? "section" : "details";
   const Heading = purpose === "script" ? "h2" : "summary";
   return (
@@ -505,10 +577,9 @@ function ReferenceStyleSession({
                 checked={selected.includes(aspect)}
                 onChange={e => {
                   invalidate();
-                  setSelected(s =>
-                    e.target.checked
-                      ? [...new Set([...s, aspect])]
-                      : s.filter(x => x !== aspect)
+                  setSelected(e.target.checked
+                    ? [...new Set([...selected, aspect])]
+                    : selected.filter(x => x !== aspect)
                   );
                 }}
               />
@@ -525,41 +596,20 @@ function ReferenceStyleSession({
             {ui("Measure duration · no AI credits")}
           </button>
         )}
-        {measured && (
-          <p className="text-xs text-foreground/70">
-            {ui("Measured reference:")} {asset!.duration!.toLocaleString(getUiLocale(), {
-              minimumFractionDigits: 2, maximumFractionDigits: 2,
-            })}{" "}
-            {ui("seconds · analysis costs")} {cost} {ui("credits.")}
-          </p>
-        )}
-        <button
-          type="button"
-          disabled={
-            !selected.length ||
-            !measured ||
-            !capabilities.analysis ||
-            capabilities.analysisTransportVersion !== "foreground-v1" ||
-            (purpose === "edit" && !capabilities.editStyleTemplates)
-          }
-          onClick={analyze}
-          className={
-            purpose === "script"
-              ? "inline-flex items-center gap-2 rounded-md border border-primary/25 bg-primary/10 px-3 py-2 text-xs font-medium text-primary disabled:opacity-40"
-              : "ai-magic inline-flex items-center gap-2 rounded-lg px-3 py-2 text-sm disabled:opacity-40"
-          }
-        >
-          {cost === null
-            ? ui("Measure a reference before analysis")
-            : ui("Analyze reference · {{credits}} credits", { credits: cost })}
-          <WandSparkles aria-hidden="true" className="h-3.5 w-3.5" />
-        </button>
+        {matchesSaved ? (
+          <details className="text-xs">
+            <summary className="cursor-pointer">
+              {ui("Refresh review")} · {ui("{{credits}} credits", { credits: cost })}
+            </summary>
+            {analysisOffer}
+          </details>
+        ) : analysisOffer}
       </fieldset>
       {videoOnly.dialog}
       {busy && (
         <button
           type="button"
-          onClick={invalidate}
+          onClick={() => invalidate(false)}
           className="mt-2 text-xs text-primary"
         >
           {ui("Cancel")}

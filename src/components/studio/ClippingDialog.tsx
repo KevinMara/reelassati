@@ -15,7 +15,7 @@ import { LOCAL_SPEECH_MODEL } from "@contracts/local-speech-model";
 import { sourceRecognitionStamp } from "@contracts/analyzer-speech";
 import { AI_CREDIT_COSTS, timedCreditCost } from "@contracts/billing";
 import { useWorkspace } from "@/providers/workspace";
-import { useUiText } from "@/lib/i18n/ui";
+import { getUiLocale, useUiText } from "@/lib/i18n/ui";
 import { checkShortEnds, isClippingVideo, readShortEnds, shortReleaseTargets } from "@/lib/short-speech-release";
 import { shortSpeechWarning } from "@/lib/speech-cut-safety";
 import { readShortOpening, shortOpening } from "@/lib/short-speech-opening";
@@ -438,7 +438,7 @@ function revealPreview(video: HTMLVideoElement) {
   else if (rect.bottom > bottom) panel.scrollTop += rect.bottom - bottom + gap;
 }
 
-function previewGuard(video: HTMLVideoElement, start: number, end: number) {
+function previewGuard(video: HTMLVideoElement, start: number, end: number, onFinish?: () => void) {
   const controller = new AbortController();
   const { signal } = controller;
   let timer: number | undefined;
@@ -462,6 +462,8 @@ function previewGuard(video: HTMLVideoElement, start: number, end: number) {
     // Allow one display refresh for pause to take effect. Park at the exact
     // chosen time even when the last source frame spans the boundary.
     if (remaining <= 16) {
+      if (!video.muted && video.volume > 0 && video.readyState >= 2 && video.currentTime > start)
+        onFinish?.();
       cancel();
       video.currentTime = end;
       return;
@@ -754,6 +756,7 @@ function ClipReview({
       ...edit,
     };
   });
+  const seconds = new Intl.NumberFormat(getUiLocale(), { useGrouping: false, maximumFractionDigits: 6 });
   const selected = drafts.filter(d => d.selected);
   const unmeasured = release && !release.ends && drafts.some((draft, i) =>
     draft.selected && changes[draft.id]?.end === undefined &&
@@ -1105,25 +1108,37 @@ function ClipReview({
     endingJob.current = { id: d.id, job };
     const entry = { source: endingSource, speech: customSpeech, signal: job.signal };
     setEndingChecks(s => ({ ...s, [d.id]: entry }));
-    let offer = false;
+    let offer = false, checked = false, finished = false;
+    // A listener can copy a quiet endpoint after playing through it.
+    // The automatic check can still offer it sooner. Neither changes the cut.
+    function onFinish() {
+      finished = true;
+      if (!checked || offer || job.signal.aborted) return;
+      setEndingChecks(s => s[d.id]?.signal === job.signal
+        ? { ...s, [d.id]: { ...entry, offer: true } } : s);
+    }
     try {
-      if (await playSource(d, ending.previewStart, ending.until))
+      if (await playSource(d, ending.previewStart, ending.until, undefined, onFinish)) {
         offer = await readShortEnding(asset, ending, localUpload, job.signal);
+        checked = true;
+      }
     } catch {
       // The manual clock is always available, including on unsupported media.
     } finally {
       if (!job.signal.aborted)
-        setEndingChecks(s => ({ ...s, [d.id]: { ...entry, offer } }));
+        setEndingChecks(s => ({ ...s, [d.id]: { ...entry, offer: offer || (checked && finished) } }));
       if (endingJob.current?.job === job) endingJob.current = null;
     }
   }
 
-  async function playSource(d: ClipDraft, start: number, end: number, watch?: SourceSpeech) {
+  async function playSource(
+    d: ClipDraft, start: number, end: number, watch?: SourceSpeech, onFinish?: () => void
+  ) {
     const video = player.current;
     if (!video || !validShortClipRange(start, end, duration)) return;
     activePreview.current?.cancel();
     revealPreview(video);
-    const guard = previewGuard(video, start, end);
+    const guard = previewGuard(video, start, end, onFinish);
     activePreview.current = { id: d.id, cancel: guard.cancel };
     try {
       video.currentTime = start;
@@ -1415,13 +1430,16 @@ function ClipReview({
               )}
               {d.selected && d.ending && (
                 <div className="flex w-full flex-wrap items-center gap-2 text-sm">
-                  <button type="button" className={button}
+                  <button type="button" className={button + " flex-wrap gap-y-0 py-1"}
                     aria-busy={!!d.endingCheck && d.endingCheck.offer === undefined}
                     onClick={() => void previewEnding(d, d.ending!, d.endingCheck)}>
                     {d.endingCheck && d.endingCheck.offer === undefined
                       ? <LoaderCircle aria-hidden size={14} className="motion-safe:animate-spin" />
                       : <Play aria-hidden size={14} />}
                     {ui("Preview past the cut")}
+                    <span dir="ltr" className="text-xs tabular-nums">
+                      {seconds.format(d.ending.previewStart)}–{seconds.format(d.ending.until)} s
+                    </span>
                   </button>
                   {d.endingCheck?.offer && (
                     <label className="flex min-h-11 cursor-pointer items-center gap-2">

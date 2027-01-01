@@ -1,3 +1,4 @@
+import { SCRIPT_RETRY_UNAVAILABLE } from "@contracts/action-tariff";
 import { createEmptyWorkspace } from "@contracts/workspace";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -400,6 +401,100 @@ describe("platform API transport", () => {
       });
     }
   );
+  it.each([
+    "lost",
+    "absent",
+    "wrong-id",
+    "wrong-submission",
+    "changed-owner",
+    "wrong-quote",
+    "released",
+    "reserved",
+    "old-worker",
+    "normal",
+    "raced",
+  ])("reports one verified layout debit or unknown after %s", async scenario => {
+    const scope = await captureUploadRequestScope();
+    const abort = new AbortController();
+    const onReceipt = vi.fn();
+    const submission = crypto.randomUUID();
+    const paid = { id: "paid-layout", status: "settled", credits: 10 };
+    const fetchMock = vi.fn(async (path: string, init: RequestInit) => {
+      const packet = JSON.parse(String(init.body));
+      if (path.includes("/cancel")) {
+        if (scenario === "old-worker") return Response.json({ canceled: true });
+        if (scenario === "changed-owner")
+          vi.mocked(supabase.auth.getSession).mockResolvedValue({
+            data: { session: { access_token: "other", user: { id: "other", email: "another@example.com" } } },
+            error: null,
+          } as never);
+        return Response.json({
+          requestId: scenario === "wrong-id" ? crypto.randomUUID() : packet.requestId,
+          layoutSubmission: scenario === "wrong-submission" ? crypto.randomUUID() : packet.layoutSubmission,
+          creditReceipt:
+            scenario === "absent"
+              ? undefined
+              : {
+                  ...paid,
+                  credits: scenario === "wrong-quote" ? 20 : 10,
+                  status: ["released", "reserved"].includes(scenario) ? scenario : "settled",
+                },
+        });
+      }
+      if (scenario === "normal" || scenario === "raced") {
+        const response = Response.json({ summary: "Done", creditReceipt: paid });
+        if (scenario === "raced") {
+          vi.spyOn(response, "text").mockImplementation(async () => {
+            abort.abort();
+            return JSON.stringify({ summary: "Done", creditReceipt: paid });
+          });
+        }
+        return response;
+      }
+      throw new TypeError("Reply lost");
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const result = platformApi.analyzeVideo(
+      {
+        assetId: "owned",
+        platform: "tiktok",
+        sourceRightsConfirmed: true,
+        acceptedCredits: 10,
+        checkpoint: {
+          protocol: "file-v1",
+          submission,
+          assetId: "owned",
+          duration: 20,
+          width: 1280,
+          height: 720,
+          size: 1000,
+          contentType: "video/mp4",
+          createdAt: "2026-09-01T00:00:00.000Z",
+          prior: null,
+          platform: "tiktok",
+          acceptedCredits: 10,
+          layout: { sourceKey: "0".repeat(64), language: "en", specialist: true },
+        },
+      },
+      abort.signal,
+      scope,
+      onReceipt
+    );
+    if (scenario === "normal") await expect(result).resolves.toMatchObject({ summary: "Done" });
+    else await expect(result).rejects.toThrow();
+    expect(fetchMock).toHaveBeenCalledTimes(scenario === "normal" ? 1 : 2);
+    if (scenario !== "normal") {
+      const first = JSON.parse(String(fetchMock.mock.calls[0][1].body));
+      expect(JSON.parse(String(fetchMock.mock.calls[1][1].body))).toEqual({
+        requestId: first.requestId,
+        layoutSubmission: submission,
+      });
+    }
+    expect(onReceipt).toHaveBeenCalledExactlyOnceWith(
+      ["lost", "normal", "raced"].includes(scenario) ? paid : undefined
+    );
+  });
+
   it("refuses a truncated analyzer stream and never reruns the paid request", async () => {
     const fetchMock = vi
       .fn()
@@ -1166,6 +1261,51 @@ describe("platform API transport", () => {
     expect(String(vi.mocked(fetch).mock.calls[1][0])).toContain(
       "/api/ai/analyze/cancel"
     );
+  });
+
+  it("keeps the original request until a saved script acknowledgement and allows a fresh purchase afterward", async () => {
+    const storage = new Map<string, string>();
+    vi.stubGlobal("sessionStorage", {
+      getItem: (key: string) => storage.get(key) ?? null,
+      setItem: (key: string, value: string) => storage.set(key, value),
+      removeItem: (key: string) => storage.delete(key),
+    });
+    const onScriptDelivery = vi.fn<(finish: () => Promise<void>) => void>();
+    const input = {
+      topic: "Three places, one map", platform: "instagram", tone: "casual",
+      duration: 15, language: "es", acceptedCredits: 3,
+    };
+    const ids: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (_url, init) => {
+      const body = JSON.parse(init.body);
+      ids.push(body.requestId);
+      return Response.json({ script: { id: body.requestId } });
+    }));
+    const generate = () => platformApi.generateScript(input, { onScriptDelivery });
+    await generate();
+    expect(JSON.stringify([...storage])).not.toContain(input.topic);
+    await generate();
+    expect(ids[1]).toBe(ids[0]);
+    await onScriptDelivery.mock.calls[1][0]();
+    expect(storage.size).toBe(0);
+    await generate();
+    expect(ids[2]).not.toBe(ids[0]);
+    await onScriptDelivery.mock.calls[0][0]();
+    await generate();
+    expect(ids[3]).toBe(ids[2]);
+    await onScriptDelivery.mock.calls[3][0]();
+  });
+
+  it("does not dispatch a new script when the tab cannot retain the retry ID", async () => {
+    const send = vi.fn();
+    vi.stubGlobal("fetch", send);
+    const input = {
+      topic: "Map markers", platform: "instagram", tone: "casual",
+      duration: 15, language: "es", acceptedCredits: 3,
+    };
+    await expect(platformApi.generateScript(input, { onScriptDelivery: vi.fn() }))
+      .rejects.toMatchObject({ status: 409, message: SCRIPT_RETRY_UNAVAILABLE });
+    expect(send).not.toHaveBeenCalled();
   });
 
   it("pins script generation before a delayed requestSession can resolve as another owner", async () => {

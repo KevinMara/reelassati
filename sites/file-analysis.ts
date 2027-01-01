@@ -1,3 +1,4 @@
+import { ANALYZER_DEADLINE_MS } from "../contracts/analyzer-transport";
 import type { BillingEnvironment, CreditReservation } from "./billing";
 import type { WorkspaceDocument } from "../contracts/workspace";
 import {
@@ -41,6 +42,54 @@ export function storedAnalysisSource(
     acceptsAnalysisCheckpoint(stored, current, target.assetId, target.platform)
   )
     return asset;
+}
+
+/** Choose the earliest inserted live reservation for these exact inputs.
+ * Read its workspace revision in the same snapshot. A first request may
+ * already have filed its report since this request checked the prior.
+ * The caller releases a losing hold without touching the winner. */
+export async function firstLayoutReview({
+  db,
+  read,
+  workspaceKey,
+  ownerEmail,
+  checkpoint,
+  initialStamp,
+  reservation,
+  layoutKey,
+  initialRevision,
+}: Pick<
+  Input,
+  "db" | "read" | "workspaceKey" | "ownerEmail" | "checkpoint" | "initialStamp" | "reservation"
+> & { layoutKey: string; initialRevision?: number }) {
+  const now = Date.now();
+  const current = await db
+    .prepare(
+      `SELECT revision, (
+        SELECT id FROM credit_ledger WHERE owner_email=? AND created_at>=?
+          AND status='reserved' AND applied=1 AND category='analysis' AND reference_id=?
+          AND CASE WHEN json_valid(metadata_json) THEN
+            json_extract(metadata_json,'$.layoutKey')=?
+            AND json_extract(metadata_json,'$.analyzerDeadlineAt')>? ELSE 0 END
+        ORDER BY rowid LIMIT 1
+      ) AS winner FROM workspace_state WHERE owner_email=?`
+    )
+    .bind(
+      ownerEmail,
+      new Date(now - ANALYZER_DEADLINE_MS).toISOString(),
+      checkpoint.assetId,
+      layoutKey,
+      now,
+      workspaceKey
+    )
+    .first<{ revision: number; winner: string | null }>();
+  if (current?.winner !== reservation.id) return current?.winner ? "overlap" : "stale";
+  if (current.revision === initialRevision) return "ready";
+  const row = await db
+    .prepare("SELECT document FROM workspace_state WHERE owner_email=?")
+    .bind(workspaceKey)
+    .first<{ document: string }>();
+  return row && storedAnalysisSource(await read(row.document), checkpoint, initialStamp) ? "ready" : "stale";
 }
 
 /** A completed user-requested review and its debit are a single transaction.
@@ -93,6 +142,7 @@ export async function fileAnalysis(
     const saved = checkpointAnalyzerReport(current.analyzerReports, report);
     if (
       saved[0]?.submission !== target.submission ||
+      (target.layout && !saved[0].result.sourceAnalysis) ||
       saved[0].result.provenance.recordId !== result.provenance.recordId
     )
       return false;

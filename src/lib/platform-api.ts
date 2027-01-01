@@ -5,7 +5,7 @@ import {
 } from "@contracts/billing";
 import { customTrendResearchCreditCost } from "@contracts/pricing";
 import { textAttempt } from "./text-attempt";
-import { quotedActionPath, CREDIT_QUOTE_CHANGED, UNCONFIRMED_EDITORIAL_DELIVERY } from "@contracts/action-tariff";
+import { quotedActionPath, CREDIT_QUOTE_CHANGED, SCRIPT_RETRY_UNAVAILABLE, UNCONFIRMED_EDITORIAL_DELIVERY } from "@contracts/action-tariff";
 import { encodeEditRequest } from "@contracts/planning-footage";
 import { PLAN_REVIEW, encodePlanReview, REVIEW_REQUEST_TYPE,type PlanningReview } from "@contracts/planning-review";
 import { GENERATION_CHOICE } from "@contracts/auto-media-choice";
@@ -405,6 +405,11 @@ async function requestJson<T>(
   }
 }
 
+interface ScriptDeliveryOptions extends UploadRequestOptions {
+  /** Keep the existing opaque request ID until the draft is durably saved. */
+  onScriptDelivery?: (finish: () => Promise<void>) => void;
+}
+
 async function requestText<T>(
   path: "/api/ai/script" | "/api/ai/publication-copy" | "/api/trends" | "/api/ai/transcribe",
   input: {
@@ -412,7 +417,7 @@ async function requestText<T>(
     assetId?: string; language?: string; projectId?: string;
     audioAssetIds?: string[]; partHashes?: string[];
   },
-  options?: UploadRequestOptions
+  options?: ScriptDeliveryOptions
 ): Promise<T> {
   const scope = options?.scope ?? await captureUploadRequestScope();
   if (options?.quotedFor && (scope.ownerEmail !== options.quotedFor.ownerEmail ||
@@ -425,6 +430,12 @@ async function requestText<T>(
     ? { ...input, audioAssetIds: undefined } : input;
   const attempt = price !== undefined && !input.requestId
     ? await textAttempt(path, scope, identity, price) : undefined;
+  const delivery = path === "/api/ai/script" && options?.onScriptDelivery;
+  if (delivery && attempt && !attempt.savedInTab) {
+    // Don't start an unrecoverable new purchase. Keep an older lease intact.
+    if (!attempt.retry) await attempt.finish();
+    throw new PlatformApiError(SCRIPT_RETRY_UNAVAILABLE, 409);
+  }
   const payload = attempt ? { ...input, ...attempt.fields } : input;
   try {
     options?.signal?.throwIfAborted();
@@ -439,7 +450,8 @@ async function requestText<T>(
         attempt?.shared || attempt?.retry || input.requestId !== undefined ||
         (price !== undefined && price < AI_CREDIT_COSTS.script),
     });
-    await attempt?.finish();
+    if (delivery && attempt) delivery(attempt.finish);
+    else await attempt?.finish();
     return result;
   } catch (cause) {
     if (cause instanceof PlatformApiError && cause.generationRejected)
@@ -1305,7 +1317,7 @@ export const platformApi = {
   downloadAssetBlob: async (
     id: string,
     signal?: AbortSignal,
-    options?: { scope?: UploadRequestScope; maxBytes?: number; onVersion?: (tag: string | null) => void }
+    options?: { scope?: UploadRequestScope; maxBytes?: number; expectedBytes?: number; onVersion?: (tag: string | null) => void }
   ): Promise<Blob> => {
     signal?.throwIfAborted();
     const session = await requestSession();
@@ -1314,7 +1326,7 @@ export const platformApi = {
       platformApiUrl(`/api/assets/${encodeURIComponent(id)}`),
       {
         signal,
-        ...(options?.onVersion ? { cache: "no-store" as const, redirect: "error" as const } : {}),
+        ...(options?.onVersion || options?.expectedBytes !== undefined ? { cache: "no-store" as const, redirect: "error" as const } : {}),
         headers: {
           "X-Reelassati-Brand":
             options?.scope?.brandId ?? selectedBrand(session?.user.email),
@@ -1330,6 +1342,12 @@ export const platformApi = {
       );
     const maxBytes = options?.maxBytes;
     const declared = Number(response.headers.get("content-length"));
+    if (options?.expectedBytes !== undefined &&
+        (!Number.isSafeInteger(options.expectedBytes) || options.expectedBytes <= 0 ||
+         (response.headers.has("content-length") && declared !== options.expectedBytes))) {
+      await response.body?.cancel();
+      throw new Error("The selected source has changed.");
+    }
     if (
       maxBytes !== undefined &&
       (!Number.isFinite(maxBytes) || maxBytes <= 0 || declared > maxBytes)
@@ -1368,6 +1386,8 @@ export const platformApi = {
     } else blob = await response.blob();
     signal?.throwIfAborted();
     if (options?.scope) await verifyUploadRequestScope(options.scope);
+    if (options?.expectedBytes !== undefined && blob.size !== options.expectedBytes)
+      throw new Error("The selected source has changed.");
     options?.onVersion?.(response.headers.get("ETag"));
     return blob;
   },
@@ -1422,7 +1442,7 @@ export const platformApi = {
       language: string;
       brandVoice?: string;
     },
-    options?: UploadRequestOptions
+    options?: ScriptDeliveryOptions
   ) =>
     requestText<{ script: ScriptDraft }>("/api/ai/script", input, options),
 
@@ -1515,7 +1535,7 @@ export const platformApi = {
       graphicRequest?: string;
       titleSurfaces?: import("@contracts/title-surface").TitleSurfaces;
       sourceStills?: import("@contracts/planning-footage").PlannerStill[];
-      sourceMode?: "timed-frames";
+      sourceMode?: "timed-frames" | "grade-frames";
       measuredLabelChanges?: import("@contracts/picture-beats").MeasuredLabelChange[];
       contactPeaks?: import("@contracts/source-contact").ContactPeak[];
       recordedRhythm?: import("@contracts/source-rhythm").RecordedRhythm;
@@ -1541,6 +1561,7 @@ export const platformApi = {
       (input.generateMedia === false && capabilities.generationChoiceVersion !== GENERATION_CHOICE) ||
       (planningReview && (capabilities.planningReviewVersion!==PLAN_REVIEW || !capabilities.specialistModels)) ||
       (input.sourceMode === "timed-frames" && capabilities.timedFramePlanningVersion !== "frames-v1") ||
+      (input.sourceMode === "grade-frames" && (!capabilities.specialistModels || capabilities.gradeFrameVersion !== "range-v1")) ||
       (input.reviewedDialogue !== undefined && capabilities.reviewedDialogueVersion !== "text-v1") ||
       !acceptsEditingProfile(capabilities) ||
       (input.model !== undefined && input.model !== "moonshotai/kimi-k3.1-pro" &&
@@ -1664,20 +1685,35 @@ export const platformApi = {
     signal?.throwIfAborted();
     const requestId = crypto.randomUUID();
     const local = new AbortController();
+    const layoutSubmission = scope && input.checkpoint?.layout && onCreditReceipt &&
+      input.acceptedCredits === input.checkpoint.acceptedCredits
+      ? input.checkpoint.submission : undefined;
+    let delivered: CreditReceipt | undefined;
+    let recovered: CreditReceipt | undefined;
     let cancellation: Promise<void> | undefined;
     const cancelOnce = () =>
-      (cancellation ??= requestJson(
+      (cancellation ??= requestJson<{
+        requestId?: string;
+        layoutSubmission?: string;
+        creditReceipt?: unknown;
+      }>(
         "/api/ai/analyze/cancel",
         {
           method: "POST",
-          body: JSON.stringify({ requestId }),
+          body: JSON.stringify({ requestId, layoutSubmission }),
           keepalive: true,
           signal: AbortSignal.timeout(10_000),
         },
         false,
         scope
       ).then(
-        () => undefined,
+        reply => {
+          if (!layoutSubmission || reply?.requestId !== requestId ||
+              reply.layoutSubmission !== layoutSubmission) return;
+          const receipt = readCreditReceipt(reply.creditReceipt);
+          if (receipt?.status === "settled" && receipt.credits === input.acceptedCredits)
+            recovered = receipt;
+        },
         () => undefined
       ));
     const canceled = () => {
@@ -1732,7 +1768,7 @@ export const platformApi = {
         },
         false,
         scope,
-        onCreditReceipt
+        layoutSubmission ? value => { delivered = value; } : onCreditReceipt
       );
     } catch (cause) {
       if (!(cause instanceof PlatformApiError)) {
@@ -1753,6 +1789,8 @@ export const platformApi = {
       // Wait for the bounded cancellation POST before the caller reconciles
       // an aborted submission against the server's committed report.
       if (cancellation) await cancellation;
+      // Deliver at most one receipt, even if Stop crossed a valid response.
+      if (layoutSubmission) onCreditReceipt?.(delivered ?? recovered);
     }
   },
 

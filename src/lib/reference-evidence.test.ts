@@ -280,3 +280,51 @@ describe("reference source evidence", () => {
     expect(brief).toContain(JSON.stringify(evidence));
   });
 });
+
+describe("direct Library pacing", () => {
+  const shotSeconds = { short: 0.63, typical: 3.5, long: 5.1 };
+  const editingStyle = {
+    version: 1, traits: {
+      pacing: "variable", framing: "mixed", color: "natural", motion: "still",
+      transitions: "cuts", captions: "none", graphics: "minimal", sound: "ambient",
+    }, shotSeconds: { ...shotSeconds, text: "private dialogue" },
+    graphicsPerMinute: 4, blueprint: { text: "private title" },
+  };
+  const insights = [
+    { start: 0, end: 6, visualEvidence: "The card reads “1/10 SPEED”." },
+    { start: 6, end: 12, visualEvidence: "The camera opens." },
+  ];
+  const review = { editingStyle, insights };
+  it("transfers only the shot estimates, separately from interval widths and quoted copy", () => {
+    const evidence = buildReferenceEvidence(source, review, ["Cut pacing"]);
+    expect(evidence.pacingGuidance).toEqual({ shotSeconds, basis: "review-estimate" });
+    const text = referenceEvidenceBrief(evidence);
+    expect(decodeReferenceBrief(text)).toEqual(evidence);
+    expect(text).toContain(insights[0].visualEvidence);
+    expect(text).not.toMatch(/private|blueprint|graphicsPerMinute|framing|ambient/);
+    expect(buildReferenceEvidence(source, review, ["Framing and color"]).pacingGuidance).toBeUndefined();
+    expect(buildReferenceEvidence(source, review, ["Sentence pacing"], "script").pacingGuidance).toBeUndefined();
+  });
+
+  it("does not derive shot durations from prose, legacy intervals or invalid observations", () => {
+    for (const data of [
+      { insights }, { editingStyle, retention: [{ start: 1, end: 5, note: "3.5 seconds" }] },
+      { editingStyle, insights: [{ ...insights[0], sourceAssetId: "other" }] },
+      { editingStyle, insights: [{ ...insights[0], end: 90 }] },
+      ...[null, { ...shotSeconds, typical: 8 }, { ...shotSeconds, short: NaN },
+        { ...shotSeconds, long: 12.126 }].map(value => ({ insights, editingStyle: { ...editingStyle, shotSeconds: value } })),
+    ]) expect(buildReferenceEvidence(source, data, ["Cut pacing"]).pacingGuidance).toBeUndefined();
+  });
+
+  it("keeps every original interval when extra cadence data would displace one", () => {
+    const rows = Array.from({ length: 7 }, (_, start) => ({
+      start, end: start + 1, visualEvidence: "A".repeat(1400),
+    }));
+    const bare = buildReferenceEvidence(source, { insights: rows, summary: "" }, ["Cut pacing"]);
+    const summary = "B".repeat(AUTO_EDIT_DETAIL_LIMIT - 20 - referenceEvidenceBrief(bare).length);
+    const data = { insights: rows, summary };
+    const prior = buildReferenceEvidence(source, data, ["Cut pacing"]);
+    expect(prior.observations).toHaveLength(7);
+    expect(buildReferenceEvidence(source, { ...data, editingStyle }, ["Cut pacing"])).toEqual(prior);
+  });
+});

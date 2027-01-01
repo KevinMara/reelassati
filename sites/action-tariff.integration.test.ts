@@ -18,7 +18,8 @@ import {
   ANALYZER_HEARTBEAT_MS,
 } from "../contracts/analyzer-transport";
 import { unwrapAnalyzerResponse } from "../src/lib/analyzer-response";
-import { canonicalActionPath } from "../contracts/action-tariff";
+import { canonicalActionPath, SCRIPT_COPY_CONFLICT } from "../contracts/action-tariff";
+import { withoutTextProvenanceMarker } from "../contracts/compliance";
 import { VOXTRAL_DEFAULT_VOICE_ID } from "../contracts/voices";
 import type { WorkspaceDocument } from "../contracts/workspace";
 
@@ -1987,6 +1988,50 @@ describe("editorial pilot, scoped evidence and durable delivery", () => {
     ).toMatchObject({ status: "failed", error_code: "support_incomplete" });
     expect(queued).toHaveLength(1);
     expect(balance()).toBe(initial);
+  });
+
+  it("releases a conflicting script once and never returns its hidden narration", async () => {
+    const body = { ...payload, requestId: crypto.randomUUID() };
+    reply = {
+      hook: "Dos ciudades.",
+      body: "Yo nací en Quito. Mi madre nació en Lima.",
+      fullScript: "Dos ciudades. Yo nací en Lima. Mi madre nació en Lima.",
+    };
+    const initial = balance();
+    const response = await request(scriptRoute, body);
+    expect(response.status).toBe(422);
+    const data = await response.json();
+    expect(data).toMatchObject({
+      error: SCRIPT_COPY_CONFLICT,
+      creditReceipt: { status: "released", credits: 0 },
+    });
+    expect(data.script).toBeUndefined();
+    const replay = await request(scriptRoute, body);
+    expect(replay.status).toBe(422);
+    expect((await replay.json()).creditReceipt).toEqual(data.creditReceipt);
+    expect(queued).toHaveLength(1);
+    expect(balance()).toBe(initial);
+    expect(
+      sqlite.prepare("SELECT status,error_code FROM ai_invocations WHERE purpose='script-generation' ORDER BY rowid DESC LIMIT 1").get()
+    ).toMatchObject({ status: "failed", error_code: "script_copy_conflict" });
+  });
+
+  it("accepts visible lines, optional closing copy and separate shot notes", async () => {
+    reply = {
+      hook: "¿Dónde?",
+      body: "[Plano: el mapa] En Quito.",
+      cta: "¿Y tú?",
+      fullScript: "¿Dónde?\nEn Quito.",
+      writingPack: { hooks: [{ spoken: "Otra pregunta" }] },
+    };
+    const data = await (
+      await request(scriptRoute, { ...payload, requestId: crypto.randomUUID() })
+    ).json();
+    expect(data.script.body).toBe("En Quito.");
+    expect(data.script.cta).toBe("¿Y tú?");
+    expect(withoutTextProvenanceMarker(data.script.fullScript)).toBe("¿Dónde?\nEn Quito.");
+    expect(data.script.writingPack).toBeUndefined();
+    expect(data.creditReceipt).toMatchObject({ status: "settled", credits: 3 });
   });
 
   it("keeps a plain full script readable on component surfaces when the writing pack is omitted", async () => {

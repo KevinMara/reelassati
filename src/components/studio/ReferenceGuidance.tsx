@@ -94,6 +94,9 @@ export function ReferenceGuidance({ brief, summaryOnly = false }: {
   if (summaryOnly)
     return summary ? <div className={layout}><Note text={summary} ui={ui} />{reviewLimits}</div> : null;
 
+  const shots = selectedAspects.includes("Cut pacing") &&
+    data.observationSource === "insights" && data.pacingGuidance?.basis === "review-estimate" &&
+    data.pacingGuidance.shotSeconds;
   const state = (value: unknown) =>
     value === "present" ? ui("Present") : value === "absent" ? ui("Absent") : ui("Unknown");
   const measured = audio?.measured?.basis === "local-decoded-channels-v1";
@@ -119,6 +122,16 @@ export function ReferenceGuidance({ brief, summaryOnly = false }: {
       </div>
       <Note text={summary} ui={ui} />
       {reviewLimits}
+      {shots && [shots.short, shots.typical, shots.long].every(Number.isFinite) &&
+        shots.short >= 0.1 && shots.short <= shots.typical && shots.typical <= shots.long &&
+        shots.long <= Math.min(180, source.duration) && (
+          <div>
+            <strong>{ui("Pacing")}</strong> · {ui("Editorial estimates")}
+            <p>{ui("Short shot")} <bdi>{time.format(shots.short)}</bdi> · {" "}
+              {ui("Typical shot")} <bdi>{time.format(shots.typical)}</bdi> · {" "}
+              {ui("Long shot")} <bdi>{time.format(shots.long)}</bdi></p>
+          </div>
+      )}
       {selectedAspects.includes("Caption treatment") && (
         <div>
           <strong>{ui("Captions")}</strong> · {state(captions?.presence)}

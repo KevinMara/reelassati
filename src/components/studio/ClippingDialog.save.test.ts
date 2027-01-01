@@ -109,7 +109,7 @@ function dialog(start = initial(), preview?: {
       verifyUploadRequestScope: async () => {},
     },
     "@/lib/workspace-scope": { selectedBrand: () => "test" },
-    "@/lib/i18n/ui": { useUiText: () => (s: string) => s },
+    "@/lib/i18n/ui": { getUiLocale: () => "en", useUiText: () => (s: string) => s },
   };
   const module = { exports: {} as { ClipReview: (value: object) => Node } };
   init(module, (name: string) => modules[name] ?? {});
@@ -323,6 +323,50 @@ describe("previewing the source before the first subtitle", () => {
       expect(ui.state.remote.projects[0].clips[0]).toMatchObject({ inPoint: .55, outPoint: 8.5 });
     } finally { vi.unstubAllGlobals(); }
   });
+  it.each(["ready", "muted", "scrub", "manual", "failed"])(
+    "copies a quiet preview endpoint only by choice after playback (%s)", async mode => {
+      try {
+        const read = vi.fn(async () => {
+          if (mode === "failed") throw new Error("unsupported");
+          return false;
+        });
+        const { ui, option, player } = await setup(async () => false, read,
+          imported.replace("08,500", "08,537"));
+        const preview = ui.buttons("Preview past the cut")[0];
+        preview.props.onClick!();
+        await vi.waitFor(() => expect(read).toHaveBeenCalledOnce(), { interval: 5 });
+        expect(option()).toBeUndefined();
+        if (mode === "manual") {
+          const field = elements(ui.rows()[0]).filter(n => n.props.type === "number")[1];
+          field.props.onChange!({ target: { value: "8.77" } });
+        }
+        if (mode === "scrub") {
+          player.currentTime = 9.5;
+          player.dispatchEvent(new Event("seeking"));
+        }
+        Object.assign(player, {
+          paused: false, muted: mode === "muted", volume: 1, readyState: 4,
+          playbackRate: 1, currentTime: 9.99,
+        });
+        player.dispatchEvent(new Event("timeupdate"));
+        expect(ui.ranges()).toEqual([[.55, mode === "manual" ? 8.77 : 8.537]]);
+        if (mode !== "ready") {
+          expect(option()).toBeUndefined();
+          return;
+        }
+        expect(elements(preview).map(text).join("")).toContain("6.937–10 s");
+        expect(option().props.checked).toBe(false);
+        for (const checked of [true, false, true]) {
+          option().props.onChange!({ target: { checked } });
+          expect(ui.ranges()).toEqual([[.55, checked ? 10 : 8.537]]);
+        }
+        await ui.save(.55);
+        expect(ui.state.remote.projects[0].clips[0].outPoint).toBe(10);
+        expect(ui.state.remote.projects[0].transcript[0].end).toBeCloseTo(7.987);
+      } finally { vi.unstubAllGlobals(); }
+    }
+  );
+
   it("uses the requested opening only after playing the source and explicit choice", async () => {
     try {
       const read = vi.fn(async () => true);

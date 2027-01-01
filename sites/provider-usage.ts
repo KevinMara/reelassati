@@ -3,6 +3,7 @@
  * single user action may also span multiple invocations. Joining both IDs
  * avoids counting those as separate purchases. No prompt, response body,
  * account address, media, provider trace, API key or user text is retained. */
+import { meterRoute } from "./provider-usage-route";
 import type { SpecialistRole } from "./model-policy";
 import type { BillingEnvironment } from "./billing";
 import { ROUTE_MODELS } from "../contracts/model-plan";
@@ -27,7 +28,8 @@ export const USAGE_TABLE = `CREATE TABLE IF NOT EXISTS ai_provider_usage (
   upstream TEXT,
   model_match INTEGER,
   generation_sha256 TEXT,
-  generation_conflict INTEGER
+  generation_conflict INTEGER,
+  route_json TEXT
 )`;
 
 export type ProviderStage =
@@ -98,6 +100,9 @@ const upstreamNames = new Set([
   "modal",
 ]);
 
+export const meteredUpstream = (v: unknown) =>
+  typeof v === "string" && upstreamNames.has(v) ? v : null;
+
 const pinned = new Set<string>(Object.values(ROUTE_MODELS));
 /** OpenRouter can return the model ID or its dated canonical slug.
  * A neighbouring family, product variant or alias is not an allowed swap. */
@@ -134,9 +139,14 @@ export async function providerExchange<T>(
   invocation: UsageContext,
   stage: ProviderStage,
   reservationId: string | undefined,
-  run: (send: typeof fetch, observe: (payload: unknown) => void) => Promise<T>
+  run: (
+    send: typeof fetch,
+    observe: (payload: unknown) => void,
+    meter: <Body extends object>(body: Body, role?: SpecialistRole) => Body
+  ) => Promise<T>
 ): Promise<T> {
   const started = Date.now();
+  const route = meterRoute();
   let called = false;
   let status: number | null = null;
   let state = "failed";
@@ -159,6 +169,7 @@ export async function providerExchange<T>(
   };
   const observe = (payload: unknown) => {
     const row = record(payload);
+    route.observe(row);
     // VideoGenerationResponse.id identifies the job even when it looks
     // like a generation ID. Only generation_id or its header is evidence.
     observeGeneration(stage === "video" ? row.generation_id : row.id);
@@ -181,13 +192,14 @@ export async function providerExchange<T>(
     if (called)
       throw new Error("One provider exchange cannot include a retry.");
     called = true;
+    route.sent(target);
     const response = await fetch(target, options);
     status = response.status;
     observeGeneration(response.headers?.get?.("x-generation-id"));
     return response;
   };
   try {
-    const result = await run(send, observe);
+    const result = await run(send, observe, route.body);
     observe(result);
     if (
       modelMatch === 0 &&
@@ -206,8 +218,8 @@ export async function providerExchange<T>(
             `INSERT INTO ai_provider_usage
           (id,invocation_id,reservation_id,stage,started_at,elapsed_ms,http_status,
            state,prompt_tokens,completion_tokens,reasoning_tokens,cache_read_tokens,
-           cache_write_tokens,cost_usd,upstream,model_match,generation_sha256,generation_conflict)
-          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+           cache_write_tokens,cost_usd,upstream,model_match,generation_sha256,generation_conflict,route_json)
+          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
           )
           .bind(
             crypto.randomUUID(),
@@ -229,7 +241,8 @@ export async function providerExchange<T>(
             !conflicting && generation
               ? await generationDigest(generation).catch(() => null)
               : null,
-            stage === "video" && conflicting ? 1 : null
+            conflicting ? 1 : null,
+            route.json()
           )
           .run();
         if (saved.success === false)

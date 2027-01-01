@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { encodeReferenceBrief } from "./reference-brief";
 import { captureEditStyle } from "./edit-style-template";
 import {
   buildEditPlanningContext,
@@ -9,7 +10,7 @@ import {
 } from "./edit-planning-context";
 import { editorAudioCatalog } from "./editor-audio-catalog";
 import type { Asset, EditOperation, EditProject } from "./workspace";
-import { executeAutonomousPlan } from "../src/lib/autonomous-execution";
+import { executeAutonomousPlan, preflightAutonomousPlan } from "../src/lib/autonomous-execution";
 import { normalizeVisual, visualFrame } from "./clip-visual";
 import { applyEditOperation } from "../src/lib/edit-timeline";
 
@@ -1178,5 +1179,90 @@ describe("evidence-backed auto-edit planning", () => {
       ])
     ).not.toThrow();
     expect(() => assertExecutableEditPlan([])).not.toThrow();
+  });
+});
+
+describe("active direct Library example", () => {
+  const brief = (id = "detail") => encodeReferenceBrief({
+    version: 1, source: { assetId: id, clock: "source", duration: 12 },
+    selectedAspects: ["Cut pacing"],
+  });
+  const insert: EditOperation = {
+    id: "insert", type: "broll", label: "Supporting shot", reason: "Show the detail",
+    start: 2, end: 5, targetClipIds: ["first"], confidence: 0.9,
+    intensity: "balanced", status: "proposed", parameters: { assetId: "detail", sourceIn: 5 },
+  };
+  it("keeps the active example out of both retrieval and proposal resolution", () => {
+    const { project, assets, context: before } = fixture();
+    project.referenceStyleBrief = brief();
+    const context = buildEditPlanningContext(project, assets);
+    const excerpt = before.mediaExcerpts.find(m => m.assetId === "detail")!;
+    expect(excerpt).toBeDefined();
+    for (const media of [context.libraryMedia, context.mediaExcerpts])
+      expect(media.some(row => row.assetId === "detail")).toBe(false);
+    expect(() => resolveEditPlanningReferences(
+      [{ ...insert, mediaExcerptId: excerpt.id, parameters: {} }], context, 12
+    )).toThrow(/unavailable media excerpt/);
+    for (const type of ["broll", "audio", "sound"] as const) {
+      const proposed = { ...insert, type };
+      expect(() => resolveEditPlanningReferences([proposed], context, 12)).toThrow(/reference video/);
+      expect(() => executeAutonomousPlan(project, [proposed], assets)).toThrow(/reference video/);
+    }
+    const long = "x".repeat(160);
+    project.referenceStyleBrief = brief(long);
+    const exact = buildEditPlanningContext(project, [...assets, { ...assets[1], id: long }]);
+    expect(() => resolveEditPlanningReferences([
+      { ...insert, parameters: { assetId: long + "trailing" } },
+    ], exact, 12)).toThrow(/reference video/);
+  });
+
+  it("checks cached plans before applying an earlier step or staging a new purchase", () => {
+    const { project, assets } = fixture();
+    project.referenceStyleBrief = brief();
+    const allowed = { ...insert, id: "other", parameters: { assetId: "unknown" } };
+    const seen: string[] = [];
+    expect(() => executeAutonomousPlan(project, [allowed, insert], assets,
+      () => undefined, (_, op) => seen.push(op.id))).toThrow(/reference video/);
+    expect(seen).toEqual([]);
+    const media: EditOperation = { ...allowed, parameters: { prompt: "Extra shot", mediaKind: "video" } };
+    expect(() => preflightAutonomousPlan(project, [media, insert], assets)).toThrow(/reference video/);
+    expect(project.clips.map(c => c.id)).toEqual(["first", "repeat"]);
+    expect(executeAutonomousPlan(project, [allowed], assets).clips.at(-1)?.assetId).toBe("unknown");
+  });
+
+  it("preserves deliberate manual placement and permits editing that clip, without authorizing another copy", () => {
+    const { project, assets } = fixture();
+    project.referenceStyleBrief = brief();
+    const manual = applyEditOperation(project, insert);
+    const context = buildEditPlanningContext(manual, assets);
+    expect(context.clipTargets.find(c => c.id === insert.id)?.assetId).toBe("detail");
+    expect(context.scenes.some(s => s.sources.some(x => x.clipId === insert.id))).toBe(true);
+    expect(context.mediaExcerpts.some(m => m.assetId === "detail")).toBe(false);
+    const grade: EditOperation = {
+      ...insert, id: "lift", type: "style", targetClipIds: [insert.id], parameters: { contrast: 1.04 },
+    };
+    const graded = executeAutonomousPlan(manual, [grade], assets);
+    expect(graded.clips.filter(c => c.assetId === "detail")).toMatchObject([
+      { start: 2, duration: 3, inPoint: 5, outPoint: 8, contrast: 1.04 },
+    ]);
+    const again = { ...insert, id: "copy" };
+    expect(() => executeAutonomousPlan(graded, [again], assets)).toThrow(/reference video/);
+    const cleared = { ...graded, referenceStyleBrief: undefined };
+    expect(buildEditPlanningContext(cleared, assets).mediaExcerpts.some(m => m.assetId === "detail")).toBe(true);
+    expect(executeAutonomousPlan(cleared, [again], assets).clips.filter(c => c.assetId === "detail")).toHaveLength(2);
+  });
+
+  it("never infers a restricted asset from a name, link, another account's absent ID or a script example", () => {
+    const { project, assets } = fixture();
+    for (const value of [
+      "detail", "Detail.mp4", "https://example.test/detail", brief("unrelated"),
+      brief().replace("Cut pacing", "Sentence pacing"), brief().replace("source", "other"),
+    ]) {
+      const marked = { ...project, referenceStyleBrief: value };
+      const context = buildEditPlanningContext(marked, assets);
+      expect(context.libraryMedia.some(m => m.assetId === "detail")).toBe(true);
+      expect(() => resolveEditPlanningReferences([insert], context, 12)).not.toThrow();
+      expect(executeAutonomousPlan(marked, [insert], assets).clips.at(-1)?.assetId).toBe("detail");
+    }
   });
 });

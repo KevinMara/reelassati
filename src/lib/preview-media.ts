@@ -1,4 +1,7 @@
-import type { TimelineClip } from "@contracts/workspace";
+import type { Asset, TimelineClip } from "@contracts/workspace";
+import type { PreviewCueClock } from "./timeline-playback-clock";
+import { audioBaseVolume } from "@contracts/audio-mix";
+import { catalogAttackFrame, editorAudioCatalog } from "@contracts/editor-audio-catalog";
 import { clipLaneKind, clipLaneNumber } from "@contracts/timeline-layers";
 
 const EPSILON = 0.000001;
@@ -17,6 +20,76 @@ export function previewEvaluationTime(
   return duration > 0 && time >= duration && time <= duration + frame + EPSILON
     ? Math.max(0, duration - Math.min(EPSILON, duration / 2))
     : time;
+}
+
+// Keep a muted audio-only layer loaded for subsequent edits without
+// letting its seek hold the shared speech/picture clock.
+export function silentPreviewLayer(clip: TimelineClip, asset: Asset, trackGain: number) {
+  return (asset.kind === "audio" || clip.track === "audio") &&
+    (!!clip.muted || audioBaseVolume(clip) === 0 || trackGain === 0);
+}
+
+// Keep source recordings, beds and effects with unknown attacks on the
+// normal transport. Only short measured catalog cues can be primed.
+const shortEffects = new Map(
+  editorAudioCatalog
+    .filter(item => item.duration <= 1 && catalogAttackFrame(item) !== undefined)
+    .map(item => ["builtin-audio:" + item.id, item.duration] as const)
+);
+
+export function isShortPreviewEffect(clip: TimelineClip, asset: Asset) {
+  const duration = shortEffects.get(asset.variantGroupId ?? "");
+  return duration !== undefined && asset.status === "ready" &&
+    asset.kind === "audio" && clip.track === "audio" &&
+    asset.id === clip.assetId && !clip.muted &&
+    clip.inPoint === 0 && clip.duration > 0 && clip.duration <= duration + EPSILON &&
+    (clip.speed ?? 1) === 1 &&
+    !clip.audioMix?.gainKeys?.length &&
+    (clip.fadeIn ?? 0) + (clip.fadeOut ?? 0) <= clip.duration;
+}
+
+/** A prepared effect may start between paints. Never cross a paused,
+ * blocked, sought or already-finished audition. */
+export function schedulePreviewCue(
+  clock: PreviewCueClock,
+  clip: TimelineClip,
+  play: () => void
+) {
+  const first = clock();
+  if (!first || clip.start >= first.end || clip.start - first.time > 0.1)
+    return;
+  const timer = setTimeout(() => {
+    const current = clock();
+    if (current && current.epoch === first.epoch && current.time >= clip.start &&
+        current.time < Math.min(current.end, clip.start + Math.min(0.05, clip.duration)))
+      play();
+  }, Math.max(0, Math.ceil((clip.start - first.time) * 1000)));
+  return () => clearTimeout(timer);
+}
+
+/** A just-delivered paint can still describe the last frame before a
+ * timed attack. Do not pause that same attack and launch it a second time. */
+export function previewCueInFlight(
+  clip: TimelineClip,
+  attack: { start: number; epoch: number } | undefined,
+  clock: ReturnType<PreviewCueClock>
+) {
+  return !!attack && attack.start === clip.start && clock?.epoch === attack.epoch &&
+    clock.time >= clip.start && clock.time < Math.min(clock.end, clip.start + clip.duration);
+}
+
+/** Keep the fade on its audio clock. Neither that source interval nor
+ * the timeline interval (including a shorter audition) may be extended. */
+export function previewCueTiming(
+  clip: TimelineClip,
+  time: number,
+  elapsed: number | undefined,
+  clock: ReturnType<PreviewCueClock>
+) {
+  const end = clip.start + clip.duration;
+  const position = elapsed === undefined ? time : clip.start + Math.max(0, elapsed);
+  const limit = Math.min(end, clock?.end ?? end) - Math.max(time, clock?.time ?? time);
+  return { position, remaining: Math.max(0, Math.min(end - position, limit)) };
 }
 
 export interface PreviewMediaRun {
@@ -132,11 +205,21 @@ export function nativeGraphicsAt(runs: PreviewMediaRun[], time: number) {
   return layers;
 }
 
-export function previewSourceTime(clip: TimelineClip, time: number) {
-  return (
-    clip.inPoint +
-    Math.max(0, Math.min(clip.duration, time - clip.start)) * (clip.speed ?? 1)
-  );
+export function previewSourceTime(
+  clip: TimelineClip,
+  time: number,
+  pausedTransitionRate?: number
+) {
+  const local = Math.max(0, Math.min(clip.duration, time - clip.start));
+  // A generated silent wipe has one picture per local tick. Seeking to
+  // a repeating decimal can truncate into the previous MP4 sample. Step
+  // just inside the requested picture on exact, paused frame boundaries.
+  if (
+    pausedTransitionRate && local > 0 && local < clip.duration &&
+    Math.abs(local * pausedTransitionRate - Math.round(local * pausedTransitionRate)) < 1e-7
+  )
+    return Math.min(clip.duration, local + 0.000005);
+  return clip.inPoint + local * (clip.speed ?? 1);
 }
 
 type PreviewMedia = Pick<
@@ -160,6 +243,7 @@ export function createPreviewMediaTransport(media: PreviewMedia) {
   let buffering = false;
   let speed = 1;
   let sourceTime = 0;
+  let lastSeek: number | undefined;
   let playing = false;
   let lastSyncAt = 0;
   let driftBeganAt: number | undefined;
@@ -177,12 +261,17 @@ export function createPreviewMediaTransport(media: PreviewMedia) {
       // The same instant can straddle two source frames even when the
       // decoders differ by only a few milliseconds. Honor paused positions
       // and explicit seeks exactly. Keep the running decoder's drift budget.
-      const tolerance = explicitSeek || !playing ? EPSILON : media.paused ? 0.015 : 0.25;
+      // Chromium can round twice when setting and reading currentTime.
+      // Reissuing that same request on every ready event stalls all layers.
+      const precision = lastSeek === sourceTime ? 2 * EPSILON : EPSILON;
+      const tolerance = explicitSeek || !playing ? precision : media.paused ? 0.015 : 0.25;
       if (
         (!media.seeking || !playing || explicitSeek) &&
         Math.abs(drift) > tolerance
-      )
+      ) {
+        lastSeek = sourceTime;
         media.currentTime = sourceTime;
+      }
       cued = true;
     }
     if (media.playbackRate !== speed) media.playbackRate = speed;

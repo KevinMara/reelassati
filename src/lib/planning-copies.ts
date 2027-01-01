@@ -1,4 +1,5 @@
 import type { Asset, EditProject } from "@contracts/workspace";
+import { MAX_AI_MEDIA_BYTES } from "@contracts/uploads";
 import type { UploadRequestScope } from "./platform-api";
 import { ANALYSIS_PROXY_BYTES } from "./analysis-proxy";
 import { TIMELINE_MEDIA_LIMITS } from "./timeline-media";
@@ -76,13 +77,22 @@ export function createPlanningCopies() {
       : undefined;
   }
   return {
-    remember(asset: Asset, scope: Scope, blob: Blob, duration: number) {
+    remember(
+      asset: Asset,
+      scope: Scope,
+      blob: Blob,
+      duration: number,
+      forPlanning = false
+    ) {
       if (
         asset.kind !== "video" ||
         asset.status !== "ready" ||
         !asset.createdAt ||
         !Number.isSafeInteger(asset.size) ||
-        asset.size <= TIMELINE_MEDIA_LIMITS.videoBytes ||
+        asset.size <=
+          (forPlanning
+            ? MAX_AI_MEDIA_BYTES
+            : TIMELINE_MEDIA_LIMITS.videoBytes) ||
         !asset.duration ||
         !Number.isFinite(duration) ||
         duration <= 0 ||

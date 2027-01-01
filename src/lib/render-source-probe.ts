@@ -8,6 +8,8 @@ type ProbeEngine = {
 
 export interface RenderSourceMetadata {
   hasAudio: boolean;
+  /** A freshly rendered native effect, never inferred from uploaded media. */
+  nativeTransition?: { clipId: string; frames: number; frameRate: number };
   /** False means an AV1 stream outside the verified browser decoder path. */
   av1?: false | {
     width: number; height: number; level: number; ticks: number;

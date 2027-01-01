@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
+import type { TimelineClip } from "@contracts/workspace";
+import { schedulePreviewCue } from "./preview-media";
 import { createTimelinePlaybackClock } from "./timeline-playback-clock";
 
 function setup(time = 0, duration = 20) {
@@ -24,6 +26,7 @@ function setup(time = 0, duration = 20) {
     frames,
     onTime,
     onEnd,
+    elapse(milliseconds: number) { now += milliseconds; },
     advance(milliseconds: number) {
       now += milliseconds;
       const pending = [...frames.values()];
@@ -274,5 +277,75 @@ describe("timeline playback clock", () => {
     expect(frames.size).toBe(1);
     advance(20);
     expect(onTime).toHaveBeenLastCalledWith(2.02);
+  });
+});
+
+describe("preloaded timeline cues", () => {
+  const cue = { start: 1.05, duration: .054 } as TimelineClip;
+
+  it("plays once between paints while inside the live audition", () => {
+    vi.useFakeTimers();
+    try {
+      const { clock, elapse, onTime } = setup(1);
+      const play = vi.fn();
+      clock.seek(1, 1.08);
+      clock.start();
+      schedulePreviewCue(clock.cueClock, cue, play);
+      elapse(52);
+      vi.advanceTimersByTime(52);
+      expect(play).toHaveBeenCalledTimes(1);
+      expect(onTime).not.toHaveBeenCalled();
+      elapse(60);
+      vi.advanceTimersByTime(60);
+      expect(clock.cueClock()).toBeUndefined();
+      expect(play).toHaveBeenCalledTimes(1);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it.each(["audition", "seek", "hold", "restart", "moved", "trimmed", "late", "single take"])(
+    "does not fire a pending attack after a clock change or cutoff (%s)",
+    reason => {
+      vi.useFakeTimers();
+      try {
+        const { clock, elapse } = setup(1);
+        const play = vi.fn();
+        if (reason === "audition") clock.seek(1, cue.start);
+        clock.start();
+        const cleanup = schedulePreviewCue(clock.cueClock, cue, play);
+        if (reason === "seek") clock.seek(1);
+        if (reason === "hold") { clock.setBlocked(true); clock.setBlocked(false); }
+        if (reason === "restart") { clock.stop(); clock.start(); }
+        if (reason === "moved") cleanup?.();
+        if (reason === "trimmed") clock.setDuration(cue.start);
+        if (reason === "single take")
+          clock.attachMedia({
+            currentTime: 1, readyState: 4, paused: false, seeking: false, ended: false, pause: vi.fn(),
+          }, 0);
+        elapse(reason === "late" ? 130 : 52);
+        vi.advanceTimersByTime(130);
+        expect(play).not.toHaveBeenCalled();
+      } finally { vi.useRealTimers(); }
+    }
+  );
+
+  it("rearms on resume and leaves a blocked clock disarmed", () => {
+    vi.useFakeTimers();
+    try {
+      const { clock, elapse } = setup(1);
+      const play = vi.fn();
+      expect(schedulePreviewCue(clock.cueClock, cue, play)).toBeUndefined();
+      clock.start();
+      schedulePreviewCue(clock.cueClock, cue, play);
+      clock.setBlocked(true);
+      expect(schedulePreviewCue(clock.cueClock, cue, play)).toBeUndefined();
+      elapse(1000);
+      vi.advanceTimersByTime(1000);
+      expect(play).not.toHaveBeenCalled();
+      clock.setBlocked(false);
+      schedulePreviewCue(clock.cueClock, cue, play);
+      elapse(52);
+      vi.advanceTimersByTime(52);
+      expect(play).toHaveBeenCalledTimes(1);
+    } finally { vi.useRealTimers(); }
   });
 });

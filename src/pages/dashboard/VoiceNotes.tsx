@@ -8,7 +8,7 @@ import { resolveMediaDuration } from "@/lib/media-metadata";
 import { VoiceSelector } from "@/components/studio/VoiceSelector";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import {
   AlertCircle,
   AudioLines,
@@ -39,6 +39,8 @@ import { useWorkspace } from "@/providers/workspace";
 import { quoteWorkspace } from "@/lib/quote-workspace";
 import { CREDIT_QUOTE_CHANGED, UNCONFIRMED_EDITORIAL_DELIVERY } from "@contracts/action-tariff";
 import { textAttempt } from "@/lib/text-attempt";
+import { speechCopy } from "@/lib/speech-copy";
+import { scriptOpeningNeedsReview } from "@/lib/script-visual-plan";
 import { CONTENT_LANGUAGES, localizedLanguageLabel } from "@/lib/languages";
 import { useTranslation } from "react-i18next";
 import { useFileDropZone } from "@/hooks/useFileDropZone";
@@ -128,8 +130,9 @@ function VoiceSession() {
   const [generatedScript, setGeneratedScript] = useState<ScriptDraft | null>(
     null
   );
-  const [speechText, setSpeechText] = useState(
-    requestedScript?.fullScript ?? ""
+  const heldOpening = scriptOpeningNeedsReview(requestedScript);
+  const [speechText, setSpeechText] = useState(() =>
+    heldOpening ? "" : speechCopy(requestedScript?.fullScript ?? "")
   );
   const [selectedVoice, setVoiceId] = useState<string>();
   const voiceId = selectedVoice ?? newVoiceId(capabilities.specialistModels);
@@ -947,12 +950,24 @@ function VoiceSession() {
             >
               {ui("Copy to speak")}
             </label>
+            {heldOpening && requestedScript && !speechText && (
+              <p role="status" className="mb-2 rounded-lg border border-amber-500/30 p-3 text-xs">
+                {ui("Review the generated hook, body, and ending. Check factual claims, then save the script or continue refining it.")}{" "}
+                <Link
+                  className="font-medium underline"
+                  to={"/dashboard/script?script=" + encodeURIComponent(requestedScript.id)}
+                >
+                  {ui("Script Generator")}
+                </Link>
+              </p>
+            )}
             <textarea
               id="speech-copy"
               value={speechText}
               onChange={event => {
-                if (event.target.value === speechText) return;
-                setSpeechText(event.target.value);
+                const next = speechCopy(event.target.value);
+                if (next === speechText) return;
+                setSpeechText(next);
                 invalidateVoiceAttestation();
               }}
               rows={5}

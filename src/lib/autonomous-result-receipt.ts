@@ -1,6 +1,6 @@
 import { editorReceiptUi } from "./i18n/locales/ui-editor-receipts";
 import { EDITORIAL_REPAIR_NOTES } from "@contracts/editorial-repair-notes";
-import { PAUSE_HELD, SPEECH_TRIM_HELD, VISUAL_PAUSE_HELD } from "@contracts/editor-errors";
+import { PAUSE_HELD, SPEECH_TRIM_HELD, STORY_CUT_HELD, VISUAL_PAUSE_HELD } from "@contracts/editor-errors";
 import type { AutonomousGraphicReview } from "./autonomous-execution";
 import type { EditOperation, EditProject } from "@contracts/workspace";
 import type { EditorChatMessage } from "@contracts/editor-chat";
@@ -166,7 +166,8 @@ export function autonomousResultReceipt(
   if (styleCaptions === "held")
     details.push(ui("The saved font lacks some characters. Check the caption layout before export."));
   const keptSource = Boolean(review.omittedPauses?.length || review.omittedSpeechTrims?.length ||
-    review.omittedPictureCuts?.length || review.omittedRecordingChanges?.length);
+    review.omittedPictureCuts?.length || review.omittedRecordingChanges?.length || review.heldStoryCut);
+  if (review.heldStoryCut) details.push(ui(STORY_CUT_HELD));
   if (review.omittedRecordingChanges?.length)
     details.push(ui("Kept the original sound to avoid cutting it off or masking it."));
   if (review.omittedPictureCuts?.length) details.push(ui(VISUAL_PAUSE_HELD));

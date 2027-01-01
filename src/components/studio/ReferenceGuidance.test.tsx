@@ -230,3 +230,26 @@ it("retains the original distributed sample and a late flash when only some addi
   expect(html).toContain("Visible shot 57 ");
   expect(html).not.toContain(source.assetId);
 });
+
+it("shows source shot estimates in every locale without presenting them as target timestamps", async () => {
+  const value = {
+    ...evidence, selectedAspects: ["Cut pacing"], observationSource: "insights",
+    pacingGuidance: { basis: "review-estimate", shotSeconds: { short: 3, typical: 3.5, long: 6.57 } },
+  };
+  for (const code of INTERFACE_LANGUAGE_CODES) {
+    const { ui, t, render } = await local(code);
+    const html = render(encodeReferenceBrief(value));
+    for (const key of ["Typical shot", "Short shot", "Long shot", "Refresh review", "{{credits}} credits"]) {
+      if (code !== "en") expect(ui[key], code + " " + key).toBeTruthy();
+      if (key.endsWith("shot")) expect(html, code).toContain(renderToStaticMarkup(<>{t(key)}</>));
+    }
+    expect(html).not.toContain("review-estimate");
+    if (code === "it") expect(html).toContain("6,57");
+  }
+  const { render } = await local("en");
+  for (const invalid of [
+    { ...value, selectedAspects: ["Framing and color"] },
+    { ...value, observationSource: undefined },
+    { ...value, pacingGuidance: { basis: "review-estimate", shotSeconds: { short: 3, typical: 4, long: 18 } } },
+  ]) expect(render(encodeReferenceBrief(invalid))).not.toContain("Typical shot");
+});

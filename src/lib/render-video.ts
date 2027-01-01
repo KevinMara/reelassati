@@ -300,6 +300,8 @@ async function renderVideoWithLease(
           "-i",
           rendered.filename,
           "-an",
+          "-vf",
+          `settb=1/${rendered.fps},setpts=N`,
           "-c:v",
           "libx264",
           "-preset",
@@ -345,7 +347,10 @@ async function renderVideoWithLease(
       renderProject = materialized.project;
       renderAssets = [...renderAssets, materialized.asset];
       filenames.set(materialized.asset.id, rendered.filename);
-      sourceMetadata.set(materialized.asset.id, { hasAudio: false });
+      sourceMetadata.set(materialized.asset.id, {
+        hasAudio: false,
+        nativeTransition: { clipId: recipe.key, frames: rendered.frames, frameRate: rendered.fps },
+      });
     }
     const nativeGraphics = new Map<string, RenderedNativeGraphic>();
     for (const [index, clip] of nativeClips.entries()) {

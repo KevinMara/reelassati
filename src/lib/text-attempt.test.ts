@@ -196,6 +196,53 @@ describe("cross-tab reuse of unresolved exact editorial requests", () => {
     }
   );
 
+  it("survives a hard reload after the shared window without storing script or brand content", async () => {
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    const first = await tab();
+    const open = await activate(first).textAttempt(script, scope, input, 3);
+    expect(open.savedInTab).toBe(true);
+    clock.mockReturnValue(now + 180_001);
+    const reloaded = await tab();
+    activate({ ...reloaded, storage: first.storage });
+    const replay = await reloaded.textAttempt(script, scope, input, 3);
+    expect(replay.fields).toEqual(open.fields);
+    expect(JSON.stringify([...first.storage.values])).not.toMatch(
+      /Sensitive|initial|neutral|example|brand-alpha|same-owner/
+    );
+    for (const changed of [
+      { ...scope, ownerId: "other" },
+      { ...scope, ownerEmail: "other@example.test" },
+      { ...scope, brandId: "another" },
+    ]) {
+      const next = await reloaded.textAttempt(script, changed, input, 3);
+      expect(next.fields.requestId).not.toBe(open.fields.requestId);
+    }
+    const edited = { ...input, topic: "An edited brief" };
+    const other = await reloaded.textAttempt(script, scope, edited, 3);
+    expect(other.fields.requestId).not.toBe(open.fields.requestId);
+    await replay.finish();
+    const fresh = await reloaded.textAttempt(script, scope, input, 3);
+    expect(fresh.fields.requestId).not.toBe(open.fields.requestId);
+  });
+
+  it("reports failed and silent writes without forgetting an existing request", async () => {
+    const t = await tab();
+    activate(t);
+    const set = vi.spyOn(t.storage, "setItem");
+    set.mockImplementationOnce(() => { throw new Error("Quota"); });
+    const failed = await t.textAttempt(script, scope, input, 3);
+    expect(failed.savedInTab).toBe(false);
+    set.mockImplementationOnce(() => undefined);
+    const lost = await t.textAttempt(script, scope, input, 3);
+    expect(lost.savedInTab).toBe(false);
+    const saved = await t.textAttempt(script, scope, input, 3);
+    expect(saved.savedInTab).toBe(true);
+    expect(saved.fields).toEqual(failed.fields);
+    set.mockImplementationOnce(() => { throw new Error("Quota"); });
+    expect((await t.textAttempt(script, scope, input, 3)).savedInTab).toBe(true);
+  });
+
   it("falls back to the same tab if storage or locking is blocked", async () => {
     const a = await tab();
     activate(a);

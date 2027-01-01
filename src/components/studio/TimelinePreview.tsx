@@ -7,7 +7,7 @@ import {
   type PreviewReadiness,
 } from "@/lib/preview-buffering";
 import { useUiText } from "@/lib/i18n/ui";
-import type { AttachTimelineMedia } from "@/lib/timeline-playback-clock";
+import type { AttachTimelineMedia, PreviewCueClock } from "@/lib/timeline-playback-clock";
 import { colorGradeMatrix, colorToneTable } from "@/lib/color-grade";
 import { normalizeClipColorLut } from "@contracts/color-lut";
 import { LutPreview } from "./LutPreview";
@@ -51,11 +51,16 @@ import {
 } from "@contracts/timeline-mixer";
 import {
   createPreviewMediaTransport,
+  isShortPreviewEffect,
   nativeGraphicRuns,
   nativeGraphicsAt,
+  previewCueInFlight,
+  previewCueTiming,
   previewMediaAt,
   previewMediaRuns,
   previewSourceTime,
+  schedulePreviewCue,
+  silentPreviewLayer,
   previewEvaluationTime,
 } from "@/lib/preview-media";
 
@@ -71,7 +76,10 @@ function MediaLayer({
   trackGain = 1,
   waitingForMedia = false,
   attachMedia,
+  cueClock,
   originalPicture = false,
+  transitionRate,
+  cueLeadSeconds,
   canvasColor,
 }: {
   clip: TimelineClip;
@@ -83,7 +91,10 @@ function MediaLayer({
   trackGain?: number;
   waitingForMedia?: boolean;
   attachMedia?: AttachTimelineMedia;
+  cueClock?: PreviewCueClock;
   originalPicture?: boolean;
+  transitionRate?: number;
+  cueLeadSeconds?: number;
   canvasColor?: string;
 }) {
   const ref = useRef<HTMLMediaElement | null>(null);
@@ -91,6 +102,8 @@ function MediaLayer({
   const [lutReady, setLutReady] = useState(false);
   const colorLut = normalizeClipColorLut(clip.colorLut);
   const previousSeek = useRef(seekVersion);
+  const attack = useRef<{ start: number; at: number; epoch: number } | undefined>(undefined);
+  const primed = useRef<TimelineClip | undefined>(undefined);
   const transportRef = useRef<
     ReturnType<typeof createPreviewMediaTransport> | undefined
   >(undefined);
@@ -124,15 +137,35 @@ function MediaLayer({
     };
   }, []);
   const elapsed = time - clip.start;
+  const effect = !!cueClock && isShortPreviewEffect(clip, asset);
   useLayoutEffect(() => {
     const media = ref.current;
     if (!media) return;
     const forceSeek = previousSeek.current !== seekVersion;
     previousSeek.current = seekVersion;
-    const sync = () => {
-      const sourceTime = previewSourceTime(clip, time);
-      const mix = audioMixAt(clip, time, trackGain);
-      if (playing && !gainRef.current && typeof AudioContext !== "undefined") {
+    const ready = media.readyState >= 3 && !media.seeking;
+    // At 30 Hz a first paint may already be past the loudest sample.
+    // A real playback crossing can start its ready cue from the preloaded
+    // head. A seek or a new placement must use the requested source time.
+    const start = playing && !forceSeek && !waitingForMedia && effect && ready &&
+      primed.current?.id === clip.id && primed.current.start === clip.start &&
+      time >= clip.start && time - clip.start < 0.05;
+    const prepare = effect && ready && !waitingForMedia &&
+      cueLeadSeconds !== undefined && cueLeadSeconds > 0 && cueLeadSeconds <= 0.1;
+    primed.current = prepare ? clip : undefined;
+    const fired = prepare && !forceSeek && !media.paused &&
+      previewCueInFlight(clip, attack.current, cueClock?.());
+    if (!effect || forceSeek || waitingForMedia || (!playing && !fired) ||
+        attack.current?.start !== clip.start)
+      attack.current = undefined;
+    const sync = (fire = false) => {
+      const run = fire || playing;
+      // A paused repaint can arrive after the audition gate closed.
+      // Keep it closed until actual playback resumes.
+      const pausedCue = effect && !run;
+      const sample = start || fire ? clip.start : time;
+      const sourceTime = previewSourceTime(clip, sample, playing ? undefined : transitionRate);
+      if (run && !gainRef.current && typeof AudioContext !== "undefined") {
         try {
           previewAudioContext ??= new AudioContext();
           const pan = previewAudioContext.createStereoPanner();
@@ -152,29 +185,54 @@ function MediaLayer({
         media.volume = 1;
         const gain = gainRef.current.gain.gain;
         const now = previewAudioContext.currentTime;
+        // The fades belong to the same audio sample clock as the attack.
+        // Re-evaluating them at the next paint could restart the fade or
+        // move a short, user-trimmed endpoint into the next transient.
+        const current = run && effect ? cueClock?.() : undefined;
+        if (current && !waitingForMedia && sample === clip.start && !attack.current)
+          attack.current = { start: clip.start, at: now, epoch: current.epoch };
+        const { position, remaining } = run && effect
+          ? previewCueTiming(clip, time,
+              attack.current ? now - attack.current.at : undefined, current)
+          : { position: sample, remaining: Infinity };
+        const mix = audioMixAt(clip, position, trackGain);
         gain.cancelScheduledValues(now);
-        gain.setValueAtTime(mix.gain, now);
+        gain.setValueAtTime(pausedCue ? 0 : mix.gain, now);
         gainRef.current.pan.pan.setValueAtTime(mix.pan, now);
-        if (playing)
-          for (const point of audioMixAutomation(clip, time, trackGain).slice(
+        if (run)
+          for (const point of audioMixAutomation(clip, position, trackGain).slice(
             1
           ))
-            gain.linearRampToValueAtTime(point.gain, now + point.after);
-        if (playing) void previewAudioContext?.resume().catch(() => undefined);
-      } else media.volume = Math.min(1, mix.gain);
-      media.muted = !active || !!clip.muted || waitingForMedia;
+            if (point.after <= remaining)
+              gain.linearRampToValueAtTime(point.gain, now + point.after);
+        // An explicitly shortened sound must stop at its real edge even
+        // when the next animation frame arrives late.
+        if (run && effect) gain.setValueAtTime(0, now + remaining);
+        if (run) void previewAudioContext?.resume().catch(() => undefined);
+      } else media.volume = Math.min(1, audioMixAt(clip, sample, trackGain).gain);
+      media.muted = pausedCue || (!active && !fire) || !!clip.muted || waitingForMedia;
       transportRef.current?.sync(
         sourceTime,
         clip.speed ?? 1,
-        playing && !media.error,
+        run && !media.error,
         forceSeek,
         waitingForMedia,
         !!attachMedia
       );
     };
-    sync();
-    media.addEventListener("loadedmetadata", sync);
-    return () => media.removeEventListener("loadedmetadata", sync);
+    const load = () => sync(fired);
+    load();
+    media.addEventListener("loadedmetadata", load);
+    const cancelCue = prepare && !fired && cueClock
+      ? schedulePreviewCue(cueClock, clip, () => {
+          if (media.paused && !media.seeking && media.readyState >= 3)
+            sync(true);
+        })
+      : undefined;
+    return () => {
+      cancelCue?.();
+      media.removeEventListener("loadedmetadata", load);
+    };
   }, [
     clip,
     time,
@@ -182,9 +240,13 @@ function MediaLayer({
     active,
     seekVersion,
     trackGain,
+    cueLeadSeconds,
+    transitionRate,
     asset.url,
+    effect,
     waitingForMedia,
     attachMedia,
+    cueClock,
   ]);
   useLayoutEffect(() => {
     if (playing && active && ref.current && attachMedia)
@@ -292,7 +354,7 @@ function MediaLayer({
           ref.current = el;
         }}
         src={asset.url}
-        muted={!active || !!clip.muted}
+        muted={!active || !!clip.muted || (effect && !playing)}
         preload="auto"
       />
     );
@@ -378,6 +440,7 @@ export function TimelinePreview({
   onClipAction,
   onBufferingChange,
   attachMedia,
+  cueClock,
   onCanvasFit,
 }: {
   project: EditProject;
@@ -391,6 +454,7 @@ export function TimelinePreview({
   onPosterRetry?(): void;
   onBufferingChange?(blocked: boolean): void;
   attachMedia?: AttachTimelineMedia;
+  cueClock?: PreviewCueClock;
   onCanvasFit?(size: {
     width: number;
     height: number;
@@ -528,6 +592,11 @@ export function TimelinePreview({
   const mediaRuns = useMemo(
     () => poster ? [] : previewMediaRuns(effectiveClips),
     [effectiveClips, poster]
+  );
+  // Muting one slice must not stop a continuous decoder between audible slices.
+  const continuousRuns = useMemo(
+    () => new Set(mediaRuns.filter(run => run.clips.length > 1).map(run => run.key)),
+    [mediaRuns]
   );
   const graphicRuns = useMemo(
     () => poster ? [] : nativeGraphicRuns(effectiveClips),
@@ -829,26 +898,35 @@ export function TimelinePreview({
                 />
               );
             const asset = assets.find(a => a.id === clip.assetId);
-            return asset && !(poster && asset.kind === "audio") ? (
+            if (!asset || (poster && asset.kind === "audio")) return null;
+            const trackGain = timelineTrackGain(project, clip);
+            const layerClock = sourceProject.clips.length > 1 && !continuousRuns.has(key)
+              ? cueClock : undefined;
+            const enabled = !layerClock || !silentPreviewLayer(clip, asset, trackGain);
+            return (
               <MediaLayer
                 key={`${project.id}:${key}:${asset.url}:${asset.kind}`}
                 clip={clip}
                 asset={asset}
-                time={mediaActive ? time : clip.start}
-                playing={playing && mediaActive && !nativePreview.blocked}
+                time={mediaActive && enabled ? time : clip.start}
+                cueLeadSeconds={layerClock && !mediaActive && enabled && playing && !nativePreview.blocked
+                  ? clip.start - time : undefined}
+                playing={enabled && playing && mediaActive && !nativePreview.blocked}
                 waitingForMedia={shownReadiness !== "ready"}
+                cueClock={layerClock}
                 attachMedia={mediaActive && project.clips.length === 1 &&
                   sourceProject.clips.length === 1 && clip.start === 0 &&
                   clip.duration === project.duration && (clip.speed ?? 1) === 1 &&
                   (asset.kind === "video" || asset.kind === "audio")
                   ? attachMedia : undefined}
-                active={mediaActive}
+                active={enabled && mediaActive}
                 seekVersion={seekVersion}
                 originalPicture={peek.active && mediaActive && clip.id === selectedClipId}
                 canvasColor={clip.track === "video" ? canvasColor : undefined}
-                trackGain={timelineTrackGain(project, clip)}
+                transitionRate={nativePreview.renderIds.has(clip.id) ? (sourceProject.frameRate ?? 30) : undefined}
+                trackGain={trackGain}
               />
-            ) : null;
+            );
           })}
           {shownReadiness !== "ready" &&
             (playing ||

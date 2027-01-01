@@ -1,15 +1,64 @@
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
+import {
+  meteredModel,
+  meteredRoles,
+  readMeterRoute,
+} from "./provider-usage-route";
+import { meteredUpstream, type ProviderStage } from "./provider-usage";
+import type { AiOperation } from "../contracts/compliance";
 import type { BillingEnvironment } from "./billing";
 
 // Read only the authenticated operator's own physical requests. Do not fetch
 // prompt bodies, ledger metadata, asset references or raw upstream handles.
+// Match the AI categories in the billing history. Other ledger events such
+// as allowance adjustments, purchased packs and renewals are not inference.
+const categories = [
+  "analysis",
+  "edit-plan",
+  "script",
+  "image",
+  "video",
+  "audio",
+  "speech",
+  "transcription",
+  "trend-research",
+];
+const linkedCall = `
+  SELECT 1 FROM ai_provider_usage a
+  JOIN ai_invocations b ON b.id=a.invocation_id AND b.provider='OpenRouter'
+  WHERE a.reservation_id=c.id AND b.owner_email=c.owner_email`;
+
+// Read both bounded windows in one statement. The existence probes use the
+// reservation index over all retained calls, independently of the call cap.
 const select = `
-SELECT u.id, u.invocation_id, u.started_at, u.stage, u.state, u.http_status,
+WITH recent_calls AS (
+  SELECT u.id AS call_key, NULL AS debit_key, u.started_at AS stamp
+  FROM ai_provider_usage u
+  JOIN ai_invocations i ON i.id = u.invocation_id AND i.provider = 'OpenRouter'
+  WHERE i.owner_email = ? AND u.started_at >= ? AND u.started_at < ?
+  ORDER BY u.started_at DESC, u.id DESC LIMIT ?
+), recent_debits AS (
+  SELECT NULL AS call_key, id AS debit_key, created_at AS stamp
+  FROM credit_ledger
+  WHERE owner_email = ? AND created_at >= ? AND created_at < ?
+    AND amount < 0 AND category IN (${categories.map(() => "?").join(",")})
+  ORDER BY created_at DESC, id DESC LIMIT ?
+), entries AS (
+  SELECT * FROM recent_calls UNION ALL SELECT * FROM recent_debits
+)
+SELECT e.debit_key,
+ CASE WHEN e.debit_key IS NULL THEN NULL
+      WHEN EXISTS(${linkedCall} AND a.started_at >= ? AND a.started_at < ?) THEN 'in-window'
+      WHEN EXISTS(${linkedCall}) THEN 'outside-window'
+      ELSE 'absent'
+ END AS linkage,
+ u.id, u.invocation_id, u.started_at, u.stage, u.state, u.http_status,
  u.elapsed_ms, u.upstream, u.prompt_tokens, u.completion_tokens,
  u.cache_read_tokens, u.cache_write_tokens, u.reasoning_tokens,
  u.model_match, u.generation_sha256, u.generation_conflict, u.cost_usd,
- i.model, i.status AS outcome,
+ CASE WHEN length(u.route_json) <= 1536 THEN u.route_json END AS route_json,
+ i.model, i.purpose, i.status AS outcome,
  CASE WHEN u.reservation_id IS NULL THEN 0 ELSE 1 END AS claimed,
  c.id AS ledger_id, c.status AS settlement, c.category, c.amount,
  c.applied, c.included_amount, c.topup_amount,
@@ -19,11 +68,11 @@ SELECT u.id, u.invocation_id, u.started_at, u.stage, u.state, u.http_status,
           AND json_extract(c.metadata_json,'$.workspaceSha256') NOT GLOB '*[^a-f0-9]*' THEN 'other'
    END
  END AS workspace
-FROM ai_provider_usage u
-JOIN ai_invocations i ON i.id = u.invocation_id AND i.provider = 'OpenRouter'
-LEFT JOIN credit_ledger c ON c.id = u.reservation_id AND c.owner_email = i.owner_email
-WHERE i.owner_email = ? AND u.started_at >= ? AND u.started_at < ?
-ORDER BY u.started_at DESC, u.id DESC LIMIT ?`;
+FROM entries e
+LEFT JOIN ai_provider_usage u ON u.id = e.call_key
+LEFT JOIN ai_invocations i ON i.id = u.invocation_id
+LEFT JOIN credit_ledger c ON c.id = COALESCE(e.debit_key,u.reservation_id) AND c.owner_email = ?
+ORDER BY e.stamp DESC, e.call_key DESC, e.debit_key DESC`;
 
 const ref = (id: string) => bytesToHex(sha256(utf8ToBytes(id)));
 const number = (v: unknown) =>
@@ -31,8 +80,36 @@ const number = (v: unknown) =>
 const debit = (v: unknown) =>
   typeof v === "number" && Number.isSafeInteger(v) && v <= 0 ? -v : null;
 const roundUsd = (value: number) => Math.round(value * 1e12) / 1e12;
-const code = (v: unknown) =>
-  typeof v === "string" && /^[a-z0-9][a-z0-9._:/ -]{0,95}$/i.test(v) ? v : null;
+const code = (v: unknown, values: readonly string[]) =>
+  typeof v === "string" && values.includes(v) ? v : null;
+const stages = [
+  ...meteredRoles,
+  "legacy",
+  "image",
+  "video",
+  "transcribe",
+  "speak",
+  "voice-preview",
+  "effects",
+  "music",
+  "trend-search",
+  "trend-synthesis",
+  "repair",
+] satisfies ProviderStage[];
+const operations = [
+  "script-generation",
+  "edit-planning",
+  "video-analysis",
+  "transcription",
+  "speech-synthesis",
+  "audio-generation",
+  "image-generation",
+  "video-generation",
+  "trend-research",
+  "support-assistance",
+  "publication-marking",
+  "timeline-render",
+] satisfies AiOperation[];
 const digest = (v: unknown) =>
   typeof v === "string" && /^[a-f0-9]{64}$/.test(v) ? v : null;
 const limit = 2000;
@@ -60,7 +137,7 @@ function ledger(row: Row) {
       : "unconfirmed";
   return {
     receiptSha256: ref(row.ledger_id!),
-    category: code(row.category),
+    category: code(row.category, categories),
     workspace:
       row.workspace === "current" || row.workspace === "other"
         ? row.workspace
@@ -69,6 +146,56 @@ function ledger(row: Row) {
     credits: state === "unconfirmed" ? null : amount,
     included: state === "unconfirmed" ? null : included,
     topUp: state === "unconfirmed" ? null : topUp,
+  };
+}
+
+// These are reservations *created* during the interval and their current
+// states. A released hold is not a debit. Only settled, applied, internally
+// consistent splits count. Never assign a model or cost to an absent call.
+function ledgerWindow(rows: Row[]) {
+  const clipped = rows.length > limit;
+  const entries = rows.slice(0, limit).map(row => ({
+    ...ledger(row),
+    linkage: row.linkage,
+  }));
+  const settled = entries.filter(r => r.state === "settled");
+  const withoutCall = settled.filter(r => r.linkage === "absent");
+  const summary = (s: typeof entries) => ({
+    count: s.length,
+    credits: s.reduce((sum, r) => sum + (r.credits ?? 0), 0),
+  });
+  return {
+    basis: "ai-reservations-created-utc",
+    maximumReservations: limit,
+    truncated: clipped,
+    totals: clipped
+      ? null
+      : {
+          settled: {
+            ...summary(settled),
+            included: settled.reduce((sum, r) => sum + (r.included ?? 0), 0),
+            topUp: settled.reduce((sum, r) => sum + (r.topUp ?? 0), 0),
+          },
+          settledWithCallInWindow: summary(
+            settled.filter(r => r.linkage === "in-window")
+          ),
+          settledWithCallOutsideOnly: summary(
+            settled.filter(r => r.linkage === "outside-window")
+          ),
+          settledWithoutRecordedCall: summary(withoutCall),
+          held: summary(entries.filter(r => r.state === "reserved")),
+          releasedCount: entries.filter(r => r.state === "released").length,
+          unconfirmedCount: entries.filter(r => r.state === "unconfirmed")
+            .length,
+        },
+    unlinkedSettlements: clipped
+      ? null
+      : withoutCall.map(({ receiptSha256, category, workspace, credits }) => ({
+          receiptSha256,
+          category,
+          workspace,
+          credits,
+        })),
   };
 }
 
@@ -85,25 +212,45 @@ export async function operatorUsageReport(
     since = new Date(now.getTime() - 7 * 86400000).toISOString();
   const snapshot = await db
     .prepare(select)
-    .bind(workspaceDigest, email, since, until, limit + 1)
+    .bind(
+      email,
+      since,
+      until,
+      limit + 1,
+      email,
+      since,
+      until,
+      ...categories,
+      limit + 1,
+      since,
+      until,
+      workspaceDigest,
+      email
+    )
     .all<Row>();
   if (snapshot.success === false || !Array.isArray(snapshot.results))
     throw new Error("Usage unavailable");
-  const rows = snapshot.results.slice(0, limit);
+  const attempts = snapshot.results.filter(row => row.debit_key === null);
+  const debits = snapshot.results.filter(row => row.debit_key !== null);
+  const rows = attempts.slice(0, limit);
   const paid = new Map<string, ReturnType<typeof ledger>>();
   const calls = rows.map(r => {
     if (r.ledger_id && !paid.has(r.ledger_id)) paid.set(r.ledger_id, ledger(r));
     return {
       callSha256: ref(r.id),
       invocationSha256: ref(r.invocation_id),
-      utc: r.started_at,
-      stage: code(r.stage),
-      delivery: code(r.state),
+      utc: /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(r.started_at)
+        ? r.started_at
+        : null,
+      operation: code(r.purpose, operations),
+      stage: code(r.stage, stages),
+      routing: readMeterRoute(r.route_json),
+      delivery: code(r.state, ["failed", "received", "invoiced"]),
       http: number(r.http_status),
       elapsedMs: number(r.elapsed_ms),
-      invocationState: code(r.outcome),
-      requestedModel: code(r.model),
-      upstream: code(r.upstream),
+      invocationState: code(r.outcome, ["in_progress", "completed", "failed"]),
+      requestedModel: meteredModel(r.model),
+      upstream: meteredUpstream(r.upstream),
       modelMatched:
         r.model_match === 1 ? true : r.model_match === 0 ? false : null,
       reportedUsd: number(r.cost_usd),
@@ -148,7 +295,8 @@ export async function operatorUsageReport(
     since,
     untilExclusive: until,
     maximumCalls: limit,
-    truncated: snapshot.results.length > limit,
+    truncated: attempts.length > limit,
+    ledgerWindow: ledgerWindow(debits),
     totals: {
       physicalRequests: calls.length,
       distinctInvocations: new Set(calls.map(c => c.invocationSha256)).size,
@@ -171,6 +319,9 @@ export async function operatorUsageReport(
     },
     interpretation: [
       "Most recent recorded OpenRouter calls in this interval across the operator's own account. Missing records cannot be counted.",
+      "requestedModel identifies the invocation. routing.role identifies the chat dispatch, including repairs. routing.request records selected fields sent to the endpoint. routing.reported is response metadata. A request does not prove which settings a provider honored. Null means missing or unverified.",
+      "ledgerWindow covers AI debit reservations created in the interval, by current status. It is an independent check. Do not add these credits to the call-linked totals. Its totals are unavailable if its own window is clipped.",
+      "A settlement without a recorded call has no retained OpenRouter request linked to this account and receipt at any date. This alone cannot establish missing inference, provider cost or an incorrect charge.",
       "USD is a subtotal of reported inference costs, excluding conflicting invoices and funding fees. A missing cost is unknown.",
       "Credits are counted once per linked receipt in this file. Overlapping time windows or late updates can repeat a receipt.",
       "Released reservations do not imply free inference. Receipt status and invocation status do not prove a delivered edit.",

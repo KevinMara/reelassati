@@ -1,4 +1,5 @@
 import { VOICE_UNAVAILABLE } from "./editor-voice-review";
+import { PLANNING_REVIEW_CHANGED } from "./planning-review";
 import { v5 as uuidv5 } from "uuid";
 import { MUTE_RANGE_ERROR, MUTE_REOPEN } from "./timed-mute";
 import { exactProblems } from "./literal-command";
@@ -82,6 +83,11 @@ export const EDITOR_CHAT_SAVE_LIMIT =
   "You reached the saved chat limit. Shorten your text or references, or finish pending edits.";
 export const SAVED_SHOT_UNAVAILABLE =
   "The saved video couldn’t be used for this shot. To use existing footage, turn off new images and videos in Specs. A new plan may cost credits.";
+export const GRADE_FRAME_OFFER =
+  "The footage exceeds the review limit. Use frames from this range to adjust color.";
+
+export const STORY_CUT_HELD =
+  "Skipped a cut to protect a key moment.";
 export const VISUAL_PAUSE_HELD =
   "Kept the shot to preserve on-screen text or a demonstration.";
 export const PAUSE_HELD =
@@ -93,10 +99,13 @@ export const EDIT_PLAN_CUT_SHORT =
 
 export const EDIT_WORKSPACE_CHANGED =
   "Your account or brand changed before the edit started. Reopen the intended workspace.";
+export { PLANNING_REVIEW_CHANGED };
+export const REVIEW_INCOMPLETE =
+  "The video review is incomplete. Please refresh before analyzing again.";
 
 /** Public copy is deliberately separate from provider diagnostics and receipts.
  * Also accepts persisted errors, so older conversations no longer expose internals. */
-export function editorFailureMessage(error: unknown): string {
+export function editorFailureMessage(error: unknown, translate?: (key: string) => string): string {
   const row =
     error && typeof error === "object"
       ? (error as {
@@ -118,12 +127,14 @@ export function editorFailureMessage(error: unknown): string {
   const publicMessages = [
     MUTE_RANGE_ERROR, MUTE_REOPEN, missingClipSelection, EDITOR_CHAT_SAVE_LIMIT,
     CREDIT_QUOTE_CHANGED, REVISION_CONFLICT, VOICE_UNAVAILABLE, EDIT_WORKSPACE_CHANGED,
+    PLANNING_REVIEW_CHANGED, REVIEW_INCOMPLETE,
     PICTURE_SIZE_MISMATCH,
     EDIT_PLAN_CUT_SHORT, REFERENCE_UNAVAILABLE, ORIGINAL_CLIP_LOCKED,
     ...Object.values(exactProblems),
     "This change needs an explicit timeline decision.",
     "The sampled frames did not cover this timeline. Retry with full video.",
     PAUSE_HELD,
+    STORY_CUT_HELD,
     VISUAL_PAUSE_HELD,
     SAVED_SHOT_UNAVAILABLE,
     SPEECH_TRIM_HELD,
@@ -144,6 +155,12 @@ export function editorFailureMessage(error: unknown): string {
     return REFERENCE_UNAVAILABLE;
   if (publicMessages.includes(text) || isVideoReviewFailureMessage(text))
     return text;
+  // Some browser-side guards throw the translated notice. Compare only
+  // exact public strings, then persist the language-independent key.
+  if (translate && text && row?.status === undefined && !row?.reason) {
+    const key = publicMessages.find(message => translate(message) === text);
+    if (key) return key;
+  }
   const delivery = editDeliveryIssue(row?.deliveryIssue);
   if (delivery && ["fetch", "interrupted", "empty", "incomplete"].includes(delivery))
     return "The edit result didn't arrive. Check your connection and reopen the project before trying again.";

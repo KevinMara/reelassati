@@ -21,6 +21,7 @@ import { buildEditorialSpeechEvidence } from "./editorial-evidence";
 import { planningCues, planningSpeech } from "./planning-speech";
 import { editPlanningMedia } from "./edit-planning-media";
 import { editStyleSourceAssetIds } from "./edit-style-template";
+import { referenceOnlyVideo } from "./reference-brief";
 import { editSourceAssetIds } from "./media-attribution";
 import { effectiveTimelineClips } from "./timeline-mixer";
 import {
@@ -175,11 +176,13 @@ export function buildEditPlanningContext(
       },
     ];
   });
+  const referenceOnlyId = referenceOnlyVideo(project, assets);
   const styleSources = editStyleSourceAssetIds(project.editStyleTemplate);
   const targetSources = editSourceAssetIds(project);
   const libraryMedia = editPlanningMedia(
     [
-      ...assets.filter(asset => !styleSources.has(asset.id) || targetSources.has(asset.id)),
+      ...assets.filter(asset => asset.id !== referenceOnlyId &&
+        (!styleSources.has(asset.id) || targetSources.has(asset.id))),
       ...sharedCatalogPlanningAssets(sharedCatalog),
     ],
     [...projects, project]
@@ -241,6 +244,7 @@ export function buildEditPlanningContext(
     ...(reviewClips.length ? { multilingualClips: reviewClips } : {}),
     scenes,
     graphicLayout: graphicPlanningSpace(project, assets, scenes),
+    ...(referenceOnlyId ? { referenceOnlyId } : {}),
     libraryMedia,
     mediaExcerpts,
     catalogColorLooks: catalogColorLutCandidates(sharedCatalog),
@@ -381,6 +385,12 @@ export function resolveEditPlanningReferences(
         ([key, value]) => value !== null || key === "colorLut"
       )
     );
+    // The brief can still identify a reference even though it is absent
+    // from libraryMedia. Check the same ID the operation mapper would sign.
+    if (context.referenceOnlyId && typeof parameters.assetId === "string" &&
+        parameters.assetId.slice(0, 160) === context.referenceOnlyId &&
+        ["broll", "sound", "audio"].includes(String(operation.type)))
+      invalid("reference_conflict", "A reference video cannot be inserted as supporting media.");
     // Only the compiler may supply the measured graphic-sync point.
     delete parameters.syncGraphicSourceTime;
     delete parameters.replacementCue;

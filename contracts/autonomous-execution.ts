@@ -4,6 +4,7 @@ import type {
   EditProject,
   TimelineClip,
 } from "./workspace";
+import { referenceOnlyVideo } from "./reference-brief";
 import { applyEditOperation } from "./edit-timeline";
 import { attachAnswerCard, attachReplacement } from "./replacement-cues";
 import { assertSupportingMedia } from "./supporting-media";
@@ -166,6 +167,7 @@ export interface AutonomousGraphicReview {
   /** Client-side source audio checks may withhold proposed pause removals. */
   omittedPauses?: string[];
   omittedPictureCuts?: string[];
+  heldStoryCut?: boolean;
   omittedSpeechTrims?: string[];
   omittedRecordingChanges?: string[];
   omitted: AutonomousGraphicDecision[];
@@ -747,6 +749,19 @@ export function executeAutonomousPlan(
   checkpoint: () => void = () => undefined,
   onStep?: (project: EditProject, operation: EditOperation) => void
 ): EditProject {
+  // Recheck older or cached proposals before any timeline step. A manual
+  // placement is separate and does not approve more copies of the example.
+  const referenceOnlyId = referenceOnlyVideo(project, assets);
+  if (referenceOnlyId) {
+    const index = operations.findIndex(op =>
+      (op.type === "broll" || op.type === "sound" || op.type === "audio") &&
+      op.parameters?.assetId === referenceOnlyId);
+    if (index >= 0)
+      throw new EditPlanValidationError(
+        "reference_conflict", "A reference video cannot be inserted as supporting media.",
+        index, operations[index].type
+      );
+  }
   assertAutonomousTrimSemantics(project, operations);
   operations.forEach(assertDeclaredScaleMotion);
   let working = structuredClone(project);

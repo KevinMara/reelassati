@@ -5,7 +5,7 @@ import { audioProviderPolicy, specialistModels, specialistRoute, type Specialist
 import { readEditorialDirection, type EditorialDirection } from "../contracts/editorial-direction";
 import { exportRevision } from "../contracts/export-review";
 import { chatInputDigest, mediaBase64, mediaURL, type MediaURL, sendMediaJson, wavData, withWavBytes } from "./inline-media";
-import { PLAN_REVIEW, PLAN_REVIEW_MAX, readPlanReview, REVIEW_REQUEST_TYPE } from "../contracts/planning-review";
+import { PLAN_REVIEW, PLAN_REVIEW_MAX, PLANNING_REVIEW_CHANGED, readPlanReview, REVIEW_REQUEST_TYPE } from "../contracts/planning-review";
 import { excludesNewMedia, GENERATION_CHOICE, needsSupportingGeneration, NO_GENERATION, STOCK_OFF } from "../contracts/auto-media-choice";
 import { verifiedPlanningMovie, type ReviewedMovie } from "./planning-review";
 import {
@@ -41,7 +41,7 @@ import { guardEndingOffer } from "./ending-offer";
 import { selectedEndingOffer } from "../contracts/ending-offer";
 import { reviewedDialogueForPlan, REVIEWED_DIALOGUE_GUIDANCE } from "../contracts/reviewed-dialogue";
 import { reconcileSourceAnalyses, reviewSubmission, unverifiedCopyGuidance } from "./source-analysis";
-import { analysisEvidenceKey, analysisReceiptKey, analysisSourceKey, type SourceAnalysis } from "../contracts/source-analysis";
+import { analysisEvidenceKey, analysisReceiptKey, analysisSourceKey, analysisSourceVersion, type SourceAnalysis } from "../contracts/source-analysis";
 import { analyzerInput, directAnalyzerDigest, savedAnalyzerReturn } from "../contracts/analyzer-return";
 import { analyzerSelection, assertAnalyzerOperations, assertAnalyzerPreparation } from "../contracts/analyzer-selection";
 import { automaticCatalogQuery, canAuthorizeGraphics, DETECT_ENDING, OPEN_DURATION } from "../contracts/automatic-direction";
@@ -49,6 +49,9 @@ import {
   compileGradeOnly, gradeOnlyContext, gradeOnlyScope, GRADE_ONLY_DIRECTION,
 } from "./grade-only-plan";
 import { planningEvidence, type SourceEvidence } from "../contracts/edit-decision-evidence";
+import { storyCutHolds, type StoryHold } from "../contracts/story-moments";
+import { gradePictures, GRADE_FRAME_VERSION } from "../contracts/grade-frames";
+import { effectiveTimelineClips } from "../contracts/timeline-mixer";
 import { demonstrationInset } from "../contracts/demonstration-inset";
 import { demonstrationFocus, FOCUS_NOTE } from "../contracts/demonstration-focus";
 import { CAMERA_CONTINUITY_NOTE, settleAutomaticPush } from "../contracts/automatic-push";
@@ -143,8 +146,8 @@ import {
 import { assertPlannedAutonomousComposition, trimPreservesTimelineClock } from "../contracts/autonomous-operation-order";
 import { AUTO_EDIT_DETAIL_LIMIT } from "../contracts/editor-chat";
 import { guidedPriceTopic, SUPPORT_DIRECTION, supportExcerpt } from "./support-guidance";
-import { hasPaidTrendSignal, cleanGeneratedTags, copyLanguage, usableCaption, usableScript, COPY_DIRECTION, SCRIPT_DIRECTION, RESEARCH_DIRECTION } from "./editorial-text";
-import { acceptsActionPrice, canonicalActionPath, CREDIT_QUOTE_CHANGED, INCOMPLETE_EDITORIAL_TEXT } from "../contracts/action-tariff";
+import { hasPaidTrendSignal, cleanGeneratedTags, copyLanguage, usableCaption, chosenScriptCopy, COPY_DIRECTION, SCRIPT_DIRECTION, RESEARCH_DIRECTION } from "./editorial-text";
+import { acceptsActionPrice, canonicalActionPath, CREDIT_QUOTE_CHANGED, INCOMPLETE_EDITORIAL_TEXT, SCRIPT_COPY_CONFLICT } from "../contracts/action-tariff";
 import { editPlanningCredits, smallRevision, REVISION_CONFLICT } from "../contracts/revision-tariff";
 import { needsRevisionPicture, revisionPacket, SINGLE_EDIT_PROMPT } from "./revision-packet";
 import {
@@ -211,7 +214,7 @@ import {
   type AutonomousReviewOrigin,
 } from "../contracts/analyzer-report";
 import { acceptsAnalysisCheckpoint, type AnalysisCheckpoint } from "../contracts/analyzer-checkpoint";
-import { fileAnalysis, storedAnalysisSource } from "./file-analysis";
+import { fileAnalysis, firstLayoutReview, storedAnalysisSource } from "./file-analysis";
 import {
   runPaidMediaRequest,
   type PaidMediaRequestControl,
@@ -231,7 +234,7 @@ import {
   cancelAnalyzerCredits,
   analyzerOperationKey,
 } from "./analyzer-credit-recovery";
-import { ANALYZER_STREAM_TYPE } from "../contracts/analyzer-transport";
+import { ANALYZER_DEADLINE_MS, ANALYZER_STREAM_TYPE } from "../contracts/analyzer-transport";
 import {
   normalizeVideoInsights,
   clampVideoSourceEnd,
@@ -965,7 +968,7 @@ function capabilities(
     editPlanTransportVersion: "foreground-v1",
     reviewedDialogueVersion: "text-v1",
     timedFramePlanningVersion: "frames-v1",
-    ...(specialist ? { specialistModels: true, planningReviewVersion:PLAN_REVIEW } : {}),
+    ...(specialist ? { specialistModels: true, planningReviewVersion:PLAN_REVIEW, gradeFrameVersion:GRADE_FRAME_VERSION } : {}),
     generationChoiceVersion: GENERATION_CHOICE,
     editingModel: executionModel(specialist),
     editStyleTemplates: true,
@@ -1313,7 +1316,7 @@ async function initializeSchema(env: SitesEnvironment, attempt?: ApiAttempt): Pr
 // Only source-controlled table, column and type literals enter migration SQL.
 // Concurrent cold requests can both see a missing column before either ALTER.
 const schemaAdditions = {
-  ai_provider_usage: { generation_sha256: "TEXT", generation_conflict: "INTEGER" },
+  ai_provider_usage: { generation_sha256: "TEXT", generation_conflict: "INTEGER", route_json: "TEXT" },
   style_preview_renders: { percent: "INTEGER" },
   assets: { brand_id: "TEXT NOT NULL DEFAULT 'default'" },
   generation_jobs: {
@@ -4550,7 +4553,7 @@ async function chatJson(
       userContent.some(part => part?.type === "video_url");
     const stage: ProviderStage = dispatch?.repair ? "repair" : route ? role : "legacy";
     const payload = await providerExchange(env.DB, invocation, stage,
-      dispatch?.reservationId ?? analysisControl?.reservationId, async (send, observe) => {
+      dispatch?.reservationId ?? analysisControl?.reservationId, async (send, observe, meter) => {
         const response = await sendMediaJson(
           send,
           `${useKimiSubscription ? KIMI_CODE_BASE : OPENROUTER_BASE}/chat/completions`,
@@ -4560,7 +4563,7 @@ async function chatJson(
             headers: useKimiSubscription
               ? kimiCodeHeaders(env)
               : openRouterHeaders(env, nativeK3Video),
-            body: {
+            body: meter({
               ...(route ? {} : { model: selectedModel }),
               messages: [
                 {
@@ -4618,7 +4621,7 @@ async function chatJson(
               ...(analysisControl ? { stream: true } : {}),
               ...(!route && (analysisControl || editing) ? { reasoning: { effort } } : {}),
               ...(maxOutputTokens || route ? { max_tokens: maxOutputTokens ?? (role === "support" ? 2800 : 8000) } : {}),
-            },
+            }, role),
           }
         );
         if (!response.ok) {
@@ -7086,11 +7089,11 @@ async function handleAi(
         let r2Key = "";
         let provenance: ContentProvenance | null = null;
         try {
-          const payload = await providerExchange(env.DB, invocation, "image", reservation.id, async (send, observe) => {
+          const payload = await providerExchange(env.DB, invocation, "image", reservation.id, async (send, observe, meter) => {
             const response = await send(`${OPENROUTER_BASE}/images`, {
               method: "POST",
               headers: openRouterHeaders(env),
-              body: JSON.stringify(imageRequest(model, prompt, aspectRatio, resolution, source?.data)),
+              body: JSON.stringify(meter(imageRequest(model, prompt, aspectRatio, resolution, source?.data))),
               redirect: "error",
             });
             if (!response.ok) await providerError(response, "OpenRouter", invocation, observe);
@@ -7387,17 +7390,19 @@ async function handleAi(
           { role: "script", reservationId: reservation.id }
         ).catch(rejectEditorialResponse);
         const createdAt = new Date().toISOString();
-        const hook = stringValue(output.hook);
-        const cta = stringValue(output.cta);
-        const supplied = withoutTextProvenanceMarker(stringValue(output.fullScript)).trim();
-        const body = stringValue(output.body) || (!hook && !cta ? supplied : "");
-        const fullScript = supplied || [hook, body, cta].filter(Boolean).join("\n\n");
-        // A missing optional writing pack must not discard a usable plain
-        // script. A title, hook or CTA alone cannot fulfill a paid script.
-        if (!usableScript(supplied || withoutTextProvenanceMarker(body))) {
-          await failAiInvocation(env, invocation, "script_incomplete");
-          return errorResponse(INCOMPLETE_EDITORIAL_TEXT, 422);
+        const copy = {
+          hook: stringValue(output.hook),
+          body: stringValue(output.body),
+          cta: stringValue(output.cta),
+          fullScript: withoutTextProvenanceMarker(stringValue(output.fullScript)).trim(),
+        };
+        const chosen = chosenScriptCopy(copy);
+        if (!chosen) {
+          const conflict = !!(copy.fullScript && (copy.body || copy.hook || copy.cta));
+          await failAiInvocation(env, invocation, conflict ? "script_copy_conflict" : "script_incomplete");
+          return errorResponse(conflict ? SCRIPT_COPY_CONFLICT : INCOMPLETE_EDITORIAL_TEXT, 422);
         }
+        const { hook, body, cta, fullScript } = chosen;
         await completeAiInvocation(env, invocation, output);
         const scriptId = crypto.randomUUID();
         const writingPack = normalizeScriptWritingPack(
@@ -7488,7 +7493,7 @@ async function handleAi(
       transitionPlanning?: boolean;
     };
     const binary=request.headers.get("Content-Type")?.split(";",1)[0].trim().toLowerCase()===REVIEW_REQUEST_TYPE;
-    const staleReview=()=>errorResponse("The video or analysis copy changed. Refresh your Library and try again.",409);
+    const staleReview=()=>errorResponse(PLANNING_REVIEW_CHANGED,409);
     if (binary && !specialistModels(env,user)) return staleReview();
     let attachment=binary ? readPlanReview<PlanInput>(await readBoundedBody(request,PLAN_REVIEW_MAX)) : undefined;
     if(binary&&!attachment) return staleReview();
@@ -7571,7 +7576,8 @@ async function handleAi(
     const duration = boundedNumber(input.project.duration, 30, 0.2, 86400);
     // Sampled input is a distinct, explicit user request. A full-video failure
     // must not silently lower coverage, spend again or change models.
-    const frameRetry = input.sourceMode === "timed-frames";
+    const rangeFrames = input.sourceMode === "grade-frames";
+    const frameRetry = input.sourceMode === "timed-frames" || rangeFrames;
     if (attachment && (input.sourceMode!==undefined || grade || reviewedDialogue || input.contentReview!==true ||
       input.localOnly || input.selectedClipIds?.length || input.range?.start!==0 || input.range.end!==duration))
       return staleReview();
@@ -7584,11 +7590,12 @@ async function handleAi(
     let preparedInputs: ModelContentPart[] | undefined;
     if (input.sourceMode !== undefined) {
       if (!frameRetry || input.contentReview !== true || input.localOnly ||
+          (rangeFrames && (!grade || reviewedDialogue || !specialistModels(env, user))) ||
           input.selectedClipIds?.length || !Array.isArray(input.sourceStills) ||
           (!grade && (input.range?.start !== 0 || input.range.end !== duration)))
         return frameCoverageError();
       preparedInputs = await editorSourceMedia(
-        project,
+        rangeFrames && grade ? gradePictures(project, grade.range) : project,
         {
           owned: id => getAssetRow(env, user, id),
           read: key => env.BUCKET.get(key),
@@ -7860,7 +7867,7 @@ async function handleAi(
           projectId,
           duration,
           ...(specialistModels(env,user) ? {exportReviewBrand:user.brandId || "default"} : {}),
-          ...(frameRetry ? { sourceMode: "timed-frames" } : {}),
+          ...(frameRetry ? { sourceMode: rangeFrames ? "grade-frames" : "timed-frames" } : {}),
           analyzerTransport: "foreground-v1",
           analyzerDeadlineAt: analysisControl.deadlineAt,
           analyzerAttempt: crypto.randomUUID(),
@@ -7982,6 +7989,7 @@ async function handleAi(
         const specialist = specialistModels(env,user);
         let director: ReturnType<typeof readCreativeChoice> | undefined;
         let comparison: import("../contracts/edit-decision-evidence").ProposalComparison | undefined;
+        let heldStoryCuts: StoryHold[] | undefined;
         const windows = specialist && automaticTreatment && !grade && !reviewedDialogue && !selection &&
             !graphicProject.analyzerOptimization ? directionWindows(planningContext.scenes,sourceEvidence) : [];
         if (windows.length) {
@@ -8189,7 +8197,7 @@ async function handleAi(
           return json({
             summary,
             ...(input.contentReview ? {
-              decisionEvidence: planningEvidence(sourceEvidence, catalogEvidence.retrieval, originalCompiledChanges, changes, comparison),
+              decisionEvidence: planningEvidence(sourceEvidence, catalogEvidence.retrieval, originalCompiledChanges, changes, comparison, heldStoryCuts),
             } : {}),
             ...(stockReview.omitted.length ? { stockReview } : {}),
             ...(editorialCoverage ? { editorialCoverage } : {}),
@@ -9075,6 +9083,36 @@ async function handleAi(
           }
         }
         checkpoint();
+        // A quiet interval can be the selected reveal itself. Both calls
+        // used the original timeline. Hold only contradictory ripple cuts
+        // in a delegated edit, before any media acquisition or settlement.
+        if (comparison && automaticTreatment && !selection && !grade && !reviewedDialogue) {
+          heldStoryCuts = storyCutHolds(effectiveTimelineClips(qualityProject), comparison, changes);
+          if (heldStoryCuts.length) {
+            validationStage = "composition";
+            const omitted = new Set(heldStoryCuts.map(cut => cut.operation));
+            const candidate = changes.filter(op => !omitted.has(op.id));
+            try {
+              if (!candidate.length) throw new EditPlanValidationError(
+                "audit_preserved_scene_removed", "The only proposed cuts would remove a selected opening or payoff."
+              );
+              assertExecutableEditPlan(candidate);
+              assertAutonomousTrimSemantics(project, candidate);
+              assertPlannedAutonomousComposition(qualityProject, candidate);
+            } catch (error) {
+              return rejectPlan(error, changes);
+            }
+            changes = candidate;
+            const reason = "Kept a key moment that the proposed cut would remove.";
+            summary = "Prepared " + changes.length + (changes.length === 1 ? " change. " : " changes. ") + reason;
+            editorialNotes = [{ kind: "decision", text: reason }];
+            if (editorialCoverage) editorialCoverage = reconcileEditorialCoverage({
+              ...editorialCoverage,
+              scenes: editorialCoverage.scenes.map(s => s.operationIds.some(id => omitted.has(id))
+                ? { ...s, purpose: "Keep the selected moment in context.", reason } : s),
+            }, changes);
+          }
+        }
         const preservedScenes = preservedSourceScenes(editorialCoverage, planningContext, changes);
         if (automaticTreatment || preservedScenes.length || changes.some(operation => operation.type === "transition" || isGraphicLinkedSound(operation))) {
           try {
@@ -9481,16 +9519,25 @@ async function handleAi(
       );
     assertProvenanceConfigured(env);
     const checkpoint=input.checkpoint;
+    const layout = checkpoint?.layout;
+    let initialRevision: number | undefined;
     let initialStamp="";
     if (checkpoint !== undefined && (
-        (input.reviewPurpose!=="analyzer" && input.reviewPurpose!=="shortlist") ||
-        input.extractStyle===true || input.focus===AUTONOMOUS_SOURCE_REVIEW_FOCUS ||
+        (layout !== undefined
+          ? !layout || input.focus !== AUTONOMOUS_SOURCE_REVIEW_FOCUS ||
+            input.extractStyle !== false || input.reviewPurpose !== undefined ||
+            input.sourceRightsConfirmed !== true || input.schemaVersion !== VIDEO_ANALYSIS_SCHEMA_VERSION ||
+            layout.specialist !== specialistModels(env,user) ||
+            input.acceptedCredits !== checkpoint.acceptedCredits
+          : (input.reviewPurpose!=="analyzer" && input.reviewPurpose!=="shortlist") ||
+            input.extractStyle===true || input.focus===AUTONOMOUS_SOURCE_REVIEW_FOCUS) ||
         !input.assetId || !input.platform ||
         !acceptsAnalysisCheckpoint(checkpoint,await getWorkspace(env,user),input.assetId,input.platform)))
       return errorResponse("The analysis changed. Reopen the saved report.",409);
     if (checkpoint) {
-      const current=await env.DB.prepare("SELECT document FROM workspace_state WHERE owner_email=?")
-        .bind(workspaceOwnerKey(user)).first<{document:string}>();
+      const current=await env.DB.prepare("SELECT document,revision FROM workspace_state WHERE owner_email=?")
+        .bind(workspaceOwnerKey(user)).first<{document:string;revision:number}>();
+      initialRevision = current?.revision;
       const source=current && storedAnalysisSource(await decodeWorkspaceDocument(current.document),checkpoint);
       if (!source) return errorResponse("The analysis changed. Reopen the saved report.",409);
       initialStamp=source.createdAt;
@@ -9703,6 +9750,20 @@ async function handleAi(
       ? requestedLanguage
       : "en";
 
+    // The original storage revision and review digest must be attestable.
+    // Do not settle or cache an automatic review under a changed selection.
+    if (layout && (!reusableInput || layout.sourceKey !== reusableInput.sourceKey ||
+        layout.language !== analysisLanguage || layout.language !== requestedLanguage))
+      return errorResponse("The analysis changed. Reopen the saved report.",409);
+
+    // A second tab has another request ID. Deduplicate only an overlapping,
+    // identical automatic source review. No prompt, media or raw scope here.
+    const layoutKey = layout && checkpoint && reusableInput ? await sha256Hex(JSON.stringify([
+      "layout-review-v1", layout.sourceKey, checkpoint.prior, checkpoint.width, checkpoint.height,
+      layout.language, layout.specialist, reusableInput.transport, reusableInput.sourceVersion,
+      reusableInput.reviewedSha256,
+    ])) : undefined;
+
     // Old clients cannot maintain the foreground response. Refuse before charging.
     if (!analysisControl)
       return errorResponse(
@@ -9747,6 +9808,16 @@ async function handleAi(
           const result = await response.json() as import("../contracts/analyzer-report").SavedAnalyzerReport["result"];
           let filed = false;
           try {
+            if (layout) {
+              // R2 can change at the same size during inference. Never commit
+              // those observations against a different recording.
+              const row = await getAssetRow(env, user, checkpoint.assetId);
+              const current = row && await env.BUCKET.get(row.r2_key, {range:{offset:0,length:1}});
+              await current?.body?.cancel();
+              if (!current || current.size !== checkpoint.size || !reusableInput ||
+                  analysisSourceVersion(current.httpEtag || current.etag) !== reusableInput.sourceVersion)
+                throw errorResponse("The analysis changed. Reopen the saved report.",409);
+            }
             filed=await fileAnalysis({
               db:env.DB, ownerEmail:user.email, brandId:user.brandId || "default",
               workspaceKey:workspaceOwnerKey(user), checkpoint, initialStamp, reservation, signal:analysisControl.signal,
@@ -9754,6 +9825,7 @@ async function handleAi(
             },result);
           } catch (error) {
             analysisControl.signal.throwIfAborted();
+            if (layout && error instanceof Response && error.status===409) throw error;
             if (error instanceof Response && error.status===413)
               throw errorResponse("The workspace is full. Download a backup before removing unused items.",409);
             throw errorResponse("The workspace review could not be refreshed.",503);
@@ -9766,10 +9838,21 @@ async function handleAi(
           analyzerTransport: "foreground-v1",
           analyzerDeadlineAt: analysisControl.deadlineAt,
           analyzerAttempt: crypto.randomUUID(),
+          ...(layoutKey ? { layoutKey } : {}),
+          ...(layout && checkpoint ? { layoutSubmissionSha256: await sha256Hex(checkpoint.submission) } : {}),
         },
         analysisControl,
       },
-      async () => {
+      async reservation => {
+        if (layoutKey && checkpoint) {
+          const review = await firstLayoutReview({
+            db: env.DB, read: decodeWorkspaceDocument, workspaceKey: workspaceOwnerKey(user),
+            ownerEmail: user.email, checkpoint, initialStamp, reservation, layoutKey, initialRevision,
+          });
+          if (review !== "ready") return errorResponse(review === "overlap"
+            ? "Reel is temporarily busy. Wait before sending your request again."
+            : "Your edit changed. Please try again with the current timeline.",409);
+        }
         const { output, invocation } = await chatJson(
           env,
           user,
@@ -10359,7 +10442,7 @@ async function handleAi(
                 offset += part.duration;
                 return;
               }
-              const result = await providerExchange(env.DB, invocation, "transcribe", reservation.id, async (send, observe) => {
+              const result = await providerExchange(env.DB, invocation, "transcribe", reservation.id, async (send, observe, meter) => {
                 const response = await sendMediaJson(
                   send,
                   `${OPENROUTER_BASE}/audio/transcriptions`,
@@ -10367,7 +10450,7 @@ async function handleAi(
                     method: "POST",
                     signal: AbortSignal.timeout(180000),
                     headers: openRouterHeaders(env),
-                    body: {
+                    body: meter({
                       model,
                       input_audio: {
                         data: wavData(bytes),
@@ -10384,7 +10467,7 @@ async function handleAi(
                             : { diarize: true, tag_audio_events: false },
                         },
                       },
-                    },
+                    }),
                   }
                 );
                 if (!response.ok) {
@@ -10613,12 +10696,12 @@ async function handleAi(
             : `${OPENROUTER_BASE}/audio/speech`;
           const stage = openRouterMusic ? "music" : openRouterSound ? "effects" : "speak";
           const routing = specialistAudio ? { provider: audioProviderPolicy } : {};
-          buffer = await providerExchange(env.DB, invocation, stage, reservation.id, async (send, observe) => {
+          buffer = await providerExchange(env.DB, invocation, stage, reservation.id, async (send, observe, meter) => {
             const response = await send(endpoint, {
               method: "POST",
               headers: openRouterHeaders(env),
               signal: AbortSignal.timeout(180000),
-              body: JSON.stringify(
+              body: JSON.stringify(meter(
                 openRouterMusic
                   ? {
                       model,
@@ -10640,7 +10723,7 @@ async function handleAi(
                   : openRouterSound
                     ? { model, ...routing, input: soundPrompt, response_format: "mp3" }
                     : { model, ...routing, input: text, voice, response_format: "mp3" }
-              ),
+              )),
             });
             if (!response.ok) {
               await failAiInvocation(
@@ -11264,13 +11347,13 @@ async function handleVideoJobs(
       ).bind(JSON.stringify(admitted), requestId, user.email).run();
       if (bound.meta?.changes !== 1) throw errorResponse("Video request changed", 409);
       const callbackToken = await videoWebhookToken(env.OPENROUTER_API_KEY);
-      const payload = await providerExchange(env.DB, invocation, "video", creditReservation.id, async (send, observe) => {
+      const payload = await providerExchange(env.DB, invocation, "video", creditReservation.id, async (send, observe, meter) => {
         const response = await send(`${OPENROUTER_BASE}/videos`, {
           method: "POST",
           headers: openRouterHeaders(env),
           redirect: "error",
           signal: AbortSignal.timeout(60000),
-          body: JSON.stringify({
+          body: JSON.stringify(meter({
             model: selectedVideoModel,
             prompt,
             duration,
@@ -11286,7 +11369,7 @@ async function handleVideoJobs(
             ...(inputReferences.length
               ? { input_references: inputReferences }
               : {}),
-          }),
+          })),
         });
         if (!response.ok) await providerError(response, "OpenRouter", invocation, observe);
         return (await response.json()) as ProviderVideoJob;
@@ -12841,17 +12924,17 @@ async function handleVoicePreview(
   let provenance: ContentProvenance | undefined;
   let retryableFailure = false;
   try {
-    const bytes = await providerExchange(env.DB, invocation, "voice-preview", undefined, async (send, observe) => {
+    const bytes = await providerExchange(env.DB, invocation, "voice-preview", undefined, async (send, observe, meter) => {
       const response = await send(`${OPENROUTER_BASE}/audio/speech`, {
         method: "POST",
         headers: openRouterHeaders(env),
-        body: JSON.stringify({
+        body: JSON.stringify(meter({
           model,
           ...(specialistModels(env, user) ? { provider: audioProviderPolicy } : {}),
           input: previewText,
           voice,
           response_format: "mp3",
-        }),
+        })),
         signal: AbortSignal.timeout(45000),
       });
       if (!response.ok) {
@@ -15756,13 +15839,13 @@ async function researchTrendSources(
     );
     const searchResults = await Promise.allSettled(
       searchPasses.map(async ({ platform: searchPlatform, cohort }) => {
-        return providerExchange(env.DB, invocation, "trend-search", reservationId, async (send, observe) => {
+        return providerExchange(env.DB, invocation, "trend-search", reservationId, async (send, observe, meter) => {
           const searchResponse = await send(
             `${OPENROUTER_BASE}/chat/completions`,
             {
               method: "POST",
               headers: openRouterHeaders(env),
-              body: JSON.stringify({
+              body: JSON.stringify(meter({
                 ...(route ?? { model: selectedModel }),
                 messages: [
                   {
@@ -15794,7 +15877,7 @@ async function researchTrendSources(
                   temperature: 0.1,
                 } : {}),
                 max_tokens: 4_000,
-              }),
+              })),
               signal: AbortSignal.timeout(90_000),
             }
           );
@@ -15875,13 +15958,13 @@ async function researchTrendSources(
       }
     });
     try {
-      const result = await providerExchange(env.DB, invocation, "trend-synthesis", reservationId, async (send, observe) => {
+      const result = await providerExchange(env.DB, invocation, "trend-synthesis", reservationId, async (send, observe, meter) => {
         const synthesisResponse = await send(
           `${OPENROUTER_BASE}/chat/completions`,
           {
             method: "POST",
             headers: openRouterHeaders(env),
-            body: JSON.stringify({
+            body: JSON.stringify(meter({
               ...(route ?? { model: selectedModel }),
               messages: [
                 {
@@ -15908,7 +15991,7 @@ async function researchTrendSources(
                 temperature: 0,
               } : {}),
               max_tokens: 4_000,
-            }),
+            })),
             signal: AbortSignal.timeout(90_000),
           }
         );
@@ -17247,7 +17330,7 @@ async function handleApi(
     ) {
       if (request.method !== "POST")
         return errorResponse("Method not allowed", 405);
-      const input = await parseJsonBody<{ requestId?: string }>(request);
+      const input = await parseJsonBody<{ requestId?: string; layoutSubmission?: string }>(request);
       if (!/^[a-zA-Z0-9-]{16,80}$/.test(input.requestId || ""))
         return errorResponse("Invalid analysis request", 400);
       await initializeBillingSchema(env);
@@ -17258,6 +17341,31 @@ async function handleApi(
         input.requestId!,
         url.pathname === "/api/ai/edit-plan/cancel" ? "edit-plan" : "analysis"
       );
+      // The client may have lost the response after an atomic settlement.
+      // Return only this recent, final, authenticated automatic review debit.
+      // No matching receipt means unknown, even when cancellation succeeded.
+      if (url.pathname === "/api/ai/analyze/cancel" &&
+          typeof input.layoutSubmission === "string" &&
+          /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(input.layoutSubmission)) {
+        const now = Date.now();
+        const receipt = await env.DB.prepare(
+          `SELECT id, amount FROM credit_ledger
+           WHERE operation_key=? AND owner_email=? AND category='analysis'
+             AND status='settled' AND applied=1 AND amount<0
+             AND settled_at BETWEEN ? AND ?
+             AND CASE WHEN json_valid(metadata_json) THEN
+               json_extract(metadata_json,'$.workspaceSha256')=?
+               AND json_extract(metadata_json,'$.layoutSubmissionSha256')=? ELSE 0 END`
+        ).bind(
+          analyzerOperationKey(user.email, user.brandId || "default", input.requestId!),
+          user.email, new Date(now - ANALYZER_DEADLINE_MS).toISOString(), new Date(now).toISOString(),
+          await sha256Hex(workspaceOwnerKey(user)), await sha256Hex(input.layoutSubmission)
+        ).first<{id: string; amount: number}>().catch(() => null);
+        if (receipt) return json({
+          canceled: false, requestId: input.requestId, layoutSubmission: input.layoutSubmission,
+          creditReceipt: { id: receipt.id, credits: -receipt.amount, status: "settled" },
+        });
+      }
       return json({ canceled: true });
     }
     return handleAi(request, env, user, url, undefined, analysisControl);

@@ -1,4 +1,5 @@
 import { SharedCatalogLibrary } from "./SharedCatalogLibrary";
+import { CREDIT_QUOTE_CHANGED } from "@contracts/action-tariff";
 import type { ClipColorLut } from "@contracts/color-lut";
 import { getUiLocale, useUiText } from "@/lib/i18n/ui";
 import { speechCreditsText } from "@/lib/i18n/locales/ui-voice-price";
@@ -105,6 +106,9 @@ export function EditorCreationDock({
     useWorkspace();
   const quotedFor = quoteWorkspace(workspace.profile.email);
   const generation = useEditorGenerations(project.id);
+  const interruption = generation.interrupted.length
+    ? ui("Your account or brand changed. Reopen the intended workspace.")
+    : generation.quoteChanged ? ui(CREDIT_QUOTE_CHANGED) : undefined;
   const [audioMode, setAudioMode] = useState<"voice" | "sounds">("voice");
   const kind =
     activeTool === "audio" && audioMode === "voice" ? "voice" : activeTool;
@@ -521,6 +525,7 @@ export function EditorCreationDock({
         ) : kind === "audio" ? (
           <>
             <AudioGenerator
+              interruption={interruption}
               onGenerate={input =>
                 generation.start(input.kind, (record, scope) =>
                   platformApi.generateAudio({
@@ -633,11 +638,12 @@ export function EditorCreationDock({
             role="status"
             className="mt-3 text-xs leading-relaxed text-foreground/65"
           >
-            {generation.message || message}
+            {generation.message || interruption || message}
           </p>
         )}
         <EditorGenerationTray
           records={generation.records}
+          interrupted={generation.interrupted}
           assets={workspace.assets}
           jobs={workspace.jobs}
           checking={generation.checking}

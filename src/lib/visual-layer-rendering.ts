@@ -62,9 +62,20 @@ export function visualLayerSourceFilter(
   // boundary stays there. Keep round=up for genuine sub-frame starts.
   const sourceTicks = 12_000_000;
   const offsetTicks = Math.round(firstSample * sourceTicks);
+  const sample = `settb=1/${sourceTicks},setpts=round((PTS-(${offsetTicks}))/${speed}),fps=${frameRate}:start_time=0:round=up:eof_action=pass`;
+  const native = options.metadata?.nativeTransition;
+  // Generated transition batches use a millisecond Matroska clock. For
+  // example the third frame at 30 fps lands at 67 ms. Rounding up again
+  // would play its predecessor twice, even though we have every frame.
+  if (native && (window || native.clipId !== clip.id || !clip.transitionHandle ||
+      clip.inPoint !== 0 || speed !== 1 || native.frameRate !== frameRate ||
+      !Number.isSafeInteger(native.frames) || native.frames < frameCount))
+    throw new Error("The native transition no longer matches this timeline.");
   const clock = window
-    ? `setpts=(PTS-${number(clip.inPoint)}/TB)/${speed},fps=${frameRate}:start_time=0:eof_action=pass,trim=start_frame=${window.start}:end_frame=${window.start + window.count}`
-    : `settb=1/${sourceTicks},setpts=round((PTS-(${offsetTicks}))/${speed}),fps=${frameRate}:start_time=0:round=up:eof_action=pass,trim=end_frame=${frameCount}`;
+    ? `${sample},trim=start_frame=${window.start}:end_frame=${window.start + window.count}`
+    : native
+      ? `trim=end_frame=${frameCount},settb=1/${frameRate},setpts=N`
+      : `${sample},trim=end_frame=${frameCount}`;
   const grade = colorGradeFilter(clip, options.scope, options.registerMatrix);
   // Pad before the grade so the border and the video pass through exactly
   // the same transform. Untreated intervals keep the original canvas.
@@ -113,7 +124,7 @@ export function visualLayerSourceFilter(
     : terminalVideoPadding(clip, options.metadata, frameRate);
   const transform = visualRenderFilter(clip, { width, height }, {
     frameRate,
-    firstSample: window ? clip.inPoint : firstSample,
+    firstSample,
   });
   const boundedFade = (value: number) =>
     Math.min(

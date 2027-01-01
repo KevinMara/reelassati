@@ -3,16 +3,23 @@ import type { EditorialCoverageReview, EditorialSceneDecision, EditorialSourceFa
 import type { SourceEvidence } from "@contracts/edit-decision-evidence";
 import type { EditOperation } from "@contracts/workspace";
 import { planningReviewNote } from "@/lib/planning-review-note";
+import type { StoryLink } from "@contracts/story-moments";
+import { editorChatTime } from "@/lib/editor-chat-target";
+import { Clock3 } from "lucide-react";
 
 /** Planning decisions remain in chat, separate from video copy and receipts. */
 export function EditorialCoverage({
   review,
   sources,
+  moments,
+  onSeek,
   ui,
   appliedChanges = [],
 }: {
   review?: EditorialCoverageReview;
   sources?: readonly SourceEvidence[];
+  moments?: readonly StoryLink[];
+  onSeek?: (time: number) => void;
   appliedChanges?: ReadonlyArray<Pick<EditOperation, "id" | "label" | "status">>;
   ui: (text: string, values?: Record<string, string | number>) => string;
 }) {
@@ -50,6 +57,18 @@ export function EditorialCoverage({
         {ui("Content decisions")}
       </summary>
       {header && <p className="mt-2 text-foreground/65">{header}</p>}
+      {!!moments?.length && onSeek && (
+        <div className="mt-2 flex flex-wrap gap-2">
+          {moments.map(({ role, at }) => (
+            <button key={role} type="button" onClick={() => onSeek(at)}
+              className="inline-flex min-h-9 max-w-full flex-wrap items-center gap-1.5 rounded-lg border border-border px-2.5 py-1 text-xs text-primary hover:bg-primary/10 focus-visible:outline-2 focus-visible:outline-primary">
+              <Clock3 className="size-3.5" aria-hidden="true" />
+              {role === "opening" ? ui("Hook") : ui("Payoff")}
+              <span className="tabular-nums" dir="ltr">{editorChatTime(at)}s</span>
+            </button>
+          ))}
+        </div>
+      )}
       {sources?.map(source => source.reviewCopy && source.input !== "original" && (
         <p key={source.assetId} className="mt-2 text-foreground/65">
           {planningReviewNote(source.reviewCopy, ui)}

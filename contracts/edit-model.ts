@@ -1,4 +1,6 @@
 import { editReference } from "./reference-brief";
+import type { EditProject } from "./workspace";
+import type { GradeOnlyRange } from "./grade-only";
 import { PREVIOUS_EDIT_MODEL, ROUTE_MODELS, executionModel } from "./model-plan";
 
 export const EDIT_MODELS = [
@@ -18,6 +20,37 @@ export function editModel(value: unknown, specialist = false): EditModel {
 }
 export const editReasoningEffort = (value: unknown) =>
   value === "max" ? ("high" as const) : ("low" as const);
+
+/**
+ * The operator pilot can use Flash's routine effort for one isolated
+ * numeric grade on a single untreated shot. Never infer simplicity from
+ * a short prompt or an empty timeline. A retry or style match stays at
+ * full effort. This policy does not apply to the chat's manual selector.
+ */
+export function automaticPlanningEffort(
+  project: Pick<EditProject,"clips"|"editStyleTemplate"|"referenceStyleBrief"|"analyzerOptimization">,
+  options: {
+    specialist: boolean;
+    grade?: {range: GradeOnlyRange; targets: string[]} | null;
+    retry?: boolean;
+  }
+): EditEffort {
+  const {grade} = options;
+  if (!options.specialist || !grade || options.retry || project.editStyleTemplate ||
+      project.referenceStyleBrief || project.analyzerOptimization || grade.targets.length !== 1)
+    return "max";
+  const {start,end} = grade.range;
+  const shot = project.clips.find(c => c.id === grade.targets[0]);
+  if (!shot || shot.track !== "video" || !shot.assetId || shot.graphic || shot.transitionHandle ||
+      shot.hidden || shot.locked || shot.linkId || shot.groupId || shot.shotTransition || shot.colorLut ||
+      shot.visual || (shot.speed ?? 1) !== 1 ||
+      !(start >= shot.start && end > start && end <= shot.start + shot.duration && end - start <= 15))
+    return "max";
+  const treatment = [shot.exposure, shot.temperature, shot.tint, shot.highlights, shot.shadows,
+    shot.whites, shot.blacks, shot.brightness].some(value => (value ?? 0) !== 0) ||
+    (shot.contrast ?? 1) !== 1 || (shot.saturation ?? 1) !== 1;
+  return treatment ? "max" : "balanced";
+}
 
 /** Output includes the reasoning, the edit decisions and the per-scene review.
  * Asking for the largest possible completion also reserves it on short edits. */

@@ -1,12 +1,15 @@
 import { describe, expect, it, vi } from "vitest";
 import { normalizeGraphic } from "@contracts/motion-graphics";
 import { NATIVE_GRAPHIC_TEMPLATES } from "@contracts/native-graphics";
-import type { TimelineClip } from "@contracts/workspace";
+import type { Asset, TimelineClip } from "@contracts/workspace";
 import {
   continuousPreviewMedia,
   createPreviewMediaTransport,
+  isShortPreviewEffect,
   nativeGraphicRuns,
   nativeGraphicsAt,
+  previewCueInFlight,
+  previewCueTiming,
   previewMediaAt,
   previewMediaRuns,
   previewSourceTime,
@@ -224,6 +227,46 @@ function mediaMock() {
 }
 
 describe("preview media transport", () => {
+  it("settles a paused decoder that rounds twice without missing a new seek", () => {
+    const media = mediaMock();
+    let position = 16.09;
+    const setter = vi.fn((value: number) => {
+      position = Math.floor(value * 1e6) / 1e6 - 0.000001;
+    });
+    Object.defineProperty(media, "currentTime", { get: () => position, set: setter });
+    const transport = createPreviewMediaTransport(media);
+    const target = 16.123333333333335;
+    transport.sync(target, 1, false, true);
+    for (let n = 0; n < 4; n++) {
+      media.events.dispatchEvent(new Event("seeked"));
+      transport.sync(target, 1, false, false, true);
+      media.events.dispatchEvent(new Event("canplay"));
+      transport.sync(target, 1, false);
+    }
+    expect(setter).toHaveBeenCalledTimes(1);
+    expect(position).toBeCloseTo(16.123332, 8);
+    transport.sync(target - 0.0005, 0.25, false, true);
+    expect(setter).toHaveBeenCalledTimes(2);
+    expect(setter).toHaveBeenLastCalledWith(target - 0.0005);
+    transport.dispose();
+  });
+
+  it.each([24, 25, 30, 50, 60])("lands inside a paused generated tick at %i fps", rate => {
+    const wipe = clip("wipe", { start: 2.1, duration: 0.6, inPoint: 0, speed: 1 });
+    for (let i = 1; i < Math.floor(wipe.duration * rate); i++) {
+      const elapsed = i / rate, time = wipe.start + elapsed;
+      const seek = previewSourceTime(wipe, time, rate);
+      // Even if the media implementation rounds the submitted time down twice.
+      expect(Math.floor((seek - 0.000002) * rate)).toBe(i);
+      expect(seek - elapsed).toBeLessThan(0.00001);
+      expect(previewSourceTime(wipe, time)).toBe(time - wipe.start);
+    }
+    const between = wipe.start + 1.5 / rate;
+    expect(previewSourceTime(wipe, between, rate)).toBe(between - wipe.start);
+    expect(previewSourceTime(wipe, wipe.start, rate)).toBe(0);
+    expect(previewSourceTime(wipe, wipe.start + 1, rate)).toBe(wipe.duration);
+  });
+
   it("never rewinds the clock source for stale UI ticks but respects user seeks", () => {
     const media = mediaMock();
     media.paused = false;
@@ -413,5 +456,61 @@ describe("preview media transport", () => {
     media.seeking = true;
     transport.sync(5 - 1 / 30, 1, true, true);
     expect(media.currentTime).toBe(5 - 1 / 30);
+  });
+});
+
+describe("ready catalog attacks", () => {
+  const cue = clip("cue", { track: "audio", duration: 0.054, outPoint: 0.054 });
+  const asset = {
+    id: cue.assetId, kind: "audio", name: "Renamed.mp3", status: "ready",
+    variantGroupId: "builtin-audio:zen-copy",
+  } as Asset;
+
+  it("allows a shortened, renamed cue with its original attack", () => {
+    expect(isShortPreviewEffect(cue, asset)).toBe(true);
+    expect(isShortPreviewEffect({ ...cue, duration: 0.27, outPoint: 0.27 }, asset)).toBe(true);
+  });
+
+  it("does not restart a triggered cue on a late preroll paint from the same clock", () => {
+    const sound = { ...cue, start: 1.731 };
+    const launched = { start: 1.731, epoch: 5 };
+    const current = { time: 1.7311, end: 4, epoch: 5 };
+    expect(previewCueInFlight(sound, launched, current)).toBe(true);
+    expect(previewCueInFlight(sound, launched, undefined)).toBe(false);
+    expect(previewCueInFlight(sound, undefined, current)).toBe(false);
+    expect(previewCueInFlight(sound, launched, { ...current, epoch: 6 })).toBe(false);
+    expect(previewCueInFlight(sound, launched, { ...current, time: 1.7309 })).toBe(false);
+    expect(previewCueInFlight(sound, launched, { ...current, time: 1.79 })).toBe(false);
+    expect(previewCueInFlight({ ...sound, start: 1.73 }, launched, current)).toBe(false);
+  });
+
+  it("retains non-overlapping Auto-edit fades from the same attack through the trim", () => {
+    const faded = { ...cue, start: 1.731, fadeIn: .015, fadeOut: .027 };
+    expect(isShortPreviewEffect(faded, asset)).toBe(true);
+    const current = { time: 1.758, end: 4, epoch: 1 };
+    const point = previewCueTiming(faded, 1.755, .030, current);
+    expect(point.position).toBeCloseTo(1.761);
+    expect(point.remaining).toBeCloseTo(.024);
+    // A delayed paint cannot extend the sound past the selected boundary.
+    expect(previewCueTiming(faded, 1.755, 0, current).remaining).toBeCloseTo(.027);
+    expect(previewCueTiming(faded, 1.755, .030, { ...current, end: 1.76 }).remaining)
+      .toBeCloseTo(.002);
+    expect(previewCueTiming(faded, 1.79, 0, undefined).remaining).toBe(0);
+    // Starting from inside the cue must honor the requested offset.
+    expect(previewCueTiming(faded, 1.768, undefined, undefined).position).toBe(1.768);
+  });
+
+  it("keeps other assets, trims, timing, overlapping fades and automation on ordinary playback", () => {
+    for (const patch of [
+      { id: "other" }, { variantGroupId: undefined, name: "Copy.mp3" },
+      { variantGroupId: "builtin-audio:unknown" }, { kind: "video" }, { status: "failed" },
+    ] satisfies Partial<Asset>[])
+      expect(isShortPreviewEffect(cue, { ...asset, ...patch })).toBe(false);
+    for (const patch of [
+      { inPoint: 0.01 }, { duration: 0.28 }, { speed: 1.05 }, { track: "video" },
+      { muted: true }, { fadeIn: 0.03, fadeOut: 0.03 },
+      { audioMix: { pan: 0, gainKeys: [{ at: 0.01, gain: 0 }] } },
+    ] satisfies Partial<TimelineClip>[])
+      expect(isShortPreviewEffect({ ...cue, ...patch }, asset)).toBe(false);
   });
 });

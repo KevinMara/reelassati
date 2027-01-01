@@ -50,17 +50,22 @@ import {
 export function RenderExportPanel({
   project,
   onClose,
+  onReviewSeek,
+  onReviewReturn,
   onBrief,
   briefHold,
 }: {
   project: EditProject;
   onClose: () => void;
+  onReviewSeek?: (at: number) => void;
+  onReviewReturn?: () => void;
   onBrief?: (signal: AbortSignal) => Promise<void>;
   briefHold?: string;
 }) {
   const ui = useUiText();
   const { user } = useAuth();
-  const { workspace, capabilities, updateWorkspace, refreshProjectList, getWorkspaceSnapshot, saving, error: workspaceError } = useWorkspace();
+  const { workspace, capabilities, updateWorkspace, refreshProjectList, getWorkspaceSnapshot, canSubmitForWorkspace, saving, error: workspaceError } = useWorkspace();
+  const reviewMoved = useRef(false);
   const [reviewRevision,setReviewRevision]=useState("");
   const canReviewRevision=useMemo(
     () => Boolean(reviewRevision && reviewRevision===exportRevision(project)),
@@ -343,6 +348,13 @@ export function RenderExportPanel({
     >
       <DialogContent
         data-export-panel=""
+        onCloseAutoFocus={event => {
+          if (reviewMoved.current && onReviewReturn && canReviewRevision &&
+              !workspaceChanged && exportScope && canSubmitForWorkspace(exportScope)) {
+            event.preventDefault();
+            onReviewReturn();
+          }
+        }}
         onPlayCapture={event => {
           if (!(event.target instanceof HTMLMediaElement) || event.target.paused) return;
           for (const media of event.currentTarget.querySelectorAll<HTMLMediaElement>("video,audio")) {
@@ -580,7 +592,13 @@ export function RenderExportPanel({
         {capabilities?.specialistModels && download && !workspaceChanged && !busy &&
           canReviewRevision && exportScope && (localDone || saved) && (
             <ExportCheck file={download} revision={reviewRevision} scope={exportScope}
-              projectId={project.id} current={()=>getWorkspaceSnapshot().projects.find(p=>p.id===project.id)} />
+              projectId={project.id} current={()=>getWorkspaceSnapshot().projects.find(p=>p.id===project.id)}
+              onReviewSeek={onReviewSeek && (at => {
+                if (!canSubmitForWorkspace(exportScope)) return false;
+                onReviewSeek(at);
+                reviewMoved.current = true;
+                return true;
+              })} />
           )}
         {!workspaceChanged && !busy && !readingBrief && (
           <LocalEditComparison key={project.id} project={project} delivery={() => {

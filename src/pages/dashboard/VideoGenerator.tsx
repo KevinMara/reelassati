@@ -1,7 +1,7 @@
 import { getUiLocale, useUiText } from "@/lib/i18n/ui";
 import { StudioSelect } from "@/components/ui/studio-select";
 import { ScenePresets } from "@/components/studio/ScenePresets";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { motion } from "framer-motion";
 import { useSearchParams } from "react-router-dom";
 import {
@@ -148,8 +148,11 @@ function VideoDirector({ requestedScript }: { requestedScript?: ScriptDraft }) {
     scriptForVideo(requestedScript)
   );
   const fromDraft = Boolean(requestedScript && (!plan || plan.guide));
-  // Keep the proposal separate until the creator chooses the shot.
-  const initialTemplate = requestedTemplate ?? (fromDraft ? undefined : VIDEO_PROMPT_TEMPLATES[0]);
+  // A script can already specify a locked shot or a particular camera move.
+  // Never append the standard handheld look unless the creator chooses it.
+  const initialTemplate = requestedTemplate ??
+    (requestedScript ? undefined : VIDEO_PROMPT_TEMPLATES[0]);
+  const routeStyle = useRef(requestedTemplate?.id);
   const initialSubject =
     searchParams.get("subject")?.trim().slice(0, 1200) ??
     (requestedScript && !fromDraft
@@ -372,6 +375,14 @@ function VideoDirector({ requestedScript }: { requestedScript?: ScriptDraft }) {
     // estimate and any format selected by the creator.
     if (next && !aspectChosen.current && clipMode === "new") setRatio(next.defaultRatio);
   };
+
+  // A new explicit style route can reuse this director. Keep the chosen shot,
+  // format and duration, and clear consent just as for a manual selection.
+  useLayoutEffect(() => {
+    if (routeStyle.current === requestedTemplate?.id) return;
+    routeStyle.current = requestedTemplate?.id;
+    selectTemplate(initialTemplate?.id ?? "");
+  });
 
   const handleGenerate = async () => {
     if (
@@ -1019,7 +1030,7 @@ function VideoDirector({ requestedScript }: { requestedScript?: ScriptDraft }) {
             <div className="mb-3 mt-3 flex items-center justify-between gap-3">
               <div>
                 <p className="mt-0.5 text-xs text-foreground/65">
-                  {template?.name ?? "Custom"} {ui("· ready to generate")}
+                  {template ? ui(template.name) : ui("Scene direction")} {ui("· ready to generate")}
                 </p>
               </div>
               <button

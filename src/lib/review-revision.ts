@@ -3,6 +3,7 @@ import {
   type SourceAnalysis,
 } from "@contracts/source-analysis";
 import type { Asset } from "@contracts/workspace";
+import { PLANNING_REVIEW_CHANGED } from "@contracts/planning-review";
 import { translateUi } from "./i18n/ui";
 import {
   requestLibraryVideoRange,
@@ -43,11 +44,7 @@ export async function assertReviewRevision(
       headers.get("Content-Type") !== asset.contentType ||
       analysisSourceVersion(headers.get("ETag")) !== receipt.sourceVersion
     )
-      throw new Error(
-        translateUi(
-          "Your edit changed. Please try again with the current timeline."
-        )
-      );
+      throw new Error(translateUi(PLANNING_REVIEW_CHANGED));
   } finally {
     await response.body?.cancel();
   }

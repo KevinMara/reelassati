@@ -2,7 +2,7 @@ import type { InterfaceLanguage } from "@contracts/interface-language";
 
 const copy: Record<
   InterfaceLanguage,
-  [string, string, string, string, string, string, string, string, string]
+  [string, string, string, string, string, string, string, string, string, string, string]
 > = {
   en: [
     "AI label language",
@@ -14,6 +14,8 @@ const copy: Record<
     "Draft deleted.",
     "Draft saved to your workspace.",
     "Publishing is temporarily unavailable. Try again after the managed connection is ready.",
+    "The generated narration differs from the script. No credits were used.",
+    "This tab couldn't save a retry ID. Allow browser storage before generating. No request was sent.",
   ],
   it: [
     "Lingua dell’etichetta IA",
@@ -25,6 +27,8 @@ const copy: Record<
     "Bozza eliminata.",
     "Bozza salvata nel tuo spazio di lavoro.",
     "Pubblicazione temporaneamente non disponibile. Riprova quando la connessione gestita sarà pronta.",
+    "La voce narrante generata non corrisponde al testo dello script. Non sono stati consumati crediti.",
+    "Questa scheda non ha potuto salvare un codice per riprovare. Consenti il salvataggio dei dati nel browser prima di generare. Nessuna richiesta inviata.",
   ],
   es: [
     "Idioma de la etiqueta de IA",
@@ -36,6 +40,8 @@ const copy: Record<
     "Borrador eliminado.",
     "Borrador guardado en tu espacio de trabajo.",
     "Publicación temporalmente no disponible. Reinténtalo cuando la conexión gestionada esté lista.",
+    "La narración generada no coincide con el guion. No se usaron créditos.",
+    "Esta pestaña no pudo guardar el identificador de reintento. Permite el almacenamiento en el navegador antes de generar. No se envió ninguna solicitud.",
   ],
   fr: [
     "Langue de la mention IA",
@@ -47,6 +53,8 @@ const copy: Record<
     "Brouillon supprimé.",
     "Brouillon enregistré dans votre espace de travail.",
     "Publication temporairement indisponible. Réessayez lorsque la connexion gérée sera prête.",
+    "La narration générée ne correspond pas au script. Aucun crédit n’a été utilisé.",
+    "Cet onglet n’a pas pu enregistrer l’identifiant de nouvelle tentative. Autorisez le stockage dans le navigateur avant de générer. Aucune demande n’a été envoyée.",
   ],
   de: [
     "Sprache des KI-Hinweises",
@@ -58,6 +66,8 @@ const copy: Record<
     "Entwurf gelöscht.",
     "Entwurf im Arbeitsbereich gespeichert.",
     "Veröffentlichen ist vorübergehend nicht möglich. Erneut versuchen, wenn die verwaltete Verbindung bereit ist.",
+    "Der generierte Sprechertext weicht vom Skript ab. Es wurden keine Credits verbraucht.",
+    "Dieser Tab konnte keine ID für einen erneuten Versuch speichern. Erlaube vor dem Generieren das Speichern von Daten im Browser. Es wurde keine Anfrage gesendet.",
   ],
   pt: [
     "Idioma do rótulo de IA",
@@ -69,6 +79,8 @@ const copy: Record<
     "Rascunho eliminado.",
     "Rascunho guardado no seu espaço de trabalho.",
     "Publicação temporariamente indisponível. Tente de novo quando a ligação gerida estiver pronta.",
+    "A narração gerada não corresponde ao roteiro. Nenhum crédito foi usado.",
+    "Esta aba não conseguiu salvar o código para tentar de novo. Permita o armazenamento no navegador antes de gerar. Nenhuma solicitação foi enviada.",
   ],
   nl: [
     "Taal van het AI-label",
@@ -80,6 +92,8 @@ const copy: Record<
     "Concept verwijderd.",
     "Concept opgeslagen in je werkruimte.",
     "Publiceren is tijdelijk niet mogelijk. Probeer het opnieuw zodra de beheerde verbinding gereed is.",
+    "De gegenereerde gesproken tekst wijkt af van het script. Er zijn geen credits gebruikt.",
+    "Dit tabblad kon geen code voor een nieuwe poging opslaan. Sta browseropslag toe voordat je iets genereert. Er is geen verzoek verzonden.",
   ],
   pl: [
     "Język oznaczenia AI",
@@ -91,6 +105,8 @@ const copy: Record<
     "Usunięto szkic.",
     "Zapisano szkic w obszarze roboczym.",
     "Publikacja jest tymczasowo niedostępna. Spróbuj ponownie, gdy zarządzane połączenie będzie gotowe.",
+    "Wygenerowana narracja różni się od scenariusza. Nie wykorzystano żadnych kredytów.",
+    "Ta karta nie mogła zapisać identyfikatora ponownej próby. Przed generowaniem zezwól na zapisywanie danych w przeglądarce. Nie wysłano żądania.",
   ],
   ro: [
     "Limba etichetei IA",
@@ -102,6 +118,8 @@ const copy: Record<
     "Ciornă ștearsă.",
     "Ciornă salvată în spațiul de lucru.",
     "Publicarea este temporar indisponibilă. Reîncearcă după ce conexiunea gestionată este gata.",
+    "Narațiunea generată diferă de scenariu. Nu s-au folosit credite.",
+    "Această filă nu a putut salva codul pentru reîncercare. Permite stocarea datelor în browser înainte de a genera. Nu s-a trimis nicio cerere.",
   ],
   tr: [
     "Yapay zekâ etiketi dili",
@@ -113,6 +131,8 @@ const copy: Record<
     "Taslak silindi.",
     "Taslak çalışma alanınıza kaydedildi.",
     "Yayınlama geçici olarak kullanılamıyor. Yönetilen bağlantı hazır olduğunda tekrar deneyin.",
+    "Oluşturulan anlatım metni senaryodan farklı. Kredi kullanılmadı.",
+    "Bu sekme yeniden deneme kodunu kaydedemedi. Oluşturmadan önce tarayıcıda veri depolamaya izin verin. İstek gönderilmedi.",
   ],
   uk: [
     "Мова позначки ШІ",
@@ -124,6 +144,8 @@ const copy: Record<
     "Чернетку видалено.",
     "Чернетку збережено в робочому просторі.",
     "Публікація тимчасово недоступна. Повторіть спробу, коли кероване з’єднання буде готове.",
+    "Згенерований текст озвучення відрізняється від сценарію. Кредити не використано.",
+    "У цій вкладці не вдалося зберегти код повторної спроби. Перед генерацією дозвольте збереження даних у браузері. Запит не надіслано.",
   ],
   ru: [
     "Язык метки ИИ",
@@ -135,6 +157,8 @@ const copy: Record<
     "Черновик удалён.",
     "Черновик сохранён в рабочей области.",
     "Публикация временно недоступна. Повторите попытку, когда управляемое подключение будет готово.",
+    "Сгенерированный текст озвучки отличается от сценария. Кредиты не списаны.",
+    "В этой вкладке не удалось сохранить код повторной попытки. Перед генерацией разрешите хранение данных в браузере. Запрос не отправлен.",
   ],
   ar: [
     "لغة وسم الذكاء الاصطناعي",
@@ -146,6 +170,8 @@ const copy: Record<
     "تم حذف المسودة.",
     "حُفظت المسودة في مساحة العمل.",
     "النشر غير متاح مؤقتًا. أعد المحاولة عند جاهزية الاتصال المُدار.",
+    "يختلف نص التعليق الصوتي المُنشأ عن السيناريو. لم تُستخدم أي أرصدة.",
+    "تعذر حفظ معرّف إعادة المحاولة في علامة التبويب هذه. اسمح بتخزين البيانات في المتصفح قبل الإنشاء. لم يُرسل أي طلب.",
   ],
   hi: [
     "एआई लेबल की भाषा",
@@ -157,6 +183,8 @@ const copy: Record<
     "ड्राफ़्ट हटाया गया।",
     "ड्राफ़्ट आपके कार्यक्षेत्र में सहेजा गया।",
     "प्रकाशन अस्थायी रूप से उपलब्ध नहीं है। प्रबंधित कनेक्शन तैयार होने पर फिर कोशिश करें।",
+    "तैयार किया गया वाचन स्क्रिप्ट से अलग है। कोई क्रेडिट इस्तेमाल नहीं हुआ।",
+    "इस टैब में दोबारा कोशिश करने की आईडी सेव नहीं हो सकी। जनरेट करने से पहले ब्राउज़र में डेटा सेव करने की अनुमति दें। कोई अनुरोध नहीं भेजा गया।",
   ],
   ja: [
     "AI 表示の言語",
@@ -168,6 +196,8 @@ const copy: Record<
     "下書きを削除しました。",
     "下書きをワークスペースに保存しました。",
     "現在公開できません。管理対象の接続の準備ができてから再試行してください。",
+    "生成されたナレーションが台本と一致しません。クレジットは使用されていません。",
+    "このタブに再試行用の ID を保存できませんでした。生成する前にブラウザでのデータ保存を許可してください。リクエストは送信されていません。",
   ],
   ko: [
     "AI 표시 언어",
@@ -179,6 +209,8 @@ const copy: Record<
     "초안을 삭제했습니다.",
     "작업 공간에 초안을 저장했습니다.",
     "일시적으로 게시할 수 없습니다. 관리 연결이 준비되면 다시 시도하세요.",
+    "생성된 내레이션이 대본과 다릅니다. 크레딧이 사용되지 않았습니다.",
+    "이 탭에서 재시도 ID를 저장할 수 없습니다. 생성하기 전에 브라우저 데이터 저장을 허용하세요. 요청을 보내지 않았습니다.",
   ],
   zh: [
     "AI 标识语言",
@@ -190,6 +222,8 @@ const copy: Record<
     "草稿已删除。",
     "草稿已保存到工作区。",
     "暂时无法发布。请在托管连接就绪后重试。",
+    "生成的旁白与脚本不一致。未消耗点数。",
+    "此标签页无法保存重试标识。请先允许浏览器存储数据，再生成内容。未发送请求。",
   ],
   vi: [
     "Ngôn ngữ nhãn AI",
@@ -201,6 +235,8 @@ const copy: Record<
     "Đã xóa bản nháp.",
     "Đã lưu bản nháp vào không gian làm việc.",
     "Tạm thời không thể đăng. Hãy thử lại khi kết nối được quản lý đã sẵn sàng.",
+    "Lời thuyết minh được tạo khác với kịch bản. Không có tín dụng nào bị trừ.",
+    "Thẻ này không lưu được mã thử lại. Hãy cho phép trình duyệt lưu dữ liệu trước khi tạo. Chưa có yêu cầu nào được gửi.",
   ],
   da: [
     "Sprog for AI-mærke",
@@ -212,6 +248,8 @@ const copy: Record<
     "Kladde slettet.",
     "Kladde gemt i dit arbejdsområde.",
     "Udgivelse er midlertidigt utilgængelig. Prøv igen, når den administrerede forbindelse er klar.",
+    "Den genererede speaktekst afviger fra manuskriptet. Der er ikke brugt credits.",
+    "Denne fane kunne ikke gemme et id til et nyt forsøg. Tillad lagring i browseren, før du genererer. Der blev ikke sendt nogen anmodning.",
   ],
   sv: [
     "Språk för AI-märkning",
@@ -223,6 +261,8 @@ const copy: Record<
     "Utkastet har tagits bort.",
     "Utkastet har sparats i din arbetsyta.",
     "Publicering är tillfälligt otillgänglig. Försök igen när den hanterade anslutningen är klar.",
+    "Den genererade berättartexten skiljer sig från manuset. Inga krediter användes.",
+    "Den här fliken kunde inte spara ett id för nya försök. Tillåt lagring i webbläsaren innan du genererar. Ingen begäran skickades.",
   ],
   no: [
     "Språk for KI-merking",
@@ -234,6 +274,8 @@ const copy: Record<
     "Utkast slettet.",
     "Utkast lagret i arbeidsområdet.",
     "Publisering er midlertidig utilgjengelig. Prøv igjen når den administrerte tilkoblingen er klar.",
+    "Den genererte fortellerteksten avviker fra manuset. Ingen kreditter ble brukt.",
+    "Denne fanen kunne ikke lagre en ID for nytt forsøk. Tillat lagring i nettleseren før du genererer. Ingen forespørsel ble sendt.",
   ],
   fi: [
     "Tekoälymerkinnän kieli",
@@ -245,6 +287,8 @@ const copy: Record<
     "Luonnos poistettiin.",
     "Luonnos tallennettiin työtilaasi.",
     "Julkaiseminen ei ole juuri nyt käytettävissä. Yritä uudelleen, kun hallittu yhteys on valmis.",
+    "Luotu selostusteksti poikkeaa käsikirjoituksesta. Krediittejä ei käytetty.",
+    "Välilehti ei voinut tallentaa uuden yrityksen tunnistetta. Salli tietojen tallennus selaimeen ennen luomista. Pyyntöä ei lähetetty.",
   ],
   cs: [
     "Jazyk označení AI",
@@ -256,6 +300,8 @@ const copy: Record<
     "Koncept byl smazán.",
     "Koncept byl uložen v pracovním prostoru.",
     "Publikování je dočasně nedostupné. Zkuste to znovu, až bude spravované připojení připraveno.",
+    "Vygenerovaný komentář se liší od scénáře. Nebyly použity žádné kredity.",
+    "Na této kartě se nepodařilo uložit identifikátor pro další pokus. Před generováním povolte ukládání dat v prohlížeči. Žádný požadavek nebyl odeslán.",
   ],
   hu: [
     "Az MI-címke nyelve",
@@ -267,6 +313,8 @@ const copy: Record<
     "Piszkozat törölve.",
     "A piszkozat mentve a munkaterületen.",
     "A közzététel átmenetileg nem érhető el. Próbáld újra, ha a kezelt kapcsolat készen áll.",
+    "A létrehozott narráció eltér a forgatókönyvtől. Nem használtunk fel kreditet.",
+    "A lap nem tudta menteni az újrapróbálkozáshoz szükséges azonosítót. Létrehozás előtt engedélyezd az adatok tárolását a böngészőben. Nem küldtünk kérést.",
   ],
   el: [
     "Γλώσσα σήμανσης ΤΝ",
@@ -278,6 +326,8 @@ const copy: Record<
     "Το πρόχειρο διαγράφηκε.",
     "Το πρόχειρο αποθηκεύτηκε στον χώρο εργασίας σας.",
     "Η δημοσίευση δεν είναι προσωρινά διαθέσιμη. Δοκιμάστε ξανά όταν η διαχειριζόμενη σύνδεση είναι έτοιμη.",
+    "Η αφήγηση που δημιουργήθηκε διαφέρει από το σενάριο. Δεν χρησιμοποιήθηκαν μονάδες.",
+    "Η καρτέλα δεν μπόρεσε να αποθηκεύσει αναγνωριστικό επανάληψης. Επίτρεψε την αποθήκευση δεδομένων στο πρόγραμμα περιήγησης πριν από τη δημιουργία. Δεν στάλθηκε αίτημα.",
   ],
   he: [
     "שפת תווית הבינה המלאכותית",
@@ -289,6 +339,8 @@ const copy: Record<
     "הטיוטה נמחקה.",
     "הטיוטה נשמרה בסביבת העבודה.",
     "הפרסום אינו זמין זמנית. נסו שוב כשהחיבור המנוהל יהיה מוכן.",
+    "טקסט הקריינות שנוצר שונה מהתסריט. לא נוצלו קרדיטים.",
+    "לא ניתן היה לשמור בלשונית הזו מזהה לניסיון חוזר. יש לאפשר אחסון נתונים בדפדפן לפני היצירה. לא נשלחה בקשה.",
   ],
   id: [
     "Bahasa label AI",
@@ -300,6 +352,8 @@ const copy: Record<
     "Draf dihapus.",
     "Draf disimpan di ruang kerja Anda.",
     "Penerbitan sementara tidak tersedia. Coba lagi setelah koneksi terkelola siap.",
+    "Narasi yang dihasilkan berbeda dari naskah. Tidak ada kredit yang digunakan.",
+    "Tab ini tidak dapat menyimpan ID untuk mencoba lagi. Izinkan penyimpanan di browser sebelum membuat konten. Tidak ada permintaan yang dikirim.",
   ],
   th: [
     "ภาษาของป้าย AI",
@@ -311,6 +365,8 @@ const copy: Record<
     "ลบฉบับร่างแล้ว",
     "บันทึกฉบับร่างในพื้นที่ทำงานแล้ว",
     "ไม่สามารถเผยแพร่ได้ชั่วคราว ลองอีกครั้งเมื่อการเชื่อมต่อที่จัดการไว้พร้อมใช้งาน",
+    "บทบรรยายที่สร้างขึ้นไม่ตรงกับสคริปต์ ไม่มีการใช้เครดิต",
+    "แท็บนี้บันทึกรหัสสำหรับลองอีกครั้งไม่ได้ โปรดอนุญาตให้เบราว์เซอร์เก็บข้อมูลก่อนสร้าง ยังไม่ได้ส่งคำขอ",
   ],
 };
 

@@ -1,4 +1,5 @@
 import { editorReceiptUi } from "./i18n/locales/ui-editor-receipts";
+import { STORY_CUT_HELD } from "@contracts/editor-errors";
 import { describe, expect, it } from "vitest";
 import {
   autonomousReceiptReview,
@@ -291,6 +292,17 @@ describe("auto-edit execution receipt", () => {
       "Skipped overlays: 1. Overlay adds unsupported text.",
     ]);
     expect(JSON.stringify(receipt)).not.toContain("Untrusted text");
+  });
+  it("explains a protected key moment without repeating stale cut promises", () => {
+    const review = autonomousReceiptReview({ changes: [], omitted: [], warnings: [], heldStoryCut: true });
+    for (const language of INTERFACE_LANGUAGE_CODES) {
+      const copy: Record<string, string> = editorReceiptUi[language];
+      const ui = (text: string) => copy[text] ?? text;
+      const receipt = autonomousResultReceipt("Remove the reveal.", [{ type: "style" }], review, ui);
+      expect(receipt.planSummary, language).toBe("");
+      expect(receipt.details, language).toEqual([copy[STORY_CUT_HELD]]);
+      if (language !== "en") expect(copy[STORY_CUT_HELD], language).not.toBe(STORY_CUT_HELD);
+    }
   });
   it("merges server and execution checks without counting the same omission twice", () => {
     const local = {

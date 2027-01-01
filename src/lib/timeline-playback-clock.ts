@@ -6,6 +6,9 @@ interface PlaybackScheduler {
   onEnd(): void;
 }
 
+export type PreviewCueClock = () =>
+  { time: number; end: number; epoch: number } | undefined;
+
 type ClockMedia = Pick<HTMLMediaElement,
   "currentTime" | "readyState" | "paused" | "seeking" | "ended" | "pause"> &
   Partial<Pick<HTMLMediaElement, "addEventListener" | "removeEventListener">>;
@@ -62,6 +65,7 @@ export function createTimelinePlaybackClock(
   // timeout could finish before a remote clip has even started playing.
   let listenUntil: number | undefined;
   let generation = 0;
+  let cueEpoch = 0;
   let pending: number | undefined;
   const endTime = () => Math.min(duration, listenUntil ?? duration);
   let source: { media: ClockMedia; inPoint: number; release?: () => void } | undefined;
@@ -82,6 +86,7 @@ export function createTimelinePlaybackClock(
     return Math.min(endTime(), bounded(anchorTime + Math.max(0, now - anchorNow) / 1000));
   };
   const cancel = () => {
+    cueEpoch++;
     if (pending !== undefined) scheduler.cancelFrame(pending);
     pending = undefined;
   };
@@ -100,6 +105,13 @@ export function createTimelinePlaybackClock(
       pending = scheduler.requestFrame(now => frame(now, token));
   };
   return {
+    // Only the running, shared clock can authorize a cue between paints.
+    // A held timeline or the end of a bounded audition must never start it.
+    cueClock(): ReturnType<PreviewCueClock> {
+      if (!running || blocked || source) return;
+      const now = sample(scheduler.now()), end = endTime();
+      if (now < end) return { time: now, end, epoch: cueEpoch };
+    },
     attachMedia(media: ClockMedia, inPoint: number, gate?: GainNode) {
       detach();
       const active = { media, inPoint, release: gate && listenUntil !== undefined
@@ -109,6 +121,7 @@ export function createTimelinePlaybackClock(
     },
     start() {
       if (running) return;
+      cueEpoch++;
       running = true;
       anchorTime = time;
       anchorNow = scheduler.now();
@@ -137,6 +150,7 @@ export function createTimelinePlaybackClock(
       }
     },
     seek(nextTime: number, until?: number) {
+      cueEpoch++;
       // The layer reattaches after it has acted on the new seek version.
       detach();
       time = bounded(nextTime);

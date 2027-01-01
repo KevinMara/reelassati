@@ -35,6 +35,7 @@ vi.mock("@/components/studio/ReferenceStylePanel", () => ({
 
 import ScriptGenerator from "./ScriptGenerator";
 import VideoGenerator from "./VideoGenerator";
+import VoiceNotes from "./VoiceNotes";
 import { updateScriptDraft } from "@/lib/script-visual-plan";
 
 beforeEach(() => {
@@ -189,15 +190,39 @@ describe("saved script to video handoff", () => {
         )
       );
     };
+    const voice = () => renderToStaticMarkup(
+      createElement(
+        MemoryRouter, { initialEntries: ["/dashboard/voice?script=" + draft.id] },
+        createElement(VoiceNotes)
+      )
+    );
     const rejected = video(bad);
     expect(rejected).toContain("Check factual claims");
     expect(rejected).not.toContain(bad);
+    const heldVoice = voice();
+    expect(heldVoice).toContain("Check factual claims");
+    expect(heldVoice).not.toContain(bad);
+    expect(heldVoice).toContain("/dashboard/script?script=" + draft.id);
     const accepted = video(good);
+    const acceptedVoice = voice();
+    expect(acceptedVoice).toContain(good);
+    expect(acceptedVoice).not.toContain("Check factual claims");
     expect(accepted).toContain("Planned time · 0–3s");
     expect(accepted).toContain("Spoken · " + good);
     expect(accepted).toContain("On screen · Screen 2");
     expect(accepted).toContain("Open on the medal ceremony.");
     expect(accepted).not.toContain("An empty track.");
     expect(accepted).not.toContain("revise the beat plan");
+    expect(accepted).not.toContain("Subtle handheld movement");
+    const route = (query: string) => renderToStaticMarkup(
+      createElement(
+        MemoryRouter, { initialEntries: ["/dashboard/video" + query] },
+        createElement(VideoGenerator)
+      )
+    );
+    expect(route("")).toContain("UGC phone capture");
+    expect(route("?script=" + draft.id + "&template=ugc_iphone")).toContain("Subtle handheld movement");
+    expect(route("?script=" + draft.id + "&template=studio_professional")).toContain("stable eye-level camera");
+    expect(route("?script=" + draft.id + "&template=unknown")).not.toContain("Subtle handheld movement");
   });
 });
