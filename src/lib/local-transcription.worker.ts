@@ -1,4 +1,5 @@
 import { loadLocalTransformers } from "./local-transformers";
+import type { CountEvidence } from "./analyzer-speech-evidence";
 import { LOCAL_SPEECH_MODEL } from "@contracts/local-speech-model";
 import { detectLocalSpeechLanguage } from "./local-speech-language";
 import { transcribeWithSpeechConsensus } from "./local-speech-consensus";
@@ -6,7 +7,7 @@ import { recoverSeparatedTurns } from "./local-speech-turns";
 import { recoverMultilingualSpeech } from "./local-speech-multilingual";
 import { confirmRepeatedSpeech, type transcriptionWitnesses } from "./local-speech-refrain";
 self.onmessage = async (
-  event: MessageEvent<{ audio: Float32Array; language?: string; witnesses?: ReturnType<typeof transcriptionWitnesses> }>
+  event: MessageEvent<{ audio: Float32Array; language?: string; counts?: CountEvidence[]; witnesses?: ReturnType<typeof transcriptionWitnesses> }>
 ) => {
   // Each foreground caller creates and owns exactly one disposable worker.
   self.onmessage = null;
@@ -79,7 +80,8 @@ self.onmessage = async (
         });
         const text = (Array.isArray(result) ? result[0] : result).text;
         return text.startsWith(context + " ") ? text.slice(context.length) : "";
-      }
+      },
+      !explicit && samples === event.data.audio ? event.data.counts : undefined
     );
     const first = await recognize(event.data.audio, language);
     const output = explicit ? first : await confirmRepeatedSpeech(

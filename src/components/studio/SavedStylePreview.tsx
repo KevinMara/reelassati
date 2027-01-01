@@ -6,6 +6,7 @@ import {
   type EditTemplateBlueprint,
 } from "@contracts/edit-template-blueprint";
 import type { Asset } from "@contracts/workspace";
+import { createTimelinePlaybackClock } from "@/lib/timeline-playback-clock";
 import { TimelinePreview } from "./TimelinePreview";
 
 /** A saved style's complete composition plays directly from its durable archive.
@@ -18,32 +19,37 @@ export function SavedStylePreview({
   assets: Asset[];
 }) {
   const ui = useUiText();
-  const [{ time, playing }, setPlayback] = useState({
-    time: 0,
-    playing: false,
-  });
+  const [time, setTime] = useState(0);
+  const [playing, setPlaying] = useState(false);
+  const [seekVersion, setSeekVersion] = useState(0);
   const project = useMemo(
     () => projectFromEditBlueprint(blueprint, "saved-style-preview", "Preview"),
     [blueprint]
   );
+  // Reloaded archives often start with cold media. Hold the timeline while
+  // the active picture or audio is loading, including at the next cut.
+  const [clock] = useState(() =>
+    createTimelinePlaybackClock(0, project.duration, {
+      now: () => performance.now(),
+      requestFrame: callback => requestAnimationFrame(callback),
+      cancelFrame: id => cancelAnimationFrame(id),
+      onTime: setTime,
+      onEnd: () => setPlaying(false),
+    })
+  );
+  useEffect(() => {
+    clock.setDuration(project.duration);
+  }, [clock, project.duration]);
   useEffect(() => {
     if (!playing) return;
-    let frame = 0,
-      previous: number | undefined;
-    const tick = (now: number) => {
-      if (previous !== undefined) {
-        const elapsed = (now - previous) / 1000;
-        setPlayback(state => {
-          const time = Math.min(project.duration, state.time + elapsed);
-          return { time, playing: time < project.duration };
-        });
-      }
-      previous = now;
-      frame = requestAnimationFrame(tick);
-    };
-    frame = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(frame);
-  }, [playing, project.duration]);
+    clock.start();
+    return () => clock.stop();
+  }, [clock, playing]);
+  function seek(next: number) {
+    clock.seek(next);
+    setSeekVersion(version => version + 1);
+    setTime(next);
+  }
   const missing = project.clips.some(
     c => c.assetId && !assets.some(a => a.id === c.assetId && a.url)
   );
@@ -75,6 +81,10 @@ export function SavedStylePreview({
           assets={assets}
           time={time}
           playing={playing}
+          onBufferingChange={clock.setBlocked}
+          attachMedia={clock.attachMedia}
+          cueClock={clock.cueClock}
+          seekVersion={seekVersion}
         />
       </div>
       <div className="flex items-center gap-2 border-t border-border bg-surface p-2">
@@ -83,10 +93,9 @@ export function SavedStylePreview({
           className="rounded p-1.5"
           aria-label={ui(playing ? "Pause preview" : "Play preview")}
           onClick={() => {
-            setPlayback(state => ({
-              time: state.time >= project.duration ? 0 : state.time,
-              playing: !state.playing,
-            }));
+            if (playing) clock.pause();
+            else if (time >= project.duration) seek(0);
+            setPlaying(!playing);
           }}
         >
           {playing ? <Pause size={14} /> : <Play size={14} />}
@@ -100,7 +109,9 @@ export function SavedStylePreview({
           value={time}
           aria-label={ui("Playhead")}
           onChange={e => {
-            setPlayback({ playing: false, time: Number(e.target.value) });
+            clock.stop();
+            setPlaying(false);
+            seek(Number(e.target.value));
           }}
         />
         <span className="text-[10px] tabular-nums">

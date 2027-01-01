@@ -196,6 +196,18 @@ describe("borrowed source speech and local recognition revisions", () => {
     expect(await speechForAddedMedia(source, draft, [donor(earlier)], insert)).toBe(earlier);
     expect(insert).toHaveBeenCalledOnce();
   });
+  it.each(["italian-speech-v4", "italian-counts-v1"])("preserves saved Italian words from %s", async revision => {
+    const existing = {
+      ...record("Il valore è 12.35."),
+      localRecognition: { language: "it", revision },
+    };
+    const check = fresh();
+    const previous = donor(existing);
+    expect(await speechForAddedMedia(source, draft, [previous], check)).toBe(existing);
+    expect(await speechForAddedMedia(source, previous, [], check)).toBeUndefined();
+    expect(await speechForAddedMedia(source, { ...draft, transcript: old.segments }, [previous], check)).toBe(existing);
+    expect(check).not.toHaveBeenCalled();
+  });
   it("refreshes a stale Italian clock on insertion without overwriting existing project words or accepting the wrong revision", async () => {
     const earlier = {
       ...record("Ha un amica a Torino."),

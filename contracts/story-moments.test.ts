@@ -140,6 +140,86 @@ describe("selected picture moments", () => {
       []
     );
   });
+  const retain = (sourceIn: number, duration: number, start = 0) =>
+    ({
+      id: "retain",
+      type: "trim",
+      targetClipIds: [shot.id],
+      start,
+      end: start + duration,
+      parameters: { sourceIn },
+    }) as EditOperation;
+  it("uses the original visit for a shifted take, not its new position", () => {
+    const study = retain(12.9, 3.2);
+    expect(storyCutHolds([shot], comparison, [study])).toEqual([
+      { operation: "retain", from: 13, to: 15 },
+    ]);
+    expect(
+      storyCutHolds([shot], { ...comparison, selected: "b" }, [study])
+    ).toEqual([]);
+    expect(storyCutHolds([shot], comparison, [retain(11.15, 2.61)])).toEqual(
+      []
+    );
+    expect(storyCutHolds([shot], comparison, [retain(11.15, 2.6)])).toEqual([
+      { operation: "retain", from: 16.2, to: 20.2 },
+    ]);
+  });
+  it("protects the selected cue even alongside a safe retained trim or another conflicting cut", () => {
+    const ripple = cut(16.1, 16.3);
+    const trim = retain(10.4, 6, 13);
+    const conflict = retain(10.4, 3, 13);
+    const held = { operation: "cut", from: 16.1, to: 16.3 };
+    expect(storyCutHolds([shot], comparison, [trim, ripple])).toEqual([held]);
+    expect(storyCutHolds([shot], comparison, [conflict, cut(13, 14)])).toEqual([
+      { operation: "retain", from: 16, to: 20.2 },
+      { operation: "cut", from: 13, to: 14 },
+    ]);
+  });
+  it("checks a deletion against the entire visit and keeps unrelated visits independent", () => {
+    const other = { ...shot, id: "take-2", start: 0 };
+    const clips = [shot, other];
+    const remove = { ...retain(10.4, 1, 14), type: "delete" as const };
+    const sameAsset = { ...remove, id: "other", targetClipIds: [other.id] };
+    expect(storyCutHolds(clips, comparison, [sameAsset, remove])).toEqual([
+      { operation: "retain", from: 13, to: 20.2 },
+    ]);
+    for (const delta of [
+      { locked: true },
+      { hidden: true },
+      { inPoint: 10.5 },
+      { assetId: "other" },
+    ]) {
+      expect(
+        storyCutHolds([{ ...shot, ...delta }], comparison, [remove])
+      ).toEqual([]);
+    }
+    const notes = {
+      ...comparison,
+      a: {
+        opening: { ...opening, basis: "review" as const },
+        payoff: { ...payoff, basis: "review" as const },
+      },
+    };
+    expect(storyCutHolds(clips, notes, [remove, retain(10.4, 0.1)])).toEqual(
+      []
+    );
+    const linked = { ...remove, targetClipIds: [shot.id, other.id] };
+    expect(
+      storyCutHolds([shot, { ...other, locked: true }], comparison, [linked])
+    ).toEqual([]);
+    expect(storyCutHolds([shot], comparison, [linked])).toEqual([]);
+  });
+  it("does not lose an exact exclusive boundary to floating-point rounding", () => {
+    // The projected incoming clock is 13.600000000000001 instead of 13.6.
+    const narrow = retain(10.4, 0.6000000000000014);
+    const firstOnly = {
+      ...comparison,
+      a: { opening, payoff: { ...payoff, basis: "review" as const } },
+    };
+    expect(storyCutHolds([shot], firstOnly, [narrow])).toEqual([
+      { operation: "retain", from: 13.6, to: 20.2 },
+    ]);
+  });
   it("follows actual descendants through a ripple and a second split at the payoff", () => {
     const right = {
       ...late,

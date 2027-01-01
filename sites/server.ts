@@ -45,12 +45,14 @@ import { reconcileSourceAnalyses, reviewSubmission, unverifiedCopyGuidance } fro
 import { analysisEvidenceKey, analysisReceiptKey, analysisSourceKey, analysisSourceVersion, type SourceAnalysis } from "../contracts/source-analysis";
 import { analyzerInput, directAnalyzerDigest, savedAnalyzerReturn } from "../contracts/analyzer-return";
 import { analyzerSelection, assertAnalyzerOperations, assertAnalyzerPreparation } from "../contracts/analyzer-selection";
+import { requestedTitlePalette } from "../contracts/saved-title-brand";
 import { automaticCatalogQuery, canAuthorizeGraphics, DETECT_ENDING, OPEN_DURATION } from "../contracts/automatic-direction";
 import {
   compileGradeOnly, gradeOnlyContext, gradeOnlyScope, GRADE_ONLY_DIRECTION,
 } from "./grade-only-plan";
 import { planningEvidence, type SourceEvidence } from "../contracts/edit-decision-evidence";
 import { storyCutHolds, type StoryHold } from "../contracts/story-moments";
+import { STORY_CUT_HELD } from "../contracts/editor-errors";
 import { gradePictures, GRADE_FRAME_VERSION } from "../contracts/grade-frames";
 import { effectiveTimelineClips } from "../contracts/timeline-mixer";
 import { demonstrationInset } from "../contracts/demonstration-inset";
@@ -7671,6 +7673,10 @@ async function handleAi(
       return errorResponse("Refresh the Studio before requesting an edit plan.", 422);
     const blockNewMedia = input.generateMedia === false || excludesNewMedia(input.graphicRequest);
     const graphicSources = grade ? [] : savedGraphicSources(normalizeEditStyleTemplate(project.editStyleTemplate), catalogDirection);
+    const titlePalette = graphicSources.length && !selection && !grade && !reviewedDialogue &&
+        input.contentReview === true && !input.localOnly && !input.selectedClipIds?.length &&
+        !project.referenceStyleBrief?.trim() && specialistModels(env, user)
+      ? requestedTitlePalette(quotedGraphicRequest, presetWorkspace.brandKit) : undefined;
     if (!grade) await initializeSharedCatalog(env);
     analysisControl.diagnosticStage = "catalog-visuals";
     const catalogEvidence = await catalogVisualEvidence(
@@ -7813,6 +7819,7 @@ async function handleAi(
       localOnly: input.localOnly === true,
       ...(graphicSources.length ? {
         savedGraphicSources: graphicSources,
+        ...(titlePalette ? { titlePalette } : {}),
         graphicRequest: quotedGraphicRequest,
         cueDesign: savedCuePlanningContext(graphicRequest, graphicSources),
       } : {}),
@@ -7832,6 +7839,7 @@ async function handleAi(
         : "No video review is available for this plan. In the summary, attribute picture evidence only to sampled frames. Never claim a source review, playback or listening. Any supplied speech timing or browser measurement is separate evidence.",
     ].filter(Boolean).join(" ") : "";
     const baseCaptionDirection = [
+      titlePalette ? "The creator requested project.titlePalette for one new saved title. Use those Brand Kit colors for the lettering and plate of a supported text or callout layer. Keep its other design controls. This does not authorize new labels or changes to captions, footage or existing graphics." : "",
       blockNewMedia ? NO_GENERATION : "",
       input.stock === false ? STOCK_OFF : "",
       selection ? "selectedAnalyzerWindows are the only editable intervals. Every change must fit one exact window and target that clip. Other scenes are evidence only. Keep the clock and global appearance unchanged. Do not generate media or alter existing graphics. Report unsupported requests for human review." : "",
@@ -8096,7 +8104,7 @@ async function handleAi(
               );
           }
         };
-        const rejectPlan = async (error: unknown, raw: unknown) => {
+        const rejectPlan = async (error: unknown, raw: unknown, issue?: "story-cut") => {
           const validation = editPlanValidationDiagnostic(
             error,
             validationStage,
@@ -8118,7 +8126,8 @@ async function handleAi(
           // receipt. Never return raw model labels, payloads, or a retry command.
           return json(
             {
-              error: selection && validation.reason === "selection_conflict"
+              error: issue === "story-cut" ? STORY_CUT_HELD
+                : selection && validation.reason === "selection_conflict"
                 ? "This change needs an explicit timeline decision."
                 : "The edit plan could not pass the executable timeline checks. No edit was applied.",
               code: "edit_plan_invalid",
@@ -8390,7 +8399,8 @@ async function handleAi(
           const styledChanges = resolveEditStyleOperations(
             referencedChanges,
             project.editStyleTemplate,
-            catalogDirection
+            catalogDirection,
+            titlePalette
           );
           validationStage = "normalization";
           changes = mapEditOperations(
@@ -8595,7 +8605,8 @@ async function handleAi(
             resolveEditStyleOperations(
               referencedDraft,
               project.editStyleTemplate,
-              catalogDirection
+              catalogDirection,
+              titlePalette
             ),
             duration,
             project.clips,
@@ -9102,7 +9113,7 @@ async function handleAi(
               assertAutonomousTrimSemantics(project, candidate);
               assertPlannedAutonomousComposition(qualityProject, candidate);
             } catch (error) {
-              return rejectPlan(error, changes);
+              return rejectPlan(error, changes, candidate.length ? undefined : "story-cut");
             }
             changes = candidate;
             const reason = "Kept a key moment that the proposed cut would remove.";

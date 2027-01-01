@@ -68,6 +68,8 @@ export function sourceSpeechCache(
   if (
     !saved ||
     project.sourceSpeech?.includes(saved) ||
+    (italian && (saved.localRecognition?.revision === ITALIAN_RANGE.previous ||
+      saved.localRecognition?.revision === ITALIAN_RANGE.observed)) ||
     (multiWindow && (saved.parentSpeechRecordId ||
       saved.localRecognition?.revision !== LOCAL_WORD_RECOGNITION.revision)) ||
     (language && !italian && !/^(en|english)$/i.test(language)) ||
@@ -93,7 +95,10 @@ export function sourceSpeechCache(
         !row.range &&
         eligible(row) &&
         (row.localRecognition?.revision === policy.revision ||
-          (multiWindow && row.localRecognition?.revision === LOCAL_WINDOW_RECOGNITION.previous)) &&
+          (italian && (row.localRecognition?.revision === ITALIAN_RANGE.previous ||
+            row.localRecognition?.revision === ITALIAN_RANGE.observed)) ||
+          (multiWindow && (row.localRecognition?.revision === LOCAL_WINDOW_RECOGNITION.previous ||
+            row.localRecognition?.revision === LOCAL_WINDOW_RECOGNITION.recovered))) &&
         (italian ? isItalianSpeech(row.localRecognition.language) : /^(en|english)$/i.test(row.localRecognition.language))
       ),
     }))
@@ -134,11 +139,13 @@ export async function refreshBorrowedSpeech<
       s.start >= 0 && s.end > s.start
     )) return;
     if (mayNeedItalianSpeech(previous)) {
-      if (stamp.revision === ITALIAN_RANGE.revision && isItalianSpeech(stamp.language))
+      if ((stamp.revision === ITALIAN_RANGE.revision || stamp.revision === ITALIAN_RANGE.observed) &&
+          isItalianSpeech(stamp.language))
         return fresh;
     } else if ((stamp.revision === LOCAL_WORD_RECOGNITION.revision ||
                 stamp.revision === LOCAL_WINDOW_RECOGNITION.revision ||
-                stamp.revision === LOCAL_WINDOW_RECOGNITION.previous) &&
+                stamp.revision === LOCAL_WINDOW_RECOGNITION.previous ||
+                stamp.revision === LOCAL_WINDOW_RECOGNITION.recovered) &&
                /^(en|english)$/i.test(stamp.language)) {
       return fresh;
     }

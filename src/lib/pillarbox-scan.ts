@@ -1,3 +1,8 @@
+import {
+  picturePayload,
+  decodePictures,
+  type PicturePacket,
+} from "./verified-yuv";
 import { FFmpeg, FFFSType } from "@ffmpeg/ffmpeg";
 import type { Asset } from "@contracts/workspace";
 import { withFfmpegLease } from "./ffmpeg-lease";
@@ -5,7 +10,10 @@ import { renderEngineBytes } from "./render-engine-bytes";
 import { boundedSource } from "./timeline-media";
 
 const path = "/source/media";
-const maxFrames = 480;
+// Longer recordings use one decoded picture buffer and the same foreground timeout.
+// The software-only frame scan is still restricted to its original budget.
+const extended = (asset: Asset) => (asset.duration ?? 0) > 16;
+const maxFrames = (asset: Asset) => (extended(asset) ? 3600 : 480);
 const planes = ["y", "u", "v"] as const;
 const record = (v: unknown) =>
   v && typeof v === "object" ? (v as Record<string, unknown>) : {};
@@ -21,7 +29,7 @@ export function pillarboxClock(input: unknown, asset: Asset) {
     streams.length !== 1 ||
     !Array.isArray(packets) ||
     packets.length < 24 ||
-    packets.length > maxFrames
+    packets.length > maxFrames(asset)
   )
     return;
   const s = record(streams[0]);
@@ -32,13 +40,19 @@ export function pillarboxClock(input: unknown, asset: Asset) {
     !duration ||
     s.width !== width ||
     s.height !== height ||
-    width * height * packets.length > 360 * 1920 * 1080 ||
+    (extended(asset)
+      ? duration > 120 ||
+        width % 8 !== 0 ||
+        width * height > 1280 * 720 ||
+        s.codec_name !== "vp9"
+      : width * height * packets.length > 360 * 1920 * 1080) ||
     !(
       (asset.contentType === "video/webm" && s.codec_name === "vp9") ||
       (asset.contentType === "video/mp4" && s.codec_name === "h264")
     ) ||
     s.sample_aspect_ratio !== "1:1" ||
-    s.field_order !== "progressive" ||
+    (s.field_order !== "progressive" &&
+      !(extended(asset) && s.field_order === undefined)) ||
     s.pix_fmt !== "yuv420p" ||
     s.color_range !== "tv" ||
     s.side_data_list ||
@@ -128,18 +142,152 @@ export function pillarboxColumns(
   for (const [i, row] of y.entries()) {
     const left = Math.min(row.left, 2 * u[i].left, 2 * v[i].left);
     const right = Math.min(row.right, 2 * u[i].right, 2 * v[i].right);
-    const active = width - left - right;
-    if (
-      row.height !== height ||
-      Math.abs(left - right) > width * 0.04 ||
-      active < 0.35 * height ||
-      active > 0.96 * height ||
-      Math.min(left, right) < 0.18 * width
-    )
+    if (row.height !== height || !centeredPicture(width, height, left, right))
       return;
     columns = Math.min(columns, left, right);
   }
   return columns;
+}
+
+/** Examine the original plane samples. A non-neutral chroma sample occupies
+ * two luma columns. Require the picture to touch the first and last row. */
+export function borderClearance(
+  bytes: Uint8Array,
+  width: number,
+  height: number
+) {
+  const size = width * height;
+  if (
+    !Number.isSafeInteger(width) ||
+    !Number.isSafeInteger(height) ||
+    width < 8 ||
+    height < 2 ||
+    width % 8 ||
+    height % 2 ||
+    bytes.length !== 1.5 * size ||
+    bytes.byteOffset % 4
+  )
+    return;
+  const words = new Uint32Array(
+    bytes.buffer,
+    bytes.byteOffset,
+    bytes.length / 4
+  );
+  let left = width,
+    right = width;
+  for (let k = 0; k < 3; k++) {
+    const factor = k ? 2 : 1;
+    const value = k ? 128 : 16;
+    const packed = value * 0x01010101;
+    const stride = width / factor;
+    const offset = k ? (k === 1 ? size : size + size / 4) : 0;
+    for (let y = 0; y < height / factor; y++) {
+      const row = offset + y * stride,
+        end = row + stride;
+      let l = row,
+        r = end;
+      while (l < end && words[l / 4] === packed) l += 4;
+      if (l === end) {
+        if (!k && (!y || y === height - 1)) return;
+        continue;
+      }
+      while (r > l && words[r / 4 - 1] === packed) r -= 4;
+      while (bytes[l] === value) l++;
+      while (bytes[r - 1] === value) r--;
+      left = Math.min(left, (l - row) * factor);
+      right = Math.min(right, (end - r) * factor);
+      if (Math.min(left, right) < 0.18 * width) return;
+    }
+  }
+  if (!centeredPicture(width, height, left, right)) return;
+  return Math.min(left, right);
+}
+
+function centeredPicture(
+  width: number,
+  height: number,
+  left: number,
+  right: number
+) {
+  const active = width - left - right;
+  return (
+    Math.abs(left - right) <= width * 0.04 &&
+    active >= 0.35 * height &&
+    active <= 0.96 * height &&
+    Math.min(left, right) >= 0.18 * width
+  );
+}
+
+async function nativeBorders(
+  engine: FFmpeg,
+  data: unknown,
+  times: number[],
+  width: number,
+  height: number,
+  signal: AbortSignal
+) {
+  const { streams, packets } = record(data);
+  if (
+    !Array.isArray(streams) ||
+    !Array.isArray(packets) ||
+    packets.length !== times.length ||
+    typeof VideoDecoder !== "function" ||
+    typeof EncodedVideoChunk !== "function"
+  )
+    return;
+  const ticks = Number(String(record(streams[0]).time_base).slice(2));
+  const parts: PicturePacket[] = [];
+  let bytes = 0;
+  for (const [i, p] of packets.entries()) {
+    const len = Number(p.size);
+    bytes += len;
+    if (
+      p.pts !== times[i] ||
+      p.dts !== p.pts ||
+      !Number.isSafeInteger(len) ||
+      len <= 0 ||
+      !Number.isSafeInteger(p.duration) ||
+      p.duration < 1 ||
+      p.duration > ticks ||
+      bytes > 24 * 1024 * 1024
+    )
+      return;
+    parts.push({
+      pts: p.pts,
+      size: len,
+      duration: p.duration,
+      key: p.flags === "K_",
+    });
+  }
+  const config: VideoDecoderConfig = {
+    codec: "vp09.00.40.08",
+    codedWidth: width,
+    codedHeight: height,
+    hardwareAcceleration: "prefer-software",
+    optimizeForLatency: true,
+  };
+  if (!(await VideoDecoder.isConfigSupported(config)).supported) return;
+  signal.throwIfAborted();
+  const encoded = await picturePayload(engine, path, parts, "borders.vp9");
+  signal.throwIfAborted();
+  // Empty margins are a property of the original limited-range YUV values.
+  // No transfer function, brightness threshold, RGB conversion or sampling.
+  let columns = width;
+  await decodePictures(
+    config,
+    encoded,
+    parts,
+    { width, height, ticks },
+    signal,
+    "vp9-borders",
+    async raw => {
+      const edge = borderClearance(raw, width, height);
+      if (!edge) throw new Error("Unverified side borders");
+      columns = Math.min(columns, edge);
+    }
+  );
+  signal.throwIfAborted();
+  return { columns, frames: times.length };
 }
 
 // Binary lookup on the original samples before extracting any plane. No RGB
@@ -190,6 +338,11 @@ async function inspect(asset: Asset, blob: Blob, signal: AbortSignal) {
       ))
     )
       return;
+    const useFrames =
+      asset.contentType === "video/webm" &&
+      asset.width! % 8 === 0 &&
+      typeof VideoDecoder === "function" &&
+      typeof EncodedVideoChunk === "function";
     const code = await ffmpeg.ffprobe([
       "-v",
       "error",
@@ -197,9 +350,10 @@ async function inspect(asset: Asset, blob: Blob, signal: AbortSignal) {
       "-select_streams",
       "v",
       "-read_intervals",
-      "%+#" + (maxFrames + 1),
+      "%+#" + (maxFrames(asset) + 1),
       "-show_entries",
-      "stream=codec_name,width,height,sample_aspect_ratio,pix_fmt,color_range,field_order,time_base,nb_frames:stream_tags=alpha_mode,rotate:stream_side_data=rotation:format=duration:packet=pts,flags",
+      "stream=codec_name,width,height,sample_aspect_ratio,pix_fmt,color_range,field_order,time_base,nb_frames:stream_tags=alpha_mode,rotate:stream_side_data=rotation:format=duration:packet=pts,flags" +
+        (useFrames ? ",dts,duration,size" : ""),
       "-of",
       "json",
       path,
@@ -209,9 +363,27 @@ async function inspect(asset: Asset, blob: Blob, signal: AbortSignal) {
     // The local ffprobe also returns -1 on success. Validate the fresh file.
     if (code !== 0 && code !== -1) return;
     const report = await ffmpeg.readFile("video.json", "utf8");
-    if (typeof report !== "string" || report.length > 128_000) return;
-    const times = pillarboxClock(JSON.parse(report), asset);
+    if (
+      typeof report !== "string" ||
+      report.length > (extended(asset) ? 1_048_576 : 128_000)
+    )
+      return;
+    const data = JSON.parse(report);
+    const times = pillarboxClock(data, asset);
     if (!times) return;
+    if (useFrames) {
+      const result = await nativeBorders(
+        ffmpeg,
+        data,
+        times,
+        asset.width!,
+        asset.height!,
+        signal
+      ).catch(() => undefined);
+      if (result || extended(asset)) return result;
+      signal.throwIfAborted();
+    }
+    if (extended(asset)) return;
     const status = await ffmpeg.exec(
       [
         "-v",
@@ -264,6 +436,12 @@ async function inspect(asset: Asset, blob: Blob, signal: AbortSignal) {
 export async function inspectPillarbox(asset: Asset, signal: AbortSignal) {
   signal.throwIfAborted();
   try {
+    if (
+      extended(asset) &&
+      (typeof VideoDecoder !== "function" ||
+        typeof EncodedVideoChunk !== "function")
+    )
+      return;
     const budget = AbortSignal.any([signal, AbortSignal.timeout(14_000)]);
     const source = await boundedSource(asset, budget, 24 * 1024 * 1024);
     if (source.size !== asset.size) return;

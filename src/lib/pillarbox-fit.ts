@@ -160,7 +160,11 @@ function eligible(project: EditProject, assets: Asset[], direction: string) {
     a.height > 1080 ||
     a.width < a.height * 1.3 ||
     a.duration !== project.duration ||
-    a.duration > 16 ||
+    (a.duration > 16 &&
+      (a.duration > 120 ||
+        a.contentType !== "video/webm" ||
+        a.width % 8 !== 0 ||
+        a.width * a.height > 1280 * 720)) ||
     clip.outPoint !== a.duration
   )
     return;

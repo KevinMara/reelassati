@@ -1,3 +1,4 @@
+import { requestedTitlePalette } from "./saved-title-brand";
 import {
   normalizeEditBlueprint,
   projectFromEditBlueprint,
@@ -6,7 +7,7 @@ import {
   savedDesignLayers,
   type EditTemplateBlueprint,
 } from "./edit-template-blueprint";
-import type { EditOperation, EditProject } from "./workspace";
+import type { BrandKit, EditOperation, EditProject } from "./workspace";
 import { editStyleScope, styleProfileForPlan, type EditStyleScope } from "./edit-style-scope";
 export { projectWithActiveStyle, savedStyleCaptionTreatment } from "./edit-style-scope";
 import { editSourceAssetIds } from "./media-attribution";
@@ -722,13 +723,16 @@ function describeStyle(safe: EditStyleTemplate, scope: EditStyleScope, userDirec
 export function resolveEditStyleOperations(
   changes: unknown,
   template?: EditStyleTemplate,
-  userDirection = ""
+  userDirection = "",
+  brand?: Pick<BrandKit, "primaryColor" | "accentColor">
 ): unknown {
   if (!template || !Array.isArray(changes)) return changes;
   const safe = normalizeEditStyleTemplate(template);
   if (!safe) return changes;
   const scope = editStyleScope(safe, userDirection);
   const baseScope = baseLayerScope(safe, scope);
+  const palette = brand && scope.graphics && changes.filter(op => object(op).type === "graphic").length === 1
+    ? requestedTitlePalette(userDirection, brand) : undefined;
   return changes.map((value, index) => {
     const params = object(object(value).parameters);
     if (
@@ -749,7 +753,9 @@ export function resolveEditStyleOperations(
             example => example.id === params.templateExampleId
           )?.blueprint
         : safe.blueprint;
-    return (resolveBlueprintOperations([value], blueprint, index, blueprint === safe.blueprint ? baseScope : scope) as unknown[])[0];
+    return (resolveBlueprintOperations(
+      [value], blueprint, index, blueprint === safe.blueprint ? baseScope : scope, palette
+    ) as unknown[])[0];
   });
 }
 

@@ -1,8 +1,10 @@
 import { LOCAL_SPEECH_MODEL, LOCAL_WORD_RECOGNITION } from "@contracts/local-speech-model";
 import type { LocalSpeechOutput } from "./local-speech-segments";
+import type { CountEvidence } from "./analyzer-speech-evidence";
 import { isItalianSpeech, refineItalianRange, type VerifyPhrase } from "./local-speech-range";
 import { recognizeItalianWords } from "./local-speech-italian";
 import { confirmSharedWord } from "./local-speech-overlap";
+import { readEnglishJoin } from "./local-speech-joins";
 
 type Chunk = NonNullable<LocalSpeechOutput["chunks"]>[number];
 type NearTie = { word: string; alternative: string };
@@ -129,22 +131,24 @@ export async function transcribeWithSpeechConsensus(
   language: string,
   recognize: Recognize,
   decode: (token: number) => string,
-  verifyPhrase?: VerifyPhrase
+  verifyPhrase?: VerifyPhrase,
+  counts?: CountEvidence[]
 ): Promise<LocalSpeechOutput> {
-  if (isItalianSpeech(language))
+  if (isItalianSpeech(language)) {
+    const ambiguous = new Set<number>();
     return refineItalianRange(
       audio,
       samples => samples === audio
-        ? recognizeItalianWords(audio, recognize, decode, slowed)
+        ? recognizeItalianWords(audio, recognize, decode, slowed, t => ambiguous.add(t))
         : recognize(samples),
-      verifyPhrase
+      verifyPhrase, ambiguous, counts
     );
+  }
   if (!/^(en|english)$/i.test(language)) return recognize(audio);
   if (audio.length > LOCAL_WORD_RECOGNITION.maxSeconds * LOCAL_SPEECH_MODEL.sampleRate) {
-    const full = await recognize(audio);
-    return audio.length > 30 * LOCAL_SPEECH_MODEL.sampleRate
-      ? confirmSharedWord(audio, full, recognize)
-      : full;
+    if (audio.length <= 30 * LOCAL_SPEECH_MODEL.sampleRate) return recognize(audio);
+    const full = await readEnglishJoin(audio, recognize, decode);
+    return confirmSharedWord(audio, full, recognize);
   }
   const ties: NearTie[] = [];
   const baseline = await recognize(audio, (_, scores) => {

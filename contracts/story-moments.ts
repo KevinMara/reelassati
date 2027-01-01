@@ -82,10 +82,46 @@ export function crossesChosenMoment(
   return crosses(from, to, pair.opening) || crosses(from, to, pair.payoff);
 }
 
-/** Only for a server-verified delegated whole cut. A silence operation
- * ripples the entire timeline regardless of the named target. It runs in
- * descending time, so earlier safe cuts do not change these comparisons.
- * Never infer a decision for a trim, a moved take, or a requested edit. */
+/** The receipt records one actual interval removed on the incoming cut,
+ * never the position of a retained take on the proposed outgoing cut. */
+function lostInterval(clip: TimelineClip, cue: ProposalCue, op: EditOperation) {
+  const end = clip.start + clip.duration;
+  if (op.type === "delete") return { from: clip.start, to: end };
+  if (op.type !== "trim") return;
+  const speed = clip.speed ?? 1;
+  const sourceIn = op.parameters?.sourceIn ?? clip.inPoint;
+  const duration = Math.min(
+    op.end - op.start,
+    (clip.outPoint - sourceIn) / speed
+  );
+  if (!Number.isFinite(duration) || duration <= 0) return;
+  // Same source clock and half-open projection as the executed trim and
+  // verifiedStoryLinks. Moving the retained piece is not itself a loss.
+  const retained = onVisit(
+    {
+      ...clip,
+      start: op.start,
+      duration,
+      inPoint: sourceIn,
+      outPoint: sourceIn + duration * speed,
+    },
+    cue
+  );
+  if (retained) return;
+  const first = clip.start + (sourceIn - clip.inPoint) / speed;
+  // Projecting an exclusive end onto the incoming clock can round up
+  // (13.6 -> 13.600000000000001). Only align a proven loss within the
+  // same microsecond tolerance used to bind the cue in the first place.
+  const last = first + duration;
+  const boundary = last > cue.at && last - cue.at <= precision ? cue.at : last;
+  return cue.sourceTime < sourceIn
+    ? { from: clip.start, to: Math.min(first, end) }
+    : { from: Math.max(boundary, clip.start), to: end };
+}
+
+/** Only after validation of a delegated whole cut. Silence ripples on the
+ * incoming clock. A compatible trim does not invalidate that clock, even
+ * when a contradictory trim or deletion must itself be held. */
 export function storyCutHolds(
   clips: TimelineClip[],
   comparison: ProposalComparison,
@@ -94,18 +130,36 @@ export function storyCutHolds(
   const pair = comparison[comparison.selected];
   const anchors = [pair.opening, pair.payoff].filter(
     cue =>
+      cue.basis !== "review" &&
       anchored(clips, cue) &&
       !changes.some(
         op =>
-          ["move", "pacing", "trim", "delete"].includes(op.type) &&
+          (op.type === "move" || op.type === "pacing") &&
           op.targetClipIds.includes(cue.clipId)
       )
   );
-  return changes.flatMap(op =>
-    op.type === "silence" && anchors.some(cue => crosses(op.start, op.end, cue))
-      ? [{ operation: op.id, from: op.start, to: op.end }]
-      : []
-  );
+  return changes.flatMap(op => {
+    if (
+      op.type === "silence" &&
+      anchors.some(cue => crosses(op.start, op.end, cue))
+    )
+      return [{ operation: op.id, from: op.start, to: op.end }];
+    if (op.type !== "trim" && op.type !== "delete") return [];
+    // Never edit around a lock or inaccessible target. Leave validation
+    // and rejection of the original operation to the normal executor.
+    if (
+      !op.targetClipIds.every(id => clips.some(c => c.id === id && !c.locked))
+    )
+      return [];
+    for (const cue of anchors) {
+      if (!op.targetClipIds.includes(cue.clipId)) continue;
+      const clip = clips.find(c => c.id === cue.clipId);
+      const lost = clip && lostInterval(clip, cue, op);
+      if (lost && crosses(lost.from, lost.to, cue))
+        return [{ operation: op.id, ...lost }];
+    }
+    return [];
+  });
 }
 
 /** Follow actual split descendants, not other uses of the same recording.

@@ -1,5 +1,6 @@
 import { translateUi } from "./i18n/ui";
 import { localSpeechSource } from "./local-speech-source";
+import type { AnalyzerSpeechEvidence } from "./analyzer-speech-evidence";
 import type { SourceReview } from "@contracts/source-review";
 import { transcriptionWitnesses } from "./local-speech-refrain";
 import type { Asset, TranscriptSegment } from "@contracts/workspace";
@@ -56,10 +57,16 @@ async function decodedChannelsAreSilent(audio: AudioBuffer, signal: AbortSignal)
   return true;
 }
 
-export async function decodeOriginal(source: Blob, signal: AbortSignal) {
+export async function decodeOriginal(source: Blob, signal: AbortSignal, expectedSha256?: string) {
   const context = new AudioContext();
   try {
     const bytes = await whileActive(signal, () => source.arrayBuffer());
+    if (expectedSha256) {
+      const digest = await whileActive(signal, () => crypto.subtle.digest("SHA-256", bytes));
+      const actual = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, "0")).join("");
+      if (actual !== expectedSha256)
+        throw new LocalSpeechUnavailable("The analyzed source is no longer in this workspace.", undefined, "source");
+    }
     return await whileActive(signal, () => context.decodeAudioData(bytes)).catch(cause => {
       signal.throwIfAborted();
       throw new LocalSpeechUnavailable("The media has no decodable audio.", { cause }, "decode");
@@ -138,7 +145,7 @@ export async function transcribeMediaLocally(
   signal?: AbortSignal,
   requestScope?: UploadRequestScope,
   measureCaptionWaveform = false,
-  observed?: SourceReview
+  observed?: SourceReview | AnalyzerSpeechEvidence
 ) {
   const abort = new AbortController();
   const current = AbortSignal.any([abort.signal, ...(signal ? [signal] : [])]);
@@ -175,8 +182,12 @@ export async function transcribeMediaLocally(
     const source = await whileActive(current, () =>
       localSpeechSource(asset, current, scope)
     );
-    const decoded = await decodeOriginal(source, current);
+    const review = !language?.trim() && observed?.assetId === asset.id ? observed : undefined;
+    const evidence = review && "originalSha256" in review ? review : undefined;
+    const decoded = await decodeOriginal(source, current, evidence?.originalSha256);
     current.throwIfAborted();
+    const counts = evidence && Math.abs(evidence.duration - decoded.duration) <= .1
+      ? evidence.counts : [];
     if (!Number.isFinite(decoded.duration) || decoded.duration <= 0)
       throw new LocalSpeechUnavailable("The media has no decodable audio.", undefined, "decode");
     if (decoded.duration > LOCAL_SPEECH_MODEL.maxSeconds)
@@ -198,7 +209,7 @@ export async function transcribeMediaLocally(
       current.throwIfAborted();
       const localRecognition = multilingual ? LOCAL_MULTILINGUAL : recognizedLanguage && {
           revision: isItalianSpeech(recognizedLanguage)
-            ? ITALIAN_RANGE.revision
+            ? (counts.length ? ITALIAN_RANGE.observed : ITALIAN_RANGE.revision)
             : decoded.duration > 30 && /^(en|english)$/i.test(recognizedLanguage)
               ? LOCAL_WINDOW_RECOGNITION.revision
               : LOCAL_WORD_RECOGNITION.revision,
@@ -302,9 +313,10 @@ export async function transcribeMediaLocally(
         activeWorker.postMessage(
           {
             audio, language: language?.trim() || undefined,
-            ...(observed?.assetId === asset.id && !language?.trim() &&
-              Math.abs((observed.visualProtection?.sourceDuration ?? -1) - decoded.duration) <= 0.1
-              ? { witnesses: transcriptionWitnesses(observed) } : {}),
+            ...(counts.length ? { counts } : {}),
+            ...(review && "visualProtection" in review &&
+              Math.abs((review.visualProtection?.sourceDuration ?? -1) - decoded.duration) <= 0.1
+              ? { witnesses: transcriptionWitnesses(review) } : {}),
           },
           [audio.buffer]
         );

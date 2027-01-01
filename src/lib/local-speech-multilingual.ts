@@ -1,4 +1,5 @@
 import { LOCAL_SPEECH_MODEL } from "@contracts/local-speech-model";
+import { confirmLanguageReturn } from "./local-speech-return";
 import {
   localSpeechSegments,
   type LocalSpeechOutput,
@@ -203,7 +204,7 @@ export async function recoverMultilingualSpeech(
     }
     const recovered = { text: text.join(" "), chunks, phraseStarts };
     localSpeechSegments(recovered, duration);
-    return recovered;
+    return confirmLanguageReturn(audio, recovered, runs.map(r => r.language), detect, transcribe);
   } catch {
     return;
   }

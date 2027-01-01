@@ -28,13 +28,15 @@ export function sourceRecognitionStamp(
     typeof provenance.recordId !== "string" || !provenance.recordId.trim()
   ) return {};
   const { language, revision } = stamp;
-  if (language === LOCAL_MULTILINGUAL.language && revision === LOCAL_MULTILINGUAL.revision)
+  if (language === LOCAL_MULTILINGUAL.language &&
+      (revision === LOCAL_MULTILINGUAL.revision || revision === "speech-passages-v1"))
     return {localRecognition: { language, revision }};
   if (!whisperLanguages.has(language)) return {};
   const known = language === "it"
-    ? ["italian-range-v1", "italian-range-v2", "italian-speech-v3", "italian-speech-v4"].includes(revision)
+    ? ["italian-range-v1", "italian-range-v2", "italian-speech-v3", "italian-speech-v4", "italian-speech-v5", "italian-counts-v1"].includes(revision)
     : revision === LOCAL_WORD_RECOGNITION.revision ||
       (language === "en" && (revision === LOCAL_WINDOW_RECOGNITION.revision ||
+        revision === LOCAL_WINDOW_RECOGNITION.recovered ||
         revision === LOCAL_WINDOW_RECOGNITION.previous));
   return known ? { localRecognition: { language, revision } } : {};
 }

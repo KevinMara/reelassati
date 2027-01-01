@@ -11,7 +11,7 @@ export const LOCAL_SPEECH_MODEL = {
 export const LOCAL_SILENCE_CHECK = "web-audio/digital-silence-v1" as const;
 
 /** Multiple independently detected passages, with unreviewed ASR text. */
-export const LOCAL_MULTILINGUAL = { language: "mul", revision: "speech-passages-v1" } as const;
+export const LOCAL_MULTILINGUAL = { language: "mul", revision: "speech-passages-v2" } as const;
 
 /** Bump only for a change in the local decoding procedure, not for each app build. */
 export const LOCAL_WORD_RECOGNITION = {
@@ -19,10 +19,11 @@ export const LOCAL_WORD_RECOGNITION = {
   maxSeconds: 27,
 } as const;
 
-/** v2 adds a recovery pass for a backwards clock that v1 could never save.
- * Previously accepted v1 transcripts remain usable without re-recognition. */
+/** v3 checks a conflicting pair at a decoder join on fresh speech only.
+ * Saved v1 and v2 transcripts remain usable without re-recognition. */
 export const LOCAL_WINDOW_RECOGNITION = {
-  revision: "word-overlap-v2",
+  revision: "word-overlap-v3",
   previous: "word-overlap-v1",
+  recovered: "word-overlap-v2",
   maxSeconds: LOCAL_SPEECH_MODEL.maxSeconds,
 } as const;

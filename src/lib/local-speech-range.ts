@@ -1,5 +1,6 @@
 import { LOCAL_SPEECH_MODEL } from "@contracts/local-speech-model";
 import type { LocalSpeechOutput } from "./local-speech-segments";
+import type { CountEvidence } from "./analyzer-speech-evidence";
 
 type Chunk = NonNullable<LocalSpeechOutput["chunks"]>[number];
 type Reading = {
@@ -12,7 +13,7 @@ type Reading = {
   end: number;
 };
 
-export const ITALIAN_RANGE = { revision: "italian-speech-v4", maxSeconds: 30 } as const;
+export const ITALIAN_RANGE = { revision: "italian-speech-v5", previous: "italian-speech-v4", observed: "italian-counts-v1", maxSeconds: 30 } as const;
 const rate = LOCAL_SPEECH_MODEL.sampleRate;
 const textOf = (words: Chunk[]) => words.map(w => w.text).join("");
 const word = (w?: Chunk) => w?.text.trim().toLowerCase().replace(/[,;:.!?]$/, "");
@@ -125,7 +126,8 @@ function shiftedPair(source: Chunk[], at: number, view: RangeWindow) {
 
 async function confirmEarlierRange(
   audio: Float32Array, chunks: Chunk[], reading: Reading,
-  windows: RangeWindow[], verify: VerifyPhrase
+  windows: RangeWindow[], verify: VerifyPhrase,
+  witnesses?: CountEvidence[]
 ) {
   const positions = chunks.flatMap((first, i) => {
     if (i < 2 || i + 2 >= reading.index - 2 ||
@@ -160,7 +162,25 @@ async function confirmEarlierRange(
     Math.round((next - 0.04) * rate)
   );
   const actual = await verify(clip, context);
-  if (actual.trim() !== `da ${low} a ${high}`) return;
+  const expected = `da ${low} a ${high}`;
+  if (actual.trim() !== expected) {
+    // The short reading must still contain the same two counts. Require
+    // both the caption transition and a separate matching prop. Neither
+    // supplies words to the final read on the exact untrimmed interval.
+    const pair = /^da ([a-z]+) ([1-9]\d?)$/.exec(actual.trim());
+    const join = chunks[i].timestamp[1]!;
+    if (!pair || counts.get(pair[1]) !== low || Number(pair[2]) !== high ||
+        chunks.slice(Math.max(0, i - 6), i + 4).some(c =>
+          /^(non|mai|meno|senza|nessun[oa]?|virgola|punto)$/.test(word(c) ?? "")) ||
+        !witnesses || witnesses.filter(w =>
+          w.low === low && w.high === high && w.before === word(chunks[i - 2]) &&
+          w.after === word(chunks[i + 2]) && w.start <= from && w.end >= next &&
+          Math.abs(w.join - join) <= .080001).length !== 1) return;
+    const reference = textOf(words.slice(index - 1, index + 3));
+    if (!/^ da [1-9]\d? a [1-9]\d?$/.test(reference)) return;
+    const exact = audio.subarray(Math.round(from * rate), Math.round(next * rate));
+    if ((await verify(exact, reference)).trim() !== expected) return;
+  }
   // Prompted attention can leak into timestamps. Preserve both original
   // intervals. The connector and upper number remain a single cut unit.
   chunks[i] = { ...chunks[i], text: " " + low };
@@ -169,13 +189,49 @@ async function confirmEarlierRange(
 
 export const isItalianSpeech = (language: string) => /^(it|italian)$/i.test(language);
 
+// An ordinary decimal, price, unit, date or time is not a second range.
+// For the extended check, require the same earlier pair of increasing
+// counts in every window and the same transition to a following clause.
+function series(words: Chunk[], index: number, reading: Reading) {
+  if (!/^(allora|poi|quindi|invece|mentre|dunque|altrimenti)$/.test(reading.following))
+    return;
+  const number = (w: Chunk) => counts.get(word(w)!) ?? Number(word(w));
+  const pairs = words.flatMap((w, j) => {
+    if (j < 1 || j + 4 >= index - 2 || word(w) !== "da" ||
+        word(words[j - 1]) !== word(words[index - 2]) ||
+        !count(words[j + 1]) || word(words[j + 2]) !== "a" ||
+        !count(words[j + 3]) || word(words[j + 4]) !== reading.following) return [];
+    const low = number(words[j + 1]), high = number(words[j + 3]);
+    if (low >= high || high >= Number(reading.first) ||
+        words.slice(Math.max(0, j - 5), index + 5).some(c =>
+          /^(non|mai|senza|nessun[oa]?|meno|virgola|punto|circa)$/.test(word(c) ?? "")))
+      return [];
+    return [low + "-" + high];
+  });
+  return pairs.length === 1 ? pairs[0] : undefined;
+}
+
+function repeatsAmbiguity(
+  output: LocalSpeechOutput, reading: Reading, offset: number, prior: string
+) {
+  const words = output.chunks;
+  if (!words || textOf(words) !== output.text) return false;
+  const item = candidate(words);
+  return !!item && item.first === reading.first && item.last === reading.last &&
+    item.following === reading.following && series(words, item.index, item) === prior &&
+    aligned(item.start + offset, reading.start) &&
+    aligned(item.join + offset, reading.join) && aligned(item.end + offset, reading.end);
+}
+
 /** On short, fresh Italian inputs only. The full pass owns all existing
  * boundaries. Two different windows must independently measure the same
  * connector, with the original digits and repeated context intact. */
 export async function refineItalianRange(
   audio: Float32Array,
   recognize: (samples: Float32Array) => Promise<LocalSpeechOutput>,
-  verifyPhrase?: VerifyPhrase
+  verifyPhrase?: VerifyPhrase,
+  ambiguous?: ReadonlySet<number>,
+  witnesses?: CountEvidence[]
 ): Promise<LocalSpeechOutput> {
   const baseline = await recognize(audio);
   const words = baseline.chunks;
@@ -187,14 +243,24 @@ export async function refineItalianRange(
   if (center < 10 * rate || center + 10 * rate > audio.length ||
       reading.end > reading.start + 8) return baseline;
   const windows: RangeWindow[] = [];
-  for (const seconds of [8, 10]) {
+  let prior: string | undefined;
+  for (const seconds of [8, 10, 13]) {
     const start = center - seconds * rate;
+    if (start < 0) return baseline;
     try {
       const result = await recognize(audio.subarray(start, center + seconds * rate));
       const split = readConnector(result, reading, start / rate);
-      if (!split || (windows.length && split.boundary !== windows[0].boundary))
-        return baseline;
+      // A short crop can echo the exact same ambiguous punctuation. Only
+      // then consider one wider context, still inside one decoder window.
+      // Neither dotted reading can count as a vote for the connector.
+      if (!split && seconds === 8 && ambiguous?.has(reading.join)) {
+        prior = series(words, reading.index, reading);
+        if (prior && repeatsAmbiguity(result, reading, start / rate, prior)) continue;
+      }
+      if (!split || (prior && series(split.words, split.index, reading) !== prior) ||
+          (windows.length && split.boundary !== windows[0].boundary)) return baseline;
       windows.push(split);
+      if (windows.length === 2) break;
     } catch {
       return baseline;
     }
@@ -210,7 +276,7 @@ export async function refineItalianRange(
   );
   if (verifyPhrase) {
     try {
-      await confirmEarlierRange(audio, chunks, reading, windows, verifyPhrase);
+      await confirmEarlierRange(audio, chunks, reading, windows, verifyPhrase, witnesses);
     } catch {
       // A context read is optional. Keep the two-window result.
     }

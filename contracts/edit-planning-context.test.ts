@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { projectFromEditBlueprint } from "./edit-template-blueprint";
+import { GRAPHIC_PRESETS } from "./editor-presets";
+import { instantiateGraphicPreset } from "./graphic-design-evidence";
+import { captureEditBlueprint, projectFromEditBlueprint } from "./edit-template-blueprint";
 import { encodeReferenceBrief } from "./reference-brief";
 import { captureEditStyle } from "./edit-style-template";
 import {
@@ -573,6 +575,77 @@ describe("evidence-backed auto-edit planning", () => {
     expect(context.libraryMedia.some(row => row.assetId === "failed")).toBe(
       false
     );
+  });
+
+  it("blocks a saved Style insert on return and rechecks cached proposals before any step", () => {
+    const { project, assets } = fixture();
+    const archived = captureEditBlueprint(project);
+    archived.clips[0].assetId = "detail";
+    project.editStyleTemplate = {
+      id: "style", name: "Reference footage", source: "edit",
+      profile: captureEditStyle(project), blueprint: archived, referenceAssetId: "preview",
+      examples: [{ id: "avoid", name: "Excluded", source: "reference", feedback: "exclude", assetId: "other" }],
+    };
+    // A filename alone cannot grant access to another file.
+    assets[0].name = assets[1].name;
+    const source = structuredClone(project);
+    const context = buildEditPlanningContext(project, assets);
+    const insert: EditOperation = {
+      type: "broll", id: "insert", label: "Detail", reason: "Different angle", start: 2, end: 4,
+      confidence: 1, intensity: "balanced", status: "proposed", targetClipIds: ["first"],
+      parameters: { sourceIn: 5, assetId: "detail" },
+    };
+    const grade: EditOperation = { ...insert, id: "grade", type: "style", parameters: { contrast: 1.07 } };
+    const conflict = expect.objectContaining({ reason: "reference_conflict", operationIndex: 1 });
+    for (const id of ["detail", "preview", "other"]) {
+      const invalid = [grade, { ...insert, parameters: { ...insert.parameters, assetId: id } }];
+      expect(() => resolveEditPlanningReferences(invalid, context, 12)).toThrow(conflict);
+      let steps = 0;
+      expect(() => executeAutonomousPlan(project, invalid, assets, undefined, () => steps++)).toThrow(conflict);
+      expect(steps).toBe(0);
+    }
+    expect(project).toEqual(source);
+    const purchase: EditOperation = { ...insert, id: "proposal", parameters: { prompt: "Extra shot", mediaKind: "video" } };
+    expect(() => preflightAutonomousPlan(project, [purchase, insert], assets)).toThrow(conflict);
+    // The second archived clip is also independently in the target.
+    const target = { ...insert, parameters: { sourceIn: 1, assetId: "source" } };
+    expect(resolveEditPlanningReferences([target], context, 12)).toMatchObject([target]);
+    expect(executeAutonomousPlan(project, [target], assets).clips).toHaveLength(3);
+    project.clips.push({ ...project.clips[0], id: "placed-detail", assetId: "detail", lane: 2 });
+    expect(resolveEditPlanningReferences([insert], buildEditPlanningContext(project, assets), 12))
+      .toMatchObject([insert]);
+    expect(executeAutonomousPlan(project, [insert], assets).clips).toHaveLength(4);
+  });
+
+  it("blocks a saved Style insert through audio, a native portrait or a bounded media ID", () => {
+    const { project, assets } = fixture();
+    const long = "x".repeat(160);
+    const archived = captureEditBlueprint(project);
+    const preset = GRAPHIC_PRESETS.find(row => row.name === "Stacked portrait credit")!;
+    const graphic = instantiateGraphicPreset(preset.graphic, {
+      native: { values: { "text-1": "Ada", "text-2": "Rossi" }, photoAssetId: "portrait" },
+    });
+    archived.clips.push({ ...archived.clips[0], track: "overlay", id: "card", assetId: undefined, graphic });
+    project.editStyleTemplate = {
+      id: "style", name: "Reference", source: "edit", profile: captureEditStyle(project),
+      blueprint: archived, referenceAssetId: long,
+      examples: [{ id: "example", source: "reference", name: "Sound", assetId: "intro" }],
+    };
+    const context = buildEditPlanningContext(project, assets);
+    for (const proposal of [
+      { type: "audio", parameters: { assetId: "intro" } },
+      { type: "sound", parameters: { assetId: "intro" } },
+      { type: "graphic", parameters: { graphicMode: "create", graphic } },
+      { type: "broll", parameters: { assetId: long + "-extra" } },
+    ]) {
+      const op = {
+        ...proposal, id: "insert", label: "Extra", reason: "Claim", start: 1, end: 3,
+        targetClipIds: ["first"], intensity: "balanced", status: "proposed", confidence: 1,
+      } as EditOperation;
+      const conflict = expect.objectContaining({ reason: "reference_conflict", operationIndex: 0 });
+      expect(() => resolveEditPlanningReferences([op], context, 12)).toThrow(conflict);
+      expect(() => executeAutonomousPlan(project, [op], assets)).toThrow(conflict);
+    }
   });
 
   it("keeps style examples out of usable footage until that asset is on the target timeline", () => {

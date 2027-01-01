@@ -246,7 +246,8 @@ export async function recognizeItalianWords(
   audio: Float32Array,
   recognize: Recognize,
   decode: Decode,
-  slow: (audio: Float32Array, rate: number) => Float32Array
+  slow: (audio: Float32Array, rate: number) => Float32Array,
+  onAmbiguousDot?: (time: number) => void
 ): Promise<LocalSpeechOutput> {
   if (audio.length > ITALIAN_RANGE.maxSeconds * rate) return recognize(audio);
   const scores: Choice[] = [];
@@ -265,6 +266,22 @@ export async function recognizeItalianWords(
       .startsWith(original.text)
   )
     return original;
+  // Record only a dot whose closest alternative is a hyphen, at the exact
+  // source clock. This is permission to check a number, never to change it.
+  if (onAmbiguousDot) {
+    const positions = new Set<number>();
+    let at = 0;
+    for (const [first, second] of scores) {
+      if (first?.token === "." && second?.token === "-" &&
+          second.gap > 0 && second.gap <= Math.log(1.5)) positions.add(at);
+      at += first?.token.length ?? 0;
+    }
+    at = 0;
+    for (const w of words) {
+      if (w.timestamp[0] != null && positions.has(at)) onAmbiguousDot(w.timestamp[0]);
+      at += w.text.length;
+    }
+  }
   // Score offsets refer to the unmodified output. Only apply the second
   // correction when the first one left the affected indices intact.
   let chunks = elide(words, scores);

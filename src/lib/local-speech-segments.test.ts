@@ -455,6 +455,29 @@ describe("foreground local transcription lifetime", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it("checks original bytes before decode or registration and keeps explicit languages independent", async () => {
+    const evidence = {
+      assetId: asset.id, originalSha256: "1".repeat(64), duration: 2,
+      counts: [{ start: .1, join: .5, end: 1.2, low: 1, high: 6, before: "prima", after: "poi" }],
+    };
+    const transcribe = (language?: string) =>
+      transcribeMediaLocally(asset, language, undefined, undefined, undefined, undefined, false, evidence);
+    await expect(transcribe()).rejects.toMatchObject({ speechIssue: "source" });
+    expect(decode).not.toHaveBeenCalled();
+    expect(close).toHaveBeenCalledOnce();
+    expect(localApi.registerLocalTranscript).not.toHaveBeenCalled();
+    expect(workers).toHaveLength(0);
+    const pending = transcribe("en");
+    const worker = await waitForWorker();
+    expect(worker.postMessage.mock.calls[0][0]).not.toHaveProperty("counts");
+    expect(worker.postMessage.mock.calls[0][0]).not.toHaveProperty("witnesses");
+    worker.onmessage!({ data: {
+      type: "result", language: "en", output: { text: "True", chunks: [{ text: "True", timestamp: [.1, .6] }] },
+    } });
+    expect((await pending).segments[0].text).toBe("True");
+    expect(localApi.registerLocalTranscript).toHaveBeenCalledOnce();
+  });
+
   it("terminates the worker on pagehide and ignores any late result", async () => {
     const pending = transcribeMediaLocally(asset);
     const rejected = expect(pending).rejects.toMatchObject({
@@ -516,7 +539,7 @@ describe("foreground local transcription lifetime", () => {
         {text:"Hi",timestamp:[0.1,0.5]}, {text:" Hola",timestamp:[0.6,0.9]},
       ]},
     }});
-    expect((await pending).localRecognition).toEqual({language:"mul",revision:"speech-passages-v1"});
+    expect((await pending).localRecognition).toEqual({language:"mul",revision:"speech-passages-v2"});
     expect(localApi.registerLocalTranscript).toHaveBeenCalledOnce();
   });
   it("saves measured words and clears the worker and timeout after success", async () => {

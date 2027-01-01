@@ -5,6 +5,7 @@ import type {
   TimelineClip,
 } from "./workspace";
 import { referenceOnlyVideo } from "./reference-brief";
+import { insertsStyleAsset, styleOnlyAssets } from "./style-media-scope";
 import { applyEditOperation } from "./edit-timeline";
 import { attachAnswerCard, attachReplacement } from "./replacement-cues";
 import { assertSupportingMedia } from "./supporting-media";
@@ -759,6 +760,17 @@ export function executeAutonomousPlan(
     if (index >= 0)
       throw new EditPlanValidationError(
         "reference_conflict", "A reference video cannot be inserted as supporting media.",
+        index, operations[index].type
+      );
+  }
+  // Older proposals can still name an asset absent from the current plan.
+  // Validate the entire list against the original target before any step.
+  const styleOnly = styleOnlyAssets(project);
+  if (styleOnly.size) {
+    const index = operations.findIndex(op => insertsStyleAsset(styleOnly, op.type, op.parameters));
+    if (index >= 0)
+      throw new EditPlanValidationError(
+        "reference_conflict", "A saved Style example cannot be inserted as supporting media.",
         index, operations[index].type
       );
   }

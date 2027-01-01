@@ -3492,6 +3492,54 @@ describe("foreground K3 auto-edit planning", () => {
         expect(balance()).toBe(before-5);
       });
     });
+    it("releases a saved Style insert outside the target and accepts a fresh target-only retry", async () => {
+      const current = async () => (await (await request("/api/workspace")).json()).workspace as WorkspaceDocument;
+      const save = async (workspace: WorkspaceDocument) =>
+        expect((await request("/api/workspace", { workspace }, "owner@example.com", "PUT")).status).toBe(200);
+      const original = await current(), previous = env.REEL_MODEL_ROLLOUT;
+      const calls = providerCalls.length, before = balance();
+      const donor = { ...original.assets[0], id: "archive-video", name: "Archive.mp4", url: "/api/assets/archive-video" };
+      asset(donor.id, "owner@example.com", "video", "video/mp4", mp4(30));
+      try {
+        env.REEL_MODEL_ROLLOUT = "owner";
+        await save({ ...original, assets: [...original.assets, donor] });
+        const base = await prepare("Use only the pacing from this style. Keep my footage.");
+        const example = { ...base.project, clips: [{ ...base.project.clips[0], assetId: donor.id }] };
+        base.project.editStyleTemplate = {
+          id: "test", name: "Example", source: "edit", profile: captureEditStyle(example),
+          blueprint: captureEditBlueprint(example),
+          examples: [{ id: "both", source: "edit", name: "Also on the timeline",
+            profile: captureEditStyle(base.project), blueprint: captureEditBlueprint(base.project) }],
+        };
+        const proposed = (assetId: string) => ({
+          ...execute, changes: [{ type: "broll", label: "Detail", start: 5, end: 7, parameters: { assetId, sourceIn: 1 } }],
+          editorialCoverage: [{ ...execute.editorialCoverage[0], decision: "improve", operationIndexes: [0] }],
+        });
+        providerOutputFactory = () => proposed(donor.id);
+        const first = await request("/api/ai/edit-plan", base);
+        const refused = await first.json();
+        expect(first.status, JSON.stringify(refused)).toBe(422);
+        expect(refused).toMatchObject({
+          validation: { stage: "references", reason: "reference_conflict", operationIndex: 0 },
+          creditReceipt: { status: "released", credits: 0 },
+        });
+        expect(refused).not.toHaveProperty("changes");
+        expect(JSON.stringify(providerCalls[calls])).not.toContain(donor.id);
+        expect(providerCalls).toHaveLength(calls + 1);
+        expect(balance()).toBe(before);
+        providerOutputFactory = () => proposed("source");
+        const second = await request("/api/ai/edit-plan", base);
+        const allowed = await second.json();
+        expect(second.status, JSON.stringify(allowed)).toBe(200);
+        expect(allowed.changes[0]).toMatchObject({ type: "broll", parameters: { assetId: "source" } });
+        expect(providerCalls).toHaveLength(calls + 2);
+        expect(balance()).toBe(before - 5);
+      } finally {
+        providerOutputFactory = undefined;
+        env.REEL_MODEL_ROLLOUT = previous;
+        await save({ ...original, revision: (await current()).revision });
+      }
+    });
     it("refuses a generated insert on opt-out and distinguishes an allowed estimate from a purchase",async()=>{
       const previous=env.REEL_MODEL_ROLLOUT, calls=providerCalls.length, before=balance();
       try {
@@ -3623,6 +3671,56 @@ describe("foreground K3 auto-edit planning", () => {
               expect(scene.retainedOperations).toEqual([{id:result.changes[0].id,label:result.changes[0].label}]);
             } else expect(result.decisionEvidence).not.toHaveProperty("heldStoryCuts");
           }
+        } finally {
+          providerOutputFactory = undefined;
+          env.REEL_MODEL_ROLLOUT = previous;
+        }
+      }
+    );
+    it.each(["tail", "mixed", "safe", "rival", "explicit"])(
+      "protects a chosen event across retained trims without overriding a requested cut (%s)", async mode => {
+        const previous = env.REEL_MODEL_ROLLOUT, calls = providerCalls.length, before = balance();
+        try {
+          env.REEL_MODEL_ROLLOUT = "owner";
+          const trim = {type:"trim",label:"Retain a take",start:0,
+            end:mode === "rival" ? 22 : mode === "mixed" || mode === "safe" ? 29 : 25,
+            targetClipIds:["clip"], parameters:{sourceIn:mode === "rival" ? 6 : 0},
+            reason:"Retain a continuous take."};
+          const tone = {type:"style",label:"Match midtones",start:10,end:12,targetClipIds:["clip"],
+            parameters:{contrast:1.04},reason:"Match exposure."};
+          const cut = {type:"silence",label:"Begin with the method",start:0,end:4,
+            targetClipIds:["clip"],parameters:{},reason:"Shorten the opening."};
+          const changes = mode === "mixed" ? [trim,cut] : mode === "rival" ? [trim] : [trim,tone];
+          providerOutputFactory = p => p.model === "google/gemini-4-neon" ? choice : {
+            summary:"Remove the end.", changes, editorialCoverage:[{...execute.editorialCoverage[0],
+              decision:"improve",operationIndexes:changes.map((_,i)=>i)}],
+          };
+          const direction = mode === "explicit" ? "Keep the first 25 seconds and adjust midtones." : "";
+          const response = await request("/api/ai/edit-plan", await prepare(direction));
+          const result = await response.json();
+          expect(providerCalls.slice(calls).map(c=>c.model)).toEqual([
+            ...(direction ? [] : ["google/gemini-4-neon"]), "moonshotai/kimi-k3.2-flash",
+          ]);
+          if (mode === "rival") {
+            expect(response.status,JSON.stringify(result)).toBe(422);
+            expect(result.error).toBe("Skipped a cut to protect a key moment.");
+            expect(result.validation.reason).toBe("audit_preserved_scene_removed");
+            expect(result.creditReceipt).toMatchObject({status:"released",credits:0});
+            expect(balance()).toBe(before);
+            return;
+          }
+          expect(response.status,JSON.stringify(result)).toBe(200);
+          expect(balance()).toBe(before-5);
+          expect(result.changes.map((op: EditOperation)=>op.type)).toEqual(
+            mode === "tail" ? ["style"] : mode === "mixed" ? ["trim"] : ["trim","style"]
+          );
+          if (mode === "tail" || mode === "mixed") {
+            expect(result.summary).not.toContain("Remove the end.");
+            expect(result.decisionEvidence.heldStoryCuts).toEqual([
+              {operation:expect.any(String),...(mode === "tail" ? {from:25,to:30} : {from:0,to:4})},
+            ]);
+          } else expect(result.decisionEvidence).not.toHaveProperty("heldStoryCuts");
+          if (mode === "explicit") expect(result.decisionEvidence).not.toHaveProperty("comparison");
         } finally {
           providerOutputFactory = undefined;
           env.REEL_MODEL_ROLLOUT = previous;
@@ -5200,6 +5298,76 @@ describe("foreground K3 auto-edit planning", () => {
       }
     }
   );
+  it("uses the current Brand Kit only for an explicitly requested saved title in directed Auto-edit", async () => {
+    const current = async () => (await (await request("/api/workspace")).json()).workspace as WorkspaceDocument;
+    const save = async (workspace: WorkspaceDocument) =>
+      expect((await request("/api/workspace", { workspace }, "owner@example.com", "PUT")).status).toBe(200);
+    const original = await current(), prior = env.REEL_MODEL_ROLLOUT;
+    const palette = { primaryColor: "#142132", accentColor: "#FEF4CD" };
+    const body = await graphicInput(), source = body.project.clips[0];
+    body.project.sourceReviews![0].observations = [{
+      start: 0, end: 30, visualEvidence: "The speaker faces the audience.",
+      audioEvidence: "The speaker says 30 domande.", confidence: 0.9,
+    }];
+    const donor = {
+      ...body.project, clips: [source, {
+        ...source, id: "label", track: "overlay" as const, assetId: undefined,
+        graphic: normalizeGraphic({
+          kind: "callout", text: "Donor", color: "#FFE3AA", background: "#114477",
+          x: 50, y: 83, size: 5, animation: "none",
+        })!,
+      }],
+    };
+    body.project.editStyleTemplate = {
+      id: "selected", name: "Use my Brand Kit colors for the title.", source: "edit",
+      profile: captureEditStyle(donor), blueprint: captureEditBlueprint(donor),
+    };
+    const before = balance();
+    try {
+      await save({ ...original, brandKit: { ...original.brandKit, ...palette } });
+      env.REEL_MODEL_ROLLOUT = "owner";
+      const choice = "Use my Brand Kit colors for the title.";
+      for (const graphicRequest of ["Place the title.", choice]) {
+        const requested = graphicRequest === choice;
+        const calls = providerCalls.length;
+        providerOutputFactory = () => ({
+          summary: "Add the spoken words",
+          editorialCoverage: [{
+            sceneId: "scene:0", purpose: "Introduce the spoken phrase",
+            decision: "improve", reason: "The words give the visible speaker a clear heading.",
+            evidence: { speechIds: [], observationIndexes: [0] }, operationIndexes: [0],
+          }],
+          changes: [{
+            ...graphicDraft().changes[2],
+            parameters: {
+              graphicMode: "create", templateClipId: "layer-1",
+              graphic: { text: "30 domande", color: palette.accentColor, background: palette.primaryColor },
+            },
+          }],
+        });
+        const response = await request("/api/ai/edit-plan", {
+          ...body, graphicRequest, command: choice, acceptedCredits: 5, contentReview: true,
+          model: "moonshotai/kimi-k3.2-flash", stock: false, generateMedia: false,
+          titlePalette: { primaryColor: "#333333", accentColor: "#AAAAAA" },
+        });
+        const result = await response.json();
+        expect(response.status, JSON.stringify(result)).toBe(200);
+        expect(providerCalls.length, JSON.stringify(result)).toBe(calls + 1);
+        expect(qualityInput(providerCalls[calls]).project.titlePalette).toEqual(requested ? palette : undefined);
+        expect(result.changes[0]?.parameters.graphic).toMatchObject({
+          text: "30 domande", x: 50, y: 83, size: 5,
+          color: requested ? palette.accentColor : "#FFE3AA",
+          background: requested ? palette.primaryColor : "#114477",
+        });
+      }
+      expect(balance()).toBe(before - 10);
+    } finally {
+      providerOutputFactory = undefined;
+      env.REEL_MODEL_ROLLOUT = prior;
+      await save({ ...original, revision: (await current()).revision });
+    }
+  });
+
   it.each(["bind", "unresolved", "palette", "malformed"] as const)(
     "repairs or holds an explicitly requested saved graphic source (%s) before one settlement",
     async mode => {

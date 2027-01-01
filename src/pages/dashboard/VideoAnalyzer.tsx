@@ -10,6 +10,7 @@ import {
   ChangedAnalysisSource, type CompletedAnalysis, type AnalysisSubmission,
 } from "@/lib/register-analysis";
 import { currentAnalyzerSource, linkedAnalyzerProjects } from "@/lib/analyzer-project";
+import { analyzerSpeechEvidence } from "@/lib/analyzer-speech-evidence";
 import { useComparisonResult } from "@/components/analytics/comparison-handoff";
 import { editorialExperiment, type EditorialExperiment } from "@contracts/editorial-experiments";
 import { videoReviewFailureMessage } from "@contracts/video-analysis-errors";
@@ -810,7 +811,12 @@ function AnalyzerSession({ owner, brand, initial, experiment, shortlist }: {
       undefined,
       progress,
       signal,
-      scope
+      scope,
+      false,
+      analyzerSpeechEvidence(
+        workspace.analyzerReports, source, scope, platform,
+        matchingReport?.result.provenance.recordId
+      )
     );
     const speech = analyzerSourceSpeech(
       {

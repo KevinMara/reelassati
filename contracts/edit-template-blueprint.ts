@@ -1,4 +1,5 @@
-import type { EditProject, TimelineClip } from "./workspace";
+import { titleSwatches } from "./saved-title-brand";
+import type { BrandKit, EditProject, TimelineClip } from "./workspace";
 import { gradeAudioSplits, normalizeGradeAudioSplits } from "./grade-audio-splits";
 import type { EditStyleScope } from "./edit-style-scope";
 import { nativeGraphicTemplate } from "./native-graphics";
@@ -260,7 +261,8 @@ export function resolveBlueprintOperations(
   changes: unknown,
   blueprint?: EditTemplateBlueprint,
   operationOffset = 0,
-  scope?: EditStyleScope
+  scope?: EditStyleScope,
+  titlePalette?: Pick<BrandKit, "primaryColor" | "accentColor">
 ): unknown {
   if (!blueprint || !Array.isArray(changes)) return changes;
   const layers = savedDesignLayers(blueprint, scope);
@@ -279,6 +281,8 @@ export function resolveBlueprintOperations(
     if (op.type === "graphic" && clip.graphic) {
       const content = object(params.graphic);
       const design = graphicDesign(clip);
+      if (titlePalette && params.graphicMode === "create")
+        Object.assign(design, titleSwatches(clip, content, titlePalette));
       if (clip.graphic.native) {
         const template = nativeGraphicTemplate(clip.graphic.native.id);
         const supplied = object(content.native);

@@ -20,9 +20,8 @@ import {
 import { buildEditorialSpeechEvidence } from "./editorial-evidence";
 import { planningCues, planningSpeech } from "./planning-speech";
 import { editPlanningMedia } from "./edit-planning-media";
-import { editStyleSourceAssetIds } from "./edit-style-template";
+import { insertsStyleAsset, styleOnlyAssets } from "./style-media-scope";
 import { referenceOnlyVideo } from "./reference-brief";
-import { editSourceAssetIds } from "./media-attribution";
 import { effectiveTimelineClips } from "./timeline-mixer";
 import {
   graphicPlanningSpace,
@@ -177,12 +176,11 @@ export function buildEditPlanningContext(
     ];
   });
   const referenceOnlyId = referenceOnlyVideo(project, assets);
-  const styleSources = editStyleSourceAssetIds(project.editStyleTemplate);
-  const targetSources = editSourceAssetIds(project);
+  const styleOnly = styleOnlyAssets(project);
   const libraryMedia = editPlanningMedia(
     [
       ...assets.filter(asset => asset.id !== referenceOnlyId &&
-        (!styleSources.has(asset.id) || targetSources.has(asset.id))),
+        !styleOnly.has(asset.id)),
       ...sharedCatalogPlanningAssets(sharedCatalog),
     ],
     [...projects, project]
@@ -245,6 +243,7 @@ export function buildEditPlanningContext(
     scenes,
     graphicLayout: graphicPlanningSpace(project, assets, scenes),
     ...(referenceOnlyId ? { referenceOnlyId } : {}),
+    ...(styleOnly.size ? { styleOnly } : {}),
     libraryMedia,
     mediaExcerpts,
     catalogColorLooks: catalogColorLutCandidates(sharedCatalog),
@@ -391,6 +390,8 @@ export function resolveEditPlanningReferences(
         parameters.assetId.slice(0, 160) === context.referenceOnlyId &&
         ["broll", "sound", "audio"].includes(String(operation.type)))
       invalid("reference_conflict", "A reference video cannot be inserted as supporting media.");
+    if (insertsStyleAsset(context.styleOnly, operation.type, parameters))
+      invalid("reference_conflict", "A saved Style example cannot be inserted as supporting media.");
     // Only the compiler may supply the measured graphic-sync point.
     delete parameters.syncGraphicSourceTime;
     delete parameters.replacementCue;

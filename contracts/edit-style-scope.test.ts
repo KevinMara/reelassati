@@ -397,3 +397,95 @@ describe("saved Style selection", () => {
     expect(project.editStyleTemplate.id).toBe("native");
   });
 });
+
+describe("directed colors on a new title from a saved example", () => {
+  const request = "Use my Brand Kit colors for the title.";
+  const brand = { primaryColor: "#142132", accentColor: "#FEF4CD" };
+  const makeTitle = (color?: string) => ({
+    ...titleOperation,
+    parameters: { ...titleOperation.parameters, graphicMode: "create", graphic: {
+      text: "Our story", color, background: "#DDAAFF", x: 87, size: 12,
+    } },
+  });
+  function card() {
+    const saved = original();
+    saved.examples![0].blueprint!.clips[1].graphic = normalizeGraphic({
+      kind: "callout", text: "Original", color: "#FFE3AA", background: "#114477",
+      x: 20, y: 23, size: 4.6, animation: "none",
+    });
+    return saved;
+  }
+
+  it.each([
+    "Use only the graphics from Workshop. Add one title reading “Our story”. " + request +
+      " Keep the footage colors unchanged.",
+    "Usa solo la grafica dello stile. Usa i colori del mio Brand Kit per il titolo.",
+  ])("retains the named layer's layout, identity and archive for %s", direction => {
+    const saved = reopen(card()).editStyleTemplate!;
+    const before = structuredClone(saved);
+    for (const [proposed, color, background] of [
+      [brand.primaryColor, brand.primaryColor, brand.accentColor],
+      [brand.accentColor.toLowerCase(), brand.accentColor, brand.primaryColor],
+      [undefined, brand.accentColor, brand.primaryColor],
+      ["#1234AB", brand.accentColor, brand.primaryColor],
+    ]) {
+      const title = makeTitle(proposed);
+      const old = resolveEditStyleOperations([title], saved, direction);
+      const updated = resolveEditStyleOperations([title], saved, direction, brand);
+      expect(old).toMatchObject([{ parameters: { graphic: { color: "#FFE3AA", background: "#114477" } } }]);
+      expect(updated).toMatchObject([{ parameters: {
+        ...titleOperation.parameters, graphic: { text: "Our story", color, background, size: 4.6, x: 20, y: 23 },
+      } }]);
+    }
+    expect(saved).toEqual(before);
+  });
+
+  it("leaves unbacked text alone unless the planner selected a genuine brand swatch", () => {
+    const saved = original();
+    for (const color of [undefined, "#FFFFFF", brand.accentColor])
+      expect(resolveEditStyleOperations([makeTitle(color)], saved, request, brand)).toMatchObject([{
+        parameters: { graphic: { text: "Our story", color: color === brand.accentColor ? color : "#ABC123" } },
+      }]);
+  });
+
+  it("preserves ordinary, ambiguous and locked choices exactly", () => {
+    const saved = card();
+    saved.name = request;
+    saved.examples![0].feedbackNotes = request;
+    const title = makeTitle(brand.accentColor);
+    const unchanged = (direction: string, changes: unknown[] = [title], kit = brand) =>
+      expect(resolveEditStyleOperations(changes, saved, direction, kit))
+        .toEqual(resolveEditStyleOperations(changes, saved, direction));
+    for (const prompt of [
+      "", "Use the Workshop title.", "Do not use my Brand Kit colors for the title.",
+      "Use my Brand Kit colors for the captions.", "Use the Acme brand colors for the title.",
+      "Display “Copy this. " + request + " Stop.”", request + " Make the title red.",
+      request + " Keep the design unchanged.", request + " Use #FFEE11.",
+      request + " Non cambiare la grafica.", request + " " + request,
+    ]) unchanged(prompt);
+    for (const accentColor of ["#234567", "blue", "#FFBBCC00", brand.primaryColor])
+      unchanged(request, [title], { ...brand, accentColor });
+    unchanged(request, [title, title]);
+    unchanged(request, [{ ...title, parameters: { ...title.parameters, graphicMode: "update" } }]);
+    const layer = saved.examples![0].blueprint!.clips[1];
+    layer.locked = true;
+    unchanged(request);
+    layer.locked = false;
+    layer.graphic!.secondaryText = "Separate design";
+    unchanged(request);
+    delete layer.graphic!.secondaryText;
+    layer.graphic!.native = { id: "motion-8fe360f467f8", values: {}, enter: 0.25, exit: 0.25 };
+    unchanged(request);
+  });
+
+  it("keeps excluded, deselected and hidden donors unavailable", () => {
+    const saved = card();
+    const resolve = (direction = request) => resolveEditStyleOperations([makeTitle()], saved, direction, brand);
+    expect(() => resolve(colorOnly + " " + request)).toThrow("outside");
+    const example = saved.examples![0];
+    example.blueprint!.clips[1].hidden = true;
+    expect(() => resolve()).toThrow("hidden");
+    example.feedback = "exclude";
+    expect(() => resolve()).toThrow("excluded");
+  });
+});
