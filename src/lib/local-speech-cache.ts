@@ -1,5 +1,6 @@
 import {
   LOCAL_SPEECH_MODEL,
+  LOCAL_PAUSE_RECOGNITION,
   LOCAL_WINDOW_RECOGNITION,
   LOCAL_WORD_RECOGNITION,
 } from "@contracts/local-speech-model";
@@ -68,6 +69,7 @@ export function sourceSpeechCache(
   if (
     !saved ||
     project.sourceSpeech?.includes(saved) ||
+    saved.localRecognition?.revision === LOCAL_PAUSE_RECOGNITION ||
     (italian && (saved.localRecognition?.revision === ITALIAN_RANGE.previous ||
       saved.localRecognition?.revision === ITALIAN_RANGE.observed)) ||
     (multiWindow && (saved.parentSpeechRecordId ||
@@ -95,9 +97,11 @@ export function sourceSpeechCache(
         !row.range &&
         eligible(row) &&
         (row.localRecognition?.revision === policy.revision ||
+          (!italian && row.localRecognition?.revision === LOCAL_PAUSE_RECOGNITION) ||
           (italian && (row.localRecognition?.revision === ITALIAN_RANGE.previous ||
             row.localRecognition?.revision === ITALIAN_RANGE.observed)) ||
           (multiWindow && (row.localRecognition?.revision === LOCAL_WINDOW_RECOGNITION.previous ||
+            row.localRecognition?.revision === LOCAL_WINDOW_RECOGNITION.joined ||
             row.localRecognition?.revision === LOCAL_WINDOW_RECOGNITION.recovered))) &&
         (italian ? isItalianSpeech(row.localRecognition.language) : /^(en|english)$/i.test(row.localRecognition.language))
       ),
@@ -142,8 +146,10 @@ export async function refreshBorrowedSpeech<
       if ((stamp.revision === ITALIAN_RANGE.revision || stamp.revision === ITALIAN_RANGE.observed) &&
           isItalianSpeech(stamp.language))
         return fresh;
-    } else if ((stamp.revision === LOCAL_WORD_RECOGNITION.revision ||
+    } else if ((stamp.revision === LOCAL_PAUSE_RECOGNITION ||
+                stamp.revision === LOCAL_WORD_RECOGNITION.revision ||
                 stamp.revision === LOCAL_WINDOW_RECOGNITION.revision ||
+                stamp.revision === LOCAL_WINDOW_RECOGNITION.joined ||
                 stamp.revision === LOCAL_WINDOW_RECOGNITION.previous ||
                 stamp.revision === LOCAL_WINDOW_RECOGNITION.recovered) &&
                /^(en|english)$/i.test(stamp.language)) {

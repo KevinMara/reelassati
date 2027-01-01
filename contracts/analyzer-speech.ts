@@ -3,6 +3,7 @@ import {
   LOCAL_SILENCE_CHECK,
   LOCAL_MULTILINGUAL,
   LOCAL_SPEECH_MODEL,
+  LOCAL_PAUSE_RECOGNITION,
   LOCAL_WINDOW_RECOGNITION,
   LOCAL_WORD_RECOGNITION,
 } from "./local-speech-model";
@@ -35,7 +36,9 @@ export function sourceRecognitionStamp(
   const known = language === "it"
     ? ["italian-range-v1", "italian-range-v2", "italian-speech-v3", "italian-speech-v4", "italian-speech-v5", "italian-counts-v1"].includes(revision)
     : revision === LOCAL_WORD_RECOGNITION.revision ||
-      (language === "en" && (revision === LOCAL_WINDOW_RECOGNITION.revision ||
+      (language === "en" && (revision === LOCAL_PAUSE_RECOGNITION ||
+        revision === LOCAL_WINDOW_RECOGNITION.revision ||
+        revision === LOCAL_WINDOW_RECOGNITION.joined ||
         revision === LOCAL_WINDOW_RECOGNITION.recovered ||
         revision === LOCAL_WINDOW_RECOGNITION.previous));
   return known ? { localRecognition: { language, revision } } : {};

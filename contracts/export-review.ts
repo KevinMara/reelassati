@@ -47,6 +47,9 @@ export type ExportReviewHeader = {
   deliveredSha256: string;
   reviewedSha256: string;
   mode: MovieReview["mode"];
+  /** The browser decoded the complete delivered file and measured only
+   * digital zero. Missing does not imply the presence of sound. */
+  decodedSilence?: true;
   language: string;
   consent: true;
 };
@@ -126,6 +129,31 @@ export function matchingReview(offer: ExportReviewOffer, sha: string) {
   return offer.previous.find(
     item => validMovieReview(item) && item.deliveredSha256 === sha
   );
+}
+
+export const silentExportSummary =
+  "The exported audio is silent or very quiet.";
+
+/** Reconcile the current delivery with an older report without editing
+ * the original receipt. Its free-form summary may claim to hear something
+ * even when none of the individually timed issues mention sound. */
+export function pictureOnlyReview(report: MovieReview): MovieReview {
+  const issues = report.issues.filter(
+    issue => issue.area !== "mix" && issue.area !== "speech"
+  );
+  const unresolved = new Set(report.unresolved);
+  unresolved.add("speech");
+  unresolved.add("mix");
+  // An old answer consisting only of sound complaints provides no evidence
+  // of a successful picture review. Keep all other checks open in that case.
+  if (!issues.length && report.issues.length)
+    for (const area of exportChecks) unresolved.add(area);
+  return {
+    ...report,
+    issues,
+    unresolved: [...unresolved],
+    summary: issues[0]?.observation ?? silentExportSummary,
+  };
 }
 
 /** Exclude a changing URL, activity log, playhead and approval history. A

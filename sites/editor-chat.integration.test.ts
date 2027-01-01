@@ -3421,6 +3421,36 @@ describe("foreground K3 auto-edit planning", () => {
         };
         return {submit,calls,identity,planId,before};
       };
+      it("only sends the affirmative decoded silence flag, without a new credit hold",async()=>{
+        const {submit,calls,before}=await mount();
+        for (const decodedSilence of [false,null,1,"true",{}])
+          expect((await submit(1,{decodedSilence})).status).toBe(422);
+        expect(providerCalls.length).toBe(calls);
+        const response=await submit(1,{decodedSilence:true});
+        const report=await response.json();
+        expect(response.status,JSON.stringify(report)).toBe(200);
+        expect(report).toMatchObject({...critique,summary:critique.issues[0].observation,unresolved:["speech","mix"]});
+        const sent=providerCalls[calls];
+        expect(sent.model).toBe("qwen/qwen3.8-omni-flash");
+        const parts=(sent.messages as {role:string;content:{type:string;text?:string}[]}[])
+          .find(m=>m.role==="user")!.content;
+        const packet=JSON.parse(parts.find(p=>p.type==="text")!.text!);
+        expect(packet.decodedSilence).toBe(true);
+        expect((await submit(1,{decodedSilence:true})).status).toBe(200);
+        expect(providerCalls.length).toBe(calls+1);
+        expect(balance()).toBe(before-5);
+      });
+      it("limits an earlier summary when a replay carries a new zero measurement",async()=>{
+        const {submit,calls,before}=await mount();
+        providerOutputFactory=()=>({...critique,summary:"The soundtrack works."});
+        const first=await (await submit(1)).json();
+        expect(first.summary).toBe("The soundtrack works.");
+        const repeated=await (await submit(1,{decodedSilence:true})).json();
+        expect(repeated).toEqual({...first,summary:critique.issues[0].observation,replay:true});
+        expect(await (await submit(1)).json()).toEqual({...first,replay:true});
+        expect(providerCalls.length).toBe(calls+1);
+        expect(balance()).toBe(before-5);
+      });
       it("links checks and a corrected film to one settled plan, without a second debit",async()=>{
         const {submit,calls,before,planId,identity}=await mount();
         const first=await submit();

@@ -20,6 +20,7 @@ import {
   exportChecks,
   validMovieReview,
   acceptsExportReview,
+  pictureOnlyReview,
   type CheckArea,
   type ExportReviewHeader,
   type MovieReview,
@@ -104,6 +105,7 @@ export function readExportPacket(body: Uint8Array<ArrayBuffer>) {
     !digest(input.revision) ||
     !digest(input.deliveredSha256) ||
     !digest(input.reviewedSha256) ||
+    (input.decodedSilence !== undefined && input.decodedSilence !== true) ||
     input.consent !== true ||
     typeof input.language !== "string" ||
     !/^[a-z]{2}$/.test(input.language) ||
@@ -231,8 +233,10 @@ export async function claimCheck(
     return { kind: "different-edit" };
   if (previous && previous.state !== "reviewing") {
     const result = storedReport(previous.report);
-    if (acceptsExportReview(result, h))
-      return { kind: "repeat", result: { ...result, replay: true } };
+    if (acceptsExportReview(result, h)) {
+      const current = h.decodedSilence ? pictureOnlyReview(result) : result;
+      return { kind: "repeat", result: { ...current, replay: true } };
+    }
     return { kind: "different-edit" };
   }
   const busy =
@@ -321,6 +325,9 @@ export function readMovieReport(
   const issues: MovieIssue[] = [];
   let unsupported = false;
   const audio = timeline?.declaredAudio;
+  // This browser measurement only narrows what a reviewer can claim.
+  // A container track and a nonzero mix setting can both carry silence.
+  const cannotHear = !hasAudio || audio === null || h.decodedSilence === true;
   for (const raw of result.issues) {
     const item = object(raw);
     if (
@@ -335,9 +342,7 @@ export function readMovieReport(
       return;
     if (
       (item.area === "speech" || item.area === "mix") &&
-      (!hasAudio ||
-        audio === null ||
-        (audio && (item.start < audio[0] || item.end > audio[1])))
+      (cannotHear || (audio && (item.start < audio[0] || item.end > audio[1])))
     ) {
       unsupported = true;
       continue;
@@ -355,13 +360,13 @@ export function readMovieReport(
   if (unsupported && !issues.length) return;
   const unresolved = new Set<CheckArea>(result.unresolved);
   const manualMixChecks = timeline?.manualMixChecks;
-  if (!hasAudio || unsupported || audio === null || timeline?.uncertainAudio) {
+  if (cannotHear || unsupported || timeline?.uncertainAudio) {
     unresolved.add("speech");
     unresolved.add("mix");
   }
   if (manualMixChecks?.length) unresolved.add("mix");
   if (h.mode === "copy") unresolved.add("playback");
-  return {
+  const report: MovieReview = {
     version: EXPORT_REVIEW_VERSION,
     deliveredSha256: h.deliveredSha256,
     reviewedSha256: h.reviewedSha256,
@@ -375,6 +380,7 @@ export function readMovieReport(
     unresolved: [...unresolved],
     issues: issues.sort((a, b) => a.start - b.start || a.end - b.end),
   };
+  return h.decodedSilence ? pictureOnlyReview(report) : report;
 }
 
 export const FINAL_REVIEW_SYSTEM = [
@@ -382,6 +388,7 @@ export const FINAL_REVIEW_SYSTEM = [
   "Check speech edges and missing qualifiers, caption content/timing and legibility, framing jumps or covered action, cuts and continuity, missing or excessive graphics, voice, music and effect balance, the opening promise and complete ending, the requested brief and visible playback glitches. Treat intentional cuts and silence as choices unless evidence indicates an error. Reference clocks and text describe the intended edit, not proof of what actually landed. Do not quote personal details. Do not invent original words or unseen defects.",
   "Use saved mix controls as the current edit, even if an earlier brief requested no other changes. A mute or zero gain silences only that placement. Other layers can overlap. Report audible abrupt edges or lost meaning without assuming a deliberate mute needs reversing. Gain cannot prove audible content or level. Never infer intent from omitted ranges. Mark uncertain comparisons unresolved.",
   "declaredAudio is the container's single soundtrack window [from,to] in movie seconds. Null means missing or ambiguous. It cannot prove the contents, level or continuous coverage. Never claim to hear outside this window. Preserve independent picture findings.",
+  "decodedSilence means the browser measured digital zero across the delivered soundtrack. In this case review pictures only, leave speech and mix unresolved, and make no claim about hearing audio or why the track is silent. Its absence is not an edit request.",
   "Respond in the requested language with compact JSON. Use summary to describe a specific strength and any remaining uncertainty in 320 characters. Put checks you could not assess in unresolved. A missing soundtrack makes speech and mix unresolved. Provider sampling cannot certify every frame. A viewing copy cannot prove compression artifacts in the original file.",
   "List only material, time-located issues, up to 12, with start < end inside the supplied movie in seconds. Use a short observable description and a specific suggested next step under 250 characters each. [] is correct if no issue is supported. Never claim to have fixed, posted or changed anything.",
 ].join(" ");
@@ -572,6 +579,7 @@ export function reviewMovieParts(
     language: header.language,
     duration,
     hasAudio,
+    ...(header.decodedSilence ? { decodedSilence: true } : {}),
     input:
       header.mode === "direct"
         ? "Exported MP4"

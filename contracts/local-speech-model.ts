@@ -7,6 +7,9 @@ export const LOCAL_SPEECH_MODEL = {
   maxSeconds: 600,
 } as const;
 
+/** Fresh English word timings with one independently corroborated pause. */
+export const LOCAL_PAUSE_RECOGNITION = "word-pause-v1" as const;
+
 /** Source-channel measurement recorded when recognition is unnecessary. */
 export const LOCAL_SILENCE_CHECK = "web-audio/digital-silence-v1" as const;
 
@@ -19,10 +22,11 @@ export const LOCAL_WORD_RECOGNITION = {
   maxSeconds: 27,
 } as const;
 
-/** v3 checks a conflicting pair at a decoder join on fresh speech only.
- * Saved v1 and v2 transcripts remain usable without re-recognition. */
+/** v4 checks a stalled window before a measured restart on fresh speech.
+ * Saved v1–3 transcripts remain usable without re-recognition. */
 export const LOCAL_WINDOW_RECOGNITION = {
-  revision: "word-overlap-v3",
+  revision: "word-overlap-v4",
+  joined: "word-overlap-v3",
   previous: "word-overlap-v1",
   recovered: "word-overlap-v2",
   maxSeconds: LOCAL_SPEECH_MODEL.maxSeconds,

@@ -33,7 +33,8 @@ beforeEach(() => {
  CREATE TABLE credit_ledger (id TEXT PRIMARY KEY, owner_email TEXT, category TEXT, status TEXT, amount INTEGER,
   applied INTEGER, included_amount INTEGER, topup_amount INTEGER, metadata_json TEXT,
   created_at TEXT NOT NULL DEFAULT '2026-12-14T14:00:00.000Z');
- CREATE TABLE ai_invocations(id TEXT PRIMARY KEY,owner_email TEXT,provider TEXT,model TEXT,status TEXT,purpose TEXT DEFAULT 'edit-planning');
+ CREATE TABLE ai_invocations(id TEXT PRIMARY KEY,owner_email TEXT,provider TEXT,model TEXT,status TEXT,purpose TEXT DEFAULT 'edit-planning',
+   policy_version TEXT DEFAULT 'private-policy',input_sha256 TEXT);
  `);
   sql
     .prepare(
@@ -123,6 +124,137 @@ function add(
     );
 }
 describe("private AI cost download", () => {
+  it("finds repeated inputs while keeping retries, recovered requests and distinct settings separate", async () => {
+    const secret = "ab".repeat(32);
+    const model = "google/gemini-4-neon";
+    const route = (effort = "high") =>
+      JSON.stringify({
+        v: 1,
+        endpoint: "chat/completions",
+        role: "creative",
+        request: { model, service_tier: "default", reasoning: { effort } },
+      });
+    payment("one", "settled");
+    payment("two", "released");
+    for (const [i, id] of [
+      "original",
+      "other",
+      "retry",
+      "fresh",
+      "transport",
+      "tuned",
+      "other-policy",
+      "later",
+      "no-stamp",
+    ].entries()) {
+      const state = id === "retry" ? "failed" : "completed";
+      if (id !== "transport")
+        sql
+          .prepare(
+            "INSERT INTO ai_invocations(id,owner_email,provider,model,status,policy_version,input_sha256) VALUES (?,?,?,?,?,?,?)"
+          )
+          .run(
+            id,
+            id === "other" ? other : owner,
+            "OpenRouter",
+            model,
+            state,
+            id === "other-policy" ? "old" : "private-policy",
+            id === "no-stamp" ? null : secret
+          );
+      add(id, id === "retry" ? "two" : "one", id === "retry" ? 0.02 : 0.01, {
+        invocation: id === "transport" ? "fresh" : id,
+        at: `2026-12-14T14:${id === "later" ? "49" : "00"}:0${i}.000Z`,
+        failed: id === "retry",
+        digest: ["fresh", "transport"].includes(id)
+          ? "c".repeat(64)
+          : undefined,
+      });
+      sql
+        .prepare(
+          "UPDATE ai_provider_usage SET route_json=?,prompt_tokens=1000,cache_read_tokens=? WHERE id=?"
+        )
+        .run(
+          route(id === "tuned" ? "low" : "high"),
+          id === "original"
+            ? 700
+            : id === "fresh"
+              ? 0
+              : id === "later"
+                ? 1400
+                : null,
+          id
+        );
+    }
+    const data = await report();
+    expect(data.calls).toHaveLength(8);
+    const { efficiency } = data;
+    expect(efficiency.repeatInputs).toHaveLength(1);
+    const group = efficiency.repeatInputs[0];
+    expect(group).toMatchObject({
+      requests: 4,
+      invocations: 3,
+      linkedReservations: 2,
+      startDeltaMs: 4000,
+    });
+    expect(group.calls).toEqual(
+      [0, 2, 3, 4].map(
+        t =>
+          data.calls.find(c => c.utc === `2026-12-14T14:00:0${t}.000Z`)!
+            .callSha256
+      )
+    );
+    expect(data.totals).toMatchObject({
+      physicalRequests: 8,
+      repeatedGenerationLinks: 1,
+      reportedSubtotalUsd: 0.08,
+      settledCredits: 5,
+      releasedCredits: 5,
+    });
+    expect(efficiency.cache).toEqual([
+      {
+        model,
+        stage: "creative",
+        requests: 8,
+        measured: 2,
+        withReads: 1,
+        inputTokens: 2000,
+        readTokens: 700,
+        invalid: 1,
+      },
+    ]);
+    expect(JSON.stringify(data)).not.toContain(secret);
+    expect(JSON.stringify(data)).not.toContain("private-policy");
+  });
+
+  it("never promotes absent cache telemetry or one invocation to evidence of prompt reuse", async () => {
+    sql
+      .prepare("UPDATE ai_invocations SET input_sha256=?")
+      .run("ab".repeat(32));
+    add("a", null, null);
+    add("b", null, null);
+    const request = { model: "google/gemini-4-neon" };
+    sql.prepare("UPDATE ai_provider_usage SET route_json=?").run(
+      JSON.stringify({
+        v: 1,
+        endpoint: "chat/completions",
+        role: "creative",
+        request,
+      })
+    );
+    const result = await report();
+    expect(result.efficiency.repeatInputs).toEqual([]);
+    expect(result.efficiency.cache).toMatchObject([
+      {
+        requests: 2,
+        measured: 0,
+        withReads: 0,
+        inputTokens: null,
+        readTokens: null,
+      },
+    ]);
+  });
+
   it("accounts once per receipt and never exposes another account or the raw identifiers", async () => {
     payment("private-plan", "settled");
     payment("pending", "reserved", owner, another);

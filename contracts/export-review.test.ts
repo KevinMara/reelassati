@@ -66,6 +66,110 @@ const fixture = {
 } as unknown as EditProject;
 
 describe("included review of the exported movie", () => {
+  it.each(["direct", "copy"] as const)(
+    "keeps exact decoded silence separate from the presence of a track (%s)",
+    mode => {
+      const h = {
+        ...header,
+        mode,
+        reviewedSha256: mode === "direct" ? movie : proxy,
+        decodedSilence: true as const,
+      };
+      const timeline = reviewTimeline(fixture, 5, [0, 5]);
+      const [context] = reviewMovieParts(
+        fixture,
+        h,
+        5,
+        true,
+        "data:video/mp4;base64,AAAA",
+        timeline
+      );
+      if (context.type !== "text") throw Error("Missing context");
+      expect(JSON.parse(context.text)).toMatchObject({
+        hasAudio: true,
+        declaredAudio: [0, 5],
+        decodedSilence: true,
+      });
+      for (const area of ["speech", "mix"]) {
+        const impossible = {
+          ...problem,
+          area,
+          observation: "Singing masks the speech.",
+        };
+        expect(
+          readMovieReport(
+            { ...evidence, issues: [impossible] },
+            h,
+            5,
+            true,
+            timeline
+          )
+        ).toBeUndefined();
+        const partial = readMovieReport(
+          { ...evidence, summary: "Singing.", issues: [impossible, problem] },
+          h,
+          5,
+          true,
+          timeline
+        )!;
+        expect(partial.issues).toEqual([problem]);
+        expect(partial.summary).toBe(problem.observation);
+        expect(partial.unresolved).toEqual(
+          expect.arrayContaining(["speech", "mix"])
+        );
+        expect(validMovieReview(partial)).toBe(true);
+      }
+      const clean = readMovieReport(
+        { ...evidence, issues: [] },
+        h,
+        5,
+        true,
+        timeline
+      )!;
+      expect(clean.unresolved).toContain("speech");
+      expect(clean.unresolved).toContain("mix");
+      const misleading = {
+        ...evidence,
+        summary: "Music is perfect throughout.",
+      };
+      for (const visual of [[], [problem]]) {
+        const fresh = readMovieReport(
+          { ...misleading, issues: visual },
+          h,
+          5,
+          true,
+          timeline
+        )!;
+        expect(fresh.summary).not.toContain("Music");
+        expect(fresh.issues).toEqual(visual);
+        expect(validMovieReview(fresh)).toBe(true);
+      }
+    }
+  );
+
+  it("retains sound evidence for a track without a zero-peak measurement", () => {
+    const timeline = reviewTimeline(fixture, 5, [0, 5]);
+    const [context] = reviewMovieParts(
+      fixture,
+      header,
+      5,
+      true,
+      "data:video/mp4;base64,AAAA",
+      timeline
+    );
+    if (context.type !== "text") throw Error("Missing context");
+    expect(JSON.parse(context.text)).not.toHaveProperty("decodedSilence");
+    expect(
+      readMovieReport(
+        { ...evidence, issues: [{ ...problem, area: "mix" }] },
+        header,
+        5,
+        true,
+        timeline
+      )?.issues[0]?.area
+    ).toBe("mix");
+  });
+
   it("binds a direct check and a full-length proxy to the correct bytes", () => {
     expect(acceptsExportReview(direct, header)).toBe(true);
     const copy = { ...header, mode: "copy" as const, reviewedSha256: proxy };

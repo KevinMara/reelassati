@@ -5,6 +5,8 @@ import {
   exportRevision,
   packExportReview,
   matchingReview,
+  pictureOnlyReview,
+  silentExportSummary,
   type CheckArea,
   type ExportReviewHeader,
   type MovieReview,
@@ -20,9 +22,27 @@ import {
   type UploadRequestScope,
 } from "@/lib/platform-api";
 
+// A Library download may carry different bytes after marking. The zero
+// measurement belongs to the exact export, even on a saved report.
+async function sameSilentDelivery(
+  file: File,
+  digest: string,
+  measured: File | undefined,
+  signal: AbortSignal
+) {
+  const same =
+    measured &&
+    (measured === file ||
+      (measured.size === file.size &&
+        (await exportFileDigest(measured, signal)) === digest));
+  signal.throwIfAborted();
+  return !!same;
+}
+
 export async function inspectExport(
   input: {
     file: File;
+    silentFile?: File;
     scope: UploadRequestScope;
     revision: string;
     projectId: string;
@@ -55,9 +75,19 @@ export async function inspectExport(
   if (!offer.eligible || offer.planId !== input.planId || offer.credits !== 0)
     throw new Error("Quote no longer applies");
   const existing = matchingReview(offer, deliveredSha256);
-  if (existing) return existing;
-  if (offer.closed || offer.superseded?.includes(deliveredSha256))
+  if (
+    offer.superseded?.includes(deliveredSha256) ||
+    (offer.closed && !existing)
+  )
     throw new Error("Review is no longer available");
+  const silent = await sameSilentDelivery(
+    file,
+    deliveredSha256,
+    input.silentFile,
+    signal
+  );
+  await verify();
+  if (existing) return silent ? pictureOnlyReview(existing) : existing;
   const direct = file.size <= MAX_AI_MEDIA_BYTES;
   const sample = direct
     ? file
@@ -79,6 +109,7 @@ export async function inspectExport(
     deliveredSha256,
     reviewedSha256,
     mode: direct ? "direct" : "copy",
+    ...(silent ? { decodedSilence: true } : {}),
     language: input.language.split("-")[0].toLowerCase(),
     consent: true,
   };
@@ -91,11 +122,12 @@ export async function inspectExport(
   await verify();
   if (!acceptsExportReview(report, header))
     throw new Error("Review does not belong to this file");
-  return report;
+  return silent ? pictureOnlyReview(report) : report;
 }
 
 type Props = {
   file: File;
+  silentFile?: File;
   revision: string;
   scope: UploadRequestScope;
   projectId: string;
@@ -128,6 +160,7 @@ export function seekReviewMoment(
 
 export function ExportCheck({
   file,
+  silentFile,
   revision,
   scope,
   projectId,
@@ -139,8 +172,11 @@ export function ExportCheck({
     planId: string;
     file: File;
     revision: string;
+    scope: UploadRequestScope;
+    silentFile?: File;
+    projectId: string;
+    result?: MovieReview;
   }>();
-  const [report, setReport] = useState<{ result: MovieReview; file: File }>();
   const [failed, fail] = useState(false);
   const [checking, setChecking] = useState(false);
   const job = useRef<AbortController | null>(null);
@@ -151,6 +187,7 @@ export function ExportCheck({
         .exportCheckAvailable(projectId, revision, request.signal, scope)
         .then(async r => {
           if (request.signal.aborted || !r.eligible || r.credits !== 0) return;
+          let result: MovieReview | undefined;
           if (r.closed || r.previous?.length || r.superseded?.length) {
             const digest = await exportFileDigest(file, request.signal);
             if (
@@ -160,10 +197,26 @@ export function ExportCheck({
             )
               return;
             const existing = matchingReview(r, digest);
-            if (existing) setReport({ result: existing, file });
-            else if (r.closed) return;
+            if (existing) {
+              const silent = await sameSilentDelivery(
+                file,
+                digest,
+                silentFile,
+                request.signal
+              );
+              result = silent ? pictureOnlyReview(existing) : existing;
+            } else if (r.closed) return;
           }
-          setOffer({ planId: r.planId, file, revision });
+          if (!request.signal.aborted)
+            setOffer({
+              planId: r.planId,
+              file,
+              revision,
+              scope,
+              projectId,
+              silentFile,
+              result,
+            });
         })
         .catch(() => {
           /* Never block a download on a separate check. */
@@ -172,8 +225,16 @@ export function ExportCheck({
       request.abort();
       job.current?.abort();
     };
-  }, [scope, file, projectId, revision]);
-  if (!offer || offer.file !== file || offer.revision !== revision) return null;
+  }, [scope, file, projectId, revision, silentFile]);
+  if (
+    !offer ||
+    offer.file !== file ||
+    offer.revision !== revision ||
+    offer.projectId !== projectId ||
+    offer.scope !== scope ||
+    offer.silentFile !== silentFile
+  )
+    return null;
   const copy = file.size > MAX_AI_MEDIA_BYTES;
   const start = async () => {
     if (job.current || !offer) return;
@@ -185,6 +246,7 @@ export function ExportCheck({
       const result = await inspectExport(
         {
           file,
+          silentFile,
           projectId,
           scope,
           revision,
@@ -201,7 +263,7 @@ export function ExportCheck({
           );
         }
       );
-      if (!run.signal.aborted) setReport({ result, file });
+      if (!run.signal.aborted) setOffer({ ...offer, result });
     } catch {
       if (!run.signal.aborted) fail(true);
     } finally {
@@ -211,10 +273,10 @@ export function ExportCheck({
       }
     }
   };
-  if (report?.file === file)
+  if (offer.result)
     return (
       <MovieFindings
-        report={report.result}
+        report={offer.result}
         file={file}
         jump={
           onReviewSeek &&
@@ -382,12 +444,15 @@ function MovieFindings({
         role="status"
         dir="auto"
         className={
+          report.summary === silentExportSummary ||
           report.issues.some(i => i.observation === report.summary)
             ? "sr-only"
             : undefined
         }
       >
-        {report.summary}
+        {report.summary === silentExportSummary
+          ? ui("The exported audio is silent or very quiet.")
+          : report.summary}
       </p>
       <video
         ref={player}

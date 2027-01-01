@@ -56,7 +56,7 @@ import { revealCorrection } from "@/lib/reveal-correction";
 import { applyAutonomousCaptionTreatment } from "@contracts/editorial-captions";
 import { projectWithActiveStyle } from "@contracts/edit-style-template";
 import { prepareStyleCaptions } from "@/lib/style-caption-transfer";
-import { placeFreshAutomaticCaptions } from "@contracts/automatic-caption-placement";
+import { fitTransferredCaptionLayout, placeFreshAutomaticCaptions } from "@contracts/automatic-caption-placement";
 import { withCaptionSides } from "@contracts/caption-side";
 import { automaticCaptionProtection } from "@contracts/automatic-caption-protection";
 import { measureLabelChanges } from "@/lib/measure-label-changes";
@@ -1579,9 +1579,12 @@ export function AutonomousEditor({
         activeSourceRequest = "planning";
         // Keep the prepared track in the quote cache. The planner sees the
         // resolved look, then Build checks all admitted words against it.
-        const planningProject = captions && !selection && !gradeOnly
-          ? prepareStyleCaptions(working, style, unverifiedPictures).project
-          : working;
+        const preparedLook = captions && !selection && !gradeOnly
+          ? prepareStyleCaptions(working, style, unverifiedPictures)
+          : undefined;
+        const planningProject = preparedLook && preparedLook.project !== working && !preparedLook.adjustment && !chosenCaptions
+          ? fitTransferredCaptionLayout(working, preparedLook.project, runWorkspace.assets, style, checkpoint)
+          : preparedLook?.project ?? working;
         const planningReview=attachReview?await activePlanningReview(
           planningProject,runWorkspace.assets,expectedReports,scope,getUiLocale(),
           reviewCopy, signal
@@ -1688,6 +1691,8 @@ export function AutonomousEditor({
       const savedCaptions = captions && !selection && !gradeOnly
         ? prepareStyleCaptions(working, style, unverifiedPictures, admittedChanges)
         : undefined;
+      const transferredFrom = savedCaptions && savedCaptions.project !== working && !savedCaptions.adjustment
+        ? working : undefined;
       if (savedCaptions) working = savedCaptions.project;
       const adjustment = savedCaptions?.adjustment;
       if (!selection && captions && (!useFrames || !unverifiedPictures.length ||
@@ -2289,9 +2294,15 @@ export function AutonomousEditor({
           appliedOperations.push({ type: "style" });
         }
       }
+      let adaptedStylePlacement = false;
       if (!selection && captions && !chosenCaptions) {
-        const placed = placeFreshAutomaticCaptions(project, working, allAssets, style, checkpoint);
+        // The estimate cannot authorize an edge on a changed composition.
+        // Recheck the final source clocks, view and complete caption track.
+        const placed = transferredFrom
+          ? fitTransferredCaptionLayout(transferredFrom, working, allAssets, style, checkpoint)
+          : placeFreshAutomaticCaptions(project, working, allAssets, style, checkpoint);
         if (placed !== working) {
+          adaptedStylePlacement = !!transferredFrom;
           working = placed;
           // Publication can be interrupted between steps. Keep the final
           // automatic placement on every saved snapshot of this track.
@@ -2324,7 +2335,7 @@ export function AutonomousEditor({
       // When the saved scene evidence is incomplete a generated description
       // may attribute a sampled decision to an unavailable video review.
       // Keep the factual steps, applied categories and coverage warning.
-      const withholdDraft = skipped.size || pendingFit || adjustment || recordingHolds.length || omittedCaption ||
+      const withholdDraft = skipped.size || pendingFit || adjustment || adaptedStylePlacement || recordingHolds.length || omittedCaption ||
         (useFrames && editorialCoverage?.status === "partial");
       const receipt = autonomousResultReceipt(
         correction || withholdDraft ? "" : result.summary,

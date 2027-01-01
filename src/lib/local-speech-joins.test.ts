@@ -127,7 +127,7 @@ describe("independent English window conflict", () => {
   it("does not invalidate current, reviewed or older saved English speech", () => {
     const project = { id: "new", clips: [], transcript: [] } as unknown as EditProject;
     const asset = { id: "original", status: "ready", duration: 43 } as Asset;
-    for (const revision of ["word-overlap-v1", "word-overlap-v2", LOCAL_WINDOW_RECOGNITION.revision]) {
+    for (const revision of ["word-overlap-v1", "word-overlap-v2", "word-overlap-v3", LOCAL_WINDOW_RECOGNITION.revision]) {
       const saved = {
         assetId: asset.id, localRecognition: { language: "en", revision },
         segments: [{ id: "a", start: 19, end: 21, text: "Manually retained" }],

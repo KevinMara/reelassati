@@ -103,8 +103,11 @@ export function RenderExportPanel({
         : ui("Loading");
   const [busy, setBusy] = useState(false);
   const [hasRender, setHasRender] = useState(false);
-  const [audioPeakDbfs, setAudioPeakDbfs] = useState<number>();
-  const peak = exportAudioNotice(audioPeakDbfs, getUiLocale());
+  const [measurement, setMeasurement] = useState<{
+    peak?: number;
+    silentFile?: File;
+  }>({});
+  const peak = exportAudioNotice(measurement.peak, getUiLocale());
   const [error, setError] = useState<string | null>(null);
   const [needsRefresh, setNeedsRefresh] = useState(false);
   const [saved, setSaved] = useState<Asset | null>(null);
@@ -226,7 +229,10 @@ export function RenderExportPanel({
         if (capabilities?.specialistModels && result.format==="mp4")
           setReviewRevision(exportRevision(snapshot));
         setHasRender(true);
-        setAudioPeakDbfs(result.audioPeakDbfs);
+        setMeasurement({
+          peak: result.audioPeakDbfs,
+          silentFile: result.audioPeakDbfs === -Infinity ? result.file : undefined,
+        });
         assertTarget();
         setCaptionCount(
           projectDisplayCaptions(project).filter(
@@ -592,6 +598,7 @@ export function RenderExportPanel({
         {capabilities?.specialistModels && download && !workspaceChanged && !busy &&
           canReviewRevision && exportScope && (localDone || saved) && (
             <ExportCheck file={download} revision={reviewRevision} scope={exportScope}
+              silentFile={measurement.silentFile}
               projectId={project.id} current={()=>getWorkspaceSnapshot().projects.find(p=>p.id===project.id)}
               onReviewSeek={onReviewSeek && (at => {
                 if (!canSubmitForWorkspace(exportScope)) return false;

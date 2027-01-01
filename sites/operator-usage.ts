@@ -8,6 +8,7 @@ import {
 import { meteredUpstream, type ProviderStage } from "./provider-usage";
 import type { AiOperation } from "../contracts/compliance";
 import type { BillingEnvironment } from "./billing";
+import { usageEfficiency } from "./usage-efficiency";
 
 // Read only the authenticated operator's own physical requests. Do not fetch
 // prompt bodies, ledger metadata, asset references or raw upstream handles.
@@ -59,6 +60,8 @@ SELECT e.debit_key,
  u.model_match, u.generation_sha256, u.generation_conflict, u.cost_usd,
  CASE WHEN length(u.route_json) <= 1536 THEN u.route_json END AS route_json,
  i.model, i.purpose, i.status AS outcome,
+ CASE WHEN length(i.input_sha256)=64 THEN i.input_sha256 END AS local_digest,
+ CASE WHEN length(i.policy_version)<=128 THEN i.policy_version END AS local_policy,
  CASE WHEN u.reservation_id IS NULL THEN 0 ELSE 1 END AS claimed,
  c.id AS ledger_id, c.status AS settlement, c.category, c.amount,
  c.applied, c.included_amount, c.topup_amount,
@@ -296,6 +299,10 @@ export async function operatorUsageReport(
     untilExclusive: until,
     maximumCalls: limit,
     truncated: attempts.length > limit,
+    efficiency: usageEfficiency(calls, i => ({
+      policy: rows[i].local_policy,
+      digest: rows[i].local_digest,
+    })),
     ledgerWindow: ledgerWindow(debits),
     totals: {
       physicalRequests: calls.length,
@@ -325,6 +332,8 @@ export async function operatorUsageReport(
       "USD is a subtotal of reported inference costs, excluding conflicting invoices and funding fees. A missing cost is unknown.",
       "Credits are counted once per linked receipt in this file. Overlapping time windows or late updates can repeat a receipt.",
       "Released reservations do not imply free inference. Receipt status and invocation status do not prove a delivered edit.",
+      "efficiency.cache covers chat requests with a recorded role and matching requested model. Only calls reporting both valid input and cache reads enter the token totals. No cost saving is inferred.",
+      "efficiency.repeatInputs lists distinct invocations with the same recorded input, policy, task, stage and visible request settings, grouped within five minutes of the first call. Compare the call references against retries, failures and receipts. Other instructions may differ. These are inspection leads, not duplicate charges.",
     ],
     receipts,
     calls,

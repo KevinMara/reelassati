@@ -1,9 +1,17 @@
 import { describe, expect, it, vi } from "vitest";
 import { exportRevision } from "@contracts/export-review";
 import type { EditProject } from "@contracts/workspace";
-import { seekReviewMoment } from "./ExportCheck";
+import { inspectExport, seekReviewMoment } from "./ExportCheck";
+import { exportFileDigest } from "@/lib/analyzer-media";
 
-vi.mock("@/lib/platform-api", () => ({}));
+const api = vi.hoisted(() => ({
+  exportCheckAvailable: vi.fn(),
+  reviewExport: vi.fn(),
+}));
+vi.mock("@/lib/platform-api", () => ({
+  platformApi: api,
+  verifyUploadRequestScope: vi.fn(),
+}));
 vi.mock("@/lib/i18n/ui", () => ({}));
 
 const project = {
@@ -41,6 +49,73 @@ const target = () => ({
 });
 
 describe("returning to a movie finding", () => {
+  it("uses the exact silent delivery on a previously saved answer without resending the movie", async () => {
+    const file = new File(["test"], "export.mp4", { type: "video/mp4" });
+    const signal = new AbortController().signal;
+    const digest = await exportFileDigest(file, signal);
+    const issue = {
+      area: "mix",
+      observation: "Singing.",
+      next: "Lower music.",
+      start: 0.1,
+      end: 0.2,
+    };
+    const visual = {
+      ...issue,
+      area: "framing",
+      observation: "The border.",
+      next: "Widen.",
+    };
+    const stored = {
+      version: "movie-review-v1",
+      mode: "direct",
+      sampled: true,
+      duration: 7,
+      deliveredSha256: digest,
+      reviewedSha256: digest,
+      summary: "Music works.",
+      issues: [issue, visual],
+      unresolved: ["captions"],
+    };
+    api.exportCheckAvailable.mockResolvedValue({
+      eligible: true,
+      planId: "plan",
+      credits: 0,
+      closed: true,
+      previous: [stored],
+    });
+    const run = (silentFile?: File) =>
+      inspectExport(
+        {
+          file,
+          silentFile,
+          signal,
+          projectId: project.id,
+          planId: "plan",
+          language: "en",
+          revision: exportRevision(project),
+          scope: {
+            ownerId: "tester",
+            ownerEmail: "tester@example.com",
+            brandId: "brand",
+          },
+        },
+        () => true
+      );
+    expect(await run()).toEqual(stored);
+    expect(await run(new File(["text"], file.name))).toEqual(stored);
+    for (const silent of [file, new File([file], "renamed")]) {
+      expect(await run(silent)).toEqual({
+        ...stored,
+        issues: [visual],
+        summary: visual.observation,
+        unresolved: ["captions", "speech", "mix"],
+      });
+    }
+    expect(stored.issues).toEqual([issue, visual]);
+    expect(api.reviewExport).not.toHaveBeenCalled();
+  });
+
   it.each([0, 0.125, 4, 4.169, 6.999])(
     "passes %s s exactly, without preview lead-in, source offsets or a timeline edit",
     at => {

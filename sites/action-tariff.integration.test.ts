@@ -463,6 +463,48 @@ describe("generation service configuration", () => {
         expect(body).not.toContain(raw);
       expect(calls).toBe(start + 1);
       expect(balance()).toBe(initial - 3);
+      // Reusing the request ID above should produce neither a second call
+      // nor a repeat alert. A deliberately new request may cost credits.
+      expect(data.efficiency.repeatInputs).toEqual([]);
+      const again = await request("/api/ai/script", {
+        ...form,
+        requestId: crypto.randomUUID(),
+      });
+      expect((await again.json()).creditReceipt).toMatchObject({
+        status: "settled",
+        credits: 3,
+      });
+      await new Promise(resolve => setTimeout(resolve, 3));
+      const fresh = await (await request(url)).json();
+      expect(fresh.efficiency).toMatchObject({
+        comparableRequests: before.efficiency.comparableRequests + 2,
+        repeatInputs: [
+          {
+            calls: expect.arrayContaining([
+              data.calls[0].callSha256,
+              fresh.calls[0].callSha256,
+            ]),
+            requests: 2,
+            invocations: 2,
+            linkedReservations: 2,
+          },
+        ],
+        cache: expect.arrayContaining([
+          expect.objectContaining({
+            stage: "script",
+            measured: 0,
+            readTokens: null,
+            inputTokens: null,
+          }),
+        ]),
+      });
+      const digest = sqlite
+        .prepare("SELECT input_sha256 FROM ai_invocations ORDER BY rowid DESC LIMIT 1")
+        .get()?.input_sha256;
+      expect(digest).toMatch(/^[a-f0-9]{64}$/);
+      expect(JSON.stringify(fresh)).not.toContain(digest);
+      expect(calls).toBe(start + 2);
+      expect(balance()).toBe(initial - 6);
     } finally {
       delete cfg.COMPLIANCE_OPERATOR_OWNER_EMAIL;
     }

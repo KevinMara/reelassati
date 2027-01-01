@@ -1,4 +1,5 @@
 import { getCaptionPreset } from "./editor-presets";
+import { solidColorContrast } from "./graphic-readability";
 import type { EditStyleProfile, EditStyleTemplate, EditStyleTraits } from "./edit-style-template";
 import type { EditProject } from "./workspace";
 
@@ -14,7 +15,7 @@ const traits = {
   color: /^(?:colou?rs?|grading|grade|look|color[ei]|correzione (?:del )?colore)\b/u,
   captions: /^(?:captions?|subtitles?|sottotitol[oi]|didascali[ae]|(?:size|dimension[ei]) (?:of |dei |delle )?(?:the )?(?:captions?|subtitles?|sottotitoli|didascalie))\b/u,
   graphics: /^(?:graphics?|titles?|grafic(?:a|he)|titol[oi])\b/u,
-  pacing: /^(?:pace|pacing|rhythm|ritmo)\b/u,
+  pacing: /^(?:pace|pacing|rhythm|ritmo|(?:shot |cut |edit )?timing|temp[oi] di montaggio)\b/u,
   framing: /^(?:framing|inquadratur[ae])\b/u,
   motion: /^(?:motion|movement|movimento)\b/u,
   transitions: /^(?:transitions?|transizion[ei])\b/u,
@@ -23,12 +24,27 @@ const traits = {
 
 /** Only an affirmative, restrictive clause can narrow the saved selection.
  * Never infer a direction from a Style name or an example's feedback. */
-function requestedTrait(request: string) {
+function requestedTrait(request: string): {
+  only?: keyof EditStyleTraits;
+  captionPart?: "size" | "ink" | "palette" | "timing";
+} {
   const match = /^(?:(?:please|per favore)[, ]+)?(?:(?:use|apply|take|borrow|copy|match|usa|applica|prendi|copia) )?(?:only|just|solo|soltanto|esclusivamente) (?:(?:the|my|saved|style['’]s|il|lo|i|la|le) )*(?:l['’])?([^.!?;\n]+)/u.exec(request);
-  if (!match) return;
-  const clause = match[1];
-  if (/\b(?:and|plus|also|e|anche)\b/u.test(clause)) return;
-  return (Object.keys(traits) as (keyof EditStyleTraits)[]).find(key => traits[key].test(clause));
+  if (!match) return {};
+  const clause = match[1].split(/(?:, | and | e )(?=keep |leave |preserve |mantieni |lascia |conserva )/u)[0];
+  if (/\b(?:and|plus|also|e|anche)\b/u.test(clause)) return {};
+  // Resolve the object before "color" can be mistaken for a picture grade.
+  // A caption clock must never authorize the donor's appearance or shot lengths.
+  const part = /^(?:captions?|subtitles?) (?:text )?(colou?rs?|palette|timing|size)\b/u.exec(clause)?.[1]
+    ?? /^(colou?rs?|palette|timing|size) of (?:the )?(?:saved )?(?:captions?|subtitles?)\b/u.exec(clause)?.[1]
+    ?? /^(color[ei]|palette|temp[oi]|dimension[ei]) (?:dei |delle |del |della )?(?:sottotitol[oi]|didascali[ae])\b/u.exec(clause)?.[1];
+  if (part) return {
+    only: "captions",
+    captionPart: /^(?:colou?r|colore)$/u.test(part) ? "ink"
+      : /^(?:timing|temp[oi])$/u.test(part) ? "timing"
+      : /^(?:size|dimension[ei])$/u.test(part) ? "size" : "palette",
+  };
+  const only = (Object.keys(traits) as (keyof EditStyleTraits)[]).find(key => traits[key].test(clause));
+  return { only, captionPart: only === "captions" && /\b(?:size|dimension[ei])\b/u.test(clause) ? "size" : undefined };
 }
 
 /** A framing or motion link can carry the donor's full grade. Match a
@@ -86,16 +102,20 @@ export function editStyleScope(template: EditStyleTemplate, direction = "", capt
   const profile = template.profile;
   const selected = profile.traits;
   const request = direction.trim().toLocaleLowerCase().replace(/\s+/gu, " ");
-  const only = requestedTrait(request);
+  const { only, captionPart } = requestedTrait(request);
   const { preserveGrade, preserveExposure } = pictureGradeScope(direction);
   const allowed = (key: keyof EditStyleTraits) => !only || only === key;
   const native = !!template.blueprint && selected.pacing !== "unknown" &&
     selected.motion !== "unknown" && selected.transitions !== "unknown";
-  const preserve = /\b(?:(?:keep|leave|preserve|do not (?:change|touch)|don['’]t (?:change|touch)) (?:my |the |existing |current )*(?:captions?|subtitles?)|(?:lascia|mantieni|conserva|non (?:toccare|cambiare|modificare)) (?:invariat[ie] |i |le |miei |mie )*(?:sottotitoli|didascalie))\b/u.test(request);
-  const canTransferCaptions = captionsEnabled && allowed("captions") && !preserve &&
+  // "Keep my caption timing" protects a clock, not the ink. Ignore only a
+  // single disjoint attribute. A hold on captions, colors or a list still wins.
+  const holds = captionPart === "ink" || captionPart === "palette"
+    ? request.replace(/\b(?:caption|subtitle) (?:timing|font|size|position|placement|wrapping|case|animation)(?: unchanged| intact| as is)?(?=$|[.!?;])/gu, "")
+    : request;
+  const preserve = /\b(?:(?:keep|leave|preserve|do not (?:change|touch)|don['’]t (?:change|touch)) (?:my |the |existing |current )*(?:captions?|subtitles?)|(?:lascia|mantieni|conserva|non (?:toccare|cambiare|modificare)) (?:invariat[ie] |i |le |miei |mie )*(?:sottotitoli|didascalie))\b/u.test(holds);
+  const canTransferCaptions = captionsEnabled && allowed("captions") && !preserve && captionPart !== "timing" &&
     !profile.disabledTreatments?.includes("captions") &&
     (!!profile.captionTreatment || (template.source === "reference" && selected.captions !== "unknown"));
-  const captionSizeOnly = only === "captions" && /\b(?:size|dimension[ei])\b/u.test(request.split(/[.!?;\n]/u)[0]);
   const affirmative = only === "captions" || /^(?:(?:please|per favore)[, ]+)?(?:use|apply|take|borrow|copy|match|usa|applica|prendi|copia) /u.test(request);
   const example = canTransferCaptions && affirmative ? namedCaptionExample(template, request) : undefined;
   const captions = canTransferCaptions && example !== null && (!example || !!example.profile?.captionTreatment);
@@ -103,7 +123,7 @@ export function editStyleScope(template: EditStyleTemplate, direction = "", capt
     ? (example ? example.profile?.captionTreatment : profile.captionTreatment)
     : undefined;
   return {
-    captions, captionSizeOnly, captionTreatment,
+    captions, captionPart, captionTreatment,
     preserveExposure,
     color: allowed("color") && !profile.disabledTreatments?.includes("color") && !preserveGrade &&
       (!!profile.grade || selected.color !== "unknown"),
@@ -129,16 +149,29 @@ export function savedStyleCaptionTreatment(
   target?: Pick<EditProject, "captionStyle" | "captionAppearance" | "referenceStyleBrief">
 ): EditStyleProfile["captionTreatment"] {
   if (!template || target?.referenceStyleBrief?.trim()) return;
-  const { captionTreatment, captionSizeOnly } = editStyleScope(template, direction);
-  if (!captionTreatment || !captionSizeOnly) return captionTreatment;
+  const { captionTreatment, captionPart } = editStyleScope(template, direction);
+  if (!captionTreatment || !captionPart) return captionTreatment;
   if (!target) return;
-  return {
-    preset: getCaptionPreset(target.captionStyle).id,
-    appearance: {
-      ...target.captionAppearance,
-      size: getCaptionPreset(captionTreatment.preset, captionTreatment.appearance).size,
-    },
-  };
+  const current = getCaptionPreset(target.captionStyle, target.captionAppearance);
+  const donor = getCaptionPreset(captionTreatment.preset, captionTreatment.appearance);
+  const appearance = { ...target.captionAppearance };
+  if (captionPart === "size") appearance.size = donor.size;
+  else {
+    appearance.color = donor.color;
+    if (captionPart === "palette") {
+      appearance.outlineColor = donor.outlineColor;
+      appearance.activeColor = donor.activeColor;
+      // A plate is layout as well as color. Never introduce or remove one.
+      if (current.background && donor.background) appearance.background = donor.background;
+    }
+    // The target may keep a plate or border the donor's ink disappears into.
+    // Only check rendered solid pairs. The colors of bare footage are unknown.
+    const result = getCaptionPreset(current.id, appearance);
+    const backing = result.background ?? (result.outline > 0 ? result.outlineColor : undefined);
+    if (backing && (solidColorContrast(result.color, backing) < 3 ||
+      (captionPart === "palette" && result.animation !== "none" && solidColorContrast(result.activeColor, backing) < 3))) return;
+  }
+  return { preset: current.id, appearance };
 }
 
 /** A reusable profile for a planner is a view, never an archive replacement. */
@@ -147,8 +180,8 @@ export function styleProfileForPlan(profile: EditStyleProfile, scope: EditStyleS
   const grade = scope.color && profile.grade ? { ...profile.grade } : undefined;
   if (grade && scope.preserveExposure) delete grade.exposure;
   for (const key of Object.keys(traits) as (keyof EditStyleTraits)[])
-    if (!scope[key] || (scope.captionSizeOnly && key === "captions")) traits[key] = "unknown";
-  if (!example && scope.captionTreatment && !scope.captionSizeOnly) {
+    if (!scope[key] || (scope.captionPart && key === "captions")) traits[key] = "unknown";
+  if (!example && scope.captionTreatment && !scope.captionPart) {
     const { preset, appearance } = scope.captionTreatment;
     traits.captions = getCaptionPreset(preset, appearance).animation === "none" ? "phrase" : "word-emphasis";
   }
@@ -159,7 +192,7 @@ export function styleProfileForPlan(profile: EditStyleProfile, scope: EditStyleS
     graphicsPerMinute: scope.graphics && scope.graphicsPerMinute ? profile.graphicsPerMinute : null,
     ...(grade ? { grade } : {}),
     ...(scope.graphics && profile.graphicTreatment ? { graphicTreatment: profile.graphicTreatment } : {}),
-    ...(!example && scope.captionTreatment && !scope.captionSizeOnly
+    ...(!example && scope.captionTreatment && !scope.captionPart
       ? { captionTreatment: scope.captionTreatment } : {}),
   };
 }

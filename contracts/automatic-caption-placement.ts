@@ -8,7 +8,7 @@ import {
 } from "./automatic-graphic-protection";
 import { captionMotion, captionRuns } from "./caption-runs";
 import { editorFontMetrics } from "./editor-fonts";
-import { captionLineWidth, getCaptionPreset, type CaptionPreset } from "./editor-presets";
+import { captionLines, captionLineWidth, getCaptionPreset, type CaptionPreset } from "./editor-presets";
 import { exportDimensions } from "./export-settings";
 import { normalizeSourceVisualEvidence } from "./source-visual-evidence";
 import { projectDisplayCaptions } from "./speech-cut-boundaries";
@@ -201,4 +201,103 @@ export function placeFreshAutomaticCaptions(
       sides.has(row.id) ? { ...row, captionSide: sides.get(row.id) } : row) };
   }
   return { ...project, captionAppearance: { ...project.captionAppearance, margin: candidates[0].margin } };
+}
+
+/** Only a fresh, delegated transfer can fall back to the destination's
+ * existing layout. Keep the saved lettering, palette and emphasis. Require
+ * an observed face collision and a clear alternative on every caption frame. */
+export function fitTransferredCaptionLayout(
+  original: EditProject,
+  project: EditProject,
+  assets: readonly Asset[],
+  direction: string,
+  checkpoint: () => void = () => undefined
+): EditProject {
+  const style = original.editStyleTemplate;
+  if (!delegatesEditChoices(direction) || original.analyzerOptimization || original.referenceStyleBrief?.trim() ||
+      !style?.profile?.captionTreatment || style.profile.disabledTreatments?.includes("captions") ||
+      project.editStyleTemplate?.id !== style.id || project.referenceStyleBrief?.trim() ||
+      !original.captionAppearance?.position || !project.sourceReviews?.length || !project.transcript.length ||
+      project.transcript.some(row => row.captionSide || row.numberReveal)) return project;
+  const target = getCaptionPreset(original.captionStyle, original.captionAppearance);
+  const preset = getCaptionPreset(project.captionStyle, project.captionAppearance);
+  const selected = style.profile.captionTreatment;
+  if (preset.animation !== "none" || target.animation !== "none" || preset.position === target.position ||
+      JSON.stringify(preset) !== JSON.stringify(getCaptionPreset(selected.preset, selected.appearance)))
+    return project;
+
+  // A single visible camera, including trimmed or retimed shots. No assumed
+  // clearance through transitions, additional layers, gaps or missing reviews.
+  const layers = effectiveTimelineClips(project).filter(c => !c.hidden && c.track !== "audio");
+  if (layers.length !== 1) return project;
+  const clip = layers[0];
+  if (clip.track !== "video" || clip.locked || clip.graphic || clip.shotTransition || !clip.assetId) return project;
+  const matches = assets.filter(a => a.id === clip.assetId);
+  const reviews = project.sourceReviews.filter(r => r.assetId === clip.assetId);
+  if (matches.length !== 1 || reviews.length !== 1 || reviews[0].captions !== "absent") return project;
+  const { width, height, duration, kind } = matches[0];
+  if (kind !== "video" || !width || !height || !duration ||
+      ![width, height, duration].every(n => Number.isFinite(n) && n > 0)) return project;
+  const evidence = normalizeSourceVisualEvidence(reviews[0].visualProtection, duration);
+  if (evidence.coverage !== "complete" || !evidence.regions.some(r => r.kind === "face" && r.confidence >= 0.8))
+    return project;
+
+  const moved = { ...project.captionAppearance, position: target.position, margin: target.margin };
+  const layouts = [moved];
+  if (target.size < preset.size)
+    layouts.push({ ...moved, size: target.size, maxCharacters: target.maxCharacters });
+  let options = layouts.map(appearance => ({ appearance, look: getCaptionPreset(project.captionStyle, appearance) }));
+  const fps = project.frameRate ?? 30;
+  if (!Number.isFinite(fps) || fps <= 0) return project;
+  const canvas = exportDimensions(project.aspectRatio, 720);
+  const gap = Math.min(canvas.width, canvas.height) / 100;
+  const cues = projectDisplayCaptions(project).filter(c => c.text.trim())
+    .map(c => captionOnFrameGrid(c, fps)).sort((a, b) => a.start - b.start);
+  const normalize = (s: string) => s.trim().replace(/\s+/gu, " ");
+  let hit = false, frames = 0, projections = 0;
+  for (const [i, cue] of cues.entries()) {
+    if (i && cues[i - 1].end > cue.start) return project;
+    // At 30 fps (31 / 30) * 30 is slightly greater than 31. Compare
+    // delivery times, just as the preview does, instead of rounding that up.
+    let first = Math.floor(cue.start * fps);
+    if (first / fps < cue.start) first++;
+    const time = first / fps;
+    if (time >= cue.end || cue.start < clip.start || cue.end > clip.start + clip.duration) return project;
+    // Static text has one envelope per cue. Reserve the preview's leading
+    // and reject a narrower wrap if it splits or drops a word.
+    const [paint] = captionBoxes(cue, preset, time, fps, canvas);
+    if (!paint) return project;
+    const boxes = new Map(options.map(option => {
+      const [box] = captionBoxes(cue, option.look, time, fps, canvas);
+      if (!box || normalize(captionLines(cue.text, option.look)) !==
+          normalize(option.look.uppercase ? cue.text.toUpperCase() : cue.text)) return [option, undefined] as const;
+      const leading = box.leading ?? 0;
+      const y = box.y - (target.position === "bottom" ? leading : 0);
+      if (box.width > canvas.width * 0.84 || y < gap || y + box.height + leading > canvas.height - gap)
+        return [option, undefined] as const;
+      return [option, { ...box, y, height: box.height + leading }] as const;
+    }));
+    options = options.filter(option => boxes.get(option));
+    if (!options.length) return project;
+    for (let frame = first; frame / fps < cue.end; frame++) {
+      if (++frames > 36000) return project;
+      if (frames % 120 === 1) checkpoint();
+      const t = frame / fps;
+      const source = clip.inPoint + (t - clip.start) * (clip.speed ?? 1);
+      if (!(source >= 0 && source < Math.min(clip.outPoint, duration))) return project;
+      for (const region of evidence.regions) {
+        if (source < region.start || source >= region.end) continue;
+        if (++projections > 60000) return project;
+        const obstacle = protectedSourceBounds(clip, t, region.rect, { width, height }, canvas);
+        if (!obstacle) continue;
+        const overlaps = (box: Box, pad: number) =>
+          box.x < obstacle.x + obstacle.width + pad && box.x + box.width + pad > obstacle.x &&
+          box.y < obstacle.y + obstacle.height + pad && box.y + box.height + pad > obstacle.y;
+        if (region.kind === "face" && region.confidence >= 0.8 && overlaps(paint, 0)) hit = true;
+        options = options.filter(option => !overlaps(boxes.get(option)!, gap));
+        if (!options.length) return project;
+      }
+    }
+  }
+  return hit ? { ...project, captionAppearance: options[0].appearance } : project;
 }

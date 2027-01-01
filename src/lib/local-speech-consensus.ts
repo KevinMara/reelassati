@@ -148,7 +148,7 @@ export async function transcribeWithSpeechConsensus(
   if (audio.length > LOCAL_WORD_RECOGNITION.maxSeconds * LOCAL_SPEECH_MODEL.sampleRate) {
     if (audio.length <= 30 * LOCAL_SPEECH_MODEL.sampleRate) return recognize(audio);
     const full = await readEnglishJoin(audio, recognize, decode);
-    return confirmSharedWord(audio, full, recognize);
+    return confirmSharedWord(audio, full, recognize, slowed);
   }
   const ties: NearTie[] = [];
   const baseline = await recognize(audio, (_, scores) => {

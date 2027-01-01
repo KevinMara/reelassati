@@ -185,6 +185,80 @@ describe("saved Style selection", () => {
     }
   });
 
+  it.each([
+    "Use only the caption colors from this style. Keep my font, size, wrapping, position, sentence case and timing.",
+    "Use only the caption colors from this style. Keep my caption timing unchanged.",
+    "Please use just the colours of the subtitles from the saved Style.",
+    "Usa solo i colori dei sottotitoli dello stile. Conserva il carattere, le dimensioni, la posizione e il tempo.",
+    "Copia soltanto la palette delle didascalie.",
+  ])("borrows a caption palette without applying other design decisions for %j", direction => {
+    const saved = reopen(original()).editStyleTemplate!;
+    const colors = { color: "#FFE583", outlineColor: "#141D30", activeColor: "#6DFFFC" };
+    Object.assign(saved.profile.captionTreatment!.appearance, {
+      ...colors, background: "#183251", bold: true, uppercase: true, maxCharacters: 22,
+    });
+    const before = structuredClone(saved);
+    for (const background of [null, "#112211"]) {
+      const current = { ...target, captionAppearance: { ...target.captionAppearance, background } };
+      const treatment = savedStyleCaptionTreatment(saved, direction, current);
+      expect(treatment).toEqual({ preset: target.captionStyle,
+        appearance: { ...target.captionAppearance, ...colors, background: background && "#183251" } });
+      const plan = planningStyleContext(saved, direction, true, { ...current, captionAppearance: treatment!.appearance });
+      expect(Object.values(plan.editingStyle!.traits).every(t => t === "unknown")).toBe(true);
+      expect(JSON.stringify(plan)).not.toMatch(/captionTreatment|roboto-bold|montserrat-black|keyframes|temperature/);
+      for (const op of [styleOperation, titleOperation])
+        expect(() => resolveEditStyleOperations([op], saved, direction))
+          .toThrow(expect.objectContaining({ reason: "reference_unavailable" }));
+    }
+    expect(savedStyleCaptionTreatment(saved, direction)).toBeUndefined();
+    expect(saved).toEqual(before);
+  });
+
+  it("uses the chosen example's lettering color only, respecting holds and existing plate contrast", () => {
+    const saved = reopen(original()).editStyleTemplate!;
+    const workshop = saved.examples![0];
+    workshop.profile!.captionTreatment!.appearance.color = "#FFE583";
+    const current = { ...target, captionAppearance: { ...target.captionAppearance,
+      background: "#133213", activeColor: "#FCF5F5", outlineColor: "#001010", color: "#FAFAFA" } };
+    const direction = "Use only the caption color from Workshop.";
+    for (const brief of [direction, "Usa solo il colore dei sottotitoli di Workshop."]) {
+      expect(savedStyleCaptionTreatment(saved, brief, current)).toEqual({
+        preset: current.captionStyle, appearance: { ...current.captionAppearance, color: "#FFE583" },
+      });
+    }
+    expect(savedStyleCaptionTreatment(saved, direction + " Leave my captions alone.", current)).toBeUndefined();
+    expect(savedStyleCaptionTreatment(saved, direction + " Preserve my caption timing. Keep my caption colors unchanged.", current)).toBeUndefined();
+    expect(savedStyleCaptionTreatment(saved, direction, { ...current, referenceStyleBrief: "New" })).toBeUndefined();
+    expect(planningStyleContext(saved, direction, false, current).editingStyle?.captionTreatment).toBeUndefined();
+    workshop.profile!.captionTreatment!.appearance.color = "#133213";
+    expect(savedStyleCaptionTreatment(saved, direction, current)).toBeUndefined();
+    workshop.profile!.captionTreatment!.appearance.color = "#FFE583";
+    workshop.feedback = "exclude";
+    expect(savedStyleCaptionTreatment(saved, direction, current)).toBeUndefined();
+    workshop.feedback = "keep";
+    saved.profile.disabledTreatments = ["captions"];
+    expect(savedStyleCaptionTreatment(saved, direction, current)).toBeUndefined();
+  });
+
+  it.each(["Use only the timing from this style.", "Borrow only the shot timing.",
+    "Usa solo i tempi di montaggio dello stile."])("limits %j to the same pacing guidance", direction => {
+    const saved = reopen(original()).editStyleTemplate!;
+    expect(savedStyleCaptionTreatment(saved, direction, target)).toBeUndefined();
+    expect(planningStyleContext(saved, direction).editingStyle).toEqual(
+      planningStyleContext(saved, "Use only the pacing.").editingStyle
+    );
+    expect(editTemplateDirection(saved, direction)).not.toMatch(/captionTreatment|roboto-bold|keyframes|temperature/);
+    expect(savedStyleCaptionTreatment(saved, "Use only the caption look.", target)).toEqual(saved.profile.captionTreatment);
+  });
+
+  it.each(["Use only the caption timing.", "Copy only the timing of the subtitles.",
+    "Usa solo i tempi dei sottotitoli."])("keeps the existing words and styling for unsupported word clock transfers %j", direction => {
+    const saved = reopen(original()).editStyleTemplate!;
+    expect(savedStyleCaptionTreatment(saved, direction, target)).toBeUndefined();
+    expect(planningStyleContext(saved, direction).editingStyle?.shotSeconds).toBeNull();
+    expect(editTemplateDirection(saved, direction)).not.toMatch(/captionTreatment|roboto-bold|keyframes|temperature/);
+  });
+
   it("never substitutes a different donor when the named example is excluded, ambiguous or has no captions", () => {
     const saved = reopen(original()).editStyleTemplate!;
     const choose = "Use only the caption treatment from Workshop.";

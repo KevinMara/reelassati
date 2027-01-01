@@ -512,6 +512,20 @@ describe("foreground local transcription lifetime", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it("never registers a conflicting reply, even when a late result follows", async () => {
+    const pending = transcribeMediaLocally(asset);
+    const failed = expect(pending).rejects.toMatchObject({
+      speechIssue: "word-clock", message: "Speech timings could not be verified for this source.",
+    });
+    const worker = await waitForWorker();
+    worker.onmessage!({ data: { type: "word-clock" } });
+    await failed;
+    expect(worker.onmessage).toBeNull();
+    expect(worker.terminate).toHaveBeenCalledOnce();
+    expect(localApi.registerLocalTranscript).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it("exposes a translated timing error and keeps the detailed boundary in its cause", async () => {
     const pending = transcribeMediaLocally(asset);
     const failed = pending.catch((error: Error) => error);

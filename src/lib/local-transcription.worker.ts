@@ -3,6 +3,8 @@ import type { CountEvidence } from "./analyzer-speech-evidence";
 import { LOCAL_SPEECH_MODEL } from "@contracts/local-speech-model";
 import { detectLocalSpeechLanguage } from "./local-speech-language";
 import { transcribeWithSpeechConsensus } from "./local-speech-consensus";
+import { conflictingReply } from "./local-speech-reply";
+import { confirmSpeechPause } from "./local-speech-pauses";
 import { recoverSeparatedTurns } from "./local-speech-turns";
 import { recoverMultilingualSpeech } from "./local-speech-multilingual";
 import { confirmRepeatedSpeech, type transcriptionWitnesses } from "./local-speech-refrain";
@@ -44,7 +46,14 @@ self.onmessage = async (
     });
     const detect = (audio: Float32Array) => detectLocalSpeechLanguage(transcriber, Tensor, audio);
     const explicit = event.data.language?.trim();
-    const language = explicit || await detect(event.data.audio);
+    const vote = async (samples: Float32Array) => {
+      let share = 0;
+      const language = await detectLocalSpeechLanguage(transcriber, Tensor, samples,
+        (_, value) => { share = value; });
+      return { language, share };
+    };
+    const detected = explicit ? undefined : await vote(event.data.audio);
+    const language = detected?.language ?? explicit!;
     if (import.meta.env.DEV) self.postMessage({ type: "language", language });
     self.postMessage({ type: "stage", stage: "transcribing" });
     const recognize = (samples: Float32Array, language: string) => transcribeWithSpeechConsensus(
@@ -84,28 +93,35 @@ self.onmessage = async (
       !explicit && samples === event.data.audio ? event.data.counts : undefined
     );
     const first = await recognize(event.data.audio, language);
+    const read = async (samples: Float32Array) => {
+      const result = await transcriber(samples, {
+        chunk_length_s: 30, stride_length_s: 5, return_timestamps: "word",
+        task: "transcribe", language,
+      });
+      return Array.isArray(result) ? result[0] : result;
+    };
     const output = explicit ? first : await confirmRepeatedSpeech(
-      first, event.data.audio, language, event.data.witnesses, async samples => {
-        const result = await transcriber(samples, {
-          chunk_length_s: 30, stride_length_s: 5, return_timestamps: "word",
-          task: "transcribe", language,
-        });
-        return Array.isArray(result) ? result[0] : result;
-      }
+      first, event.data.audio, language, event.data.witnesses, read
     );
     const turns = explicit ? undefined :
       await recoverSeparatedTurns(event.data.audio, output, language, detect, recognize);
     const mixed = explicit || turns ? undefined : await recoverMultilingualSpeech(
-      event.data.audio, output, language, async samples => {
-        let share = 0;
-        const code = await detectLocalSpeechLanguage(transcriber, Tensor, samples,
-          (_, value) => { share = value; });
-        return { language: code, share };
-      }, recognize
+      event.data.audio, output, language, vote, recognize
     );
     // Do not label a mixed recording with the first detected language.
     if (mixed) self.postMessage({type: "result", output: mixed, multilingual: true});
-    else self.postMessage(turns ? {type: "result", output: turns} : {type: "result", output, language});
+    else if (turns) self.postMessage({type: "result", output: turns});
+    else {
+      if (detected && await conflictingReply(event.data.audio, output, detected, vote, read)) {
+        self.postMessage({ type: "word-clock" });
+        return;
+      }
+      const timed = explicit ? output : await confirmSpeechPause(event.data.audio, output, language, read);
+      self.postMessage({
+        type: "result", output: timed, language,
+        ...(timed !== output && { confirmedPause: true }),
+      });
+    }
   } catch (error) {
     self.postMessage({
       type: "error",

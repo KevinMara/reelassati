@@ -654,7 +654,7 @@ export function planningStyleContext(
   const scope = editStyleScope(safe, userDirection, captionsEnabled);
   // Auto-edit has already adapted the active typeface and placement to these
   // words. The model must not receive the conflicting source design as well.
-  if (scope.captionTreatment && prepared && !scope.captionSizeOnly) {
+  if (scope.captionTreatment && prepared && !scope.captionPart) {
     scope.captionTreatment = prepared.transcript.length
       ? normalizeEditStyleProfile({
           ...safe.profile,
@@ -677,9 +677,9 @@ export function editTemplateDirection(template: EditStyleTemplate, userDirection
 }
 
 function describeStyle(safe: EditStyleTemplate, scope: EditStyleScope, userDirection: string, base: string) {
-  if (scope.captionSizeOnly && scope.captionTreatment)
+  if (scope.captionPart === "size" && scope.captionTreatment)
     base += ` Apply only the selected caption size (${scope.captionTreatment.appearance.size}% of width). Preserve every other caption setting and word clock.`;
-  else if (!scope.captions)
+  else if (scope.captionPart || !scope.captions)
     base += " Keep the prepared caption presentation unchanged.";
   if (safe.blueprint) {
     const design = blueprintDesign(safe.blueprint, baseLayerScope(safe, scope));
