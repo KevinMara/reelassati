@@ -11,7 +11,7 @@ import {
   type ProposalComparison,
 } from "./edit-decision-evidence";
 import { normalizeEditorChatState } from "./editor-chat-state";
-import type { TimelineClip, EditOperation } from "./workspace";
+import type { TimelineClip, EditOperation, Asset } from "./workspace";
 
 const shot: TimelineClip = {
   id: "visit",
@@ -254,6 +254,54 @@ describe("selected picture moments", () => {
     expect(storyCutHolds([shot], comparison, [retain(11.15, 2.6)])).toEqual([
       { operation: "retain", from: 16.2, to: 20.2 },
     ]);
+  });
+
+  it("holds only an opaque automatic cutaway covering the selected picture or its surrounding action", () => {
+    const visit = { ...shot, speed: 1, start: 5, inPoint: 0, outPoint: 7.2 };
+    const picture: ProposalComparison = { ...motion, a: { opening, payoff: { ...motion.a.payoff, needsPicture: true } } };
+    const media = { assets: [{ id: "machine", status: "ready", kind: "video", duration: 24, contentType: "video/mp4" } as Asset] };
+    const insert: EditOperation = {
+      ...cut(16.4, 16.7, "insert"), type: "broll", targetClipIds: [shot.id], status: "proposed",
+      parameters: { assetId: "machine", sourceIn: 4, fit: "cover" },
+    };
+    const clips = [{ ...visit, id: "earlier" }, shot];
+    const held = [{ operation: "insert", from: 16.4, to: 16.7 }];
+    expect(storyCutHolds(clips, picture, [insert], media)).toEqual(held);
+    const receipt = planningEvidence(
+      [{ assetId: "machine", input: "original" }],
+      { verified: [], considered: [], replacements: [], unavailable: [] },
+      [insert], [], picture, held
+    );
+    const restored = readDecisionEvidence(JSON.parse(JSON.stringify(receipt)));
+    expect(restored?.comparison?.a.payoff.needsPicture).toBe(true);
+    expect(restored?.heldStoryCuts).toEqual(held);
+    expect(storyCutHolds(clips, motion, [insert], media)).toEqual([]);
+    expect(storyCutHolds(clips, { ...picture, selected: "b" }, [insert], media)).toEqual([]);
+    expect(storyCutHolds(clips, picture, [{ ...insert, start: 8, end: 9, targetClipIds: ["earlier"] }], media)).toEqual([]);
+    expect(storyCutHolds(clips, picture, [insert], { ...media, trackSettings: [{ kind: "video", number: 1, soloPicture: true }] })).toEqual([]);
+    expect(storyCutHolds([{ ...shot, locked: true }], picture, [insert], media)).toEqual([]);
+    expect(storyCutHolds([{ ...shot, hidden: true }], picture, [insert], media)).toEqual([]);
+    expect(storyCutHolds([{ ...shot, lane: 3 }], picture, [insert], media)).toEqual([]);
+    expect(storyCutHolds(clips, picture, [insert], {
+      assets: [{ ...media.assets[0], contentType: "video/webm" }],
+    })).toEqual([]);
+    const adjacent = { ...insert, start: 17, end: 17.5, parameters: { ...insert.parameters, sourceIn: 6 } };
+    expect(storyCutHolds(clips, picture, [adjacent, insert], media)).toEqual(held);
+    for (const patch of [
+      { visual: { opacity: 0.6 } }, { visual: { scale: 0.25, x: -30 } },
+      { visual: { mask: "ellipse" as const } }, { visual: { blendMode: "multiply" as const } },
+      { fit: "contain" as const }, { assetId: "missing" }, { sourceIn: 25 },
+    ]) {
+      expect(storyCutHolds(clips, picture, [{ ...insert, parameters: { ...insert.parameters, ...patch } }], media)).toEqual([]);
+    }
+    expect(storyCutHolds(clips, picture, [{ ...insert, status: "accepted" }], media)).toEqual([]);
+    expect(storyCutHolds(clips, picture, [{ ...insert, targetClipIds: ["missing"] }], media)).toEqual([]);
+    expect(storyCutHolds(clips, picture, [insert])).toEqual([]);
+    const unchanged = { ...insert, start: 16, end: 16.5, parameters: { assetId: "machine", sourceIn: 14.2 } };
+    const normal = { ...shot, speed: 1, inPoint: 11.2 };
+    expect(storyCutHolds([normal], picture, [unchanged], media)).toEqual([]);
+    expect(storyCutHolds([normal], picture, [{ ...unchanged, parameters: { ...unchanged.parameters, sourceIn: 14.9 } }], media)).toHaveLength(1);
+    expect(storyCutHolds([shot], picture, [unchanged], media)).toHaveLength(1);
   });
   it("protects the selected cue even alongside a safe retained trim or another conflicting cut", () => {
     const ripple = cut(16.1, 16.3);

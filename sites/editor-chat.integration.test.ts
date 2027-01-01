@@ -323,7 +323,7 @@ function mp4(seconds: number) {
   return data;
 }
 // Metadata-only boundary fixture. Actual encoded frames are exercised by analysis-proxy.test.ts.
-function mp4FrameMetadata(seconds: number, fps = 30) {
+function mp4FrameMetadata(seconds: number, fps = 30, sound = false) {
   const join = (...parts: Uint8Array[]) => {
     const out = new Uint8Array(
       parts.reduce((sum, part) => sum + part.length, 0)
@@ -370,10 +370,16 @@ function mp4FrameMetadata(seconds: number, fps = 30) {
     sizes = new DataView(stsz.buffer);
   sizes.setUint32(4, 1);
   sizes.setUint32(8, seconds * fps);
+  const audio = new Uint8Array(12);
+  audio.set(new TextEncoder().encode("soun"), 8);
   return box(
     "moov",
     join(
       box("mvhd", movie),
+      ...(sound ? [box("trak", box("mdia", join(
+        box("hdlr", audio), box("mdhd", mdhd),
+        box("minf", box("stbl", box("stsz", stsz)))
+      )))] : []),
       box(
         "trak",
         join(
@@ -3176,6 +3182,78 @@ describe("foreground K3 auto-edit planning", () => {
           expect(restored.status).toBe(200);
         }
       });
+    it.each(["analyzer", "shortlist", "new-review", "filing", "unrelated", "whitespace"])(
+      "keeps a direct review bound to the submitted brand brief (%s)", async scenario => {
+        const { analysisCheckpoint } = await import("../contracts/analyzer-checkpoint");
+        const ws = async () => (await (await request("/api/workspace")).json()).workspace as WorkspaceDocument;
+        const initial = await ws(), owner = "owner@example.com", previous = env.REEL_MODEL_ROLLOUT;
+        const source = initial.assets.find(a => a.id === "source")!;
+        const start = balance(), calls = providerCalls.length, original = env.BUCKET.get;
+        const launch = () => request("/api/ai/analyze", {
+          requestId: crypto.randomUUID(), checkpoint: analysisCheckpoint(source, "instagram", undefined, crypto.randomUUID()),
+          language: "en", platform: "instagram", assetId: source.id, extractStyle: false,
+          schemaVersion: VIDEO_ANALYSIS_SCHEMA_VERSION, sourceRightsConfirmed: true, acceptedCredits: 10,
+          reviewPurpose: scenario === "shortlist" ? "shortlist" : "analyzer",
+        });
+        const change = structuredClone(initial);
+        const marker = "A new direction from the other tab";
+        if (scenario === "unrelated") change.brandKit.name = "New workspace label";
+        else if (scenario === "whitespace") change.brandKit.voice = "   " + initial.brandKit.voice;
+        else change.brandKit.voice = marker;
+        const batch = DB.batch.bind(DB);
+        let injected = false;
+        const spy = vi.spyOn(DB, "batch").mockImplementation(async statements => {
+          if (scenario === "filing" && !injected && statements[0]?.sql.includes("UPDATE workspace_state SET document=")) {
+            injected = true;
+            change.revision++;
+            sqlite.prepare("UPDATE workspace_state SET revision=revision+1,document=? WHERE owner_email=?")
+              .run(JSON.stringify(change), owner);
+          }
+          return batch(statements);
+        });
+        const gate = foregroundGate();
+        try {
+          env.REEL_MODEL_ROLLOUT = "owner";
+          env.BUCKET.get = async (...args) => {
+            const object = await original(...args);
+            return object && { ...object, httpEtag: '"unchanged"' };
+          };
+          providerOutputFactory = p => p.model === "google/gemini-4-neon" ? advice : videoAnalysisOutput();
+          const first = launch();
+          await gate.entered;
+          providerGate = undefined;
+          if (scenario !== "filing") expect((await request("/api/workspace", { workspace: change }, owner, "PUT")).status).toBe(200);
+          const another = scenario === "new-review";
+          if (another) expect((await launch()).status).toBe(200);
+          await gate.close();
+          const a = await first, result = await a.json();
+          const same = scenario === "unrelated" || scenario === "whitespace";
+          expect(a.status).toBe(same ? 200 : 409);
+          expect(result.creditReceipt).toMatchObject(same ? { status: "settled", credits: 10 } : { status: "released", credits: 0 });
+          const payloads = providerCalls.slice(calls);
+          expect(payloads.length).toBe(another ? 3 : same || injected ? 2 : 1);
+          expect(payloads.filter(p => JSON.stringify(p.messages).includes(marker))).toHaveLength(another ? 1 : 0);
+          expect(injected).toBe(scenario === "filing");
+          const current = await ws();
+          expect(current.brandKit).toMatchObject({ name: change.brandKit.name, voice: change.brandKit.voice });
+          expect(current.analyzerReports ?? []).toHaveLength(same || another ? 1 : 0);
+          expect(start - balance()).toBe(same || another ? 10 : 0);
+          if (!same && !another) {
+            expect((await launch()).status).toBe(200);
+            expect(start - balance()).toBe(10);
+            expect(providerCalls.length).toBe(calls + payloads.length + 2);
+            expect(JSON.stringify(providerCalls.at(-1)?.messages)).toContain(marker);
+          }
+        } finally {
+          spy.mockRestore();
+          await gate.close();
+          env.BUCKET.get = original;
+          env.REEL_MODEL_ROLLOUT = previous;
+          providerOutputFactory = undefined;
+          const restored = await request("/api/workspace", { workspace: { ...initial, revision: (await ws()).revision } }, owner, "PUT");
+          expect(restored.status).toBe(200);
+        }
+      });
     it.each(["lost-response","stale-quote","unrelated-edit","replaced","canceled","commit-failed","replaced-file"])(
       "files a paid Analyzer review together with its debit or releases the hold (%s)", async scenario => {
         const {analysisCheckpoint}=await import("../contracts/analyzer-checkpoint");
@@ -3333,6 +3411,90 @@ describe("foreground K3 auto-edit planning", () => {
       return {...current, command:"AUTONOMOUS COMPLETE EDIT. "+direction, graphicRequest:direction,contentReview:true,
         range:{start:0,end:30}, transitionPlanning:true, model:"moonshotai/kimi-k3.2-flash", acceptedCredits:5};
     };
+    it("ties a paid re-plan to current authenticated observations and the original actually read",async()=>{
+      const previous=env.REEL_MODEL_ROLLOUT, readObject=env.BUCKET.get, bytes=objects.get("source")!;
+      const calls=providerCalls.length, before=balance();
+      const load=async()=>((await(await request("/api/workspace")).json()) as {workspace:WorkspaceDocument}).workspace;
+      const save=async(workspace:WorkspaceDocument)=>{
+        expect((await request("/api/workspace",{workspace},"owner@example.com","PUT")).status).toBe(200);
+      };
+      const old=await load();
+      let version='"unchanged"',missing=false;
+      try {
+        env.REEL_MODEL_ROLLOUT="owner";
+        env.BUCKET.get=async (key,options)=>{
+          const item=await readObject(key,options);
+          if(!item||key!=="source")return item;
+          if(missing&&!options?.range)return null;
+          return {...item,httpEtag:version};
+        };
+        const observed=videoAnalysisOutput();
+        const scene={...observed.insights[0],start:0,end:30,role:"core"};
+        providerOutputFactory=payload=>payload.model==="qwen/qwen3.8-omni-flash"
+          ? {...observed,insights:[scene]} : payload.model==="google/gemini-4-neon" ? choice : execute;
+        const result=await request("/api/ai/analyze",{
+          focus:AUTONOMOUS_SOURCE_REVIEW_FOCUS,platform:"instagram",language:"en",assetId:"source",
+        });
+        expect(result.status).toBe(200);
+        const analysis=await result.json();
+        expect(analysis.sourceAnalysis).toMatchObject({transport:"original"});
+        const current=await load();
+        current.analyzerReports=checkpointAnalyzerReport(current.analyzerReports,{
+          assetId:"source",duration:30,platform:"instagram",createdAt:new Date().toISOString(),result:analysis,
+        });
+        await save(current);
+        const workspace=await load(),body=await prepare("");
+        const {normalizeSourceObservations}=await import("../contracts/source-review");
+        const {planningSourceProof}=await import("../contracts/planning-source-proof");
+        body.project.sourceReviews![0].observations=normalizeSourceObservations(analysis.insights,30);
+        const recordId=analysis.sourceAnalysis.provenanceRecordId;
+        const proof=planningSourceProof(body.project,workspace.brandKit,[{assetId:"source",recordId}]);
+        const plan=(extra:object={})=>request("/api/ai/edit-plan",{...body,sourceReviewInputs:proof,...extra});
+        expect((await plan({sourceReviewInputs:undefined})).status).toBe(409);
+        expect((await plan({sourceReviewInputs:{...proof,records:[{assetId:"source",recordId:"other"}]}})).status).toBe(409);
+        const changed=structuredClone(workspace);
+        changed.brandKit.voice+=" Changed after quote";
+        await save(changed);
+        expect((await plan()).status).toBe(409);
+        await save({...await load(), brandKit:workspace.brandKit});
+        const timing=await load(),edited=timing.projects[0];
+        edited.clips[0].inPoint=1;
+        edited.clips[0].duration=edited.duration=29;
+        await save(timing);
+        expect((await plan()).status).toBe(409);
+        await save({...await load(), projects:workspace.projects});
+        version='"different"';
+        expect((await plan()).status).toBe(409);
+        version='"unchanged"';
+        const altered=bytes.slice();
+        altered[altered.length-1]^=1;
+        objects.set("source",altered);
+        expect((await plan()).status).toBe(409);
+        objects.set("source",bytes);
+        missing=true;
+        expect((await plan()).status).toBe(409);
+        missing=false;
+        expect(providerCalls).toHaveLength(calls+1);
+        expect(balance()).toBe(before-10);
+        const ok=await plan();
+        expect(ok.status,(await ok.json()).error).toBe(200);
+        expect(providerCalls.slice(calls).map(p=>p.model)).toEqual([
+          "qwen/qwen3.8-omni-flash","google/gemini-4-neon","moonshotai/kimi-k3.2-flash"
+        ]);
+        for(const payload of providerCalls.slice(calls+1)){
+          const wire=JSON.stringify(payload);
+          for(const privateField of [recordId,proof.clock,"sourceReviewInputs","owner@example.com"])
+            expect(wire).not.toContain(privateField);
+        }
+        expect(balance()).toBe(before-15);
+      } finally {
+        env.BUCKET.get=readObject;
+        objects.set("source",bytes);
+        providerOutputFactory=undefined;
+        env.REEL_MODEL_ROLLOUT=previous;
+        await save({...await load(),projects:old.projects,brandKit:old.brandKit,analyzerReports:old.analyzerReports});
+      }
+    });
     it.each([false, true])("carries only the exact reviewed MP4 with no second analysis (verified empty tail %s)", async verifiedTail => {
       const previous = env.REEL_MODEL_ROLLOUT, calls = providerCalls.length, before = balance();
       const raw = objects.get("source")!, proxy = objects.get("proxy")!, original = env.BUCKET.get;
@@ -3491,14 +3653,14 @@ describe("foreground K3 auto-edit planning", () => {
         expect(await available.json()).toMatchObject({eligible:true,planId,credits:0});
         const calls=providerCalls.length;
         const submit=async (tag=1, overrides: Record<string,unknown>={}, options: {
-          owner?:string; signal?:AbortSignal; seconds?:number; missing?:boolean; short?:boolean;
+          owner?:string; signal?:AbortSignal; seconds?:number; missing?:boolean; short?:boolean; sound?:boolean;
         }={})=>{
           // Sample table and media length fixture. No claims about decoding from this mock.
-          const seconds=options.seconds??30, size=seconds*30-(options.short?1:0);
+          const seconds=options.seconds??30, size=seconds*30*(options.sound?2:1)-(options.short?1:0);
           const mdat=Buffer.alloc(size+8,tag);
           mdat.writeUInt32BE(mdat.length);
           mdat.write("mdat",4);
-          const data=Buffer.concat([mp4(seconds).subarray(0,12),mp4FrameMetadata(seconds),...(options.missing?[]:[mdat])]);
+          const data=Buffer.concat([mp4(seconds).subarray(0,12),mp4FrameMetadata(seconds,30,options.sound),...(options.missing?[]:[mdat])]);
           const digest=createHash("sha256").update(data).digest("hex");
           const packet=packExportReview({version:EXPORT_REVIEW_VERSION,...identity,planId,
             language:"en",mode:"direct",consent:true,deliveredSha256:digest,reviewedSha256:digest,
@@ -3530,14 +3692,23 @@ describe("foreground K3 auto-edit planning", () => {
         expect(providerCalls.length).toBe(calls+1);
         expect(balance()).toBe(before-5);
       });
+      it("discards a claimed soundtrack on an MP4 with no audio, including its stored answer",async()=>{
+        const {submit,calls,before}=await mount();
+        providerOutputFactory=()=>({...critique,summary:"The soundtrack works."});
+        const silent=await (await submit(1)).json();
+        expect(silent).toMatchObject({summary:critique.issues[0].observation,unresolved:["speech","mix"]});
+        expect(await (await submit(1)).json()).toEqual({...silent,replay:true});
+        expect(providerCalls.length).toBe(calls+1);
+        expect(balance()).toBe(before-5);
+      });
       it("limits an earlier summary when a replay carries a new zero measurement",async()=>{
         const {submit,calls,before}=await mount();
         providerOutputFactory=()=>({...critique,summary:"The soundtrack works."});
-        const first=await (await submit(1)).json();
+        const first=await (await submit(1,{},{sound:true})).json();
         expect(first.summary).toBe("The soundtrack works.");
-        const repeated=await (await submit(1,{decodedSilence:true})).json();
-        expect(repeated).toEqual({...first,summary:critique.issues[0].observation,replay:true});
-        expect(await (await submit(1)).json()).toEqual({...first,replay:true});
+        const repeated=await (await submit(1,{decodedSilence:true},{sound:true})).json();
+        expect(repeated).toEqual({...first,unresolved:["speech","mix"],summary:critique.issues[0].observation,replay:true});
+        expect(await (await submit(1,{},{sound:true})).json()).toEqual({...first,replay:true});
         expect(providerCalls.length).toBe(calls+1);
         expect(balance()).toBe(before-5);
       });
@@ -3546,7 +3717,7 @@ describe("foreground K3 auto-edit planning", () => {
         const first=await submit();
         const report=await first.json();
         expect(first.status,JSON.stringify(report)).toBe(200);
-        expect(report).toMatchObject({...critique,mode:"direct",sampled:true,unresolved:["speech","mix"]});
+        expect(report).toMatchObject({...critique,summary:critique.issues[0].observation,mode:"direct",sampled:true,unresolved:["speech","mix"]});
         const replay=await submit();
         expect(await replay.json()).toMatchObject({...report,replay:true});
         expect(providerCalls.length).toBe(calls+1);
@@ -3591,6 +3762,56 @@ describe("foreground K3 auto-edit planning", () => {
           expect((await submit()).status).toBe(409);
         }
         expect(providerCalls.length).toBe(calls+1);
+        expect(balance()).toBe(before-5);
+      });
+      it.each(["caption","playhead","withdrawn"] as const)("rechecks a pending export against a second tab (%s)",async change=>{
+        const {submit,planId,before,calls,identity}=await mount();
+        const get=async()=>((await (await request("/api/workspace")).json()) as {workspace:WorkspaceDocument}).workspace;
+        const original=await get();
+        const save=async(workspace: WorkspaceDocument)=>
+          expect((await request("/api/workspace",{workspace},"owner@example.com","PUT")).status).toBe(200);
+        const gate=foregroundGate();
+        const pending=submit();
+        gate.retained.push(pending);
+        await gate.entered;
+        const withdrawn=change==="withdrawn";
+        const apply=(flag:number)=>sqlite.prepare("UPDATE credit_ledger SET applied=? WHERE id=?").run(flag,planId);
+        const changed=change==="caption";
+        try {
+          if(withdrawn)apply(0);
+          else {
+            const projects=original.projects.map(p=>p.id!==identity.projectId?p:changed?
+              {...p,transcript:[{id:"revised",start:0,end:1,text:"One more caption"}]}:
+              {...p,playhead:p.playhead===2?3:2});
+            await save({...original,projects});
+            const seen=(await get()).projects.find(p=>p.id===identity.projectId)!;
+            expect(exportRevision(seen)!==identity.revision).toBe(changed);
+            if(!changed)expect(seen.playhead).not.toEqual(original.projects[0].playhead);
+          }
+          await gate.close();
+          const response=await pending;
+          const report=await response.json();
+          const stale=changed||withdrawn;
+          expect(response.status,JSON.stringify(report)).toBe(stale?409:200);
+          expect(report.reason).toBe(stale?"stale_export_review":undefined);
+          expect(report.issues).toEqual(stale?undefined:critique.issues);
+          const receipt=sqlite.prepare("SELECT stage FROM ai_provider_usage WHERE reservation_id=? ORDER BY rowid")
+            .all(planId).map(r=>r.stage);
+          expect(receipt).toEqual(["creative","execute","export-review"]);
+          expect(sqlite.prepare("SELECT state FROM ai_export_checks WHERE plan_id=?").all(planId)).toHaveLength(stale?0:1);
+          expect(providerCalls.length).toBe(calls+1);
+          if(changed) {
+            const project=(await get()).projects.find(p=>p.id===identity.projectId)!;
+            const update={revision:exportRevision(project)};
+            const newOffer=await (await request(offer,{...identity,...update})).json();
+            expect(newOffer).toEqual({eligible:true,planId,credits:0});
+            expect((await submit(2,update)).status).toBe(200);
+            expect(providerCalls.length).toBe(calls+2);
+          }
+        }finally{
+          if(withdrawn)apply(1);
+          else await save({...await get(),projects:original.projects});
+        }
         expect(balance()).toBe(before-5);
       });
       it("deduplicates in flight, rejects unsupported hearing and permits an intentional retry",async()=>{

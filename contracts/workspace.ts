@@ -37,6 +37,7 @@ export interface CapabilityState {
   timedFramePlanningVersion?: "frames-v1";
   gradeFrameVersion?: typeof import("./grade-frames").GRADE_FRAME_VERSION;
   planningReviewVersion?: "source-review-copy-v1";
+  planningSourceProofVersion?: "review-inputs-v1";
   generationChoiceVersion?: "supporting-media-v1";
   specialistModels?: boolean;
   editingModel?: ReturnType<typeof import("./model-plan").executionModel>;

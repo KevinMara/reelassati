@@ -300,13 +300,163 @@ describe("included review of the exported movie", () => {
     expect(context.text).not.toContain("private");
     const envelope = JSON.parse(context.text);
     expect(envelope.selectedStyle.traits.pacing).toBe("measured");
-    expect(envelope.intendedCaptions).toHaveLength(70);
+    expect(envelope.intendedCaptions).toHaveLength(82);
     expect(envelope.intendedCaptions[0][2]).toBe("cue 0");
     expect(envelope.intendedCaptions.at(-1)[2]).toBe("cue 81");
     expect(envelope.brief).toContain("Keep the start.");
     expect(envelope.brief).toContain("Preserve the final word.");
     expect(envelope.brief).toContain("[…]");
     expect(part.type).toBe("video_url");
+  });
+
+  it("only sends visible caption intent inside both the current cut and the delivered running time", () => {
+    const project = {
+      ...fixture,
+      transcript: [
+        { start: -3, end: -1, text: "private earlier take" },
+        { start: -1, end: 0.4, text: "First" },
+        { start: 0.5, end: 0.5, text: "private zero" },
+        { start: 1.2, end: 2, text: "   " },
+        { start: 3, end: 4, text: "Answer " + "🎬".repeat(145) },
+        { start: 4, end: 8, text: "Last" },
+        { start: 5, end: 7, text: "private next take" },
+      ],
+    } as EditProject;
+    for (const duration of [4.96, 5.04]) {
+      const timeline = reviewTimeline(project, duration, [0, duration]);
+      const [part] = reviewMovieParts(
+        project,
+        header,
+        duration,
+        true,
+        "data:video/mp4;base64,AAAA",
+        timeline
+      );
+      if (part.type !== "text") throw Error("No intent");
+      expect(part.text).not.toContain("private");
+      expect(JSON.parse(part.text)).toMatchObject({
+        captionCount: 3,
+        intendedCaptions: [
+          [0, 0.4, "First"],
+          [3, 4, project.transcript[4].text],
+          [4, Math.min(5, duration), "Last"],
+        ],
+      });
+    }
+  });
+
+  it("discloses missing caption context on long edits and preserves timed checks across storage and playback", () => {
+    const project = {
+      ...fixture,
+      duration: 1800,
+      transcript: Array.from({ length: 1800 }, (_, i) => ({
+        id: "private" + i,
+        start: i,
+        end: i + 0.9,
+        text: "Reel " + i + " – 影片製作 📽️ ".repeat(6),
+      })),
+    } as EditProject;
+    const timeline = reviewTimeline(project, 1800, [0, 1800]);
+    const packet = notes(project);
+    expect(
+      new TextEncoder().encode(JSON.stringify(packet.intendedCaptions)).length
+    ).toBeLessThanOrEqual(16384);
+    const listed = new Set(
+      packet.intendedCaptions.map((item: [number, number, string]) => item[0])
+    );
+    expect(listed.has(0)).toBe(true);
+    expect(listed.has(1799)).toBe(true);
+    expect(listed.size).toBeLessThan(1800);
+    const checked = readMovieReport(evidence, header, 1800, true, timeline)!;
+    expect(checked.unresolved).toContain("captions");
+    expect(checked.manualCaptionChecks).toEqual(packet.manualCaptionChecks);
+    expect(checked.manualCaptionChecks!.length).toBeLessThanOrEqual(8);
+    for (const row of project.transcript)
+      if (!listed.has(row.start))
+        expect(
+          checked.manualCaptionChecks!.some(
+            ([a, b]) => a <= row.start && b >= row.end
+          )
+        ).toBe(true);
+    const recalled = JSON.parse(JSON.stringify(checked));
+    expect(validMovieReview(recalled)).toBe(true);
+    expect(
+      matchingReview(
+        {
+          eligible: true,
+          credits: 0,
+          planId: "included",
+          previous: [recalled],
+        },
+        movie
+      )
+    ).toEqual(checked);
+    expect(validMovieReview({ ...checked, unresolved: ["mix"] })).toBe(false);
+    for (const bad of [
+      null,
+      [],
+      [[-1, 0]],
+      [[0, 1801]],
+      [[2, 1]],
+      [
+        [0, 3],
+        [2, 5],
+      ],
+      [[0, NaN]],
+      new Array(9).fill([0, 1]),
+    ])
+      expect(validMovieReview({ ...checked, manualCaptionChecks: bad })).toBe(
+        false
+      );
+  });
+
+  it("never flattens an omission into a completed check or a supported sound summary", () => {
+    const large = {
+      ...fixture,
+      transcript: [
+        {
+          id: "long",
+          start: 1,
+          end: 3,
+          text: "first " + "😀".repeat(5500) + " final",
+        },
+      ],
+    } as EditProject;
+    const packet = notes(large);
+    expect(packet.manualCaptionChecks).toEqual([[1, 3]]);
+    expect(packet.intendedCaptions[0][2]).toMatch(/^first .*\[…\].* final$/u);
+    const claim = "The music works.";
+    for (const audio of [false, true]) {
+      const silent = reviewTimeline(large, 5, null);
+      const review = readMovieReport(
+        { ...evidence, summary: claim, issues: [] },
+        header,
+        5,
+        audio,
+        silent
+      )!;
+      expect(review.summary).not.toBe(claim);
+      expect(review.unresolved).toEqual(
+        expect.arrayContaining(["speech", "mix", "captions"])
+      );
+      expect(validMovieReview(review)).toBe(true);
+    }
+    const unsupported = "I compared every cue and all captions match.";
+    const incomplete = readMovieReport(
+      { ...evidence, summary: unsupported, issues: [] },
+      header,
+      5,
+      true,
+      reviewTimeline(large, 5, [0, 5])
+    )!;
+    expect(incomplete.summary).not.toBe(unsupported);
+    expect(incomplete.unresolved).toContain("captions");
+    expect(validMovieReview(incomplete)).toBe(true);
+    const audible = reviewTimeline(fixture, 5, [0, 5]);
+    expect(
+      readMovieReport({ ...evidence, summary: claim }, header, 5, true, audible)
+        ?.summary
+    ).toBe(claim);
   });
 
   function notes(p: EditProject) {

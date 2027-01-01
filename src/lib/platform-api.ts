@@ -1,3 +1,4 @@
+import { PLANNING_SOURCE_PROOF, type PlanningSourceProof } from "@contracts/planning-source-proof";
 import { IMAGE_EDIT_PATH, type ImageEditRequest } from "@contracts/image-edit";
 import { acceptsEditingProfile } from "@contracts/model-plan";
 import {
@@ -338,6 +339,8 @@ async function requestJson<T>(
           ? "editor_reference_unavailable"
           : planCutShort
           ? "edit_plan_output_limit"
+          : path === "/api/ai/export-check" && response.status === 409 && body.reason === "stale_export_review"
+          ? body.reason
           : path === "/api/ai/edit-plan" && response.status === 422 && body.reason === "edit_plan_invalid"
           ? body.reason
           : path === "/api/ai/analyze" &&
@@ -1524,6 +1527,7 @@ export const platformApi = {
   generateEditPlan: async (
     input: {
       acceptedCredits?: number;
+      sourceReviewInputs?: PlanningSourceProof;
       project: EditProject;
       command: string;
       selectedClipIds: string[];
@@ -1563,6 +1567,8 @@ export const platformApi = {
     if (
       capabilities.editPlanTransportVersion !== "foreground-v1" ||
       (input.generateMedia === false && capabilities.generationChoiceVersion !== GENERATION_CHOICE) ||
+      (input.sourceReviewInputs && (!capabilities.specialistModels ||
+        capabilities.planningSourceProofVersion !== PLANNING_SOURCE_PROOF)) ||
       (planningReview && (capabilities.planningReviewVersion!==PLAN_REVIEW || !capabilities.specialistModels)) ||
       (input.sourceMode === "timed-frames" && capabilities.timedFramePlanningVersion !== "frames-v1") ||
       (input.sourceMode === "grade-frames" && (!capabilities.specialistModels || capabilities.gradeFrameVersion !== "range-v1")) ||

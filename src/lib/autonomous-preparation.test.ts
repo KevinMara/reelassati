@@ -1,3 +1,4 @@
+import { AI_COMPLIANCE_POLICY_VERSION } from "@contracts/compliance";
 import { describe, expect, it, vi } from "vitest";
 import type { Asset, EditOperation, EditProject } from "@contracts/workspace";
 import { analyzerInput } from "@contracts/analyzer-return";
@@ -169,7 +170,7 @@ describe("current review receipts across edits", () => {
     const report = savedReport();
     const { result } = report;
     const recordId = "signed-review";
-    Object.assign(result.provenance, { recordId, operation: "video-analysis" });
+    Object.assign(result.provenance, { recordId, operation: "video-analysis", policyVersion: AI_COMPLIANCE_POLICY_VERSION });
     Object.assign(result.review!.visualProtection!, { coverage: "unknown", reviewedRanges: [] });
     result.coverage = {
       input: copy ? "full-duration-proxy" : "full-duration-original",
@@ -188,6 +189,15 @@ describe("current review receipts across edits", () => {
   }
   const quote = (report: SavedAnalyzerReport, asset = file, who = scope, language = "it") =>
     autonomousSourceReviewCost([asset], project.platform, [report], language, who);
+
+  it("does not quote a zero-cost review under an earlier or unconfirmed policy", () => {
+    const report = saved();
+    expect(quote(report)).toBe(0);
+    report.result.provenance.policyVersion = "earlier";
+    expect(quote(report)).toBe(10);
+    report.result.provenance.policyVersion = "";
+    expect(quote(report)).toBe(10);
+  });
 
   it.each([true, false])("reopens the original evidence without promoting unknown layout, copy=%s", async copy => {
     const input = fixture();

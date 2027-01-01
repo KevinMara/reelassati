@@ -45,6 +45,8 @@ export type ProposalCue = {
   basis: "original" | "copy" | "review" | "still";
   /** Minimum continuous action around at, in incoming timeline seconds. */
   hold?: [number, number];
+  /** The selected picture itself carries the proof, independently of audio. */
+  needsPicture?: true;
 };
 type ProposalClocks = { opening: ProposalCue; payoff: ProposalCue };
 export type ProposalComparison = {
@@ -91,7 +93,10 @@ function readComparison(value: unknown, sources: SourceEvidence[]): ProposalComp
     if (basis === "copy" && !source.reviewCopy) return;
     if (basis === "still" && !source.times?.includes(sourceTime)) return;
     const hold = readMotionHold(object(input).hold, at, basis);
-    return {sceneId, clipId, assetId, at, sourceTime, basis, ...(hold && {hold})};
+    return {
+      sceneId, clipId, assetId, at, sourceTime, basis, ...(hold && {hold}),
+      ...(basis !== "review" && object(input).needsPicture === true && { needsPicture: true as const }),
+    };
   };
   const proposal = (input: unknown) => {
     const pair = object(input);

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { exportRevision } from "@contracts/export-review";
 import type { EditProject } from "@contracts/workspace";
-import { inspectExport, seekReviewMoment } from "./ExportCheck";
+import { inspectExport, seekReviewMoment, reviewClock } from "./ExportCheck";
 import { exportFileDigest } from "@/lib/analyzer-media";
 
 const api = vi.hoisted(() => ({
@@ -13,6 +13,22 @@ vi.mock("@/lib/platform-api", () => ({
   verifyUploadRequestScope: vi.fn(),
 }));
 vi.mock("@/lib/i18n/ui", () => ({}));
+
+describe("review clock", () => {
+  it.each([
+    [0.125, 3, 10, "0.125"],
+    [0.88, 2, 60, "0:00.88"],
+    [59.9998, 3, 190, "1:00.000"],
+    [60.123, 3, 190, "1:00.123"],
+    [179.833, 3, 180, "2:59.833"],
+    [3602.75, 2, 7200, "60:02.75"],
+  ] as const)(
+    "shows %s at the precision of the review clock",
+    (at, digits, duration, display) => {
+      expect(reviewClock(at, digits, duration)).toBe(display);
+    }
+  );
+});
 
 const project = {
   id: "p",

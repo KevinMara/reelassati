@@ -97,7 +97,7 @@ export function reconcileSourceAnalyses(
   reports: SavedAnalyzerReport[] | undefined,
   records: ReadonlyMap<
     string,
-    { entity_type: string; operation: string; metadata_json: string }
+    { entity_type: string; operation: string; metadata_json: string; policy_version: string }
   >
 ) {
   for (const report of reports ?? []) {
@@ -112,6 +112,10 @@ export function reconcileSourceAnalyses(
       }
     }
     if (sealed === undefined && result.sourceAnalysis === undefined) continue;
+    // Keep an older review for its history. Eligibility for a new plan
+    // uses the authenticated policy, never a browser-edited display field.
+    if (row && isAnalysisDigest(sealed))
+      result.provenance = { ...result.provenance, policyVersion: row.policy_version };
     if (
       !isAnalysisDigest(sealed) ||
       !result.sourceAnalysis ||

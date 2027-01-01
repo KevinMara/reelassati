@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Asset, EditProject } from "@contracts/workspace";
 import { LOCAL_MULTILINGUAL, LOCAL_SPEECH_MODEL } from "@contracts/local-speech-model";
-import { captionListeningContext, speechCaptionDraft } from "./speech-caption-draft";
+import { captionListeningContext, captionListeningRanges, speechCaptionDraft } from "./speech-caption-draft";
 
 function fixture(word = "Lisboa", length = 1.25, pace = 0.25) {
   let clock = 0;
@@ -50,6 +50,18 @@ describe("listening to measured words in context", () => {
     expect(run().get(lines[1])).toEqual(expected);
     delete row.parentSpeechRecordId;
     expect(run().size).toBe(0);
+  });
+
+  it("keeps the longer context but quotes only unchanged measured words", () => {
+    const { project, workspace, lines } = fixture();
+    const row = lines[1];
+    const listen = () => captionListeningRanges(project, lines, workspace).get(row);
+    expect(listen()).toEqual({
+      start: 0, end: project.duration, context: {text: "Lisboa", seconds: 1.25},
+    });
+    row.text = "London and then home";
+    delete row.words;
+    expect(listen()).toEqual({start: 0, end: project.duration});
   });
 
   it("uses elapsed time and local pace without claiming an error or requiring case", () => {

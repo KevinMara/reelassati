@@ -14,6 +14,7 @@ const rows: Record<
     string,
     string,
     string,
+    string,
   ]
 > = {
   en: [
@@ -28,6 +29,7 @@ const rows: Record<
     "Exported MP4",
     "AI can miss details. Check the original.",
     "Still to check",
+    "Some caption text was left out of the review. Check these sections in your MP4.",
   ],
   it: [
     "Controlla il video · incluso",
@@ -41,6 +43,7 @@ const rows: Record<
     "MP4 esportato",
     "L’IA può perdere dei dettagli. Controlla l’originale.",
     "Da verificare",
+    "Parte del testo dei sottotitoli non è stata inclusa nella revisione. Controlla questi passaggi nell’MP4.",
   ],
   es: [
     "Revisar el vídeo · incluido",
@@ -54,6 +57,7 @@ const rows: Record<
     "MP4 exportado",
     "La IA puede pasar por alto detalles. Comprueba el original.",
     "Pendiente de revisión",
+    "La revisión no incluyó parte del texto de los subtítulos. Comprueba estos tramos en el MP4.",
   ],
   fr: [
     "Vérifier l’export · inclus",
@@ -67,6 +71,7 @@ const rows: Record<
     "MP4 exporté",
     "L’IA peut manquer des détails. Vérifiez l’original.",
     "Reste à vérifier",
+    "Une partie du texte des sous-titres a été omise lors de la vérification. Vérifiez ces passages dans le MP4.",
   ],
   de: [
     "Export prüfen · inklusive",
@@ -80,6 +85,7 @@ const rows: Record<
     "Exportierte MP4-Datei",
     "Die KI kann Details übersehen. Prüfe das Original.",
     "Noch zu prüfen",
+    "Die Prüfung hat einen Teil des Untertiteltexts ausgelassen. Prüfe diese Stellen in der MP4-Datei.",
   ],
   pt: [
     "Verificar exportação · incluído",
@@ -93,6 +99,7 @@ const rows: Record<
     "MP4 exportado",
     "A IA pode deixar passar detalhes. Confira o original.",
     "Falta verificar",
+    "Parte do texto das legendas ficou fora da revisão. Confira estes trechos no MP4.",
   ],
   nl: [
     "Export controleren · inbegrepen",
@@ -106,6 +113,7 @@ const rows: Record<
     "Geëxporteerde MP4",
     "AI kan details missen. Controleer het origineel.",
     "Nog te controleren",
+    "Een deel van de ondertiteling is niet meegenomen in de controle. Bekijk deze fragmenten in je MP4.",
   ],
   pl: [
     "Sprawdź eksport · w cenie",
@@ -119,6 +127,7 @@ const rows: Record<
     "Wyeksportowany plik MP4",
     "AI może przeoczyć szczegóły. Sprawdź oryginał.",
     "Pozostało do sprawdzenia",
+    "Pominięto część tekstu napisów podczas weryfikacji. Sprawdź te fragmenty w pliku MP4.",
   ],
   ro: [
     "Verifică exportul · inclus",
@@ -132,6 +141,7 @@ const rows: Record<
     "MP4 exportat",
     "IA poate omite detalii. Verifică originalul.",
     "De verificat",
+    "O parte din textul subtitrărilor a fost omisă la verificare. Verifică aceste secvențe în fișierul MP4.",
   ],
   tr: [
     "Dışa aktarımı kontrol et · dahil",
@@ -145,6 +155,7 @@ const rows: Record<
     "Dışa aktarılan MP4",
     "Yapay zekâ ayrıntıları kaçırabilir. Orijinali kontrol et.",
     "Kontrol edilecekler",
+    "Altyazı metninin bir kısmı incelemeye dahil edilmedi. Bu bölümleri MP4 dosyanızda kontrol edin.",
   ],
   uk: [
     "Перевірити експорт · включено",
@@ -158,6 +169,7 @@ const rows: Record<
     "Експортований MP4",
     "ШІ може пропустити деталі. Перевірте оригінал.",
     "Ще треба перевірити",
+    "Частину тексту субтитрів пропущено під час перевірки. Перегляньте ці фрагменти у файлі MP4.",
   ],
   ru: [
     "Проверить экспорт · включено",
@@ -171,6 +183,7 @@ const rows: Record<
     "Экспортированный MP4",
     "ИИ может упустить детали. Проверьте оригинал.",
     "Осталось проверить",
+    "Часть текста субтитров не вошла в проверку. Просмотрите эти фрагменты в файле MP4.",
   ],
   ar: [
     "مراجعة التصدير · مشمولة",
@@ -184,6 +197,7 @@ const rows: Record<
     "ملف MP4 المصدّر",
     "قد يفوّت الذكاء الاصطناعي بعض التفاصيل. راجع الأصل.",
     "ما تبقّى للمراجعة",
+    "لم تشمل المراجعة بعض نصوص الترجمة. تحقّق من هذه المقاطع في ملف MP4.",
   ],
   hi: [
     "एक्सपोर्ट जाँचें · शामिल है",
@@ -197,6 +211,7 @@ const rows: Record<
     "एक्सपोर्ट की गई MP4",
     "AI से कुछ बारीकियाँ छूट सकती हैं। मूल वीडियो जाँचें।",
     "अभी जाँचना बाकी है",
+    "समीक्षा में कुछ कैप्शन का टेक्स्ट शामिल नहीं था। अपनी MP4 फ़ाइल में ये हिस्से जाँचें।",
   ],
   ja: [
     "書き出しを確認 · 追加料金なし",
@@ -210,6 +225,7 @@ const rows: Record<
     "書き出した MP4",
     "AI は細部を見落とすことがあります。元の映像をご確認ください。",
     "要確認",
+    "字幕の一部がチェックの対象から外れました。MP4 で以下の箇所を確認してください。",
   ],
   ko: [
     "내보낸 파일 검토 · 포함됨",
@@ -223,6 +239,7 @@ const rows: Record<
     "내보낸 MP4",
     "AI가 세부 사항을 놓칠 수 있습니다. 원본을 확인하세요.",
     "추가 확인 필요",
+    "일부 자막 텍스트가 검토에서 제외되었습니다. MP4 파일에서 다음 구간을 확인하세요.",
   ],
   zh: [
     "检查导出文件 · 已包含",
@@ -236,6 +253,7 @@ const rows: Record<
     "导出的 MP4",
     "AI 可能遗漏细节。请核对原文件。",
     "待检查",
+    "部分字幕文本未纳入审核。请在 MP4 文件中检查以下片段。",
   ],
   vi: [
     "Kiểm tra bản xuất · đã bao gồm",
@@ -249,6 +267,7 @@ const rows: Record<
     "MP4 đã xuất",
     "AI có thể bỏ sót chi tiết. Hãy xem lại bản gốc.",
     "Còn cần kiểm tra",
+    "Một phần nội dung phụ đề đã bị bỏ qua khi rà soát. Hãy kiểm tra các đoạn này trong tệp MP4.",
   ],
   da: [
     "Kontrollér eksport · inkluderet",
@@ -262,6 +281,7 @@ const rows: Record<
     "Eksporteret MP4-fil",
     "AI kan overse detaljer. Tjek originalen.",
     "Mangler at blive tjekket",
+    "En del af underteksterne kom ikke med i gennemgangen. Tjek disse afsnit i din MP4-fil.",
   ],
   sv: [
     "Kontrollera exporten · ingår",
@@ -275,6 +295,7 @@ const rows: Record<
     "Exporterad MP4-fil",
     "AI kan missa detaljer. Kontrollera originalet.",
     "Återstår att kontrollera",
+    "Delar av undertexten kom inte med i granskningen. Kontrollera de här avsnitten i din MP4-fil.",
   ],
   no: [
     "Sjekk eksporten · inkludert",
@@ -288,6 +309,7 @@ const rows: Record<
     "Eksportert MP4-fil",
     "KI kan overse detaljer. Sjekk originalen.",
     "Gjenstår å sjekke",
+    "Deler av underteksten ble utelatt fra gjennomgangen. Sjekk disse delene i MP4-filen.",
   ],
   fi: [
     "Tarkista vienti · sisältyy hintaan",
@@ -301,6 +323,7 @@ const rows: Record<
     "Viety MP4-tiedosto",
     "Tekoäly voi ohittaa yksityiskohtia. Tarkista alkuperäinen.",
     "Vielä tarkistettavaa",
+    "Osa tekstityksestä jäi tarkistuksen ulkopuolelle. Tarkista nämä kohdat MP4-tiedostosta.",
   ],
   cs: [
     "Zkontrolovat export · v ceně",
@@ -314,6 +337,7 @@ const rows: Record<
     "Exportovaný soubor MP4",
     "AI může přehlédnout některé detaily. Ověřte originál.",
     "Zbývá zkontrolovat",
+    "Část textu titulků nebyla zahrnuta do kontroly. Ověřte tyto úseky v souboru MP4.",
   ],
   hu: [
     "Export ellenőrzése · benne van az árban",
@@ -327,6 +351,7 @@ const rows: Record<
     "Exportált MP4-fájl",
     "Az MI figyelmét elkerülhetik részletek. Ellenőrizd az eredetit.",
     "Még ellenőrizendő",
+    "A feliratok szövegének egy része kimaradt az ellenőrzésből. Ellenőrizd ezeket a részeket az MP4-fájlban.",
   ],
   el: [
     "Έλεγχος εξαγωγής · περιλαμβάνεται",
@@ -340,6 +365,7 @@ const rows: Record<
     "Εξαγόμενο MP4",
     "Η ΤΝ μπορεί να παραβλέψει λεπτομέρειες. Έλεγξε το πρωτότυπο.",
     "Εκκρεμεί έλεγχος",
+    "Μέρος του κειμένου των υποτίτλων δεν συμπεριλήφθηκε στον έλεγχο. Ελέγξτε αυτά τα σημεία στο αρχείο MP4.",
   ],
   he: [
     "בדיקת הייצוא · כלולה",
@@ -353,6 +379,7 @@ const rows: Record<
     "קובץ MP4 שיוצא",
     "בינה מלאכותית עלולה לפספס פרטים. בדקו את המקור.",
     "נותר לבדוק",
+    "חלק מטקסט הכתוביות לא נכלל בבדיקה. יש לבדוק את הקטעים האלה בקובץ ה־MP4.",
   ],
   id: [
     "Periksa ekspor · sudah termasuk",
@@ -366,6 +393,7 @@ const rows: Record<
     "MP4 hasil ekspor",
     "AI bisa melewatkan detail. Periksa berkas asli.",
     "Masih perlu diperiksa",
+    "Sebagian teks takarir tidak disertakan dalam peninjauan. Periksa bagian ini di berkas MP4 Anda.",
   ],
   th: [
     "ตรวจไฟล์ที่ส่งออก · รวมแล้ว",
@@ -379,6 +407,7 @@ const rows: Record<
     "ไฟล์ MP4 ที่ส่งออก",
     "AI อาจพลาดรายละเอียด โปรดตรวจสอบต้นฉบับ",
     "ยังต้องตรวจสอบ",
+    "การตรวจสอบไม่ครอบคลุมข้อความคำบรรยายบางส่วน โปรดตรวจสอบช่วงเหล่านี้ในไฟล์ MP4 ของคุณ",
   ],
 };
 

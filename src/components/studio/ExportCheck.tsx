@@ -7,6 +7,7 @@ import {
   matchingReview,
   pictureOnlyReview,
   silentExportSummary,
+  unverifiedExportSummary,
   type CheckArea,
   type ExportReviewHeader,
   type MovieReview,
@@ -177,7 +178,7 @@ export function ExportCheck({
     projectId: string;
     result?: MovieReview;
   }>();
-  const [failed, fail] = useState(false);
+  const [failure, fail] = useState<"stale" | "unavailable">();
   const [checking, setChecking] = useState(false);
   const job = useRef<AbortController | null>(null);
   useEffect(() => {
@@ -207,7 +208,8 @@ export function ExportCheck({
               result = silent ? pictureOnlyReview(existing) : existing;
             } else if (r.closed) return;
           }
-          if (!request.signal.aborted)
+          if (!request.signal.aborted) {
+            fail(undefined);
             setOffer({
               planId: r.planId,
               file,
@@ -217,6 +219,7 @@ export function ExportCheck({
               silentFile,
               result,
             });
+          }
         })
         .catch(() => {
           /* Never block a download on a separate check. */
@@ -240,7 +243,7 @@ export function ExportCheck({
     if (job.current || !offer) return;
     const run = new AbortController();
     job.current = run;
-    fail(false);
+    fail(undefined);
     setChecking(true);
     try {
       const result = await inspectExport(
@@ -264,8 +267,15 @@ export function ExportCheck({
         }
       );
       if (!run.signal.aborted) setOffer({ ...offer, result });
-    } catch {
-      if (!run.signal.aborted) fail(true);
+    } catch (error) {
+      if (!run.signal.aborted)
+        fail(
+          error instanceof Error &&
+            "reason" in error &&
+            error.reason === "stale_export_review"
+            ? "stale"
+            : "unavailable"
+        );
     } finally {
       if (job.current === run) {
         job.current = null;
@@ -273,6 +283,14 @@ export function ExportCheck({
       }
     }
   };
+  if (failure === "stale")
+    return (
+      <section className="rounded-xl border border-border p-3 text-sm">
+        <p role="alert">
+          {ui("Your edit changed. Please try again with the current timeline.")}
+        </p>
+      </section>
+    );
   if (offer.result)
     return (
       <MovieFindings
@@ -319,13 +337,27 @@ export function ExportCheck({
           {ui("Check export · included")}
         </button>
       )}
-      {failed && (
+      {failure && (
         <p role="alert" className="text-xs">
           {ui("Review unavailable. You can still download the MP4.")}
         </p>
       )}
     </section>
   );
+}
+
+/** Use the editor's minute clock for long movies. Round before splitting
+ * the units, so a mark near a minute boundary never reads 0:60.000.
+ * The seek and jump handlers still receive the original seconds. */
+export function reviewClock(seconds: number, digits: number, duration: number) {
+  if (duration < 60) return seconds.toFixed(digits);
+  const factor = 10 ** digits;
+  const ticks = Math.round(seconds * factor);
+  const minute = Math.floor(ticks / (60 * factor));
+  const tail = ((ticks % (60 * factor)) / factor)
+    .toFixed(digits)
+    .padStart(digits + 3, "0");
+  return minute + ":" + tail;
 }
 
 function MovieFindings({
@@ -377,6 +409,9 @@ function MovieFindings({
     video.currentTime = Math.max(0, at - 0.45);
     video.focus();
   };
+  const clock = (at: number, digits: number) =>
+    reviewClock(at, digits, report.duration);
+  const units = report.duration < 60 ? " s" : "";
   const timeControls = (
     row: number,
     area: CheckArea,
@@ -392,7 +427,8 @@ function MovieFindings({
       >
         {names[area]} ·{" "}
         <span dir="ltr">
-          {at.toFixed(digits)}–{end.toFixed(digits)} s
+          {clock(at, digits)}–{clock(end, digits)}
+          {units}
         </span>
       </button>
       {jump && (
@@ -404,7 +440,8 @@ function MovieFindings({
           {ui("Timeline")} · {ui("Jump to moment")}
           <span dir="ltr" className="sr-only">
             {" "}
-            {at.toFixed(digits)} s
+            {clock(at, digits)}
+            {units}
           </span>
         </button>
       )}
@@ -414,7 +451,10 @@ function MovieFindings({
             {position.moved ? (
               <>
                 {ui("Timeline playhead")} ·{" "}
-                <span dir="ltr">{at.toFixed(digits)} s</span>
+                <span dir="ltr">
+                  {clock(at, digits)}
+                  {units}
+                </span>
               </>
             ) : (
               ui(
@@ -445,6 +485,7 @@ function MovieFindings({
         dir="auto"
         className={
           report.summary === silentExportSummary ||
+          report.summary === unverifiedExportSummary ||
           report.issues.some(i => i.observation === report.summary)
             ? "sr-only"
             : undefined
@@ -452,7 +493,9 @@ function MovieFindings({
       >
         {report.summary === silentExportSummary
           ? ui("The exported audio is silent or very quiet.")
-          : report.summary}
+          : report.summary === unverifiedExportSummary
+            ? ui("AI can miss details. Check the original.")
+            : report.summary}
       </p>
       <video
         ref={player}
@@ -477,6 +520,24 @@ function MovieFindings({
           {report.unresolved.map(area => names[area]).join(" · ")}
         </p>
       )}
+      {report.manualCaptionChecks && (
+        <p className="text-xs text-muted-foreground">
+          {ui(
+            "Some caption text was left out of the review. Check these sections in your MP4."
+          )}
+        </p>
+      )}
+      {report.manualCaptionChecks?.map(([start, end], i) => (
+        <div key={"caption-" + start}>
+          {timeControls(
+            report.issues.length + (report.manualMixChecks?.length ?? 0) + i,
+            "captions",
+            start,
+            end,
+            3
+          )}
+        </div>
+      ))}
       {report.manualMixChecks?.map(([start, end], i) => (
         <div key={start}>
           {timeControls(report.issues.length + i, "mix", start, end, 3)}

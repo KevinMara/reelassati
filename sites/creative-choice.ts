@@ -112,6 +112,7 @@ const event = fields({
   clipId: text,
   at: { type: "number" },
   hold: { type: "array", items: { type: "number" } },
+  needsPicture: { type: "boolean" },
   evidence: text,
 });
 const proposal = fields({
@@ -238,6 +239,7 @@ function targetEvidence(context: Record<string, unknown>) {
 
 export const CREATIVE_INSTRUCTION = [
   proofTiming,
+  "For each opening and payoff set needsPicture to true only when the viewer must see this specific source image or action to understand the claim. Say what must remain visible in evidence. A spoken thought can require the original audio throughout hold while a related visual cutaway is desirable. In that case set needsPicture to false. Use false for uncertainty or review notes alone.",
   "Source reviews and media excerpts use original recording seconds. Never treat them as the final edit. Use scenes and each sourceStart, sourceEnd and speed to map them to the edit. The measured silence list applies only to its stated placements by zero-based clipIndex. Respect existing captions, protected regions, multilingual uncertainty and listening pointers. The selected example's design and rhythm can transfer, its text, identities and timestamps cannot.",
   "Judge a phone-sized first impression with the sound off, then with the sound on. Check what actually changes by the end, whether an opening promise earns that payoff, and how an edit, cutaway or sound cue could mislead. Contrast the strongest alternative, including what would be lost by cutting sooner. A reason to share should be specific to the subject and audience. Reject dated, unrelated flourishes and generic attention tricks.",
   "Direct this edit for this creator, platform and recording. Compare two genuinely distinct treatments. One must be a restrained source-only cut. The rival can change how information unfolds, rhythm, composition or visual hierarchy. The arc or tempo must differ. An alternate camera move or decoration alone is not a new story. A demonstration, an interview, a quiet observation and a screen lesson reward different choices. Infer the best fit from the footage. Respect the selected Style and all explicit constraints in both treatments.",
@@ -345,6 +347,7 @@ export function readCreativeChoice(
         sourceTime,
         basis,
         ...(hold && { hold }),
+        ...(basis !== "review" && row.needsPicture === true && { needsPicture: true as const }),
       };
     }
     return {
@@ -352,6 +355,7 @@ export function readCreativeChoice(
         sceneId: scene.id,
         at: cue?.at ?? at,
         ...(cue?.hold && { hold: cue.hold }),
+        ...(typeof row.needsPicture === "boolean" && { needsPicture: cue?.needsPicture === true }),
         evidence: words(row.evidence),
         ...(row.clipId !== undefined && visit ? { clipId: visit.clipId } : {}),
       },

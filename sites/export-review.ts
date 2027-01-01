@@ -21,6 +21,7 @@ import {
   validMovieReview,
   acceptsExportReview,
   pictureOnlyReview,
+  unverifiedExportSummary,
   type CheckArea,
   type ExportReviewHeader,
   type MovieReview,
@@ -360,6 +361,8 @@ export function readMovieReport(
   if (unsupported && !issues.length) return;
   const unresolved = new Set<CheckArea>(result.unresolved);
   const manualMixChecks = timeline?.manualMixChecks;
+  const manualCaptionChecks = timeline?.manualCaptionChecks;
+  if (manualCaptionChecks?.length) unresolved.add("captions");
   if (cannotHear || unsupported || timeline?.uncertainAudio) {
     unresolved.add("speech");
     unresolved.add("mix");
@@ -373,9 +376,16 @@ export function readMovieReport(
     mode: h.mode,
     sampled: true,
     duration,
-    summary: unsupported
-      ? issues[0].observation
-      : String(result.summary).trim(),
+    // A summary may overstate what was heard or compared even without
+    // a timed complaint. Keep located findings when coverage is partial.
+    summary:
+      unsupported ||
+      cannotHear ||
+      manualCaptionChecks?.length ||
+      manualMixChecks?.length
+        ? (issues[0]?.observation ?? unverifiedExportSummary)
+        : String(result.summary).trim(),
+    ...(manualCaptionChecks?.length && { manualCaptionChecks }),
     ...(manualMixChecks?.length && { manualMixChecks }),
     unresolved: [...unresolved],
     issues: issues.sort((a, b) => a.start - b.start || a.end - b.end),
@@ -389,6 +399,7 @@ export const FINAL_REVIEW_SYSTEM = [
   "Use saved mix controls as the current edit, even if an earlier brief requested no other changes. A mute or zero gain silences only that placement. Other layers can overlap. Report audible abrupt edges or lost meaning without assuming a deliberate mute needs reversing. Gain cannot prove audible content or level. Never infer intent from omitted ranges. Mark uncertain comparisons unresolved.",
   "declaredAudio is the container's single soundtrack window [from,to] in movie seconds. Null means missing or ambiguous. It cannot prove the contents, level or continuous coverage. Never claim to hear outside this window. Preserve independent picture findings.",
   "decodedSilence means the browser measured digital zero across the delivered soundtrack. In this case review pictures only, leave speech and mix unresolved, and make no claim about hearing audio or why the track is silent. Its absence is not an edit request.",
+  "intendedCaptions are the editor's visible cue times and text on the movie clock. Check against what actually appears. manualCaptionChecks identifies ranges where some cue text was omitted. Keep captions unresolved there, do not infer missing captions from missing notes.",
   "Respond in the requested language with compact JSON. Use summary to describe a specific strength and any remaining uncertainty in 320 characters. Put checks you could not assess in unresolved. A missing soundtrack makes speech and mix unresolved. Provider sampling cannot certify every frame. A viewing copy cannot prove compression artifacts in the original file.",
   "List only material, time-located issues, up to 12, with start < end inside the supplied movie in seconds. Use a short observable description and a specific suggested next step under 250 characters each. [] is correct if no issue is supported. Never claim to have fixed, posted or changed anything.",
 ].join(" ");
@@ -516,6 +527,82 @@ function uncertainSound(
   return gaps;
 }
 
+// Count serialized UTF-8 bytes, not lines. A short tutorial can have hundreds
+// of brief cues. Include every visible one that fits, without sending the
+// rest of a transcript from outside the cut.
+function captionIntent(project: EditProject, duration: number) {
+  type Note = [number, number, string];
+  const rows: Note[] = [];
+  for (const { start, end, text } of projectDisplayCaptions(project)) {
+    const a = Math.max(0, start),
+      b = Math.min(duration, end);
+    if (Number.isFinite(start) && Number.isFinite(end) && a < b && text.trim())
+      rows.push([a, b, text]);
+  }
+  rows.sort((a, b) => a[0] - b[0]);
+  const encoder = new TextEncoder();
+  const bytes = (row: Note) => encoder.encode(JSON.stringify(row)).length + 1;
+  let budget = 16 * 1024 - 1; // array brackets minus the last comma
+  const costs = rows.map(bytes);
+  const captionCount = rows.length;
+  if (costs.reduce((sum, n) => sum + n, 0) <= budget)
+    return { captionCount, intendedCaptions: rows };
+
+  // Prefer whole adjacent phrases from the beginning and end of eight
+  // consecutive sections. Expanding inwards leaves at most one omitted
+  // block per section, instead of scattered holes throughout the film.
+  const omissions: Interval[] = [];
+  for (let i = 0; i < rows.length; i++) {
+    if (costs[i] <= 1900) continue;
+    const row = rows[i];
+    row[2] = instructions(row[2], 240);
+    costs[i] = bytes(row);
+    omissions.push([row[0], row[1]]);
+  }
+  const groups = Math.min(8, rows.length);
+  const slots = Array.from({ length: groups }, (_, i) => ({
+    left: Math.floor((i * rows.length) / groups),
+    right: Math.floor(((i + 1) * rows.length) / groups) - 1,
+  }));
+  const retained = new Set<number>();
+  const keep = (i: number) => {
+    if (costs[i] > budget) return false;
+    budget -= costs[i];
+    retained.add(i);
+    return true;
+  };
+  // Protect both bookends even when most rows are unusually expensive.
+  if (keep(slots[0].left)) slots[0].left++;
+  const last = slots[slots.length - 1];
+  if (last.left <= last.right && keep(last.right)) last.right--;
+  let advanced: boolean;
+  do {
+    advanced = false;
+    for (const slot of slots) {
+      if (slot.left <= slot.right && keep(slot.left)) {
+        slot.left++;
+        advanced = true;
+      }
+      if (slot.left <= slot.right && keep(slot.right)) {
+        slot.right--;
+        advanced = true;
+      }
+    }
+  } while (advanced);
+  for (const { left, right } of slots) {
+    if (left > right) continue;
+    let end = rows[left][1];
+    for (let i = left + 1; i <= right; i++) end = Math.max(end, rows[i][1]);
+    omissions.push([rows[left][0], end]);
+  }
+  const intendedCaptions = rows.filter((_, i) => retained.has(i));
+  return {
+    captionCount,
+    intendedCaptions,
+    manualCaptionChecks: listenRanges(omissions),
+  };
+}
+
 export function reviewTimeline(
   project: EditProject,
   duration: number,
@@ -557,6 +644,7 @@ export function reviewTimeline(
     ];
   });
   return {
+    ...captionIntent(project, end),
     cutCount: cuts.length,
     placements,
     declaredAudio,
@@ -573,7 +661,6 @@ export function reviewMovieParts(
   video: string,
   timeline = reviewTimeline(project, duration)
 ): ModelContentPart[] {
-  const captions = projectDisplayCaptions(project);
   const style = project.editStyleTemplate?.profile;
   const contract = {
     language: header.language,
@@ -599,13 +686,7 @@ export function reviewMovieParts(
     ...(project.analyzerOptimization && {
       optimization: instructions(project.analyzerOptimization.brief, 1200),
     }),
-    captionCount: captions.length,
     ...timeline,
-    intendedCaptions: spread(captions, 70).map(c => [
-      c.start,
-      c.end,
-      instructions(c.text, 120),
-    ]),
     mixGuide:
       "If this placement has audio, gain is a linear multiplier after track gain and solo. gainCurve uses [movie second, gain] with linear interpolation before linear fades. fadeInUntil and fadeOut [from,to] use movie seconds. Hidden applies only to picture. manualMixChecks are [from,to] windows with omitted mix details or uncertain track coverage to check on the original.",
     caution:

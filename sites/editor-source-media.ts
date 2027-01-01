@@ -12,14 +12,20 @@ import { planningReviewUrl,type ReviewedMovie } from "./planning-review";
 
 interface OwnedSource {
   content_type: string;
+  created_at?: string;
   bytes: number;
   r2_key: string;
 }
 interface SourceAccess {
   /** Must enforce both owner and brand before returning a storage key. */
   owned(id: string): Promise<OwnedSource | null>;
+  /** Called on the read used to compose the packet, including a failed
+   * read. Deliberately omitted originals must be verified separately. */
+  checkOriginal?(id: string, row: OwnedSource | null, current: { size: number; httpEtag?: string; etag?: string } | null, bytes?: ArrayBuffer): void;
   read(key: string): Promise<{
     size: number;
+    httpEtag?: string;
+    etag?: string;
     arrayBuffer(): Promise<ArrayBuffer>;
     body?: ReadableStream;
   } | null>;
@@ -100,6 +106,7 @@ export async function editorSourceMedia(
       continue;
     }
     if (!row) {
+      access.checkOriginal?.(id, null, null);
       gaps.push({ assetId: id, reason: "Owned source unavailable." });
       continue;
     }
@@ -129,16 +136,19 @@ export async function editorSourceMedia(
     signal.throwIfAborted();
     if (!object || object.size !== row.bytes) {
       await object?.body?.cancel();
+      access.checkOriginal?.(id, row, null);
       gaps.push({
         assetId: id,
         reason: "Source byte-size verification failed.",
       });
       continue;
     }
-    const bytes = new Uint8Array(await object.arrayBuffer());
+    const buffer = await object.arrayBuffer();
+    const bytes = new Uint8Array(buffer);
     signal.throwIfAborted();
     if (bytes.length !== row.bytes)
       throw new Error("Source media read was incomplete.");
+    access.checkOriginal?.(id, row, object, buffer);
     const url = mediaURL(mime, bytes);
     const placements = candidates
       .filter(clip => clip.assetId === id)

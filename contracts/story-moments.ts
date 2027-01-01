@@ -3,8 +3,11 @@ import type {
   ProposalComparison,
   ProposalCue,
 } from "./edit-decision-evidence";
-import type { EditOperation, TimelineClip } from "./workspace";
-import { generatedSplitParents } from "./timeline-edit-helpers";
+import type { Asset, EditOperation, EditProject, TimelineClip } from "./workspace";
+import { allocateTimelineLane, generatedSplitParents } from "./timeline-edit-helpers";
+import { clipLaneNumber } from "./timeline-layers";
+import { normalizeVisual } from "./clip-visual";
+import { assertSupportingMedia } from "./supporting-media";
 
 export type StoryHold = { operation: string; from: number; to: number };
 export type StoryLink = { role: "opening" | "payoff"; at: number };
@@ -157,13 +160,65 @@ function lostInterval(clip: TimelineClip, cue: ProposalCue, op: EditOperation) {
     : { from: Math.max(boundary, clip.start), to: end };
 }
 
+type PictureContext = {
+  assets: readonly Asset[];
+  trackSettings?: EditProject["trackSettings"];
+};
+
+// An automatic cutaway can leave the original clip and its audio in place
+// while completely replacing the chosen picture. Only consider a new,
+// plain full-frame insert. Keep authored layouts and unknown media intact.
+function coversPicture(
+  op: EditOperation,
+  clips: TimelineClip[],
+  anchors: ProposalCue[],
+  context: PictureContext
+) {
+  const p = op.parameters;
+  if (
+    op.status !== "proposed" || op.provenance || op.reviewedAt ||
+    !p?.assetId || p.styleSource || (p.fit && p.fit !== "cover") ||
+    context.trackSettings?.some(row => row.soloPicture) ||
+    !op.targetClipIds.every(id => clips.some(c => c.id === id && !c.locked))
+  ) return false;
+  const asset = context.assets.find(a => a.id === p.assetId);
+  if (!asset || asset.kind !== "video" || asset.contentType !== "video/mp4") return false;
+  const sourceIn = p.sourceIn ?? 0;
+  const duration = op.end - op.start;
+  try {
+    assertSupportingMedia(asset, sourceIn, duration);
+  } catch {
+    // Let normal preflight reject an invalid reference.
+    return false;
+  }
+  const v = normalizeVisual(p.visual);
+  if (
+    v.opacity !== 1 || v.blendMode !== "normal" || v.scale !== 1 ||
+    v.x || v.y || v.rotation || v.flipX || v.flipY || v.mask !== "none" ||
+    Object.values(v.crop).some(Boolean) || v.keyframes.length ||
+    v.entrance.kind !== "none" || v.exit.kind !== "none"
+  ) return false;
+  const lane = allocateTimelineLane(clips, "video", op.start, duration, 2);
+  return anchors.some(cue => {
+    if (!cue.needsPicture || !crosses(op.start, op.end, cue)) return false;
+    const visit = clips.find(clip => clip.id === cue.clipId);
+    if (!visit || visit.locked || lane <= clipLaneNumber(visit)) return false;
+    // The insert plays at 1x. Another visit to the same asset is a match
+    // only when the source clock agrees throughout the required action.
+    return asset.id !== cue.assetId ||
+      Math.abs(sourceIn + cue.at - op.start - cue.sourceTime) > precision ||
+      Boolean(cue.hold && (visit.speed ?? 1) !== 1);
+  });
+}
+
 /** Only after validation of a delegated whole cut. Silence ripples on the
  * incoming clock. A compatible trim does not invalidate that clock, even
  * when a contradictory trim or deletion must itself be held. */
 export function storyCutHolds(
   clips: TimelineClip[],
   comparison: ProposalComparison,
-  changes: EditOperation[]
+  changes: EditOperation[],
+  picture?: PictureContext
 ): StoryHold[] {
   const pair = comparison[comparison.selected];
   const anchors = [pair.opening, pair.payoff]
@@ -194,8 +249,8 @@ export function storyCutHolds(
     });
   return changes.flatMap(op => {
     if (
-      op.type === "silence" &&
-      anchors.some(cue => crosses(op.start, op.end, cue))
+      (op.type === "silence" && anchors.some(cue => crosses(op.start, op.end, cue))) ||
+      (op.type === "broll" && picture && coversPicture(op, clips, anchors, picture))
     )
       return [{ operation: op.id, from: op.start, to: op.end }];
     if (op.type !== "trim" && op.type !== "delete") return [];

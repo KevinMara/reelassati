@@ -56,7 +56,7 @@ import { fitCaptionArea } from "@/lib/speech-caption-area";
 import {
   applySpeechCaptions,
   previewSpeechCaptions,
-  captionListeningContext,
+  captionListeningRanges,
   captionsNeedListening,
   speechCaptionDraft,
   speechCaptionStatus,
@@ -555,14 +555,14 @@ export default function EditorPage() {
       captionsNeedListening(project, transcriptDraft, workspace),
     [project, leftTool, speechDraft, transcriptDraft, workspace]
   );
-  const listeningContext = useMemo(() => {
-    if (!project || leftTool !== "captions" || transcriptConflict) return;
-    if (speechDraft) {
-      if (!speechDraft.multilingualReview || availableSpeech?.scope !== speechDraft.scope) return;
-      return captionListeningContext(project, speechDraft.lines, workspace);
-    }
-    if (checkLanguages) return captionListeningContext(project, transcriptDraft, workspace);
-  }, [project, leftTool, transcriptConflict, speechDraft, availableSpeech, checkLanguages, transcriptDraft, workspace]);
+  const listeningRanges = useMemo(() => {
+    if (!project || leftTool !== "captions" || transcriptConflict ||
+        (speechDraft && availableSpeech?.scope !== speechDraft.scope)) return;
+    return captionListeningRanges(
+      project, speechDraft?.lines ?? transcriptDraft, workspace,
+      speechDraft ? availableSpeech : undefined
+    );
+  }, [project, leftTool, transcriptConflict, speechDraft, availableSpeech, transcriptDraft, workspace]);
   const [playbackProjectId, setPlaybackProjectId] = useState(project?.id);
   if (playbackProjectId !== project?.id) {
     setPlaybackProjectId(project?.id);
@@ -3108,7 +3108,8 @@ export default function EditorPage() {
           </>}
           <fieldset disabled={Boolean(speechDraft && speechBusy)} className="min-w-0 space-y-2">
             {editorLines.map((segment, index) => {
-              const context = listeningContext?.get(segment);
+              const listen = listeningRanges?.get(segment);
+              const context = listen?.context;
               return (
               <div
                 key={segment.id}
@@ -3236,16 +3237,13 @@ export default function EditorPage() {
                   >
                     {ui("Preview")}
                   </button>
-                  {(speechDraft || checkLanguages) && (
+                  {listen && (
                     <button
                       type="button"
                       aria-label={context ? undefined : ui("Listen to line {{number}}", { number: index + 1 })}
                       title={ui("Listen to line {{number}}", { number: index + 1 })}
-                      disabled={!Number.isFinite(segment.start) || !Number.isFinite(segment.end) ||
-                        segment.start < 0 || segment.end <= segment.start || segment.end > project.duration}
                       onClick={() => {
-                        if (context) seekTimeline(context.start, context.end);
-                        else seekTimeline(Math.max(0, segment.start - 0.35), segment.end + 0.35);
+                        seekTimeline(listen.start, listen.end);
                         setPlaying(true);
                       }}
                       className="inline-flex min-h-8 min-w-8 max-w-full items-center justify-center gap-1.5 rounded-md border border-border px-1.5 hover:bg-accent disabled:opacity-50"

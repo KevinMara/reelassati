@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
+  CREATIVE_SCHEMA,
+  CREATIVE_INSTRUCTION,
   directorPacket,
   directionWindows,
   requestsCreativeChoice,
@@ -378,6 +380,26 @@ describe("independent creative anchors on a composite shot", () => {
     );
     expect(other.treatment.opening).not.toHaveProperty("hold");
     expect(other.treatment.payoff).not.toHaveProperty("hold");
+  });
+
+  it("distinguishes a required picture from a sound-led beat without inferring one from prose", () => {
+    expect(CREATIVE_INSTRUCTION).toContain("needsPicture");
+    expect(JSON.stringify(CREATIVE_SCHEMA)).toContain('"needsPicture":{"type":"boolean"}');
+    for (const value of [true, false, undefined, "true", 1]) {
+      let receipt: unknown;
+      const result = readCreativeChoice(
+        { ...answer, a: { ...a, opening: { ...a.opening, needsPicture: value }, payoff: { ...a.payoff, needsPicture: false } } },
+        [scene], windows, pass => { receipt = pass; }
+      );
+      if (value === true) {
+        expect(result.treatment.opening).toMatchObject({ needsPicture: true });
+        expect(receipt).toMatchObject({ a: { opening: { needsPicture: true } } });
+      } else {
+        expect(result.treatment.opening).not.toMatchObject({ needsPicture: true });
+        expect(receipt).not.toMatchObject({ a: { opening: { needsPicture: true } } });
+      }
+      expect(receipt).not.toMatchObject({ a: { payoff: { needsPicture: true } } });
+    }
   });
   it("does not widen the instant from malformed, out-of-scene, or legacy intervals", () => {
     for (const hold of [

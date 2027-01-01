@@ -40,7 +40,7 @@ export interface SpeechCaptionDraft {
 
 // Project the recording alone. Never borrow another project's display text
 // or treat the captions being compared as evidence for their own timing.
-function recordingLines(project: EditProject, workspace: Sources) {
+function recordingLines(project: EditProject, workspace: Sources, listenOnly = false) {
   if (!project.sourceSpeech?.length) return;
   const reports = reportSpeechRows(workspace.analyzerReports);
   const sourceSpeech = project.sourceSpeech.filter(
@@ -60,7 +60,7 @@ function recordingLines(project: EditProject, workspace: Sources) {
     // Don't assign a line spanning a visual split to only one of its pieces.
     if (
       word.continuationClipIds?.length ||
-      owners.get(word.sourceClipId)?.locked
+      (!listenOnly && owners.get(word.sourceClipId)?.locked)
     )
       continue;
     if (previous && word.start < previous.end) return; // competing voices
@@ -89,18 +89,26 @@ function recordingLines(project: EditProject, workspace: Sources) {
   return { lines, sourceSpeech, owners, reports };
 }
 
+function sameMeasuredLine(line: TranscriptSegment, original: TranscriptSegment) {
+  return line.sourceClipId === original.sourceClipId && line.text === original.text &&
+    line.start === original.start && line.end === original.end &&
+    line.words && line.words.length === original.words?.length &&
+    line.words.every((w, i) => w.text === original.words![i].text &&
+      w.start === original.words![i].start && w.end === original.words![i].end);
+}
+
 /** A long measured interval can include a pause or the previous syllable.
  * Offer the surrounding audio, without judging spelling or changing timing. */
 export function captionListeningContext(
   project: EditProject,
   lines: readonly TranscriptSegment[],
-  workspace: Sources
+  workspace: Sources,
+  source = recordingLines(project, workspace)
 ) {
   const result = new Map<TranscriptSegment, {
     text: string; seconds: number; start: number; end: number;
   }>();
   if (!lines.length || project.transcriptProvenance) return result;
-  const source = recordingLines(project, workspace);
   if (!source) return result;
   const typical = new Map<string, number>();
   for (const row of source.sourceSpeech) {
@@ -119,13 +127,8 @@ export function captionListeningContext(
     if (!clip?.assetId) continue;
     const median = typical.get(clip.assetId);
     const original = byStart.get(line.start);
-    if (!median || !original?.words || original.sourceClipId !== clip.id ||
-        line.text !== original.text || line.end !== original.end ||
-        line.words?.length !== original.words.length ||
-        line.words.some((w, i) => w.text !== original.words![i].text ||
-          w.start !== original.words![i].start || w.end !== original.words![i].end))
-      continue;
-    for (const word of line.words) {
+    if (!median || !original?.words || !sameMeasuredLine(line, original)) continue;
+    for (const word of original.words) {
       if (word.text.length > 32 || !/^\p{L}[\p{L}\p{M}]*[.,!?…;:]?$/u.test(word.text)) continue;
       const seconds = word.end - word.start;
       const duration = seconds * (clip.speed ?? 1);
@@ -142,6 +145,118 @@ export function captionListeningContext(
     }
   }
   return result;
+}
+
+type LineListening = {
+  start: number;
+  end: number;
+  context?: { text: string; seconds: number };
+};
+
+// An ordinary 350 ms preview can begin halfway through the preceding
+// word, or stop just inside the next one. Use the actual timeline clocks.
+// Include a short neighboring line where it fits, otherwise just finish
+// the word. Never extend across a cut or chase a long held syllable.
+function lineEdge(
+  at: number, limit: number, before: boolean,
+  rows: TranscriptSegment[], clipId: string, leadLimit = limit
+) {
+  let lo = 0, hi = rows.length;
+  while (lo < hi) {
+    const mid = Math.floor((lo + hi) / 2);
+    if (rows[mid].end <= at) lo = mid + 1;
+    else hi = mid;
+  }
+  const neighbor = rows[lo];
+  if (!neighbor || neighbor.sourceClipId !== clipId || at <= neighbor.start) return at;
+  const words = neighbor.words;
+  if (!words) return at;
+  const index = words.findIndex(w => w.start < at && at < w.end);
+  const word = words[index];
+  if (!word) return at;
+
+  // A token's measured onset can be late. Prefer a nearby phrase break
+  // on this recording, with a little room for a soft first consonant.
+  if (before && leadLimit < limit) {
+    for (let i = index; i >= 0 && words[i].start >= leadLimit; i--) {
+      if (words[i].start < limit && words[i].end - words[i].start > .9) break;
+      const previous = rows[lo - 1];
+      const prior = i ? words[i - 1] : previous?.sourceClipId === clipId ? previous : undefined;
+      if (!prior) break;
+      if (words[i].start - prior.end >= .25)
+        return Math.max(leadLimit, words[i].start - .08);
+    }
+  }
+
+  const fits = (value: number) => before ? value >= limit : value <= limit;
+  const outside = before ? "start" : "end";
+  if (fits(neighbor[outside])) return neighbor[outside];
+  // A long token can include a pause or the tail of the target word.
+  // Never shorten the listening allowance to fit an uncertain neighbor.
+  return fits(word[outside]) ? word[outside] : at;
+}
+
+/** A wording correction is not a new timing measurement. Offer playback
+ * at the recorded occurrence without restoring its text or word marks. */
+export function captionListeningRanges(
+  project: EditProject,
+  lines: readonly TranscriptSegment[],
+  workspace: Sources,
+  currentDraft?: SpeechCaptionDraft
+) {
+  const ranges = new Map<TranscriptSegment, LineListening>();
+  if (!lines.length || project.transcriptProvenance?.humanReview?.status === "rejected") return ranges;
+  const source = recordingLines(project, workspace, true);
+  if (!source) return ranges;
+  // A scoped draft retains its original line IDs through timing edits.
+  // Persisted rows get fresh IDs, so require matching recorded endpoints.
+  const draftRows = new Map(currentDraft?.lines.map(row => [row.id, row]));
+  const hints = captionListeningContext(project, source.lines, workspace, source);
+  const byStart = new Map(source.lines.map(row => [row.start, row]));
+  const changedOwners = new Set<string>();
+  const media = new Set<string>();
+  const duplicates = new Set<string>();
+  for (const asset of workspace.assets) {
+    if (media.has(asset.id)) duplicates.add(asset.id);
+    media.add(asset.id);
+  }
+  for (const revision of project.revisions ?? []) {
+    for (const old of revision.clips) {
+      if (source.owners.get(old.id)?.assetId !== old.assetId) changedOwners.add(old.id);
+    }
+  }
+  const ordered = lines.filter(line => Number.isFinite(line.start) && Number.isFinite(line.end))
+    .sort((a, b) => a.start - b.start);
+  let latestEnd = 0;
+  for (let i = 0; i < ordered.length; i++) {
+    const line = ordered[i];
+    const overlaps = latestEnd > line.start || ordered[i + 1]?.start < line.end;
+    latestEnd = Math.max(latestEnd, line.end);
+    const clip = line.sourceClipId ? source.owners.get(line.sourceClipId) : undefined;
+    const draft = draftRows.get(line.id);
+    const original = byStart.get(draft?.start ?? line.start);
+    if (overlaps || !clip?.assetId || duplicates.has(clip.assetId) ||
+        changedOwners.has(clip.id) || !original || original.sourceClipId !== clip.id ||
+        (currentDraft && (!draft || draft.sourceClipId !== clip.id)) ||
+        (draft?.end ?? line.end) !== original.end || line.start >= original.end || line.end <= original.start ||
+        line.end <= line.start || !line.text.trim() || line.start < clip.start ||
+        line.end > Math.min(project.duration, clip.start + clip.duration)) continue;
+    // Keep the longer review window for this occurrence after a correction.
+    // The label may only quote words still exactly present on screen.
+    const review = line.start === original.start && line.end === original.end
+      ? hints.get(original) : undefined;
+    const context = review && sameMeasuredLine(line, original) ? review : undefined;
+    const start = review?.start ?? Math.max(clip.start, line.start - .35);
+    const stop = Math.min(clip.start + clip.duration, project.duration);
+    const end = review?.end ?? Math.min(stop, line.end + .35);
+    ranges.set(line, {
+      start: lineEdge(start, Math.max(clip.start, line.start - (review ? 2.5 : .9)),
+        true, source.lines, clip.id, Math.max(clip.start, line.start - 2)),
+      end: lineEdge(end, Math.min(stop, line.end + .9), false, source.lines, clip.id),
+      ...(context && { context: { text: context.text, seconds: context.seconds } }),
+    });
+  }
+  return ranges;
 }
 
 export function speechCaptionDraft(

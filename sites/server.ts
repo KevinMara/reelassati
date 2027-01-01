@@ -1,3 +1,5 @@
+import { PLANNING_SOURCE_PROOF, type PlanningSourceProof } from "../contracts/planning-source-proof";
+import { matchesReviewedObject, planningReviewChecks, unfiledReview } from "./planning-source-proof";
 import { commitImmediateText, expiredTextReply, immediateTextDeadline, reconcileImmediateText } from "./immediate-credit";
 import { providerExchange, settleVideoUsage, USAGE_TABLE, type ProviderStage } from "./provider-usage";
 import { PREVIOUS_EDIT_MODEL, ROUTE_MODELS, executionModel } from "../contracts/model-plan";
@@ -972,7 +974,7 @@ function capabilities(
     editPlanTransportVersion: "foreground-v1",
     reviewedDialogueVersion: "text-v1",
     timedFramePlanningVersion: "frames-v1",
-    ...(specialist ? { specialistModels: true, planningReviewVersion:PLAN_REVIEW, gradeFrameVersion:GRADE_FRAME_VERSION } : {}),
+    ...(specialist ? { specialistModels: true, planningReviewVersion:PLAN_REVIEW, planningSourceProofVersion:PLANNING_SOURCE_PROOF, gradeFrameVersion:GRADE_FRAME_VERSION } : {}),
     generationChoiceVersion: GENERATION_CHOICE,
     editingModel: executionModel(specialist),
     editStyleTemplates: true,
@@ -6364,8 +6366,12 @@ async function handleIncludedCheck(
   if(!planId || (packet && planId!==packet.header.planId))
     return available?hidden():errorResponse("No matching Auto-edit is available.",409);
   const snapshot=(await getWorkspace(env,user)).projects.find(p=>p.id===input.projectId);
+  const staleExport = () => json({
+    error:"Your edit changed. Please try again with the current timeline.",
+    reason:"stale_export_review",
+  },409);
   if(!snapshot || exportRevision(snapshot)!==input.revision)
-    return available?hidden():errorResponse("Your edit changed while saving. Try again.",409);
+    return available?hidden():staleExport();
   if(available) return json(await reviewOffer(env.DB,planId,input.revision));
   if(!packet || !control) return errorResponse("The exported MP4 could not be read.",422);
   const {header,timing}=packet;
@@ -6399,6 +6405,20 @@ async function handleIncludedCheck(
       await failAiInvocation(env,current,"invalid_export_check");
       await releaseCheck(env.DB,claim.attempt);
       return errorResponse("The export check could not verify the movie.",422);
+    }
+    // A second tab may have saved different captions, replaced the edit
+    // or settled a newer plan during the provider call. Preserve usage,
+    // but do not spend this edit's included check on a stale result.
+    const [workspace, latestPlan] = await Promise.all([
+      getWorkspace(env,user),
+      planForReview(env.DB,user.email,user.brandId || "default",header.projectId),
+    ]);
+    control.signal.throwIfAborted();
+    const edited = workspace.projects.find(p => p.id === header.projectId);
+    if (latestPlan !== planId || !edited || exportRevision(edited) !== header.revision) {
+      await failAiInvocation(env,current,"superseded_export_check");
+      await releaseCheck(env.DB,claim.attempt);
+      return staleExport();
     }
     await completeAiInvocation(env,current,report);
     await completeCheck(env.DB,claim.attempt,report);
@@ -7494,6 +7514,7 @@ async function handleAi(
       titleSurfaces?: unknown;
       sourceStills?: unknown;
       sourceMode?: unknown;
+      sourceReviewInputs?: PlanningSourceProof;
       reviewedDialogue?: unknown;
       transitionPlanning?: boolean;
     };
@@ -7620,6 +7641,20 @@ async function handleAi(
     analysisControl.diagnosticStage = "workspace";
     const presetWorkspace = await getWorkspace(env, user);
     const savedProject = presetWorkspace.projects.find(p => p.id === projectId);
+    const reviewedPlan = specialistModels(env,user) && !grade && input.contentReview === true &&
+      !input.localOnly && !input.selectedClipIds?.length;
+    if (input.sourceReviewInputs !== undefined && !reviewedPlan) return staleReview();
+    const reviews = reviewedPlan ? planningReviewChecks(
+      input.sourceReviewInputs, presetWorkspace, savedProject, project,
+      { ownerEmail: user.email, brandId: user.brandId || "default" }, attachment?.copy,
+      !frameRetry && !reviewedDialogue
+    ) : new Map<never, never>();
+    if (!reviews) return staleReview();
+    // A pre-upgrade tab cannot tie its original-input quote to the saved
+    // timeline. Older binary handoffs have their own independent check.
+    if (reviewedPlan && !input.sourceReviewInputs && !attachment && !frameRetry &&
+        (reviews.size || unfiledReview(project,presetWorkspace.analyzerReports)))
+      return errorResponse("Refresh the Studio before requesting an edit plan.", 409);
     let planningMovie:ReviewedMovie|undefined;
     if (attachment) {
       planningMovie=await verifiedPlanningMovie(attachment.copy,
@@ -7631,6 +7666,8 @@ async function handleAi(
           return current;
         },analysisControl.signal);
       if (!planningMovie) return staleReview();
+      // verifiedPlanningMovie checked the active original and exact copy.
+      reviews.delete(attachment.copy.assetId);
       attachment = undefined;
     }
     // Retain the saved handoff when an older client dropped it. Do not
@@ -7890,6 +7927,12 @@ async function handleAi(
             {
               owned: id => getAssetRow(env, user, id),
               read: key => env.BUCKET.get(key),
+              checkOriginal(id, row, current, bytes) {
+                const expected = reviews.get(id);
+                if (!expected) return;
+                if (!matchesReviewedObject(expected, row, current, bytes)) throw staleReview();
+                reviews.delete(id);
+              },
             },
             analysisControl.signal,
             input.selectedClipIds,
@@ -7898,6 +7941,15 @@ async function handleAi(
               input.range?.start === 0 && input.range.end === duration ? input.sourceStills : undefined,
             sourceEvidence,undefined,undefined,planningMovie
           );
+        // Stills and packet limits can omit an original. Its observations
+        // still need the same live revision, without fetching a second movie.
+        for (const [id, check] of reviews) {
+          analysisControl.signal.throwIfAborted();
+          const row = await getAssetRow(env, user, id);
+          const current = row && await env.BUCKET.get(row.r2_key, {range:{offset:0,length:1}});
+          await current?.body?.cancel();
+          if (!matchesReviewedObject(check, row, current)) return staleReview();
+        }
         // Only the encoded provider attachment and its receipt are needed now.
         const reviewCopy = planningMovie?.fact;
         planningMovie = undefined;
@@ -9100,7 +9152,12 @@ async function handleAi(
         // used the original timeline. Hold only contradictory ripple cuts
         // in a delegated edit, before any media acquisition or settlement.
         if (comparison && automaticTreatment && !selection && !grade && !reviewedDialogue) {
-          heldStoryCuts = storyCutHolds(effectiveTimelineClips(qualityProject), comparison, changes);
+          heldStoryCuts = storyCutHolds(
+            effectiveTimelineClips(qualityProject), comparison, changes,
+            project.editStyleTemplate || project.referenceStyleBrief?.trim() || project.analyzerOptimization
+              ? undefined
+              : { assets: qualityAssets, trackSettings: qualityProject.trackSettings }
+          );
           if (heldStoryCuts.length) {
             validationStage = "composition";
             const omitted = new Set(heldStoryCuts.map(cut => cut.operation));
@@ -9554,11 +9611,12 @@ async function handleAi(
         !acceptsAnalysisCheckpoint(checkpoint,current,input.assetId,input.platform))
         return errorResponse("The analysis changed. Reopen the saved report.",409);
       reviewBrand = relevantBrand(current.brandKit);
+      initialRevision = current.revision;
     }
     if (checkpoint) {
       const current=await env.DB.prepare("SELECT document,revision FROM workspace_state WHERE owner_email=?")
         .bind(workspaceOwnerKey(user)).first<{document:string;revision:number}>();
-      initialRevision = current?.revision;
+      if (layout) initialRevision = current?.revision;
       const source=current && storedAnalysisSource(await decodeWorkspaceDocument(current.document),checkpoint);
       if (!source) return errorResponse("The analysis changed. Reopen the saved report.",409);
       initialStamp=source.createdAt;
@@ -9802,8 +9860,20 @@ async function handleAi(
         ]))
       : undefined;
     const reviewKey = directKey ?? layoutKey;
+    // A paid opinion belongs to the brief that was submitted. Check only
+    // the fields visible to the reviewer, including on each atomic filing
+    // retry. Older stored workspaces can omit the default brand values.
+    const checkBrief = (brand: WorkspaceDocument["brandKit"]) => {
+      if (directKey && JSON.stringify(relevantBrand(brand)) !== JSON.stringify(reviewBrand))
+        throw errorResponse("The video review is incomplete. Please refresh before analyzing again.", 409);
+    };
+    const readReview = !directKey ? decodeWorkspaceDocument : async (serialized: string) => {
+      const current = await decodeWorkspaceDocument(serialized);
+      checkBrief({ ...createEmptyWorkspace(user.email, user.name).brandKit, ...current.brandKit });
+      return current;
+    };
     const pendingReview = checkpoint && reviewKey ? {
-      db: env.DB, read: decodeWorkspaceDocument, workspaceKey: workspaceOwnerKey(user),
+      db: env.DB, read: readReview, workspaceKey: workspaceOwnerKey(user),
       ownerEmail: user.email, checkpoint, initialStamp, reviewKey, initialRevision,
     } : undefined;
     const checkReview = async (reservation?: CreditReservation) => {
@@ -9879,7 +9949,7 @@ async function handleAi(
             filed=await fileAnalysis({
               db:env.DB, ownerEmail:user.email, brandId:user.brandId || "default",
               workspaceKey:workspaceOwnerKey(user), checkpoint, initialStamp, reservation, signal:analysisControl.signal,
-              read:decodeWorkspaceDocument, encode:encodeWorkspaceDocument,
+              read:readReview, encode:encodeWorkspaceDocument,
             },result);
           } catch (error) {
             analysisControl.signal.throwIfAborted();
@@ -10187,6 +10257,7 @@ async function handleAi(
           try {
             analysisControl.signal.throwIfAborted();
             const brand = (await getWorkspace(env,user)).brandKit;
+            checkBrief(brand);
             const second = await chatJson(env,user,"video-analysis",SECOND_OPINION_SYSTEM,
               opinionEvidence({
                 language:analysisLanguage, platform:platformValue(input.platform), focus:input.focus, brand,

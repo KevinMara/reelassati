@@ -37,6 +37,8 @@ export type MovieReview = {
   issues: MovieIssue[];
   /** Bounded movie-clock intervals for checking omitted mix intent or uncertain sound. */
   manualMixChecks?: [number, number][];
+  /** Movie positions where the reviewer did not receive complete caption notes. */
+  manualCaptionChecks?: [number, number][];
   replay?: true;
 };
 export type ExportReviewHeader = {
@@ -72,6 +74,31 @@ const validArea = (s: unknown) =>
 const validHash = (s: unknown) =>
   typeof s === "string" && /^[a-f0-9]{64}$/.test(s);
 
+function acceptsWindows(
+  report: MovieReview,
+  area: "captions" | "mix",
+  windows?: [number, number][]
+) {
+  return (
+    windows === undefined ||
+    (Array.isArray(windows) &&
+      windows.length > 0 &&
+      windows.length <= 8 &&
+      report.unresolved.includes(area) &&
+      windows.every(
+        (w, i, all) =>
+          Array.isArray(w) &&
+          w.length === 2 &&
+          Number.isFinite(w[0]) &&
+          Number.isFinite(w[1]) &&
+          w[0] >= 0 &&
+          w[0] < w[1] &&
+          w[1] <= report.duration &&
+          (!i || all[i - 1][1] < w[0])
+      ))
+  );
+}
+
 /** Transport and persisted results may come from different app revisions.
  * A damaged check must never interfere with downloading the movie. */
 export function validMovieReview(value: unknown): value is MovieReview {
@@ -91,22 +118,8 @@ export function validMovieReview(value: unknown): value is MovieReview {
     r.unresolved.length <= exportChecks.length &&
     r.unresolved.every(validArea) &&
     (r.mode !== "copy" || r.unresolved.includes("playback")) &&
-    (r.manualMixChecks === undefined ||
-      (Array.isArray(r.manualMixChecks) &&
-        r.manualMixChecks.length > 0 &&
-        r.manualMixChecks.length <= 8 &&
-        r.unresolved.includes("mix") &&
-        r.manualMixChecks.every(
-          (w, i, all) =>
-            Array.isArray(w) &&
-            w.length === 2 &&
-            Number.isFinite(w[0]) &&
-            Number.isFinite(w[1]) &&
-            w[0] >= 0 &&
-            w[0] < w[1] &&
-            w[1] <= r.duration &&
-            (!i || all[i - 1][1] < w[0])
-        ))) &&
+    acceptsWindows(r, "mix", r.manualMixChecks) &&
+    acceptsWindows(r, "captions", r.manualCaptionChecks) &&
     Array.isArray(r.issues) &&
     r.issues.length <= 12 &&
     r.issues.every(
@@ -131,6 +144,8 @@ export function matchingReview(offer: ExportReviewOffer, sha: string) {
   );
 }
 
+export const unverifiedExportSummary =
+  "AI can miss details. Check the original.";
 export const silentExportSummary =
   "The exported audio is silent or very quiet.";
 

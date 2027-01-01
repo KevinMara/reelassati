@@ -1,3 +1,4 @@
+import { planningSourceProof } from "@contracts/planning-source-proof";
 import { VIDEO_DELIVERY_MISMATCH } from "@contracts/video-controls";
 import { MAX_AI_MEDIA_BYTES } from "@contracts/uploads";
 import { acceptsEditingProfile, executionModel } from "@contracts/model-plan";
@@ -1600,6 +1601,9 @@ export function AutonomousEditor({
           {
             acceptedCredits: planningCost,
             project: planningProject,
+            ...(pricing && "reviewInputs" in prepared && prepared.reviewInputs.length
+              ? { sourceReviewInputs: planningSourceProof(project, runWorkspace.brandKit,
+                  prepared.reviewInputs, planningReview?.recordId) } : {}),
             ...(useFrames ? { sourceMode: gradeFrameRequired ? "grade-frames" as const : "timed-frames" as const } : {}),
             ...(measuredLabelChanges.length ? { measuredLabelChanges } : {}),
             ...(contactPeaks.length ? { contactPeaks } : {}),
