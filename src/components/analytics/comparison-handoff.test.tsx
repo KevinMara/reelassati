@@ -160,6 +160,39 @@ describe("workspace-local comparison handoff", () => {
     expect(session.read(route)).toBeUndefined();
   });
 
+  it("keeps a replacement only in the same Coach entry, then forgets it on leave", () => {
+    const session = createComparisonSession();
+    const route = linkTo("coaching");
+    const replacement = { ...result, shares: "higher" as const };
+    session.send("local", route.pathname + route.search, result);
+    session.selectInCoach(route, replacement, false);
+    session.visit(route);
+    expect(renderCoach(session)).toContain("Test a new opening");
+    expect(renderCoach(session)).toContain("Hypothesis only");
+    expect(renderCoach(session)).not.toContain("Earlier result below median");
+    session.setIncluded({ ...route, key: "another" }, true);
+    expect(session.included(route)).toBe(false);
+    session.setIncluded(route, true);
+    expect(renderCoach(session)).toContain("Earlier result below median");
+    expect(session.read(linkTo("coaching", "other"))).toBeUndefined();
+    expect(session.read({ ...route, key: "another" })).toBeUndefined();
+    expect(session.read(linkTo("script"))).toBeUndefined();
+    session.visit({ ...route, key: "another" });
+    expect(session.read(route)).toBeUndefined();
+    expect(session.coachExperiment(route)).toBeUndefined();
+
+    const direct = { ...route, search: "", state: null };
+    session.selectInCoach(direct, replacement, true);
+    expect(renderCoach(session, direct)).toContain("Earlier result below median");
+    expect(renderCoach(createComparisonSession(), direct)).not.toContain(
+      "Earlier result below median"
+    );
+    session.send("next", "/dashboard/script?experiment=opening");
+    expect(session.read(direct)).toBeUndefined();
+    session.selectInCoach(linkTo("script"), replacement, true);
+    expect(session.read(linkTo("script"))).toBeUndefined();
+  });
+
   it("drops the result on opt-out, stale routes, account change, new tab and reload", () => {
     const session = createComparisonSession();
     const destination = "/dashboard/coaching?experiment=payoff";

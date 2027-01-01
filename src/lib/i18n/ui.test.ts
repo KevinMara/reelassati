@@ -22,6 +22,18 @@ function placeholders(text: string) {
 }
 
 describe("interface localization", () => {
+  it("offers a localized read-only refresh when another tab owns the review", async () => {
+    const key = "A matching review is in progress. When it finishes, refresh to see saved reports.";
+    for (const code of INTERFACE_LANGUAGE_CODES) {
+      if (code === "en") continue;
+      const catalog = await loadUiLocale(code);
+      for (const phrase of [key, "Refresh review", "Saved analysis"]) {
+        expect(catalog[phrase], code).toBeTruthy();
+        expect(catalog[phrase], code).not.toBe(phrase);
+        expect(uiLocales[code][phrase], code).toBe(catalog[phrase]);
+      }
+    }
+  });
   it("preserves safe review errors after reopening and never exposes provider details", async () => {
     const { editorFailureMessage, PLANNING_REVIEW_CHANGED, REVIEW_INCOMPLETE } =
       await import("@contracts/editor-errors");

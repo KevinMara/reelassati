@@ -2026,3 +2026,37 @@ const missingText: Record<InterfaceLanguage, string> = {
 for (const [language, label] of Object.entries(missingText)) {
   if (analyzerUi[language]) analyzerUi[language][missingText.en] = label;
 }
+
+const reviewRunning: Record<InterfaceLanguage, string> = {
+  en: "A matching review is in progress. When it finishes, refresh to see saved reports.",
+  it: "La stessa analisi è già in corso. Al termine, aggiorna per vedere i report salvati.",
+  es: "El mismo análisis ya está en curso. Cuando termine, actualiza para ver los informes guardados.",
+  fr: "La même analyse est déjà en cours. Une fois terminée, actualisez pour voir les rapports enregistrés.",
+  de: "Diese Analyse läuft bereits. Aktualisiere danach die Ansicht, um gespeicherte Berichte zu sehen.",
+  pt: "A mesma análise já está em andamento. Quando terminar, atualize para ver os relatórios salvos.",
+  nl: "Dezelfde analyse loopt al. Vernieuw na afloop om de opgeslagen rapporten te bekijken.",
+  pl: "Taka sama analiza już trwa. Po jej zakończeniu odśwież widok, aby zobaczyć zapisane raporty.",
+  ro: "Aceeași analiză este deja în curs. La final, reîmprospătează pagina pentru a vedea rapoartele salvate.",
+  tr: "Aynı analiz zaten sürüyor. Tamamlandığında kayıtlı raporları görmek için yenileyin.",
+  uk: "Такий самий аналіз уже триває. Після завершення оновіть сторінку, щоб переглянути збережені звіти.",
+  ru: "Такой анализ уже выполняется. После завершения обновите страницу, чтобы увидеть сохранённые отчёты.",
+  ar: "يجري حاليًا التحليل نفسه. عند اكتماله، حدّث العرض لرؤية التقارير المحفوظة.",
+  hi: "यही विश्लेषण पहले से चल रहा है। पूरा होने पर सहेजी गई रिपोर्ट देखने के लिए रीफ़्रेश करें।",
+  ja: "同じ分析がすでに進行中です。完了後に更新すると、保存済みのレポートを確認できます。",
+  ko: "같은 분석이 이미 진행 중입니다. 완료되면 새로고침하여 저장된 보고서를 확인하세요.",
+  zh: "相同的分析正在进行中。完成后请刷新以查看已保存的报告。",
+  vi: "Quá trình phân tích tương tự đang diễn ra. Khi hoàn tất, hãy làm mới để xem các báo cáo đã lưu.",
+  da: "Den samme analyse er allerede i gang. Opdater, når den er færdig, for at se gemte rapporter.",
+  sv: "Samma analys pågår redan. Uppdatera när den är klar för att se sparade rapporter.",
+  no: "Den samme analysen pågår allerede. Oppdater når den er ferdig for å se lagrede rapporter.",
+  fi: "Sama analyysi on jo käynnissä. Päivitä näkymä sen valmistuttua, niin näet tallennetut raportit.",
+  cs: "Stejná analýza už probíhá. Až skončí, obnovte zobrazení uložených přehledů.",
+  hu: "Ugyanez az elemzés már folyamatban van. Ha elkészült, frissítsd a nézetet a mentett jelentések megtekintéséhez.",
+  el: "Η ίδια ανάλυση βρίσκεται ήδη σε εξέλιξη. Μόλις ολοκληρωθεί, κάντε ανανέωση για να δείτε τις αποθηκευμένες αναφορές.",
+  he: "אותו ניתוח כבר מתבצע. בסיומו יש לרענן את התצוגה כדי לראות את הדוחות השמורים.",
+  id: "Analisis yang sama sedang berlangsung. Setelah selesai, muat ulang untuk melihat laporan tersimpan.",
+  th: "กำลังวิเคราะห์รายการเดียวกันอยู่ เมื่อเสร็จแล้วให้รีเฟรชเพื่อดูรายงานที่บันทึกไว้",
+};
+for (const [language, label] of Object.entries(reviewRunning)) {
+  if (analyzerUi[language]) analyzerUi[language][reviewRunning.en] = label;
+}

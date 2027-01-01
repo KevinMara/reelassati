@@ -40,7 +40,7 @@ function nearTie(scores: Float32Array, decode: (token: number) => string) {
     return { word: a.trim(), alternative: b.trim() };
 }
 
-function slowed(audio: Float32Array, rate: number) {
+export function slowed(audio: Float32Array, rate: number) {
   const result = new Float32Array(Math.floor(audio.length / rate));
   for (let i = 0; i < result.length; i++) {
     const at = i * rate;

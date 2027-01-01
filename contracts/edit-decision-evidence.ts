@@ -1,6 +1,6 @@
 import type { Asset, EditOperation, TimelineClip } from "./workspace";
 import {
-  crossesChosenMoment, placedStoryMoments,
+  crossesChosenMoment, placedStoryMoments, readMotionHold,
   type StoryHold, type StoryPlacement,
 } from "./story-moments";
 import { editorAudioCatalog } from "./editor-audio-catalog";
@@ -43,6 +43,8 @@ export type ProposalCue = {
   at: number;
   sourceTime: number;
   basis: "original" | "copy" | "review" | "still";
+  /** Minimum continuous action around at, in incoming timeline seconds. */
+  hold?: [number, number];
 };
 type ProposalClocks = { opening: ProposalCue; payoff: ProposalCue };
 export type ProposalComparison = {
@@ -88,7 +90,8 @@ function readComparison(value: unknown, sources: SourceEvidence[]): ProposalComp
     if (basis === "original" && source.input !== "original") return;
     if (basis === "copy" && !source.reviewCopy) return;
     if (basis === "still" && !source.times?.includes(sourceTime)) return;
-    return {sceneId, clipId, assetId, at, sourceTime, basis};
+    const hold = readMotionHold(object(input).hold, at, basis);
+    return {sceneId, clipId, assetId, at, sourceTime, basis, ...(hold && {hold})};
   };
   const proposal = (input: unknown) => {
     const pair = object(input);

@@ -68,10 +68,39 @@ function anchored(clips: TimelineClip[], cue: ProposalCue) {
   const position = clip && onVisit(clip, cue);
   return Boolean(position && Math.abs(position.at - cue.at) <= precision);
 }
+// An optional interval is advisory and belongs to a single visit. It never
+// widens the evidence from one still or from a text-only scene observation.
+export function readMotionHold(
+  value: unknown,
+  at: number,
+  basis: ProposalCue["basis"]
+): [number, number] | undefined {
+  if (
+    (basis !== "original" && basis !== "copy") ||
+    !Array.isArray(value) ||
+    value.length !== 2
+  )
+    return;
+  const [from, to] = value;
+  if (
+    Number.isFinite(from) &&
+    Number.isFinite(to) &&
+    from >= 0 &&
+    from <= at &&
+    at < to
+  )
+    return [from, to];
+}
 function crosses(from: number, to: number, cue: ProposalCue) {
   // A note on a scene is not a sampled instant. Do not invent a protected
   // frame from the description or from the losing treatment.
-  return cue.basis !== "review" && from <= cue.at && cue.at < to;
+  if (cue.basis === "review" || !(to > from)) return false;
+  if (from <= cue.at && cue.at < to) return true;
+  const span = readMotionHold(cue.hold, cue.at, cue.basis);
+  // A cut touching either edge leaves the entire recorded action intact.
+  return Boolean(
+    span && from < span[1] - precision && to > span[0] + precision
+  );
 }
 export function crossesChosenMoment(
   comparison: ProposalComparison,
@@ -107,8 +136,17 @@ function lostInterval(clip: TimelineClip, cue: ProposalCue, op: EditOperation) {
     },
     cue
   );
-  if (retained) return;
   const first = clip.start + (sourceIn - clip.inPoint) / speed;
+  if (retained) {
+    // The chosen frame can survive while the lead-in or the settling
+    // motion disappears. Check both edges on the original visit's clock.
+    if (!cue.hold) return;
+    if (first > cue.hold[0] + precision)
+      return { from: clip.start, to: Math.min(first, end) };
+    if (first + duration < cue.hold[1] - precision)
+      return { from: Math.max(first + duration, clip.start), to: end };
+    return;
+  }
   // Projecting an exclusive end onto the incoming clock can round up
   // (13.6 -> 13.600000000000001). Only align a proven loss within the
   // same microsecond tolerance used to bind the cue in the first place.
@@ -128,16 +166,32 @@ export function storyCutHolds(
   changes: EditOperation[]
 ): StoryHold[] {
   const pair = comparison[comparison.selected];
-  const anchors = [pair.opening, pair.payoff].filter(
-    cue =>
-      cue.basis !== "review" &&
-      anchored(clips, cue) &&
-      !changes.some(
-        op =>
-          (op.type === "move" || op.type === "pacing") &&
-          op.targetClipIds.includes(cue.clipId)
+  const anchors = [pair.opening, pair.payoff]
+    .filter(
+      cue =>
+        cue.basis !== "review" &&
+        anchored(clips, cue) &&
+        !changes.some(
+          op =>
+            (op.type === "move" || op.type === "pacing") &&
+            op.targetClipIds.includes(cue.clipId)
+        )
+    )
+    .map(cue => {
+      if (!cue.hold) return cue;
+      const span = readMotionHold(cue.hold, cue.at, cue.basis);
+      const clip = clips.find(c => c.id === cue.clipId);
+      if (
+        span &&
+        clip &&
+        span[0] >= clip.start - precision &&
+        span[1] <= clip.start + clip.duration + precision &&
+        cue.sourceTime + (span[1] - cue.at) * (clip.speed ?? 1) <=
+          clip.outPoint + precision
       )
-  );
+        return cue;
+      return { ...cue, hold: undefined };
+    });
   return changes.flatMap(op => {
     if (
       op.type === "silence" &&

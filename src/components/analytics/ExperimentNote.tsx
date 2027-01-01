@@ -20,6 +20,29 @@ export function ExperimentTitle({
     : ui("Test a new ending. Keep the opening.");
 }
 
+const metrics = ["reach", "nonFollowers", "shares"] as const;
+
+function useMetricLabels() {
+  const ui = useUiText();
+  return {
+    reach: ui("Reach"),
+    nonFollowers: ui("Non-follower reach"),
+    shares: ui("Shares per 1,000 reached"),
+  };
+}
+
+export function EarlierWeakResult({ outcome }: { outcome?: ComparisonOutcome }) {
+  const ui = useUiText();
+  const labels = useMetricLabels();
+  const earlier = metrics.filter(name => outcome?.earlierWeak?.[name] === "lower");
+  return earlier.length ? (
+    <span className="block">
+      {ui("Earlier result below median")} ·{" "}
+      {earlier.map(name => labels[name]).join(" · ")}
+    </span>
+  ) : null;
+}
+
 export function ExperimentEvidence({
   experiment,
   outcome,
@@ -42,15 +65,7 @@ export function ExperimentEvidence({
         return ui("Unavailable");
     }
   };
-  const labels = {
-    reach: ui("Reach"),
-    nonFollowers: ui("Non-follower reach"),
-    shares: ui("Shares per 1,000 reached"),
-  };
-  const metrics = ["reach", "nonFollowers", "shares"] as const;
-  const earlier = metrics.filter(
-    name => outcome?.earlierWeak?.[name] === "lower"
-  );
+  const labels = useMetricLabels();
   return (
     <span className="mt-1 block space-y-1 break-words text-xs font-normal leading-relaxed text-muted-foreground">
       {outcome ? (
@@ -66,12 +81,7 @@ export function ExperimentEvidence({
                 {labels[name]} · {direction(outcome[name])}
               </span>
             ))}
-          {earlier.length > 0 && (
-            <span className="block">
-              {ui("Earlier result below median")} ·{" "}
-              {earlier.map(name => labels[name]).join(" · ")}
-            </span>
-          )}
+          <EarlierWeakResult outcome={outcome} />
           <span className="block">
             {ui("Differences suggest a test. They do not prove a cause.")}
           </span>

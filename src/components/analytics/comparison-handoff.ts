@@ -18,7 +18,8 @@ import {
 export function createComparisonSession() {
   let active:
     | {
-        ticket: string;
+        ticket?: string;
+        coachEntry?: string;
         destination: string;
         outcome: ComparisonOutcome;
         include?: boolean;
@@ -30,6 +31,7 @@ export function createComparisonSession() {
     if (
       !active ||
       active.ticket !== location.state?.comparisonTicket ||
+      (active.coachEntry !== undefined && active.coachEntry !== location.key) ||
       active.destination !== location.pathname + location.search ||
       (active.source && active.source !== source)
     )
@@ -40,9 +42,26 @@ export function createComparisonSession() {
     send(ticket: string, destination: string, outcome?: ComparisonOutcome) {
       active = outcome ? { ticket, destination, outcome } : undefined;
     },
+    // A replacement CSV in Coach supersedes the incoming test. Keep only
+    // closed signals for this history entry while the review remounts.
+    selectInCoach(location: Location, outcome: ComparisonOutcome, include: boolean) {
+      if (location.pathname !== "/dashboard/coaching") return;
+      active = {
+        coachEntry: location.key,
+        ticket: location.state?.comparisonTicket,
+        destination: location.pathname + location.search,
+        outcome,
+        include,
+      };
+    },
+    coachExperiment(location: Location) {
+      return active?.coachEntry !== undefined && read(location)
+        ? nextExperiment(active.outcome)
+        : undefined;
+    },
     read,
     // Refreshing Weekly Coach remounts its controls. An opt-out belongs to
-    // this ticket only, for as long as the comparison itself remains here.
+    // this selection only, for as long as the comparison itself remains here.
     included(location: Location) {
       return !read(location) || active?.include !== false;
     },

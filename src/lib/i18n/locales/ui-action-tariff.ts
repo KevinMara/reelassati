@@ -511,11 +511,46 @@ const rejections: Record<InterfaceLanguage, [string, string]> = {
   th: ["ไฟล์อ้างอิงไม่พร้อมใช้งาน", "ปลดล็อกคลิปต้นฉบับเพื่อแก้ไขต่อ"],
 };
 
+const creditActivity: Record<InterfaceLanguage, [string, string]> = {
+  en: ["No charge", "On hold"],
+  it: ["Nessun addebito", "In sospeso"],
+  es: ["Sin cargo", "En reserva"],
+  fr: ["Aucun débit", "En attente"],
+  de: ["Nicht abgebucht", "Vorgemerkt"],
+  pt: ["Sem cobrança", "Em reserva"],
+  nl: ["Niet afgeschreven", "Gereserveerd"],
+  pl: ["Bez opłaty", "Zarezerwowano"],
+  ro: ["Fără debitare", "În așteptare"],
+  tr: ["Ücret alınmadı", "Beklemede"],
+  uk: ["Не списано", "Зарезервовано"],
+  ru: ["Не списано", "Зарезервировано"],
+  ar: ["لم يتم الخصم", "محجوز مؤقتًا"],
+  hi: ["कोई कटौती नहीं", "आरक्षित"],
+  ja: ["請求なし", "一時保留中"],
+  ko: ["차감 없음", "보류 중"],
+  zh: ["未扣费", "暂时冻结"],
+  vi: ["Không trừ phí", "Tạm giữ"],
+  da: ["Ikke trukket", "Reserveret"],
+  sv: ["Inte debiterat", "Reserverat"],
+  no: ["Ikke belastet", "Reservert"],
+  fi: ["Ei veloitusta", "Varattu"],
+  cs: ["Bez účtování", "Rezervováno"],
+  hu: ["Nincs terhelés", "Zárolva"],
+  el: ["Χωρίς χρέωση", "Σε δέσμευση"],
+  he: ["ללא חיוב", "בהמתנה"],
+  id: ["Tidak dipotong", "Ditahan sementara"],
+  th: ["ไม่หักเครดิต", "กันไว้ชั่วคราว"],
+};
+
 export const actionTariffUi = Object.fromEntries(
   Object.entries(copy).map(([code, labels]) => [
     code,
     Object.fromEntries([
       ...copy.en.map((key, index) => [key, labels[index]]),
+      ...creditActivity.en.map((key, index) => [
+        key,
+        creditActivity[code as InterfaceLanguage][index],
+      ]),
       ...rejections.en.map((key, index) => [
         key,
         rejections[code as InterfaceLanguage][index],

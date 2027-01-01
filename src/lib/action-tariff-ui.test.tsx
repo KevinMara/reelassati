@@ -2,7 +2,7 @@ import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter } from "react-router-dom";
 import { CreditPlanner } from "@/components/studio/CreditPlanner";
-import BillingPage from "@/pages/dashboard/BillingPage";
+import BillingPage, { CreditActivityAmount } from "@/pages/dashboard/BillingPage";
 import ImageGenerator from "@/pages/dashboard/ImageGenerator";
 import { actionTariffUi } from "./i18n/locales/ui-action-tariff";
 import { INTERFACE_LANGUAGE_CODES } from "@contracts/interface-language";
@@ -44,6 +44,16 @@ const plain = (view: React.ReactNode) =>
     .trim();
 
 describe("rendered tariff copy", () => {
+  it.each([
+    ["reserved", -170, "On hold 170"],
+    ["released", -170, "No charge 170"],
+    ["settled", -170, "-170"],
+    ["settled", 170, "+170"],
+    ["settled", 0, "0"],
+  ] as const)("reads %s %i exactly once in history", (status, amount, text) => {
+    expect(plain(<CreditActivityAmount amount={amount} status={status} />)).toBe(text);
+  });
+
   it.each([undefined, false, true])(
     "displays the exact planner total, guide and generation button for %s",
     specialist => {
@@ -87,6 +97,9 @@ describe("rendered tariff copy", () => {
     for (const language of INTERFACE_LANGUAGE_CODES) {
       const loaded =
         language === "en" ? actionTariffUi.en : await loadUiLocale(language);
+      expect(loaded["No charge"]).not.toBe(loaded["On hold"]);
+      for (const key of ["No charge", "On hold"])
+        expect(loaded[key], language).not.toMatch(/\p{N}/u);
       for (const key of Object.keys(actionTariffUi.en)) {
         const value = loaded[key];
         expect(value, language + " " + key).toBe(actionTariffUi[language][key]);

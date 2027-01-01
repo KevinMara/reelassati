@@ -11,11 +11,13 @@ export function SpeechCaptionActions({
   duration,
   busy,
   onCheck,
+  onRemoveFit,
   onSave,
   onCancel,
 }: {
   draft: SpeechCaptionDraft;
-  status: ReturnType<typeof speechCaptionStatus>;
+  status: ReturnType<typeof speechCaptionStatus> | "overflow";
+  onRemoveFit: () => void;
   duration: number;
   busy: boolean;
   onCheck: (value: boolean) => void;
@@ -38,6 +40,22 @@ export function SpeechCaptionActions({
             "I checked the words and timing. These captions won’t cover existing text."
           )}
         </label>
+      ) : status === "overflow" ? (
+        <div className="space-y-2">
+          <p role="status" className="text-amber-700 dark:text-amber-300">
+            {ui("These captions don’t fit below the picture. Shorten the lines or turn this option off.")}
+          </p>
+          <label className="flex items-start gap-2">
+            <input
+              type="checkbox"
+              className="mt-1 shrink-0"
+              checked
+              disabled={busy}
+              onChange={onRemoveFit}
+            />
+            {ui("Fit the picture above the captions")}
+          </label>
+        </div>
       ) : (
         <p role="status" className="text-amber-700 dark:text-amber-300">
           {status === "protected"
@@ -54,7 +72,7 @@ export function SpeechCaptionActions({
         </p>
       )}
       <div className="flex flex-wrap gap-2">
-        {(status === "ready" || status === "protected") && (
+        {(status === "ready" || status === "protected" || status === "overflow") && (
           <CaptionDownload segments={draft.lines} duration={duration} />
         )}
         <button

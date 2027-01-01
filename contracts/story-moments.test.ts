@@ -149,6 +149,97 @@ describe("selected picture moments", () => {
       end: start + duration,
       parameters: { sourceIn },
     }) as EditOperation;
+  const motion: ProposalComparison = {
+    ...comparison,
+    a: { opening, payoff: { ...payoff, hold: [16, 16.8] } },
+  };
+  it("protects the action before and the result after the chosen picture", () => {
+    const changes = [
+      cut(15.1, 16, "left-edge"),
+      cut(15.85, 16.05, "leading"),
+      cut(16.45, 16.65, "following"),
+      cut(16.8, 17.1, "right-edge"),
+    ];
+    expect(storyCutHolds([shot], motion, changes)).toEqual([
+      { operation: "leading", from: 15.85, to: 16.05 },
+      { operation: "following", from: 16.45, to: 16.65 },
+    ]);
+    expect(
+      storyCutHolds([shot], { ...motion, selected: "b" }, changes)
+    ).toEqual([]);
+    expect(storyCutHolds([shot], comparison, changes)).toEqual([]);
+  });
+  it("uses the retained source extent on both sides of a shifted, sped-up trim", () => {
+    const solo: ProposalComparison = {
+      ...motion,
+      a: { opening: { ...opening, basis: "review" }, payoff: motion.a.payoff },
+    };
+    // 14.15..15.15 source seconds map to 16..16.8 seconds on this 1.25x visit.
+    expect(storyCutHolds([shot], solo, [retain(14.15, 0.8, 7)])).toEqual([]);
+    const head = storyCutHolds([shot], solo, [retain(14.275, 0.8, 7)]);
+    expect(head).toHaveLength(1);
+    expect(head[0]).toMatchObject({ operation: "retain", from: 13 });
+    expect(head[0].to).toBeCloseTo(16.1, 8);
+    const tail = storyCutHolds([shot], solo, [retain(14.15, 0.25, 7)]);
+    expect(tail).toHaveLength(1);
+    expect(tail[0]).toMatchObject({ operation: "retain", to: 20.2 });
+    expect(tail[0].from).toBeCloseTo(16.25, 8);
+    const other = { ...shot, id: "another-visit", start: 22 };
+    expect(
+      storyCutHolds([shot, other], solo, [
+        { ...retain(14.15, 0.25), targetClipIds: [other.id] },
+      ])
+    ).toEqual([]);
+  });
+  it("keeps the affected interval in a saved receipt without promotion of a still or a note", () => {
+    const held = { operation: "follow", from: 16.4, to: 16.7 };
+    const receipt = planningEvidence(
+      [{ assetId: "machine", input: "original" }],
+      { verified: [], considered: [], unavailable: [], replacements: [] },
+      [],
+      [],
+      motion,
+      [held]
+    );
+    expect(readDecisionEvidence(receipt)?.comparison).toEqual(motion);
+    expect(readDecisionEvidence(receipt)?.heldStoryCuts).toEqual([held]);
+    for (const basis of ["still", "review"] as const) {
+      const wrong: ProposalComparison = {
+        ...motion,
+        a: { opening, payoff: { ...motion.a.payoff, basis } },
+      };
+      expect(storyCutHolds([shot], wrong, [cut(16.4, 16.7)])).toEqual([]);
+      const checked = readDecisionEvidence({
+        ...receipt,
+        comparison: {
+          ...wrong,
+          a: { opening, payoff: { ...wrong.a.payoff, assetId: "one-frame" } },
+        },
+        sources: [
+          { assetId: "machine", input: "original" },
+          { assetId: "one-frame", input: "stills", times: [14.4] },
+        ],
+      });
+      expect(checked?.comparison?.a.payoff).not.toHaveProperty("hold");
+      expect(checked).not.toHaveProperty("heldStoryCuts");
+    }
+  });
+  it("does not use a motion interval outside this placement or after the user retimes it", () => {
+    for (const hold of [
+      [12.82, 16.66],
+      [16, 25],
+      [17.12, 17.3],
+    ] as [number, number][]) {
+      const invalid = {
+        ...motion,
+        a: { opening, payoff: { ...payoff, hold } },
+      };
+      expect(storyCutHolds([shot], invalid, [cut(16.35, 18)])).toEqual([]);
+      expect(storyCutHolds([shot], invalid, [cut(16.1, 16.3)])).toHaveLength(1);
+    }
+    const retime = { ...retain(14.15, 0.8), type: "pacing" as const };
+    expect(storyCutHolds([shot], motion, [retime, cut(16.35, 18)])).toEqual([]);
+  });
   it("uses the original visit for a shifted take, not its new position", () => {
     const study = retain(12.9, 3.2);
     expect(storyCutHolds([shot], comparison, [study])).toEqual([

@@ -47,8 +47,10 @@ export function storedAnalysisSource(
 /** Choose the earliest inserted live reservation for these exact inputs.
  * Read its workspace revision in the same snapshot. A first request may
  * already have filed its report since this request checked the prior.
- * The caller releases a losing hold without touching the winner. */
-export async function firstLayoutReview({
+ * A preflight protects the last available credits from a misleading 402.
+ * Check again with the actual reservation to close concurrent submissions.
+ * Never release or reuse the other request's reservation. */
+export async function firstFileReview({
   db,
   read,
   workspaceKey,
@@ -56,12 +58,12 @@ export async function firstLayoutReview({
   checkpoint,
   initialStamp,
   reservation,
-  layoutKey,
+  reviewKey,
   initialRevision,
 }: Pick<
   Input,
-  "db" | "read" | "workspaceKey" | "ownerEmail" | "checkpoint" | "initialStamp" | "reservation"
-> & { layoutKey: string; initialRevision?: number }) {
+  "db" | "read" | "workspaceKey" | "ownerEmail" | "checkpoint" | "initialStamp"
+> & { reviewKey: string; initialRevision?: number; reservation?: CreditReservation }) {
   const now = Date.now();
   const current = await db
     .prepare(
@@ -69,7 +71,7 @@ export async function firstLayoutReview({
         SELECT id FROM credit_ledger WHERE owner_email=? AND created_at>=?
           AND status='reserved' AND applied=1 AND category='analysis' AND reference_id=?
           AND CASE WHEN json_valid(metadata_json) THEN
-            json_extract(metadata_json,'$.layoutKey')=?
+            coalesce(json_extract(metadata_json,'$.reviewKey'),json_extract(metadata_json,'$.layoutKey'))=?
             AND json_extract(metadata_json,'$.analyzerDeadlineAt')>? ELSE 0 END
         ORDER BY rowid LIMIT 1
       ) AS winner FROM workspace_state WHERE owner_email=?`
@@ -78,12 +80,14 @@ export async function firstLayoutReview({
       ownerEmail,
       new Date(now - ANALYZER_DEADLINE_MS).toISOString(),
       checkpoint.assetId,
-      layoutKey,
+      reviewKey,
       now,
       workspaceKey
     )
     .first<{ revision: number; winner: string | null }>();
-  if (current?.winner !== reservation.id) return current?.winner ? "overlap" : "stale";
+  if (!current) return "stale";
+  if (current.winner && current.winner !== reservation?.id) return "overlap";
+  if (reservation && current.winner !== reservation.id) return "stale";
   if (current.revision === initialRevision) return "ready";
   const row = await db
     .prepare("SELECT document FROM workspace_state WHERE owner_email=?")

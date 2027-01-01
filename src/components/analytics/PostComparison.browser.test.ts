@@ -95,7 +95,7 @@ it.skipIf(!chrome)(
         throw error;
       });
       await page.click("summary");
-      const csv =
+      const csv = (shares: number) =>
         cohortTemplate() +
         Array.from({ length: 6 }, (_, i) => {
           const date = Date.UTC(2025, 9, 1 + i * 3);
@@ -110,24 +110,31 @@ it.skipIf(!chrome)(
             new Date(date).toISOString(),
             new Date(date + 86400000).toISOString(),
             i === 5 ? 2000 : 1000,
-            i === 5 ? 2 : 10,
+            i === 5 ? shares : 10,
             "",
             "original" + i,
             "organic",
             "yes",
           ].join(",");
         }).join("\n");
-      await page.$eval(
-        "input[type=file]",
-        (node, data) => {
-          const transfer = new DataTransfer();
-          transfer.items.add(new File([data], "local.csv"));
-          (node as HTMLInputElement).files = transfer.files;
-          node.dispatchEvent(new Event("change", { bubbles: true }));
-        },
-        csv
-      );
-      await page.waitForSelector("table");
+      const box = "input[type=checkbox]";
+      const included = () => page.$eval(box, el => (el as HTMLInputElement).checked);
+      const compare = async (data: string) => {
+        await page.$eval(
+          "input[type=file]",
+          (node, data) => {
+            const transfer = new DataTransfer();
+            transfer.items.add(new File([data], "local.csv"));
+            (node as HTMLInputElement).files = transfer.files;
+            node.dispatchEvent(new Event("change", { bubbles: true }));
+          },
+          data
+        );
+        await page.waitForSelector("table");
+        expect(await included()).toBe(false);
+      };
+      await compare(csv(2));
+      await page.click(box);
       const links = await page.$$eval("a", els =>
         els.map(e => e.getAttribute("href"))
       );
@@ -147,7 +154,6 @@ it.skipIf(!chrome)(
       expect(await page.$("table")).toBeNull();
       expect(await page.$$eval("a", els => els.map(e => e.getAttribute("href")))).toEqual(links.slice(0, 2));
       expect(await page.$eval("main", root => root.textContent)).not.toContain("private-owner");
-      const box = "input[type=checkbox]";
       await page.click(box);
       await page.click("#refresh");
       expect(await page.$eval(box, el => (el as HTMLInputElement).checked)).toBe(false);
@@ -155,6 +161,25 @@ it.skipIf(!chrome)(
       await page.click(box);
       await page.click("#refresh");
       expect(await page.$eval(box, el => (el as HTMLInputElement).checked)).toBe(true);
+
+      // Replacing a comparison inside Coach supersedes the older URL test.
+      // Refresh keeps only the derived signals and this row's explicit choice.
+      await compare(csv(60));
+      await page.click("#refresh");
+      expect(await page.$("table")).toBeNull();
+      expect(await included()).toBe(false);
+      expect(await page.$("a[href$='experiment=opening']")).not.toBeNull();
+      expect(await page.$eval("main", el => el.textContent)).toContain("Hypothesis only");
+      await page.click(box);
+      await page.click("#refresh");
+      expect(await included()).toBe(true);
+      expect(await page.$eval("main", el => el.textContent)).toContain("Above median");
+      expect(await page.$eval("main", el => el.textContent)).not.toContain("private-owner");
+      await compare(csv(2));
+      await page.click(box);
+      await page.click("#refresh");
+      expect(await included()).toBe(true);
+      expect(await page.$("a[href$='experiment=payoff']")).not.toBeNull();
       await page.click("a[href*='analyze']");
       const button = async (name: string) => {
         await page.waitForFunction(

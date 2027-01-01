@@ -202,17 +202,11 @@ beforeAll(async () => {
         });
       if (url.endsWith("/chat/completions") && musicResponse) return musicResponse();
       if (url.endsWith("/audio/speech"))
-        if (providerRequests.at(-1)?.model === SOUND_EFFECT_MODEL || env.REEL_MODEL_ROLLOUT === "owner")
-          return soundResponse
-            ? soundResponse()
-            : new Response(soundBytes.slice(), {
-                headers: { "Content-Type": "audio/mpeg" },
-              });
-      if (url.endsWith("/audio/speech"))
-        return new Response(
-          new Uint8Array([0xff, 0xfb, 0x90, 0x64, 1, 2, 3, 4]),
-          { headers: { "Content-Type": "audio/mpeg" } }
-        );
+        return soundResponse
+          ? soundResponse()
+          : new Response(soundBytes.slice(), {
+              headers: { "Content-Type": "audio/mpeg" },
+            });
       throw new Error(`Unexpected provider URL: ${url}`);
     })
   );
@@ -229,6 +223,53 @@ afterAll(() => {
 });
 
 describe("durable paid media request IDs on the actual worker", () => {
+  it.each(["json", "cut", "empty", "wrong type", "oversize"])(
+    "releases the rollback narration hold once for %s and stores no file",
+    async failure => {
+      const before = balance(), calls = providerCalls;
+      const count = () => sqlite.prepare("SELECT COUNT(*) AS n FROM assets").get()!.n;
+      const initial = count();
+      const paid = payload("speech", "reject-previous-" + failure.replace(" ", "-"));
+      soundResponse = () => new Response(
+        failure === "json" ? '{"error":"no file"}' : failure === "empty" ? null :
+          soundBytes.slice(0, failure === "cut" ? -37 : undefined),
+        { headers: {
+          "Content-Type": failure === "wrong type" ? "application/json" : "audio/mpeg",
+          ...(failure === "oversize" ? { "Content-Length": "18000000" } : {}),
+        } }
+      );
+      try {
+        expect((await request("/api/ai/speech", paid)).status).toBe(502);
+        expect((await request("/api/ai/speech", paid)).status).toBe(502);
+        expect(providerCalls).toBe(calls + 1);
+        expect(balance()).toBe(before);
+        expect(count()).toBe(initial);
+      } finally {
+        soundResponse = undefined;
+      }
+    }
+  );
+  it.each(["audio/mpeg", "audio/mp3", "Audio/MPEG; charset=binary",
+    "audio/x-mp3", "application/octet-stream", ""])(
+    "keeps one valid rollback MP3 under %s across replay",
+    async type => {
+      const before = balance(), calls = providerCalls;
+      const paid = payload("speech", crypto.randomUUID());
+      soundResponse = () => new Response(soundBytes.slice(),
+        type ? { headers: { "Content-Type": type } } : {});
+      try {
+        const first = await request("/api/ai/speech", paid);
+        expect(first.status).toBe(201);
+        const result = await first.json();
+        expect(result).toMatchObject({ asset: { contentType: "audio/mpeg" } });
+        expect(await (await request("/api/ai/speech", paid)).json()).toEqual(result);
+        expect(providerCalls).toBe(calls + 1);
+        expect(balance()).toBe(before - cost("speech"));
+      } finally {
+        soundResponse = undefined;
+      }
+    }
+  );
   it.each(["previous","owner"])("bills Scribe from measured PCM duration and preserves actual word timestamps (%s)", async phase => {
     const previous=env.REEL_MODEL_ROLLOUT;
     env.REEL_MODEL_ROLLOUT=phase;

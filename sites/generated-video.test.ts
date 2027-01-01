@@ -33,8 +33,40 @@ describe("checking a generated MP4 as it is signed", () => {
     expect(new Uint8Array(await consume(source(file, 3), file.length))).toEqual(file);
   });
 
+  it.each([1, 23, 8192])("rejects empty pictures with intact interleaved audio in %i-byte reads", async size => {
+    // This fixture alternates video and audio chunks in one mdat.
+    const file = Buffer.from(testVideo);
+    const picture = file.indexOf("stco"), audio = file.lastIndexOf("stco");
+    const count = file.readUInt32BE(picture + 8);
+    expect(count).toBe(file.readUInt32BE(audio + 8));
+    for (let i = 0; i < count; i++) {
+      const start = file.readUInt32BE(picture + 12 + i * 4);
+      const end = file.readUInt32BE(audio + 12 + i * 4);
+      expect(start).toBeLessThan(end);
+      file.fill(0, start, end);
+    }
+    expect(file.subarray(file.indexOf("mdat") + 4).some(Boolean)).toBe(true);
+    const input = source(file, size);
+    await expect(consume(input)).rejects.toBeInstanceOf(VideoDeliveryMismatch);
+    expect(input.locked).toBe(false);
+  });
+
+  it("counts actual picture coverage and ignores unreferenced zero padding", async () => {
+    const padded = Buffer.concat([testVideo, Buffer.alloc(8192)]);
+    const box = testVideo.length;
+    padded.writeUInt32BE(8192, box);
+    padded.write("mdat", box + 4);
+    expect(new Uint8Array(await consume(source(padded), padded.length))).toEqual(new Uint8Array(padded));
+    const first = padded.indexOf("stco");
+    padded.fill(0, padded.readUInt32BE(first + 20), padded.readUInt32BE(first + 52));
+    await expect(consume(source(padded), padded.length)).rejects.toBeInstanceOf(VideoDeliveryMismatch);
+  });
+
   it.each([
     ["no picture", "vide", 0, 0],
+    ["no AVC decoder setup", "avcC", 0, 0x66726565],
+    ["empty AVC decoder setup", "avcC", 4, 0],
+    ["truncated AVC sequence parameter set", "avcC", 10, 0xffff0000],
     ["empty edit", "elst", 16, 0xffffffff],
     ["oversized edit table", "elst", 8, 0xffffffff],
     ["sample outside mdat", "stco", 12, 1],
@@ -53,6 +85,21 @@ describe("checking a generated MP4 as it is signed", () => {
     const input = source(bytes);
     await expect(consume(input)).rejects.toBeInstanceOf(VideoDeliveryMismatch);
     expect(input.locked).toBe(false);
+  });
+
+  it("requires the parameter sets for avc1 while allowing avc3 in-band sets", async () => {
+    const bytes = testVideo.slice();
+    const data = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.length);
+    const setup = data.indexOf("avcC") + 4;
+    const codec = data.lastIndexOf("avc1", setup);
+    expect(codec).toBeGreaterThan(0);
+    bytes[setup + 5] = 224;
+    bytes[setup + 6] = 0;
+    await expect(consume(source(bytes))).rejects.toBeInstanceOf(VideoDeliveryMismatch);
+    data.write("avc3", codec, "ascii");
+    expect(new Uint8Array(await consume(source(bytes)))).toEqual(bytes);
+    bytes[setup + 4] = 254;
+    await expect(consume(source(bytes))).rejects.toBeInstanceOf(VideoDeliveryMismatch);
   });
 
   it.each([

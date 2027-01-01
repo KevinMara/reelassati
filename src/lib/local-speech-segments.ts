@@ -89,6 +89,34 @@ export function localSpeechSegments(
     throw new Error(
       "The local model returned unordered word timings. No paid fallback was started."
     );
+  // An entire cue of separate words piled onto one instant, another
+  // collapse at a distant tick, and a high fraction of missing durations
+  // cannot support timed captions or prose cuts. Count lexical boundaries,
+  // never punctuation or the attached pieces of an individual word.
+  let run = 0, collapsed = 0, tick = 0;
+  let firstPair: number | undefined, firstCue: number | undefined;
+  let repeated = false;
+  for (const word of measured) {
+    if (word.end !== word.start || joined.has(word) ||
+        !/^\p{L}[\p{L}\p{M}'’]*[.!?,…।]?$/u.test(word.text)) {
+      run = 0;
+      continue;
+    }
+    run = tick === word.start ? run + 1 : 1;
+    tick = word.start;
+    collapsed++;
+    if (run === 2) {
+      firstPair ??= tick;
+      if (firstCue !== undefined && tick - firstCue >= 1) repeated = true;
+    }
+    if (run === 7) {
+      firstCue ??= tick;
+      if (firstPair !== undefined && tick - firstPair >= 1) repeated = true;
+    }
+  }
+  if (repeated && collapsed * 5 >= measured.length)
+    throw new Error("The local speech model returned repeated collapsed word timings. No paid fallback was started.");
+
   // DTW can place several lexical tokens at the same measured instant. Retain
   // every token as one indivisible multiword entry with the adjacent measured
   // interval; never invent an internal boundary or emit a zero-length cut.
@@ -133,6 +161,16 @@ export function localSpeechSegments(
   const slots = [0];
   const faithfulSpacing = chunks.map(c => c.text).join("").trim() === output.text.trim();
   const number = /^[+\-−\p{Sc}]?\p{Nd}+(?:[.,٫٬．，]\p{Nd}+)*$/u;
+  // A recognizer can emit a single dotted word as several timed pieces.
+  // Never add a space or a caption break inside it when both the exact
+  // spelling and the touching clocks confirm attachment. No link inference.
+  const dotted = (head: string, part: string) => {
+    if (!part.startsWith(".") || head.length + part.length > 96) return false;
+    const label = /^[a-zA-Z][a-zA-Z0-9-]{0,61}[a-zA-Z0-9]$/;
+    return head.split(".").every(piece => label.test(piece)) &&
+      part.slice(1).replace(/[.,;:!?]$/u, "").split(".").every(piece =>
+        /^[a-z]/.test(piece) && label.test(piece));
+  };
   for (const [i, word] of timed.entries()) {
     const previous = words.at(-1);
     const attached = faithfulSpacing && joined.has(word);
@@ -141,6 +179,7 @@ export function localSpeechSegments(
       ((number.test(previous.text) &&
         (/^(?:[.,٫٬．，]\p{Nd}+)+[%٪％\p{Sc}]?[.,;:!?…。！？،؟]?$/u.test(word.text) ||
           (attached && /^[%٪％][.,;:!?…。！？،؟]?$/u.test(word.text)))) ||
+        (attached && dotted(previous.text, word.text)) ||
         (attached && previous.text.length + word.text.length <= 64 &&
           /^\p{L}[\p{L}\p{M}]*(?:[-‐‑]\p{L}[\p{L}\p{M}]*)*$/u.test(previous.text) &&
           /^[-‐‑]\p{L}[\p{L}\p{M}]*[.,;:!?…。！？،؟]?$/u.test(word.text)))
@@ -152,6 +191,10 @@ export function localSpeechSegments(
   }
   const newPhrase = (i: number) =>
     i === words.length || starts.has(words[i].start) || /[.!?]$/.test(words[i - 1].text);
+  const terminalNegative = (text: string) => {
+    const word = text.replace(/^[“‘"'«]+|[”’"'».,:;!?…]+$/gu, "");
+    return /^(?:no|not|none|never|neither|cannot|[a-z]+n['’]t|non|mai|nessun[ao]?|nulla|niente|neppure|nemmeno|neanche)$/i.test(word);
+  };
   for (let index = 0; index < words.length;) {
     let end = index + 1;
     while (
@@ -162,9 +205,12 @@ export function localSpeechSegments(
     )
       end++;
     // When the seven-word limit alone would leave a one-word flash, split
-    // the recovered phrase between two measured words instead.
+    // the recovered phrase between two measured words instead. Keep a
+    // terminal negation at its measured onset: moving it into that earlier
+    // line can reveal the opposite of what has been heard so far.
     if (starts.size && !newPhrase(end) && slots[end + 1] - slots[index] > 7 &&
-        newPhrase(end + 1) && words[end].end - words[end].start < 0.75)
+        newPhrase(end + 1) && words[end].end - words[end].start < 0.75 &&
+        !terminalNegative(words[end].text))
       end = index + Math.ceil((end - index) / 2);
     const group = words.slice(index, end);
     segments.push({

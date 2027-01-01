@@ -8,6 +8,7 @@ import { reportSpeechRows, savedSourceSpeech, withBoundedReview } from "@contrac
 import { needsMultilingualReview } from "@contracts/analyzer-speech";
 import { normalizeTranscriptWords } from "@contracts/transcript-timing";
 import { getTranscriptCutWords } from "./transcript-cuts";
+import { fitCaptionArea } from "./speech-caption-area";
 
 type Sources = Pick<WorkspaceDocument, "assets" | "projects" | "analyzerReports">;
 
@@ -32,6 +33,7 @@ export function captionsNeedListening(
 export interface SpeechCaptionDraft {
   scope: string;
   multilingualReview?: true;
+  belowPicture?: boolean;
   lines: TranscriptSegment[];
   checked: boolean;
 }
@@ -161,6 +163,12 @@ export function speechCaptionDraft(
     scope: JSON.stringify([
       project.id,
       project.duration,
+      project.frameRate,
+      project.aspectRatio,
+      project.captionStyle,
+      project.captionAppearance,
+      project.editStyleTemplate?.id,
+      project.referenceStyleBrief,
       project.clips,
       project.trackSettings,
       project.sourceReviews,
@@ -203,36 +211,51 @@ export function speechCaptionStatus(
   return "ready";
 }
 
-/** Recheck the latest canonical workspace inside the history mutation. A
- * user's display corrections never attest to the recognized source words. */
-export function applySpeechCaptions(
+/** A pending track is visible only in its matching editor. Never persist
+ * a preview or treat the user's spelling as verified source words. */
+export function previewSpeechCaptions(
   project: EditProject,
-  workspace: Sources,
-  draft: SpeechCaptionDraft,
-  makeId: () => string
+  current: SpeechCaptionDraft | undefined,
+  draft: SpeechCaptionDraft
 ): EditProject | undefined {
-  if (
-    !draft.checked ||
-    speechCaptionStatus(
-      project,
-      speechCaptionDraft(project, workspace),
-      draft
-    ) !== "ready"
-  )
-    return;
-  return {
+  if (!current || speechCaptionStatus(project, current, draft) !== "ready") return;
+  const originals = new Map(current.lines.map(row => [row.id, row]));
+  const preview = {
     ...project,
     transcriptProvenance: undefined,
     transcript: draft.lines.map(row => {
-      const words = normalizeTranscriptWords(row.text, row.words);
+      // Typing drops measured word positions as soon as the text no longer
+      // matches. Recover them after an exact revert of the same source span.
+      const source = originals.get(row.id);
+      const restored = source && source.sourceClipId === row.sourceClipId &&
+        source.start === row.start && source.end === row.end && source.text === row.text
+        ? source.words : undefined;
+      const words = normalizeTranscriptWords(row.text, row.words ?? restored);
       return {
         ...row,
-        id: makeId(),
         text: row.text.trim(),
         words: words?.every(w => w.start >= row.start && w.end <= row.end)
           ? words
           : undefined,
       };
     }),
+  };
+  return draft.belowPicture ? fitCaptionArea(preview) : preview;
+}
+
+/** Recheck the latest workspace inside the single history mutation, even
+ * if the words and picture were already previewed and approved. */
+export function applySpeechCaptions(
+  project: EditProject,
+  workspace: Sources,
+  draft: SpeechCaptionDraft,
+  makeId: () => string
+): EditProject | undefined {
+  if (!draft.checked) return;
+  const preview = previewSpeechCaptions(project, speechCaptionDraft(project, workspace), draft);
+  if (!preview) return;
+  return {
+    ...preview,
+    transcript: preview.transcript.map(row => ({ ...row, id: makeId() })),
   };
 }

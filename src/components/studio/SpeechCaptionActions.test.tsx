@@ -11,6 +11,7 @@ import {
   captionsNeedListening,
   speechCaptionDraft,
   speechCaptionStatus,
+  previewSpeechCaptions,
 } from "@/lib/speech-caption-draft";
 import { exportSrt } from "@/lib/subtitle-files";
 import { SpeechCaptionActions } from "./SpeechCaptionActions";
@@ -89,6 +90,111 @@ function example() {
 }
 
 describe("optional captions from saved speech", () => {
+  function tutorial() {
+    const { workspace, project } = example();
+    project.duration = 2;
+    project.clips = [{ ...project.clips[0], fit: "contain" }];
+    project.aspectRatio = "16:9";
+    const draft = speechCaptionDraft(project, workspace)!;
+    const show = () => previewSpeechCaptions(project, speechCaptionDraft(project, workspace), draft);
+    const apply = () => applySpeechCaptions(project, workspace, draft, () => "saved");
+    return { project, workspace, draft, apply, show };
+  }
+
+  it("shows draft words over the original picture before confirmation while save remains gated", () => {
+    const { project, draft, show, apply } = tutorial();
+    const before = structuredClone(project);
+    const original = show()!;
+    expect(original.clips).toBe(project.clips);
+    expect(original.transcript).toEqual(draft.lines);
+    expect(original.captionAppearance).toBeUndefined();
+    expect(apply()).toBeUndefined();
+    draft.lines[0].text = "  Look here.  ";
+    expect(show()!.transcript[0]).toMatchObject({ text: "Look here.", words: undefined });
+    expect(project).toEqual(before);
+    draft.checked = true;
+    expect(apply()!.transcript[0]).toEqual({ ...show()!.transcript[0], id: "saved" });
+    expect(project).toEqual(before);
+  });
+
+  it("recovers measured words only on a full revert of the same draft line", () => {
+    const { draft, show, apply } = tutorial();
+    const [row] = draft.lines;
+    const saved = structuredClone(row);
+    expect(saved.words?.length).toBeGreaterThan(0);
+    row.words = undefined;
+    row.text = "A replacement";
+    expect(show()!.transcript[0].words).toBeUndefined();
+    row.text = saved.text;
+    expect(show()!.transcript[0].words).toEqual(saved.words);
+    draft.checked = true;
+    expect(apply()!.transcript[0].words).toEqual(saved.words);
+    row.start = 0;
+    expect(show()!.transcript[0].words).toBeUndefined();
+    row.start = saved.start;
+    row.end += 0.1;
+    expect(show()!.transcript[0].words).toBeUndefined();
+    row.end = saved.end;
+    row.id = "different";
+    expect(apply()!.transcript[0].words).toBeUndefined();
+    expect(row.words).toBeUndefined();
+  });
+
+  it("fits one steady picture above a user-selected caption area without changing speech or time", () => {
+    const { project, draft, show, apply } = tutorial();
+    const before = structuredClone(project);
+    draft.belowPicture = true;
+    const preview = show()!;
+    const visual = preview.clips[0].visual!;
+    expect(visual.scale).toBeLessThan(1);
+    expect(visual.scale).toBeGreaterThanOrEqual(0.73);
+    expect(50 + visual.y - visual.scale * 50).toBeGreaterThanOrEqual(0);
+    expect(preview.clips[0]).toEqual({ ...project.clips[0], visual });
+    expect(preview.transcript).toEqual(draft.lines);
+    expect(preview.sourceSpeech).toBe(project.sourceSpeech);
+    expect(preview.captionAppearance).toMatchObject({ position: "bottom", fontId: "roboto-bold" });
+    expect(apply()).toBeUndefined();
+    draft.checked = true;
+    expect(apply()).toEqual({ ...preview, transcript: [{ ...preview.transcript[0], id: "saved" }] });
+    expect(project).toEqual(before);
+    draft.belowPicture = false;
+    expect(show()!.clips).toBe(project.clips);
+  });
+
+  it("rechecks the caption look, current source, exact layout and word boundaries", () => {
+    for (const change of [
+      { frameRate: 60 }, { aspectRatio: "9:16" }, { captionStyle: "classic" },
+      { captionAppearance: { position: "top" } },
+      { editStyleTemplate: { id: "manual" } },
+    ]) {
+      const { project, draft, show, apply } = tutorial();
+      draft.belowPicture = true;
+      draft.checked = true;
+      Object.assign(project, change);
+      expect(show()).toBeUndefined();
+      expect(apply()).toBeUndefined();
+    }
+    for (const delta of [
+      { locked: true }, { hidden: true }, { fit: "cover" }, { visual: {} },
+    ]) {
+      const { project, draft, show, apply } = tutorial();
+      draft.belowPicture = true;
+      draft.checked = true;
+      Object.assign(project.clips[0], delta);
+      expect(show()).toBeUndefined();
+      expect(apply()).toBeUndefined();
+    }
+    for (const text of ["", "one\ntwo\nthree", "x".repeat(90), "日本語"]) {
+      const { draft, show, apply } = tutorial();
+      draft.lines[0].text = text;
+      draft.belowPicture = true;
+      draft.checked = true;
+      expect(show()).toBeUndefined();
+      expect(apply()).toBeUndefined();
+      draft.belowPicture = false;
+      if (text) expect(show()!.transcript[0].text).toBe(text);
+    }
+  });
   it("warns only for included, unreviewed multilingual words and never approves the source", () => {
     const { project, workspace, draft } = example();
     expect(draft.multilingualReview).toBeUndefined();
@@ -238,7 +344,7 @@ describe("optional captions from saved speech", () => {
 
   it("separates download, explicit display consent and cancel on the review panel", () => {
     const { draft } = example();
-    const panel = (status: ReturnType<typeof speechCaptionStatus>) =>
+    const panel = (status: ReturnType<typeof speechCaptionStatus> | "overflow") =>
       renderToStaticMarkup(
         <SpeechCaptionActions
           draft={draft}
@@ -247,6 +353,7 @@ describe("optional captions from saved speech", () => {
           busy={false}
           onCancel={vi.fn()}
           onSave={vi.fn()}
+          onRemoveFit={vi.fn()}
           onCheck={vi.fn()}
         />
       );
@@ -258,6 +365,10 @@ describe("optional captions from saved speech", () => {
     expect(panel("protected")).not.toContain("Add captions to video");
     expect(panel("invalid")).not.toContain("Download SRT");
     expect(panel("stale")).not.toContain("Add captions to video");
+    expect(panel("overflow")).not.toContain("Add captions to video");
+    expect(panel("overflow")).toContain("These captions don’t fit below the picture.");
+    expect(panel("overflow")).toContain("Fit the picture above the captions");
+    expect(panel("overflow")).toContain("Download SRT");
   });
 
   it("loads the draft and consent copy for every editor language", () => {

@@ -3086,6 +3086,96 @@ describe("foreground K3 auto-edit planning", () => {
       assessments:[{id:"recommendation-1",note:"Reframe only when the hand carries the prop."}],
       highlights:[{format:"general",opening:1.75,payoff:17,reason:"The same hand performs both steps."}],
     };
+    it.each(["analyzer", "shortlist", "failed", "both", "last-credits", "replaced-bytes", "different-focus", "different-platform"])(
+      "protects a matching foreground report before purchasing the review twice (%s)", async scenario => {
+        const { analysisCheckpoint } = await import("../contracts/analyzer-checkpoint");
+        const ws = async () => (await (await request("/api/workspace")).json()).workspace as WorkspaceDocument;
+        const initial = await ws(), before = balance(), calls = providerCalls.length;
+        const source = initial.assets.find(a => a.id === "source")!;
+        const original = env.BUCKET.get, previous = env.REEL_MODEL_ROLLOUT;
+        const key = "owner@example.com", initialBytes = objects.get("source")!;
+        const sourceRevision = () => objects.get("source") === initialBytes ? '"v1"' : '"v2"';
+        const low = scenario === "last-credits";
+        const funds = sqlite.prepare("UPDATE credit_accounts SET included_balance=? WHERE owner_email=?");
+        const initialFunds = sqlite.prepare("SELECT included_balance FROM credit_accounts WHERE owner_email=?")
+          .get(key) as { included_balance: number };
+        const reports = () => request("/api/ai/analyze", packet());
+        const packet = (prior?: string, platform = "instagram", focus = "Check the framing") => ({
+          requestId: crypto.randomUUID(), checkpoint: analysisCheckpoint(source, platform, prior, crypto.randomUUID()),
+          language: "en", platform, focus, assetId: source.id, extractStyle: false,
+          schemaVersion: VIDEO_ANALYSIS_SCHEMA_VERSION, sourceRightsConfirmed: true, acceptedCredits: 10,
+          reviewPurpose: scenario === "shortlist" ? "shortlist" : "analyzer",
+        });
+        let fail = scenario === "failed";
+        const gate = foregroundGate();
+        try {
+          env.REEL_MODEL_ROLLOUT = "owner";
+          env.BUCKET.get = async (...args) => {
+            const row = await original(...args);
+            return row && { ...row, httpEtag: sourceRevision() };
+          };
+          if (low) funds.run(10, key);
+          const start = balance();
+          providerOutputFactory = p => p.model === "google/gemini-4-neon" ? (fail ? {} : advice) : videoAnalysisOutput();
+          const first = reports();
+          const together = scenario === "both" || low;
+          const parallel = together ? reports() : undefined;
+          await gate.entered;
+          providerGate = undefined;
+          const distinct = scenario.startsWith("different-");
+          const replaced = scenario === "replaced-bytes";
+          let other: Response | undefined;
+          if (replaced) {
+            const copy = initialBytes.slice();
+            copy[copy.length - 1] ^= 1;
+            objects.set("source", copy);
+          } else if (!parallel) {
+            other = await request("/api/ai/analyze", packet(undefined,
+              scenario === "different-platform" ? "youtube" : "instagram",
+              scenario === "different-focus" ? "Check the ending" : undefined));
+          }
+          await gate.close();
+          const a = await first, b = parallel ? await parallel : other;
+          if (replaced) {
+            expect(a.status).toBe(409);
+            expect((await a.json()).creditReceipt).toMatchObject({ status: "released", credits: 0 });
+            expect(balance()).toBe(start);
+            expect((await ws()).analyzerReports ?? []).toHaveLength(0);
+          } else if (distinct) {
+            expect(b!.status).toBe(200);
+            expect(providerCalls.length - calls).toBe(4);
+            expect(start - balance()).toBe(scenario === "different-platform" ? 20 : 10);
+          } else {
+            const [winning, duplicate] = together && a.status === 409 ? [b!, a] : [a, b!];
+            expect(duplicate.status).toBe(409);
+            expect(await duplicate.json()).toMatchObject({ requestInProgress: true });
+            expect(winning.status).toBe(fail ? 422 : 200);
+            expect(start - balance()).toBe(fail ? 0 : 10);
+            expect(providerCalls.length - calls).toBe(2);
+            const saved = (await ws()).analyzerReports ?? [];
+            expect(saved.length).toBe(fail ? 0 : 1);
+            if (!low) {
+              fail = false;
+              const retry = await request("/api/ai/analyze", packet(saved[0]?.result.provenance.recordId));
+              expect(retry.status).toBe(200);
+              expect((await retry.json()).creditReceipt).toMatchObject({ status: "settled", credits: 10 });
+              expect(providerCalls.length - calls).toBe(4);
+            }
+          }
+        } finally {
+          await gate.close();
+          env.BUCKET.get = original;
+          env.REEL_MODEL_ROLLOUT = previous;
+          providerOutputFactory = undefined;
+          objects.set("source", initialBytes);
+          if (low) {
+            funds.run(initialFunds.included_balance, key);
+            expect(balance()).toBe(before);
+          }
+          const restored = await request("/api/workspace", { workspace: { ...initial, revision: (await ws()).revision } }, key, "PUT");
+          expect(restored.status).toBe(200);
+        }
+      });
     it.each(["lost-response","stale-quote","unrelated-edit","replaced","canceled","commit-failed","replaced-file"])(
       "files a paid Analyzer review together with its debit or releases the hold (%s)", async scenario => {
         const {analysisCheckpoint}=await import("../contracts/analyzer-checkpoint");

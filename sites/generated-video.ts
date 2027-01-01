@@ -19,6 +19,28 @@ type Span = { start: number; end: number };
 type Box = Span & { type: string };
 type Order = Record<string, unknown>;
 
+// A movie can advance its audio clock with no usable picture. AVC samples
+// need a length prefix description and, for avc1, out-of-band parameter sets.
+// Check the small existing metadata view without buffering any media bytes.
+function checkAvcSetup(bytes: Uint8Array, setup: Box, inBand: boolean) {
+  const { start, end } = setup;
+  requireMatch(bytes[start] === 1 && (bytes[start + 4] & 3) !== 2);
+  let at = start + 6;
+  function sets(count: number, kind: number) {
+    requireMatch(inBand || count > 0);
+    for (let i = 0; i < count; i++) {
+      requireMatch(at + 2 <= end);
+      const length = bytes[at] * 256 + bytes[at + 1];
+      at += 2;
+      requireMatch(length >= 2 && at + length <= end && (bytes[at] & 0x9f) === kind);
+      at += length;
+    }
+  }
+  sets(bytes[start + 5] & 31, 7);
+  requireMatch(at < end);
+  sets(bytes[at++], 8);
+}
+
 // Merge repeated regions before intersecting the edit list with samples in
 // presentation order. An empty edit, a repeated clip or a span beyond the
 // last frame must not inflate the duration of a paid picture or audio track.
@@ -43,10 +65,48 @@ function backedTicks(edits: Span[], samples: Span[]) {
   return covered;
 }
 
+// Compressed pictures (including black frames) need coded bytes. Keep only
+// offsets of long zero runs as mdat streams past; moov may arrive last.
+function emptyPictureRanges() {
+  const runs: Span[] = [];
+  let start = -1;
+  const minimum = 16;
+  function finish(end: number) {
+    if (start >= 0 && end - start >= minimum) {
+      requireMatch(runs.length < 16384);
+      runs.push({ start, end });
+    }
+    start = -1;
+  }
+  function inspect(chunk: Uint8Array, from: number, take: number, pos: number, last: boolean) {
+    const limit = from + take;
+    for (let i = from; i < limit; i++) {
+      // One nonzero byte at the end rules out every full run in this block.
+      if (start < 0 && i + minimum <= limit && chunk[i + minimum - 1]) {
+        i += minimum - 1;
+      } else if (chunk[i]) {
+        if (start >= 0) finish(pos + i - from);
+      } else if (start < 0) start = pos + i - from;
+    }
+    if (last) finish(pos + take);
+  }
+  function empty(from: number, end: number) {
+    let lo = 0, hi = runs.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1, run = runs[mid];
+      if (run.end <= from) lo = mid + 1;
+      else if (run.start > from) hi = mid;
+      else return run.end >= end;
+    }
+    return false;
+  }
+  return { inspect, empty };
+}
+
 // Parse ordinary self-contained MP4s, including tail moov, extended sizes,
 // edits, rotated pictures, variable sample durations and interleaved tracks.
 // These are container checks. They do not decode a frame or infer audibility.
-function verifyMovie(bytes: Uint8Array, data: Span[], order: Order) {
+function verifyMovie(bytes: Uint8Array, data: Span[], order: Order, empty: (start: number, end: number) => boolean) {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
   const number = (at: number, wide = false) => {
     const n = wide ? Number(view.getBigUint64(at)) : view.getUint32(at);
@@ -150,6 +210,8 @@ function verifyMovie(bytes: Uint8Array, data: Span[], order: Order) {
       const edge = order.resolution === "1080p" ? 1080 : order.resolution === "720p" ? 720 : 0;
       requireMatch(edge);
       const options = boxes(entry, 78);
+      if (entry.type === "avc1" || entry.type === "avc3")
+        checkAvcSetup(bytes, one(options, "avcC", 7), entry.type === "avc3");
       const aspect = options.some(b => b.type === "pasp") ? one(options, "pasp", 8) : undefined;
       const pixel = aspect ? number(aspect.start) / number(aspect.start + 4) : 1;
       const [a, b, c, d] = [0, 4, 12, 16].map(k => view.getInt32(matrix + k) / 65536);
@@ -214,8 +276,6 @@ function verifyMovie(bytes: Uint8Array, data: Span[], order: Order) {
       }
     }
     requireMatch(count === sizes.n && Math.abs(durationTicks / time.scale - time.seconds) <= tolerance);
-    const backed = backedTicks(windows, spans) / time.scale;
-    requireMatch(Math.max(total, duration, head.seconds, wanted) - backed <= tolerance);
     const wide = samples.some(b => b.type === "co64");
     requireMatch(!wide || !samples.some(b => b.type === "stco"));
     const offsets = table(wide ? "co64" : "stco", wide ? 8 : 4);
@@ -231,6 +291,9 @@ function verifyMovie(bytes: Uint8Array, data: Span[], order: Order) {
       for (let j = 0; j < n; j++) {
         const length = fixed || number(sizes.at(sample));
         requireMatch(length);
+        // Check the referenced picture itself. Audio, padding and packets
+        // outside the presented edits cannot supply missing picture time.
+        if (picture && empty(end, end + length)) spans[sample].end = spans[sample].start;
         end += length;
         sample++;
       }
@@ -238,27 +301,31 @@ function verifyMovie(bytes: Uint8Array, data: Span[], order: Order) {
       chunks.push({ start, end });
     }
     requireMatch(run + 1 === runs.n && sample === sizes.n);
+    const backed = backedTicks(windows, spans) / time.scale;
+    requireMatch(Math.max(total, duration, head.seconds, wanted) - backed <= tolerance);
   }
   requireMatch(videos === 1 && !!sounds === order.generateAudio);
   chunks.sort((a, b) => a.start - b.start);
   requireMatch(chunks.every((span, i) => !i || span.start >= chunks[i-1].end));
 }
 
-/** Forward unmodified bytes on demand. Retain at most one bounded metadata
- * box, even if a large mdat precedes it and a header spans many reads. */
+/** Forward unmodified bytes on demand. Retain one bounded metadata box
+ * and bounded offsets only, even when a large mdat precedes moov. */
 export function checkedGeneratedVideo(body: ReadableStream<Uint8Array>, size: number, order: Order) {
   const reader = body.getReader();
   const header = new Uint8Array(16);
   const view = new DataView(header.buffer);
   const data: Span[] = [];
+  const pictures = emptyPictureRanges();
   let pos = 0, buffered = 0, remaining = 0, count = 0;
-  let movie: Uint8Array | undefined, collecting = false;
+  let movie: Uint8Array | undefined, collecting = false, media = false;
   function feed(chunk: Uint8Array) {
     let i = 0;
     while (i < chunk.length) {
       if (remaining) {
         const take = Math.min(remaining, chunk.length - i);
         if (collecting) movie!.set(chunk.subarray(i, i + take), movie!.length - remaining);
+        if (media) pictures.inspect(chunk, i, take, pos, take === remaining);
         remaining -= take;
         pos += take;
         i += take;
@@ -278,7 +345,8 @@ export function checkedGeneratedVideo(body: ReadableStream<Uint8Array>, size: nu
         requireMatch(!movie && remaining > 0 && remaining <= 2 * 1024 * 1024);
         movie = new Uint8Array(remaining);
       }
-      if (name === "mdat" && remaining) data.push({ start: pos, end: pos + remaining });
+      media = name === "mdat";
+      if (media && remaining) data.push({ start: pos, end: pos + remaining });
     }
   }
   return new ReadableStream<Uint8Array>({
@@ -291,7 +359,7 @@ export function checkedGeneratedVideo(body: ReadableStream<Uint8Array>, size: nu
           return;
         }
         requireMatch(movie && data.length && pos === size && !remaining && !buffered);
-        verifyMovie(movie, data, order);
+        verifyMovie(movie, data, order, pictures.empty);
         reader.releaseLock();
         controller.close();
       } catch (cause) {

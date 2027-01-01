@@ -12,7 +12,33 @@ const crcTable = Uint32Array.from({ length: 256 }, (_, value) => {
 const validSize = (w: number, h: number) =>
   w > 0 && h > 0 && w * h <= 50_000_000;
 
-function stillPng(bytes: Uint8Array) {
+type InspectExif = (start: number, end: number, late: boolean) => void;
+
+// Only the primary TIFF directory controls display orientation. Do not follow
+// thumbnail pointers or read outside this APP1 segment / eXIf chunk.
+function orientation(bytes: Uint8Array, start: number, end: number) {
+  if (end - start < 8) return;
+  const view = new DataView(bytes.buffer, bytes.byteOffset + start, end - start);
+  const order = view.getUint16(0);
+  const little = order === 0x4949;
+  if ((!little && order !== 0x4d4d) || view.getUint16(2, little) !== 42) return;
+  const directory = view.getUint32(4, little);
+  if (directory < 8 || directory + 2 > view.byteLength) return;
+  const count = view.getUint16(directory, little);
+  const limit = directory + 2 + count * 12;
+  if (limit > view.byteLength) return;
+  let value: number | undefined;
+  for (let at = directory + 2; at < limit; at += 12) {
+    if (view.getUint16(at, little) !== 0x0112) continue;
+    if (value !== undefined || view.getUint16(at + 2, little) !== 3 ||
+        view.getUint32(at + 4, little) !== 1) return;
+    value = view.getUint16(at + 8, little);
+    if (value < 1 || value > 8) return;
+  }
+  return value ?? 1;
+}
+
+function stillPng(bytes: Uint8Array, inspect?: InspectExif) {
   if (!pngMagic.every((v, i) => bytes[i] === v)) return false;
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
   let pixelBytes = 0;
@@ -71,6 +97,7 @@ function stillPng(bytes: Uint8Array) {
         [0x6163544c, 0x6663544c, 0x66644154].includes(type)
       )
         return false;
+      if (type === 0x65584966) inspect?.(start + 8, end - 4, pixelBytes > 0);
       pixelsEnded ||= pixelBytes > 0;
     }
     let crc = 0xffffffff;
@@ -84,7 +111,7 @@ function stillPng(bytes: Uint8Array) {
   return false;
 }
 
-export function jpegLayout(bytes: Uint8Array) {
+export function jpegLayout(bytes: Uint8Array, inspect?: InspectExif) {
   if (bytes[0] !== 0xff || bytes[1] !== 0xd8) return;
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
   let frame: { width: number; height: number } | undefined;
@@ -109,6 +136,8 @@ export function jpegLayout(bytes: Uint8Array) {
     if (tag === 0xdb && length >= 67) quantization = true;
     if (tag === 0xc4 && length >= 20) huffman = true;
     if (tag === 0xfe && !scan) comments.push([start, end]);
+    if (tag === 0xe1 && length >= 8 && view.getUint32(pos + 2) === 0x45786966 &&
+        view.getUint16(pos + 6) === 0) inspect?.(pos + 8, end, !!scan);
     if (tag === 0xc0 || tag === 0xc1 || tag === 0xc2) {
       if (
         frame ||
@@ -150,25 +179,32 @@ export function jpegLayout(bytes: Uint8Array) {
 }
 
 export function imageDescription(bytes: Uint8Array) {
-  if (stillPng(bytes)) {
+  let seen = false;
+  let axes: number | undefined = 1;
+  const inspect: InspectExif = (start, end, late) => {
+    // Some readers freeze dimensions when pixels begin. Do not charge for
+    // an ambiguous canvas if metadata arrives later or more than once.
+    axes = seen || late ? undefined : orientation(bytes, start, end);
+    seen = true;
+  };
+  const display = (type: "image/png" | "image/jpeg", width: number, height: number) =>
+    !axes ? undefined : axes >= 5
+      ? { type, width: height, height: width }
+      : { type, width, height };
+  if (stillPng(bytes, inspect)) {
+    // Browsers apply PNG eXIf transforms, but the bundled exporter uses the
+    // encoded pixels. Only settle generated PNGs that agree in both places.
+    if (axes !== 1) return;
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-    return {
-      type: "image/png" as const,
-      width: view.getUint32(16),
-      height: view.getUint32(20),
-    };
+    return display("image/png", view.getUint32(16), view.getUint32(20));
   }
-  const jpeg = jpegLayout(bytes);
-  if (jpeg)
-    return {
-      type: "image/jpeg" as const,
-      width: jpeg.width,
-      height: jpeg.height,
-    };
+  const jpeg = jpegLayout(bytes, inspect);
+  if (jpeg) return display("image/jpeg", jpeg.width, jpeg.height);
 }
 
 export function imageContainer(bytes: Uint8Array) {
-  return imageDescription(bytes)?.type;
+  // An existing source is not an order for a particular output canvas.
+  return stillPng(bytes) ? "image/png" : jpegLayout(bytes) ? "image/jpeg" : undefined;
 }
 
 /** Some models use a long-edge resolution, others use an area bucket.

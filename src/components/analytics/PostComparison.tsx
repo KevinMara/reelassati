@@ -7,12 +7,13 @@ import {
   type CohortReport,
 } from "@contracts/post-outcomes";
 import type { SocialPostMetrics } from "@contracts/social-analytics";
-import { useContext, useState, useRef } from "react";
+import { useContext, useLayoutEffect, useState, useRef } from "react";
 import { Link, useLocation, useSearchParams } from "react-router-dom";
 import { editorialExperiment } from "@contracts/editorial-experiments";
 import { getUiLocale, useUiText } from "@/lib/i18n/ui";
 import { StudioSelect } from "@/components/ui/studio-select";
 import {
+  EarlierWeakResult,
   ExperimentEvidence,
   ExperimentNote,
   ExperimentTitle,
@@ -84,41 +85,52 @@ export function PostComparison({
 }) {
   const ui = useUiText();
   const locale = getUiLocale();
-  const [report, setReport] = useState<CohortReport>();
+  const [loaded, setLoaded] = useState<{ report: CohortReport; entry: string }>();
   const [invalid, setInvalid] = useState(false);
   const [index, setIndex] = useState(0);
   const [reading, setReading] = useState(false);
   const input = useRef<HTMLInputElement>(null);
-  const comparison = report?.comparisons[index];
   const [params] = useSearchParams();
   const session = useContext(ComparisonSession);
   const links = useComparisonLinks();
   const location = useLocation();
+  const report = loaded?.entry === location.key ? loaded.report : undefined;
+  const comparison = report?.comparisons[index];
   const [includeOutcome, setIncludeOutcome] = useState(
     () => session?.included(location) ?? true
   );
   const [dismissed, setDismissed] = useState(false);
   const incoming = coach
-    ? editorialExperiment(params.get("experiment"))
+    ? session?.coachExperiment(location) ?? editorialExperiment(params.get("experiment"))
     : undefined;
   const carried = useComparisonResult(incoming);
   const experiment = comparison?.experiment ?? incoming ?? "opening";
   const selected = comparison ? comparisonOutcome(comparison) : carried;
   const outcome = includeOutcome ? selected : undefined;
 
+  useLayoutEffect(() => {
+    if (!coach || !comparison || !session) return;
+    const signals = comparisonOutcome(comparison);
+    if (signals) session.selectInCoach(location, signals, includeOutcome);
+    else session.clear();
+  }, [coach, comparison, session, location, includeOutcome]);
+
   async function load(file: File) {
     session?.clear();
     setDismissed(false);
     setReading(true);
     setInvalid(false);
-    setReport(undefined);
+    setLoaded(undefined);
+    // Permission to compare a file locally does not include sending any
+    // result to the next brief. Every fresh import starts unchecked.
+    setIncludeOutcome(false);
     try {
       const result =
         file.size <= MAX_COHORT_BYTES
           ? comparePostOutcomes(await file.text())
           : undefined;
       setIndex(0);
-      setReport(result);
+      setLoaded(result && { report: result, entry: location.key });
       setInvalid(!result);
     } catch {
       setInvalid(true);
@@ -179,7 +191,7 @@ export function PostComparison({
               className="text-xs text-primary hover:underline"
               onClick={() => {
                 session?.clear();
-                setReport(undefined);
+                setLoaded(undefined);
                 setInvalid(false);
                 setIndex(0);
               }}
@@ -222,7 +234,11 @@ export function PostComparison({
           <>
             <StudioSelect
               value={index}
-              onChange={event => setIndex(Number(event.target.value))}
+              onChange={event => {
+                const next = Number(event.target.value);
+                if (next !== index) setIncludeOutcome(false);
+                setIndex(next);
+              }}
               aria-label={ui("Post")}
               className="w-full min-w-0 max-w-full rounded-lg border border-border bg-background p-2 text-xs"
             >
@@ -270,6 +286,7 @@ export function PostComparison({
             </p>
             {!outcome && (
               <p className="text-xs text-muted-foreground">
+                <EarlierWeakResult outcome={selected} />
                 {ui("Differences suggest a test. They do not prove a cause.")}
               </p>
             )}

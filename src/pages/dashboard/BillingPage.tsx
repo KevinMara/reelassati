@@ -30,6 +30,7 @@ import {
   PLAN_NAME_BY_ID,
   isBillingCycle,
   isPlanId,
+  type BillingActivityItem,
   type BillingCycle,
   type BillingSummary,
   type CreditTopUpId,
@@ -62,6 +63,29 @@ function formatDate(value: string | null, locale: string): string {
 
 function actionLabel(category: string): string {
   return BILLING_OPERATION_LABELS[category] || category.replace(/-/g, " ");
+}
+
+export function CreditActivityAmount({
+  amount,
+  status,
+}: Pick<BillingActivityItem, "amount" | "status">) {
+  const ui = useUiText();
+  const released = amount < 0 && status === "released";
+  const reserved = amount < 0 && status === "reserved";
+  const pendingOrReleased = released || reserved;
+  return (
+    <span className="inline-flex max-w-[50%] shrink-0 flex-wrap items-baseline justify-end gap-x-1.5 text-end text-xs font-medium">
+      {pendingOrReleased && (
+        <span>{released ? ui("No charge") : ui("On hold")}</span>
+      )}
+      <span
+        className={`font-mono ${amount >= 0 ? "text-emerald-500" : released ? "text-foreground/70 line-through" : "text-foreground"}`}
+      >
+        {amount > 0 ? "+" : ""}
+        {(pendingOrReleased ? -amount : amount).toLocaleString(getUiLocale())}
+      </span>
+    </span>
+  );
 }
 
 export default function BillingPage() {
@@ -666,12 +690,7 @@ export default function BillingPage() {
                       · {formatDate(item.createdAt, locale)}
                     </p>
                   </div>
-                  <span
-                    className={`font-mono text-xs font-medium ${item.amount >= 0 ? "text-emerald-500" : item.status === "released" ? "text-foreground/70 line-through" : "text-foreground"}`}
-                  >
-                    {item.amount > 0 ? "+" : ""}
-                    {item.amount.toLocaleString(getUiLocale())}
-                  </span>
+                  <CreditActivityAmount amount={item.amount} status={item.status} />
                 </div>
               ))
             ) : (

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as catalogEvidenceModule from "./catalog-visual-evidence";
 import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import {
   extractTextProvenanceToken,
   withoutTextProvenanceMarker,
@@ -564,7 +565,9 @@ const authHeaders = {
   "oai-authenticated-user-email": "creator@example.com",
 };
 const signingKey = "test-only-provenance-signing-key-32-characters";
-const rawMp3 = new Uint8Array([0xff, 0xfb, 0x90, 0x64, 1, 2, 3, 4]);
+const rawMp3 = new Uint8Array(
+  readFileSync(new URL("./__fixtures__/music-mp3-vbr.mp3", import.meta.url))
+);
 
 describe("stock persistence and strict local speech", () => {
   it("saves, replays and reopens a multibyte workspace larger than a D1 row", async () => {

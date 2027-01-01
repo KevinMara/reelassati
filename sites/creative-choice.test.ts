@@ -332,6 +332,84 @@ describe("independent creative anchors on a composite shot", () => {
     protect: "Both entrances",
     audience: "Visitors",
   };
+  it("binds motion only to the same continuously supplied visit and the chosen treatment", () => {
+    const proposed = {
+      ...answer,
+      a: {
+        ...a,
+        opening: { ...a.opening, hold: [11.1, 11.9] },
+        payoff: { ...a.payoff, hold: [13, 14] },
+      },
+    };
+    let receipt: unknown;
+    const direct = readCreativeChoice(proposed, [scene], windows, pass => {
+      receipt = pass;
+    });
+    expect(direct.treatment.opening).toMatchObject({ hold: [11.1, 11.9] });
+    expect(direct.treatment.payoff).not.toHaveProperty("hold");
+    expect(receipt).toMatchObject({
+      a: {
+        opening: { hold: [11.1, 11.9], sourceTime: 2.5, basis: "original" },
+        payoff: { basis: "still", sourceTime: 18.75 },
+      },
+    });
+    const copied = directionWindows(
+      [scene],
+      [
+        sources[0],
+        {
+          assetId: "lift",
+          input: "indirect",
+          reviewCopy: { clocks: "browser", fps: 12, audio: false },
+        },
+      ]
+    );
+    const result = readCreativeChoice(proposed, [scene], copied, pass => {
+      receipt = pass;
+    });
+    expect(result.treatment.payoff).toMatchObject({ hold: [13, 14] });
+    expect(receipt).toMatchObject({
+      a: { payoff: { hold: [13, 14], basis: "copy", sourceTime: 18.75 } },
+    });
+    const other = readCreativeChoice(
+      { ...proposed, choice: "b" },
+      [scene],
+      copied
+    );
+    expect(other.treatment.opening).not.toHaveProperty("hold");
+    expect(other.treatment.payoff).not.toHaveProperty("hold");
+  });
+  it("does not widen the instant from malformed, out-of-scene, or legacy intervals", () => {
+    for (const hold of [
+      undefined,
+      [],
+      [11, 11.5],
+      [11.51, 12],
+      [10, 12],
+      [11, 15.01],
+      "11,12",
+      [11, "12"],
+      [11, 12, 13],
+      [11, NaN],
+      [11, Infinity],
+      [null, 12],
+    ]) {
+      const proposed = {
+        ...answer,
+        a: { ...a, opening: { ...a.opening, hold } },
+      };
+      const r = readCreativeChoice(proposed, [scene], windows);
+      expect(r.treatment.opening).toEqual(a.opening);
+    }
+    const withoutMedia = readCreativeChoice(
+      {
+        ...answer,
+        a: { ...a, opening: { ...a.opening, hold: [11, 14] } },
+      },
+      [scene]
+    );
+    expect(withoutMedia.treatment.opening).toEqual(a.opening);
+  });
   it("does not grant every layer the coverage of the bed", () => {
     expect(windows).toHaveLength(2);
     for (const delta of [

@@ -52,8 +52,10 @@ import {
   mergeCaptions,
 } from "@/lib/caption-editing";
 import { SpeechCaptionActions } from "@/components/studio/SpeechCaptionActions";
+import { fitCaptionArea } from "@/lib/speech-caption-area";
 import {
   applySpeechCaptions,
+  previewSpeechCaptions,
   captionListeningContext,
   captionsNeedListening,
   speechCaptionDraft,
@@ -461,6 +463,8 @@ export default function EditorPage() {
   }>();
   const [reviewScope, setReviewScope] = useState<string>();
   const [speechDraft, setSpeechDraft] = useState<SpeechCaptionDraft>();
+  const [captionDecision, setCaptionDecision] = useState<"export" | "style">();
+  const captionReview = useRef<HTMLDivElement>(null);
   const captionCursors = useRef<Record<string, number>>({});
   const [pendingTitle, setPendingTitle] = useState<{ projectId: string; value: string } | null>(null);
   const titleDraft = pendingTitle && pendingTitle.projectId === selectedProjectId ? pendingTitle.value : null;
@@ -527,6 +531,16 @@ export default function EditorPage() {
       : undefined,
     [project, leftTool, transcriptDraft.length, lines, workspace]
   );
+  const speechPreview = useMemo(() => {
+    if (!project || !availableSpeech || !speechDraft) return;
+    const over = previewSpeechCaptions(project, availableSpeech, {
+      ...speechDraft, belowPicture: false,
+    });
+    if (!over) return;
+    const below = fitCaptionArea(over);
+    return { below, rendered: speechDraft.belowPicture ? below : over };
+  }, [project, availableSpeech, speechDraft]);
+  const fittingPicture = Boolean(speechDraft?.belowPicture && speechPreview?.below);
   const [playbackClock] = useState(() =>
     createTimelinePlaybackClock(rawPlayhead, project?.duration ?? 0, {
       now: () => performance.now(),
@@ -585,6 +599,7 @@ export default function EditorPage() {
     setExtraSelection([]);
     setChatSeed(undefined);
     setSpeechDraft(undefined);
+    setCaptionDecision(undefined);
     setFindingSections(false);
     setReelBusy(false);
     setAutoEditSummary("");
@@ -612,6 +627,21 @@ export default function EditorPage() {
   const { clipDraft, setClipDraft } = adjustments;
   const hasAdjustments = adjustments.rows.length > 0;
   const reviewDrafts = () => setReviewScope(sectionsRunKey);
+  const reviewCaptions = () => {
+    setMediaHidden(false);
+    setLeftTool("captions");
+    requestAnimationFrame(() => {
+      captionReview.current?.focus({ preventScroll: true });
+      captionReview.current?.scrollIntoView({ block: "nearest" });
+    });
+  };
+  const openOutput = (target: "export" | "style", savedOnly = false) => {
+    setCaptionDecision(undefined);
+    if (hasAdjustments) return reviewDrafts();
+    if (speechDraft && !savedOnly) return setCaptionDecision(target);
+    if (target === "export") setExportOpen(true);
+    else setStyleDialog({ scope: sectionsRunKey });
+  };
   const previewAsset = useMemo(() => {
     const assetId = selectedClip?.assetId ?? project?.activeAssetId;
     return workspace.assets.find(asset => asset.id === assetId);
@@ -2885,12 +2915,26 @@ export default function EditorPage() {
       {
         <div>
           {speechDraft ? (
-            <div className="mb-3 space-y-2 rounded-xl border border-primary/30 bg-primary/5 p-3 text-sm">
+            <div ref={captionReview} tabIndex={-1} className="mb-3 space-y-2 rounded-xl border border-primary/30 bg-primary/5 p-3 text-sm">
               <p role="status">
                 {speechDraft.multilingualReview
                   ? ui("Listen for names and language changes. Check the words and picture before adding captions.")
                   : ui("Draft from recognized words in this cut. Check the text and picture before adding captions.")}
               </p>
+              {(speechPreview?.below || speechDraft.belowPicture) && (
+                <label className="flex items-start gap-2">
+                  <input
+                    type="checkbox"
+                    className="mt-1 shrink-0"
+                    disabled={speechBusy}
+                    checked={Boolean(speechDraft.belowPicture)}
+                    onChange={event => setSpeechDraft({
+                      ...speechDraft, checked: false, belowPicture: event.target.checked,
+                    })}
+                  />
+                  {ui("Fit the picture above the captions")}
+                </label>
+              )}
               <button type="button" disabled={speechBusy} onClick={() => setSpeechDraft(undefined)}
                 className="text-xs font-medium text-primary underline disabled:opacity-50">
                 {ui("Cancel")}
@@ -3301,7 +3345,9 @@ export default function EditorPage() {
             <SpeechCaptionActions
               draft={speechDraft}
               duration={project.duration}
-              status={speechCaptionStatus(project, availableSpeech, speechDraft)}
+              status={speechDraft.belowPicture && speechPreview && !speechPreview.below
+                ? "overflow" : speechCaptionStatus(project, availableSpeech, speechDraft)}
+              onRemoveFit={() => setSpeechDraft({ ...speechDraft, checked: false, belowPicture: false })}
               busy={speechBusy}
               onCheck={checked => setSpeechDraft({ ...speechDraft, checked })}
               onCancel={() => setSpeechDraft(undefined)}
@@ -3398,7 +3444,7 @@ export default function EditorPage() {
               styleSaveBusy ||
               Boolean(busyAction)
             }
-            onClick={hasAdjustments ? reviewDrafts : () => setStyleDialog({ scope: sectionsRunKey })}
+            onClick={() => openOutput("style")}
             title={styleLabel.title}
             aria-label={styleLabel.title}
             aria-live="polite"
@@ -3415,7 +3461,7 @@ export default function EditorPage() {
           </button>
           <button
             type="button"
-            onClick={hasAdjustments ? reviewDrafts : () => setExportOpen(true)}
+            onClick={() => openOutput("export")}
             className="editor-export flex h-9 items-center gap-2 rounded-lg bg-primary px-3.5 text-sm font-medium text-primary-foreground hover:bg-primary-hover"
           >
             <FileOutput className="h-3.5 w-3.5" />
@@ -3649,13 +3695,13 @@ export default function EditorPage() {
               </button>
               <button
                 type="button"
-                disabled={!canRetrySave && !hasAdjustments}
+                disabled={!canRetrySave && !hasAdjustments && !speechDraft}
                 onClick={() => {
-                  if (!canRetrySave) return reviewDrafts();
+                  if (!canRetrySave) return hasAdjustments ? reviewDrafts() : reviewCaptions();
                   setLocalError(null);
                   void retrySave();
                 }}
-                title={workspaceError || (hasAdjustments ? ui("Review") : undefined)}
+                title={workspaceError || (hasAdjustments || speechDraft ? ui("Review") : undefined)}
                 style={canvasFit ? {
                   ...previewCornerPosition,
                   right: `clamp(8px, calc(50% - ${canvasFit.width * previewZoom / 200 + previewPan.x}px), calc(100% - 120px))`,
@@ -3670,7 +3716,7 @@ export default function EditorPage() {
                   <Loader2 className="h-3 w-3 animate-spin" />
                 ) : workspaceError ? (
                   <AlertCircle className="h-3 w-3" />
-                ) : hasAdjustments || titleDraft !== null ? (
+                ) : hasAdjustments || speechDraft || titleDraft !== null ? (
                   <Keyboard className="h-3 w-3" />
                 ) : (
                   <Check className="h-3 w-3 text-success" />
@@ -3679,7 +3725,7 @@ export default function EditorPage() {
                   ? ui("Saving")
                   : workspaceError
                     ? ui(canRetrySave ? "Retry save" : "Save failed")
-                    : hasAdjustments || titleDraft !== null
+                    : hasAdjustments || speechDraft || titleDraft !== null
                       ? ui("Draft") + (hasAdjustments ? " (" + adjustments.rows.length + ")" : "")
                       : ui("Saved")}
               </button>
@@ -3758,7 +3804,7 @@ export default function EditorPage() {
               ) : null}
               <TimelinePreview
                 project={
-                  colorPreview?.id === selectedClipId
+                  speechPreview?.rendered ?? (colorPreview?.id === selectedClipId
                     ? {
                         ...project,
                         clips: project.clips.map(c =>
@@ -3767,7 +3813,7 @@ export default function EditorPage() {
                             : c
                         ),
                       }
-                    : project
+                    : project)
                 }
                 captionDraft={captionDraft}
                 assets={workspace.assets}
@@ -3797,7 +3843,7 @@ export default function EditorPage() {
                     }, p)
                   );
                 }}
-                onSelectClip={(id, additive) => {
+                onSelectClip={fittingPicture ? undefined : (id, additive) => {
                   const next = additive
                     ? selectedIds.includes(id)
                       ? selectedIds.filter(v => v !== id)
@@ -3808,7 +3854,7 @@ export default function EditorPage() {
                   setLeftTool("adjust");
                   setMediaHidden(false);
                 }}
-                onTransform={async (id, change) => {
+                onTransform={fittingPicture ? undefined : async (id, change) => {
                   await commitProject("Transformed in preview", p => {
                     const clip = p.clips.find(c => c.id === id);
                     return clip && !clip.locked
@@ -4400,6 +4446,36 @@ export default function EditorPage() {
             adjustments.finish(row);
           }}
         />
+      )}
+      {captionDecision && speechDraft && (
+        <Dialog open onOpenChange={open => { if (!open) setCaptionDecision(undefined); }}>
+          <DialogContent className="sm:max-w-md">
+            <DialogTitle>{ui("Captions")} · {ui("Draft")}</DialogTitle>
+            <DialogDescription>
+              {ui("Only saved changes will be included. Review your draft captions or continue without them.")}
+            </DialogDescription>
+            <div className="flex flex-wrap justify-end gap-2">
+              <button
+                type="button"
+                className="rounded-lg border border-border px-3 py-2 text-sm"
+                onClick={() => {
+                  setCaptionDecision(undefined);
+                  reviewCaptions();
+                }}
+              >
+                {ui("Review")}
+              </button>
+              <button
+                type="button"
+                className="rounded-lg bg-primary px-3 py-2 text-sm text-primary-foreground disabled:opacity-50"
+                disabled={speechBusy}
+                onClick={() => openOutput(captionDecision, true)}
+              >
+                {captionDecision === "export" ? ui("Export video") : ui("Save style")}
+              </button>
+            </div>
+          </DialogContent>
+        </Dialog>
       )}
       <Dialog open={saveTemplateOpen} onOpenChange={open => { if (!open) closeStyleDialog(); }}>
         <DialogContent className="sm:max-w-md">

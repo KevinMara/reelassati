@@ -3,7 +3,9 @@ import type { CountEvidence } from "./analyzer-speech-evidence";
 import { LOCAL_SPEECH_MODEL } from "@contracts/local-speech-model";
 import { detectLocalSpeechLanguage } from "./local-speech-language";
 import { transcribeWithSpeechConsensus } from "./local-speech-consensus";
+import { conflictingSpeechGap } from "./local-speech-gap";
 import { conflictingReply } from "./local-speech-reply";
+import { confirmSpeechOpening } from "./local-speech-opening";
 import { confirmSpeechPause } from "./local-speech-pauses";
 import { recoverSeparatedTurns } from "./local-speech-turns";
 import { recoverMultilingualSpeech } from "./local-speech-multilingual";
@@ -112,14 +114,17 @@ self.onmessage = async (
     if (mixed) self.postMessage({type: "result", output: mixed, multilingual: true});
     else if (turns) self.postMessage({type: "result", output: turns});
     else {
-      if (detected && await conflictingReply(event.data.audio, output, detected, vote, read)) {
+      if (detected && (await conflictingReply(event.data.audio, output, detected, vote, read) ||
+          await conflictingSpeechGap(event.data.audio, output, read))) {
         self.postMessage({ type: "word-clock" });
         return;
       }
       const timed = explicit ? output : await confirmSpeechPause(event.data.audio, output, language, read);
+      const result = explicit || timed !== output ? timed :
+        await confirmSpeechOpening(event.data.audio, timed, language, read);
       self.postMessage({
-        type: "result", output: timed, language,
-        ...(timed !== output && { confirmedPause: true }),
+        type: "result", output: result, language,
+        ...(result !== output && { confirmedPause: true }),
       });
     }
   } catch (error) {

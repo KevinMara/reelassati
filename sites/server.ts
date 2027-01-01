@@ -218,7 +218,7 @@ import {
   type AutonomousReviewOrigin,
 } from "../contracts/analyzer-report";
 import { acceptsAnalysisCheckpoint, type AnalysisCheckpoint } from "../contracts/analyzer-checkpoint";
-import { fileAnalysis, firstLayoutReview, storedAnalysisSource } from "./file-analysis";
+import { fileAnalysis, firstFileReview, storedAnalysisSource } from "./file-analysis";
 import {
   runPaidMediaRequest,
   type PaidMediaRequestControl,
@@ -9539,8 +9539,10 @@ async function handleAi(
     const layout = checkpoint?.layout;
     let initialRevision: number | undefined;
     let initialStamp="";
-    if (checkpoint !== undefined && (
-        (layout !== undefined
+    let reviewBrand: ReturnType<typeof relevantBrand>;
+    if (checkpoint !== undefined) {
+      const current = await getWorkspace(env, user);
+      if ((layout !== undefined
           ? !layout || input.focus !== AUTONOMOUS_SOURCE_REVIEW_FOCUS ||
             input.extractStyle !== false || input.reviewPurpose !== undefined ||
             input.sourceRightsConfirmed !== true || input.schemaVersion !== VIDEO_ANALYSIS_SCHEMA_VERSION ||
@@ -9549,8 +9551,10 @@ async function handleAi(
           : (input.reviewPurpose!=="analyzer" && input.reviewPurpose!=="shortlist") ||
             input.extractStyle===true || input.focus===AUTONOMOUS_SOURCE_REVIEW_FOCUS) ||
         !input.assetId || !input.platform ||
-        !acceptsAnalysisCheckpoint(checkpoint,await getWorkspace(env,user),input.assetId,input.platform)))
-      return errorResponse("The analysis changed. Reopen the saved report.",409);
+        !acceptsAnalysisCheckpoint(checkpoint,current,input.assetId,input.platform))
+        return errorResponse("The analysis changed. Reopen the saved report.",409);
+      reviewBrand = relevantBrand(current.brandKit);
+    }
     if (checkpoint) {
       const current=await env.DB.prepare("SELECT document,revision FROM workspace_state WHERE owner_email=?")
         .bind(workspaceOwnerKey(user)).first<{document:string;revision:number}>();
@@ -9781,6 +9785,39 @@ async function handleAi(
       reusableInput.reviewedSha256,
     ])) : undefined;
 
+    // Two tabs may ask for the same paid report before either can file it.
+    // Key only verified, explicit specialist requests. Never pool a purpose,
+    // a policy, a changed recording or a new opinion on a different prior.
+    const directKey = !layout && checkpoint && editorialSource && reusableInput &&
+      reusableInput.transport !== "client-reported-clocks" &&
+      input.schemaVersion === VIDEO_ANALYSIS_SCHEMA_VERSION && input.sourceRightsConfirmed === true &&
+      input.extractStyle === false && input.acceptedCredits === checkpoint.acceptedCredits &&
+      (input.reviewPurpose === "analyzer" || input.reviewPurpose === "shortlist")
+      ? await sha256Hex(JSON.stringify([
+          "direct-review-v1", AI_COMPLIANCE_POLICY_VERSION, reusableInput.sourceKey,
+          reusableInput.sourceVersion, reusableInput.reviewedSha256, reusableInput.transport,
+          checkpoint.prior, checkpoint.width, checkpoint.height, checkpoint.acceptedCredits,
+          input.reviewPurpose, input.focus, input.language, analysisLanguage, reviewBrand,
+          specialistRoute("footage"), specialistRoute(input.reviewPurpose),
+        ]))
+      : undefined;
+    const reviewKey = directKey ?? layoutKey;
+    const pendingReview = checkpoint && reviewKey ? {
+      db: env.DB, read: decodeWorkspaceDocument, workspaceKey: workspaceOwnerKey(user),
+      ownerEmail: user.email, checkpoint, initialStamp, reviewKey, initialRevision,
+    } : undefined;
+    const checkReview = async (reservation?: CreditReservation) => {
+      if (!pendingReview) return;
+      const review = await firstFileReview({ ...pendingReview, reservation });
+      if (review === "ready") return;
+      if (directKey) return review === "overlap"
+        ? json({ error: "Reel is temporarily busy. Wait before sending your request again.", requestInProgress: true },409)
+        : errorResponse("The analysis changed. Reopen the saved report.",409);
+      return errorResponse(review === "overlap"
+        ? "Reel is temporarily busy. Wait before sending your request again."
+        : "Your edit changed. Please try again with the current timeline.",409);
+    };
+
     // Old clients cannot maintain the foreground response. Refuse before charging.
     if (!analysisControl)
       return errorResponse(
@@ -9809,6 +9846,10 @@ async function handleAi(
         "The video review is incomplete. Please refresh before analyzing again.",
         409
       );
+    if (directKey) {
+      const conflict = await checkReview();
+      if (conflict) return conflict;
+    }
     return runPaidAiAction(
       env,
       user,
@@ -9825,7 +9866,7 @@ async function handleAi(
           const result = await response.json() as import("../contracts/analyzer-report").SavedAnalyzerReport["result"];
           let filed = false;
           try {
-            if (layout) {
+            if (layout || directKey) {
               // R2 can change at the same size during inference. Never commit
               // those observations against a different recording.
               const row = await getAssetRow(env, user, checkpoint.assetId);
@@ -9842,7 +9883,7 @@ async function handleAi(
             },result);
           } catch (error) {
             analysisControl.signal.throwIfAborted();
-            if (layout && error instanceof Response && error.status===409) throw error;
+            if ((layout || directKey) && error instanceof Response && error.status===409) throw error;
             if (error instanceof Response && error.status===413)
               throw errorResponse("The workspace is full. Download a backup before removing unused items.",409);
             throw errorResponse("The workspace review could not be refreshed.",503);
@@ -9856,20 +9897,14 @@ async function handleAi(
           analyzerDeadlineAt: analysisControl.deadlineAt,
           analyzerAttempt: crypto.randomUUID(),
           ...(layoutKey ? { layoutKey } : {}),
+          ...(directKey ? { reviewKey: directKey } : {}),
           ...(layout && checkpoint ? { layoutSubmissionSha256: await sha256Hex(checkpoint.submission) } : {}),
         },
         analysisControl,
       },
       async reservation => {
-        if (layoutKey && checkpoint) {
-          const review = await firstLayoutReview({
-            db: env.DB, read: decodeWorkspaceDocument, workspaceKey: workspaceOwnerKey(user),
-            ownerEmail: user.email, checkpoint, initialStamp, reservation, layoutKey, initialRevision,
-          });
-          if (review !== "ready") return errorResponse(review === "overlap"
-            ? "Reel is temporarily busy. Wait before sending your request again."
-            : "Your edit changed. Please try again with the current timeline.",409);
-        }
+        const conflict = await checkReview(reservation);
+        if (conflict) return conflict;
         const { output, invocation } = await chatJson(
           env,
           user,
@@ -10314,7 +10349,15 @@ async function handleAi(
           provenance,
         });
       }
-    );
+    ).catch(async (error: unknown) => {
+      // Two identical preflights may finish before either reserves the
+      // account's last credits. Keep a real balance denial unchanged.
+      if (directKey && !analysisControl.reservationId && error instanceof Response && error.status === 402) {
+        const conflict = await checkReview();
+        if (conflict) return conflict;
+      }
+      throw error;
+    });
   }
 
   if (url.pathname === "/api/ai/transcribe") {
@@ -10769,12 +10812,22 @@ async function handleAi(
               providerAudioDuration = finished.providerDuration;
               measuredAudioCost = soundEffectCredits(providerAudioDuration);
               return finished.bytes;
-            } else if (specialistAudio) {
-              const narration = await readNarrationAudio(response);
-              audioDuration = narration.duration;
-              return narration.bytes;
             } else {
-              return response.arrayBuffer();
+              // Some existing voices return generic binary or an MP3 alias.
+              // Normalize only their label, then require a complete MPEG
+              // stream before creating an asset or settling either route.
+              let carrier = response;
+              if (!specialistAudio) {
+                const mime = response.headers.get("Content-Type")?.split(";")[0].trim().toLowerCase();
+                if (!mime || ["application/octet-stream", "audio/x-mp3", "audio/mpeg", "audio/mp3"].includes(mime)) {
+                  const headers = new Headers(response.headers);
+                  headers.set("Content-Type", "audio/mpeg");
+                  carrier = new Response(response.body, { headers });
+                }
+              }
+              const narration = await readNarrationAudio(carrier);
+              if (specialistAudio) audioDuration = narration.duration;
+              return narration.bytes;
             }
           });
         } catch (cause) {

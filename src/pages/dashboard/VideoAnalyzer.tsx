@@ -489,6 +489,12 @@ function AnalyzerSession({ owner, brand, initial, experiment, shortlist }: {
         // A connection can drop after the server filed the paid result.
         // Recover only this submission, never the latest plausible review.
         if (abort.signal.aborted || id !== generation.current) throw cause;
+        // The winning tab owns its result. Offer the existing read-only
+        // refresh, without attributing another submission to this tab.
+        if (cause instanceof PlatformApiError && cause.status === 409 && cause.pendingGeneration) {
+          setPendingRead(request);
+          throw new Error("A matching review is in progress. When it finishes, refresh to see saved reports.");
+        }
         const saved = await savedSubmission(session, request).catch(readError => {
           if (id === generation.current && !abort.signal.aborted && !(readError instanceof ChangedAnalysisSource))
             setPendingRead(request);

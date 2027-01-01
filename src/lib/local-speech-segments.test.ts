@@ -25,6 +25,50 @@ import {
 } from "./local-speech-segments";
 
 describe("measured local speech timing", () => {
+  it("keeps a stranded negative at its measured entrance, still grouping an ordinary one-word tail", () => {
+    for (const tail of ["didn't.", "won’t!", "not.", "never.", "NO!", "cannot.", "did.", "notice."]) {
+      const phrase = "I thought it would work but it " + tail;
+      const chunks = phrase.split(" ").map((word, i) => ({
+        text: " " + word, timestamp: [i * .25, (i + 1) * .25] as [number, number],
+      }));
+      const output = { chunks, text: " " + phrase, phraseStarts: [0] };
+      const segments = localSpeechSegments(output, 2);
+      expect(segments.map(s => s.text).join(" ")).toBe(phrase);
+      const negative = tail !== "did." && tail !== "notice.";
+      expect(segments[1].start).toBe(negative ? 1.75 : 1);
+      expect(segments[1].words?.at(-1)).toEqual({ text: tail, start: 1.75, end: 2 });
+    }
+  });
+
+  it("preserves quoted and comma-ended negations without changing natural breaks", () => {
+    for (const [prefix, tail, protect] of [
+      ["He turned around and quietly told us", "“don’t,”", true],
+      ["We thought it might rain but it", "didn't.”", true],
+      ["Se mi chiedi se l’ho fatto direi", "«mai».", true],
+      ["Dopo la chiamata non si è presentato", "nessuno,", true],
+      ["Alla fine di tutto non mi resta", "niente!", true],
+      ["He turned around and quietly told us", "“notice,”", false],
+      ["Fra tutte le persone ho visto il", "nonno.", false],
+    ] as const) {
+      const phrase = prefix + " " + tail + (/^(He|We) /.test(prefix) ? " Then" : " Poi");
+      const chunks = phrase.split(" ").map((word, i) => ({
+        text: " " + word, timestamp: [i * .25, (i + 1) * .25] as [number, number],
+      }));
+      const output = { chunks, text: " " + phrase, phraseStarts: [2] };
+      const segments = localSpeechSegments(output, 2.25);
+      expect(segments[1].start, phrase).toBe(protect ? 1.75 : 1);
+      expect(segments[2].start).toBe(2);
+      expect(segments.map(s => s.text).join(" ")).toBe(phrase);
+      // A word already inside a natural phrase never splits that phrase.
+      const short = chunks.slice(1, 8);
+      const natural = localSpeechSegments({
+        chunks: short, text: short.map(w => w.text).join(""), phraseStarts: [.25],
+      }, 2.25);
+      expect(natural).toHaveLength(1);
+      expect(natural[0].words?.at(-1)?.text).toBe(tail);
+    }
+  });
+
   it("groups words without changing boundaries and ends a phrase at punctuation", () => {
     const segments = localSpeechSegments(
       {
